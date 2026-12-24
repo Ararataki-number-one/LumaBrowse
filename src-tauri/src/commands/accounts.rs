@@ -131,7 +131,7 @@ pub fn copy_account_totp(
 }
 
 #[tauri::command]
-pub fn open_account_in_profile(
+pub async fn open_account_in_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
@@ -153,7 +153,21 @@ pub fn open_account_in_profile(
     };
     let session = state.open_profile(Some(&app), profile_id).map_err(err)?;
     if let Some(port) = session.cdp_port {
-        let _ = cdp::create_tab(port, &url);
+        let target_url = url.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            // Wait up to 8s for cold-started Chromium CDP to become reachable before opening login URL.
+            for _ in 0..55 {
+                if cdp::browser_ws_url(port).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            let tab = cdp::create_tab(port, &target_url).map_err(err)?;
+            let _ = cdp::activate_tab(port, &tab.id);
+            Ok(())
+        })
+        .await
+        .map_err(err)??;
     }
     Ok(())
 }

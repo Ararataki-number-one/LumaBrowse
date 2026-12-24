@@ -7,11 +7,12 @@ import { useAppStore } from '../store/useAppStore';
 const ENDPOINTS = [
   { method: 'GET', path: '/api/v1/health', desc: '检查本地 Control API 存活与版本状态' },
   { method: 'GET', path: '/api/v1/profiles', desc: '获取全部浏览器窗口列表（已自动脱敏代理凭据）' },
+  { method: 'POST', path: '/api/v1/profiles', desc: '快速创建新的指纹隔离浏览器窗口' },
   { method: 'POST', path: '/api/v1/profiles/:id/open', desc: '启动指定指纹隔离窗口并返回 PID 与 CDP 端口' },
   { method: 'POST', path: '/api/v1/profiles/:id/close', desc: '安全关闭运行中的浏览器窗口' },
-  { method: 'POST', path: '/api/v1/profiles/:id/proxy/swap', desc: '运行中零重启热切代理线路或切为直连' },
-  { method: 'POST', path: '/api/v1/proxies/probe', desc: '触发代理 IP 并发连通性与地理出口检测' },
-  { method: 'POST', path: '/api/v1/arrange', desc: '按 grid / cascade / split 自动排列全部运行窗口' },
+  { method: 'POST', path: '/api/v1/profiles/:id/clone', desc: '克隆指定窗口并生成全新噪声指纹' },
+  { method: 'GET', path: '/api/v1/profiles/:id/cdp', desc: '获取运行中窗口本机 CDP WebSocket 调试地址' },
+  { method: 'POST', path: '/api/v1/profiles/:id/hot-swap-proxy', desc: '运行中零重启热切代理线路或切为直连' },
 ];
 
 export const ApiMcpPage: React.FC = () => {
@@ -101,6 +102,7 @@ export const ApiMcpPage: React.FC = () => {
               onChange={(v) => setPort(Number(v) || 17890)}
             />
             <Switch
+              data-testid="control-api-switch"
               checked={Boolean(status?.enabled)}
               loading={busy}
               checkedChildren="开启"
@@ -145,6 +147,7 @@ export const ApiMcpPage: React.FC = () => {
             </Button>
             <Button
               size="small"
+              data-testid="control-api-rotate-btn"
               icon={<RefreshCw size={13} />}
               onClick={async () => {
                 await api.rotateControlApiToken();

@@ -524,7 +524,11 @@ impl AppState {
         if let Some(ref mut ctrl) = *session.control.lock().unwrap() {
             ctrl.close();
         }
+        if let Some(port) = session.cdp_port {
+            let _ = cdp::close_browser(port);
+        }
         win32_layout::close_process_windows(session.pid);
+        win32_layout::wait_or_terminate_pid(session.pid, 2500);
         if let Some(ref b) = session.bridge {
             b.shutdown();
         }

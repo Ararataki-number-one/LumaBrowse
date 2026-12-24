@@ -7,6 +7,7 @@ import type {
   CatalogKernel,
   CdpTarget,
   ControlApiStatus,
+  CookieParsePreview,
   DetectedEngine,
   EngineFamily,
   ExtensionEntry,
@@ -158,7 +159,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.2.0',
+  version: '2.3.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -546,6 +547,8 @@ export const api = {
     tauriInvoke<ExtensionEntry>('import_extension_crx', { crxPath, group }),
   updateExtensionGroup: (id: string, group: string) =>
     tauriInvoke<ExtensionEntry>('update_extension_group', { id, group }),
+  attachExtensionToProfiles: (extensionId: string, profileIds: number[], syncExact = true) =>
+    tauriInvoke<number>('attach_extension_to_profiles', { extensionId, profileIds, syncExact }),
   removeExtension: (id: string) => tauriInvoke<void>('remove_extension', { id }),
 
   // Platform Accounts & RFC 6238 TOTP
@@ -561,6 +564,12 @@ export const api = {
   // Cookies
   listProfileCookies: (profileId: number) =>
     tauriInvoke<ProfileCookiesView>('list_profile_cookies', { profileId }),
+  previewImportCookies: (profileId: number, rawText: string, defaultDomain = '') =>
+    tauriInvoke<CookieParsePreview>('preview_import_cookies', {
+      profileId,
+      rawText,
+      defaultDomain,
+    }),
   importProfileCookies: (profileId: number, rawText: string, defaultDomain = '') =>
     tauriInvoke<number>('import_profile_cookies', { profileId, rawText, defaultDomain }),
   exportProfileCookies: (profileId: number, format: 'json' | 'netscape', destPath: string) =>

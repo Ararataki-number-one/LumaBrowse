@@ -4,9 +4,46 @@ use crate::browser::{
 };
 use crate::commands::err;
 use crate::core::state::AppState;
+use serde::Serialize;
 use std::fs;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieParsePreview {
+    pub format: String,
+    pub count: usize,
+    pub domains: Vec<(String, usize)>,
+    pub sample_names: Vec<String>,
+}
+
+#[tauri::command]
+pub fn preview_import_cookies(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    raw_text: String,
+    default_domain: String,
+) -> Result<CookieParsePreview, String> {
+    let fallback_domain = if default_domain.trim().is_empty() {
+        state
+            .library
+            .read()
+            .unwrap()
+            .get(profile_id)
+            .map(|p| p.config.home.clone())
+            .unwrap_or_default()
+    } else {
+        default_domain
+    };
+    let (format, items) = cookies::parse(&raw_text, &fallback_domain).map_err(err)?;
+    Ok(CookieParsePreview {
+        format,
+        count: items.len(),
+        domains: cookies::domain_summary(&items),
+        sample_names: items.iter().take(6).map(|c| c.name.clone()).collect(),
+    })
+}
 
 #[tauri::command]
 pub fn list_profile_cookies(

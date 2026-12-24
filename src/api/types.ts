@@ -327,6 +327,13 @@ export interface ProfileCookiesView {
   items: CookieSummaryItem[];
 }
 
+export interface CookieParsePreview {
+  format: 'json' | 'netscape' | 'header' | string;
+  count: number;
+  domains: Array<[string, number]>;
+  sampleNames: string[];
+}
+
 export interface BackupDiffItem {
   field: string;
   label: string;

@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
-import type { CdpTarget, ProfileCookiesView, TotpPreview } from '../api/types';
+import type { CdpTarget, CookieParsePreview, ProfileCookiesView, TotpPreview } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import {
   COUNTRY_NAMES,
@@ -74,11 +74,40 @@ export const ProfileDetailDrawer: React.FC = () => {
 
   const [cookies, setCookies] = useState<ProfileCookiesView | null>(null);
   const [cookiesLoading, setCookiesLoading] = useState(false);
+  const [cookieDomainFilter, setCookieDomainFilter] = useState<string>('');
   const [cookieModalOpen, setCookieModalOpen] = useState(false);
   const [cookieRawText, setCookieRawText] = useState('');
   const [cookieDomain, setCookieDomain] = useState('');
+  const [cookiePreview, setCookiePreview] = useState<CookieParsePreview | null>(null);
+  const [cookiePreviewErr, setCookiePreviewErr] = useState<string>('');
 
   const [totpMap, setTotpMap] = useState<Record<string, TotpPreview>>({});
+
+  useEffect(() => {
+    if (!cookieModalOpen || !inspectorProfileId) {
+      setCookiePreview(null);
+      setCookiePreviewErr('');
+      return;
+    }
+    if (!cookieRawText.trim()) {
+      setCookiePreview(null);
+      setCookiePreviewErr('');
+      return;
+    }
+    const t = window.setTimeout(() => {
+      void api
+        .previewImportCookies(inspectorProfileId, cookieRawText.trim(), cookieDomain.trim())
+        .then((res) => {
+          setCookiePreview(res || null);
+          setCookiePreviewErr('');
+        })
+        .catch((err) => {
+          setCookiePreview(null);
+          setCookiePreviewErr(String(err));
+        });
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [cookieDomain, cookieModalOpen, cookieRawText, inspectorProfileId]);
 
   const profile = useMemo(
     () => bootstrap?.profiles.find((p) => p.id === inspectorProfileId) ?? null,
@@ -1041,9 +1070,28 @@ export const ProfileDetailDrawer: React.FC = () => {
                       <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         <Layers size={14} color="var(--luma-accent)" />
                         Cookie 管理 ({cookies?.count ?? 0})
+                        {cookies && (
+                          <Tag
+                            color={cookies.live ? 'green' : cookies.count > 0 ? 'orange' : 'default'}
+                            data-testid="drawer-cookie-mode-badge"
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
+                            {cookies.live
+                              ? '● 实时 CDP 读取'
+                              : cookies.count > 0
+                                ? '○ 离线 DPAPI 暂存待注入'
+                                : '离线空闲'}
+                          </Tag>
+                        )}
                       </span>
                       <Space size={6}>
-                        <Button size="small" type="primary" ghost onClick={() => setCookieModalOpen(true)}>
+                        <Button
+                          size="small"
+                          type="primary"
+                          ghost
+                          data-testid="drawer-cookie-import-btn"
+                          onClick={() => setCookieModalOpen(true)}
+                        >
                           导入 Cookie
                         </Button>
                         <Button size="small" onClick={() => void handleExportCookies('json')}>
@@ -1058,36 +1106,73 @@ export const ProfileDetailDrawer: React.FC = () => {
 
                     {!cookies || cookies.count === 0 ? (
                       <div className="luma-subtle-box" style={{ padding: 14, color: 'var(--luma-text-muted)', fontSize: 12.5 }}>
-                        当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI 加密暂存并于下次启动注入）。
+                        当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI 加密暂存并于下次启动自动经持久 CDP 注入）。
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          <Tag
+                            color={cookieDomainFilter === '' ? 'blue' : 'default'}
+                            style={{ margin: 0, cursor: 'pointer' }}
+                            onClick={() => setCookieDomainFilter('')}
+                          >
+                            全部域名 ({cookies.count})
+                          </Tag>
                           {cookies.domains.slice(0, 10).map(([dom, cnt]) => (
-                            <Tag key={dom} style={{ margin: 0 }}>
+                            <Tag
+                              key={dom}
+                              color={cookieDomainFilter === dom ? 'blue' : 'default'}
+                              style={{ margin: 0, cursor: 'pointer' }}
+                              onClick={() => setCookieDomainFilter(cookieDomainFilter === dom ? '' : dom)}
+                            >
                               {dom} ({cnt})
                             </Tag>
                           ))}
                         </div>
                         <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                          {cookies.items.slice(0, 40).map((c, idx) => (
-                            <div
-                              key={`${c.domain}-${c.name}-${idx}`}
-                              className="luma-subtle-box"
-                              style={{
-                                padding: '6px 10px',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                fontSize: 12,
-                                gap: 10,
-                              }}
-                            >
-                              <span style={{ fontWeight: 600 }}>{c.name}</span>
-                              <span style={{ color: 'var(--luma-text-muted)' }}>
-                                {c.domain} · {c.maskedValue}
-                              </span>
-                            </div>
-                          ))}
+                          {cookies.items
+                            .filter((c) => !cookieDomainFilter || c.domain === cookieDomainFilter)
+                            .slice(0, 50)
+                            .map((c, idx) => (
+                              <div
+                                key={`${c.domain}-${c.name}-${idx}`}
+                                data-testid="drawer-cookie-item"
+                                className="luma-subtle-box"
+                                style={{
+                                  padding: '6px 10px',
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  fontSize: 12,
+                                  gap: 10,
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                  <span style={{ fontWeight: 600 }}>{c.name}</span>
+                                  {c.httpOnly && (
+                                    <Tag style={{ margin: 0, fontSize: 10, lineHeight: '15px', paddingInline: 4 }}>
+                                      HttpOnly
+                                    </Tag>
+                                  )}
+                                  {c.secure && (
+                                    <Tag color="green" style={{ margin: 0, fontSize: 10, lineHeight: '15px', paddingInline: 4 }}>
+                                      Secure
+                                    </Tag>
+                                  )}
+                                </div>
+                                <span
+                                  className="tabular-nums"
+                                  style={{
+                                    color: 'var(--luma-text-muted)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {c.domain} · {c.maskedValue}
+                                </span>
+                              </div>
+                            ))}
                         </div>
                       </div>
                     )}
@@ -1104,20 +1189,49 @@ export const ProfileDetailDrawer: React.FC = () => {
         open={cookieModalOpen}
         onCancel={() => setCookieModalOpen(false)}
         onOk={() => void handleImportCookies()}
-        okText="确认导入"
+        okText={cookiePreview ? `确认导入 (${cookiePreview.count} 条)` : '确认导入'}
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <Space direction="vertical" style={{ width: '100%' }} size={10} data-testid="cookie-import-modal">
           <Input
+            data-testid="cookie-import-domain-input"
             placeholder="默认域名（仅导入 Cookie Header 如 a=1; b=2 时需要，例如 .amazon.com）"
             value={cookieDomain}
             onChange={(e) => setCookieDomain(e.target.value)}
           />
           <Input.TextArea
             rows={7}
+            data-testid="cookie-import-textarea"
             placeholder="粘贴 JSON 数组、Netscape cookies.txt 或 Cookie Header 字符串..."
             value={cookieRawText}
             onChange={(e) => setCookieRawText(e.target.value)}
           />
+          {cookiePreview && (
+            <div
+              className="luma-subtle-box"
+              data-testid="cookie-import-preview"
+              style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Tag color="green" style={{ margin: 0 }}>
+                  自动识别：{cookiePreview.format.toUpperCase()}
+                </Tag>
+                <Tag color="blue" style={{ margin: 0 }} className="tabular-nums">
+                  共 {cookiePreview.count} 条有效 Cookie
+                </Tag>
+                <Tag style={{ margin: 0 }}>
+                  {runningSession ? '实时 CDP 立即写入' : 'DPAPI 加密暂存 · 下次启动注入'}
+                </Tag>
+              </div>
+              <div style={{ color: 'var(--luma-text-muted)' }}>
+                涵盖域名：{cookiePreview.domains.map(([d, n]) => `${d}(${n})`).join(' · ')}
+              </div>
+            </div>
+          )}
+          {cookiePreviewErr && (
+            <div style={{ fontSize: 12, color: 'var(--luma-danger)' }}>
+              格式提示：{cookiePreviewErr}
+            </div>
+          )}
         </Space>
       </Modal>
     </>

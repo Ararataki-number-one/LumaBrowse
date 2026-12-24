@@ -17,8 +17,10 @@ use windows::{
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
         },
         System::Threading::{
-            CREATE_NEW_PROCESS_GROUP, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION,
-            STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+            CREATE_NEW_PROCESS_GROUP, CreateProcessW, GetExitCodeProcess, OpenProcess,
+            PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE, STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
+            WaitForSingleObject,
         },
         UI::WindowsAndMessaging::*,
     },
@@ -191,6 +193,31 @@ pub fn close_process_windows(pid: u32) -> bool {
         posted |= unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() };
     }
     posted
+}
+
+/// Waits up to `timeout_ms` for `pid` to exit cleanly; terminates it if still running so user-data-dir locks are released.
+pub fn wait_or_terminate_pid(pid: u32, timeout_ms: u32) {
+    if pid == 0 {
+        return;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) else {
+            return;
+        };
+        let mut code = 0u32;
+        if GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32 {
+            let wait_res = WaitForSingleObject(handle, timeout_ms);
+            if wait_res.0 != 0 {
+                let _ = TerminateProcess(handle, 0);
+                let _ = WaitForSingleObject(handle, 1500);
+            }
+        }
+        let _ = CloseHandle(handle);
+    }
 }
 
 pub fn primary_work_area() -> RECT {

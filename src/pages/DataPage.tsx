@@ -5,6 +5,7 @@ import {
   Button,
   Input,
   Modal,
+  Popover,
   Select,
   Space,
   Switch,
@@ -30,6 +31,10 @@ export const DataPage: React.FC = () => {
 
   const [migrating, setMigrating] = useState(false);
   const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
+  const [v12PathPopover, setV12PathPopover] = useState(false);
+  const [v12ManualPath, setV12ManualPath] = useState('');
+  const [backupPathPopover, setBackupPathPopover] = useState(false);
+  const [backupManualPath, setBackupManualPath] = useState('');
 
   // Batch settings import
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -49,11 +54,11 @@ export const DataPage: React.FC = () => {
 
   const profiles = bootstrap?.profiles.filter((p) => p.trashed === 0) ?? [];
 
-  const handleMigrateV12 = async (customPick = false) => {
+  const handleMigrateV12 = async (customPick = false, explicitPath?: string) => {
     setMigrating(true);
     try {
-      let sourcePath: string | undefined;
-      if (customPick && isTauriRuntime()) {
+      let sourcePath: string | undefined = explicitPath;
+      if (!sourcePath && customPick && isTauriRuntime()) {
         const { open } = await import('@tauri-apps/plugin-dialog');
         const sel = await open({
           title: '选择 LumaBrowse v1.2 profiles.json',
@@ -67,6 +72,7 @@ export const DataPage: React.FC = () => {
       }
       const report = await api.importV12Data(sourcePath);
       setMigrationReport(report || null);
+      setV12PathPopover(false);
       await refreshState();
       message.success('已完成 v1.2 数据无损迁移');
     } catch (e) {
@@ -145,24 +151,30 @@ export const DataPage: React.FC = () => {
     }
   };
 
-  const handlePreviewProfileRestore = async () => {
-    if (!backupProfileId) {
+  const handlePreviewProfileRestore = async (explicitPath?: string) => {
+    const targetId = backupProfileId || profiles[0]?.id;
+    if (!targetId) {
       message.warning('请先选择目标窗口');
       return;
     }
-    if (!isTauriRuntime()) {
+    if (!explicitPath && !isTauriRuntime()) {
       message.info('桌面运行态下将弹出文件选择框进行备份差异预览');
       return;
     }
     try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const sel = await open({
-        title: '选择窗口备份文件预览差异',
-        filters: [{ name: 'Backup JSON', extensions: ['json'] }],
-      });
-      if (!sel || Array.isArray(sel)) return;
-      const preview = await api.previewProfileBackup(backupProfileId, sel);
-      setRestorePreview({ profileId: backupProfileId, path: sel, preview });
+      let sel = explicitPath;
+      if (!sel) {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const picked = await open({
+          title: '选择窗口备份文件预览差异',
+          filters: [{ name: 'Backup JSON', extensions: ['json'] }],
+        });
+        if (!picked || Array.isArray(picked)) return;
+        sel = picked;
+      }
+      const preview = await api.previewProfileBackup(targetId, sel);
+      setBackupPathPopover(false);
+      setRestorePreview({ profileId: targetId, path: sel, preview });
     } catch (e) {
       message.error(String(e));
     }
@@ -225,6 +237,39 @@ export const DataPage: React.FC = () => {
             <Button loading={migrating} onClick={() => void handleMigrateV12(true)}>
               手动选择 v1.2 文件
             </Button>
+            <Popover
+              open={v12PathPopover}
+              onOpenChange={setV12PathPopover}
+              trigger="click"
+              placement="bottomRight"
+              content={
+                <Space.Compact style={{ width: 340 }}>
+                  <Input
+                    size="small"
+                    data-testid="v12-manual-path-input"
+                    placeholder="粘贴 profiles.json 完整路径..."
+                    value={v12ManualPath}
+                    onChange={(e) => setV12ManualPath(e.target.value)}
+                    onPressEnter={() =>
+                      v12ManualPath.trim() && void handleMigrateV12(false, v12ManualPath.trim())
+                    }
+                  />
+                  <Button
+                    size="small"
+                    type="primary"
+                    data-testid="v12-manual-path-submit"
+                    loading={migrating}
+                    onClick={() =>
+                      v12ManualPath.trim() && void handleMigrateV12(false, v12ManualPath.trim())
+                    }
+                  >
+                    迁移
+                  </Button>
+                </Space.Compact>
+              }
+            >
+              <Button data-testid="v12-path-popover-btn">指定路径</Button>
+            </Popover>
           </Space>
         </div>
 
@@ -232,6 +277,7 @@ export const DataPage: React.FC = () => {
           <Alert
             type="success"
             showIcon
+            data-testid="v12-migration-report"
             style={{ marginTop: 12, borderRadius: 8 }}
             message={`迁移完成：导入 ${migrationReport.importedProfiles} 个窗口、${migrationReport.importedRoutes} 条代理、${migrationReport.importedAccounts} 条账号、${migrationReport.importedExtensions} 个扩展`}
             description={`来源：${migrationReport.sourcePath}；其中 ${migrationReport.migratedWebview2Count} 个旧版 WebView2 窗口已自动升级为真实 Chromium 独立内核。`}
@@ -297,6 +343,38 @@ export const DataPage: React.FC = () => {
           <Button icon={<Upload size={14} />} onClick={() => void handlePreviewProfileRestore()}>
             预览并恢复备份
           </Button>
+          <Popover
+            open={backupPathPopover}
+            onOpenChange={setBackupPathPopover}
+            trigger="click"
+            placement="bottomRight"
+            content={
+              <Space.Compact style={{ width: 340 }}>
+                <Input
+                  size="small"
+                  data-testid="backup-manual-path-input"
+                  placeholder="粘贴 .lumabak.json 备份路径..."
+                  value={backupManualPath}
+                  onChange={(e) => setBackupManualPath(e.target.value)}
+                  onPressEnter={() =>
+                    backupManualPath.trim() && void handlePreviewProfileRestore(backupManualPath.trim())
+                  }
+                />
+                <Button
+                  size="small"
+                  type="primary"
+                  data-testid="backup-manual-path-submit"
+                  onClick={() =>
+                    backupManualPath.trim() && void handlePreviewProfileRestore(backupManualPath.trim())
+                  }
+                >
+                  对比差异
+                </Button>
+              </Space.Compact>
+            }
+          >
+            <Button data-testid="backup-path-popover-btn">按路径对比</Button>
+          </Popover>
         </div>
       </div>
 
@@ -356,20 +434,30 @@ export const DataPage: React.FC = () => {
           message.success('已按备份文件恢复窗口配置');
         }}
         okText="确认覆盖恢复"
-        width={620}
+        width={640}
       >
         {restorePreview && (
-          <Table
-            rowKey="field"
-            size="small"
-            pagination={false}
-            dataSource={restorePreview.preview.changes}
-            columns={[
-              { title: '字段', dataIndex: 'label', width: 130 },
-              { title: '当前值', dataIndex: 'before' },
-              { title: '备份值', dataIndex: 'after' },
-            ]}
-          />
+          <div data-testid="backup-diff-modal">
+            <Space style={{ marginBottom: 10 }}>
+              <Tag color={restorePreview.preview.encrypted ? 'green' : 'default'} style={{ margin: 0 }}>
+                {restorePreview.preview.encrypted ? 'DPAPI 硬件加密信封已解密校验' : '普通 JSON 备份'}
+              </Tag>
+              <Tag color="blue" style={{ margin: 0 }}>
+                共检测到 {restorePreview.preview.changes.length} 项字段差异
+              </Tag>
+            </Space>
+            <Table
+              rowKey="field"
+              size="small"
+              pagination={false}
+              dataSource={restorePreview.preview.changes}
+              columns={[
+                { title: '字段', dataIndex: 'label', width: 130 },
+                { title: '当前值', dataIndex: 'before' },
+                { title: '备份值', dataIndex: 'after' },
+              ]}
+            />
+          </div>
         )}
       </Modal>
     </div>

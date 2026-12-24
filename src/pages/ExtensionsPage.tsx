@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   App as AntApp,
   Button,
+  Checkbox,
   Empty,
   Input,
   Modal,
@@ -13,10 +14,11 @@ import {
   Tooltip,
   type TableColumnsType,
 } from 'antd';
-import { FolderOpen, PackagePlus, Puzzle, Search, Trash2 } from 'lucide-react';
+import { FolderOpen, Layers, PackagePlus, Puzzle, Search, Trash2 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
 import type { ExtensionEntry } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
+import { formatProfileCode } from '../theme/tokens';
 
 export const ExtensionsPage: React.FC = () => {
   const { message } = AntApp.useApp();
@@ -30,8 +32,37 @@ export const ExtensionsPage: React.FC = () => {
   const [manualGroup, setManualGroup] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Batch mount to profiles modal
+  const [mountExt, setMountExt] = useState<ExtensionEntry | null>(null);
+  const [mountProfileIds, setMountProfileIds] = useState<number[]>([]);
+  const [mountBusy, setMountBusy] = useState(false);
+
   const extensions = bootstrap?.extensions ?? [];
   const profiles = bootstrap?.profiles ?? [];
+  const activeProfiles = useMemo(() => profiles.filter((p) => p.trashed === 0 && !p.archived), [profiles]);
+
+  const openMountModal = (ext: ExtensionEntry) => {
+    const currentlyMounted = activeProfiles
+      .filter((p) => p.config.extensionIds.includes(ext.id))
+      .map((p) => p.id);
+    setMountExt(ext);
+    setMountProfileIds(currentlyMounted);
+  };
+
+  const handleConfirmMount = async () => {
+    if (!mountExt) return;
+    setMountBusy(true);
+    try {
+      const changed = await api.attachExtensionToProfiles(mountExt.id, mountProfileIds, true);
+      setMountExt(null);
+      await refreshState();
+      message.success(`已更新扩展「${mountExt.name}」的窗口挂载（变更 ${changed} 项）`);
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setMountBusy(false);
+    }
+  };
 
   const groups = useMemo(() => {
     const s = new Set<string>();
@@ -189,12 +220,25 @@ export const ExtensionsPage: React.FC = () => {
     {
       title: '已挂载窗口',
       key: 'bound',
-      width: 105,
+      width: 115,
       render: (_, e) => {
-        const count = profiles.filter(
-          (p) => p.trashed === 0 && p.config.extensionIds.includes(e.id)
-        ).length;
-        return <span className="tabular-nums" style={{ fontWeight: 600 }}>{count} 个窗口</span>;
+        const mounted = activeProfiles.filter((p) => p.config.extensionIds.includes(e.id));
+        const tip =
+          mounted.length > 0
+            ? mounted.map((p) => `${formatProfileCode(p.id)} · ${p.config.name}`).join(' / ')
+            : '尚未挂载到任何窗口，点击右侧「挂载窗口」批量绑定';
+        return (
+          <Tooltip title={tip}>
+            <Tag
+              color={mounted.length > 0 ? 'green' : 'default'}
+              className="tabular-nums"
+              style={{ margin: 0, cursor: 'pointer' }}
+              onClick={() => openMountModal(e)}
+            >
+              {mounted.length} 个窗口
+            </Tag>
+          </Tooltip>
+        );
       },
     },
     {
@@ -222,19 +266,31 @@ export const ExtensionsPage: React.FC = () => {
     {
       title: '操作',
       key: 'actions',
-      width: 85,
+      width: 155,
       fixed: 'right',
       render: (_, e) => (
-        <Popconfirm
-          title={`移除扩展「${e.name}」？`}
-          onConfirm={async () => {
-            await api.removeExtension(e.id);
-            await refreshState();
-            message.success('已从扩展库移除');
-          }}
-        >
-          <Button size="small" type="text" danger icon={<Trash2 size={14} />} />
-        </Popconfirm>
+        <Space size={4}>
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            data-testid={`mount-ext-btn-${e.id}`}
+            icon={<Layers size={12} />}
+            onClick={() => openMountModal(e)}
+          >
+            挂载窗口
+          </Button>
+          <Popconfirm
+            title={`移除扩展「${e.name}」？`}
+            onConfirm={async () => {
+              await api.removeExtension(e.id);
+              await refreshState();
+              message.success('已从扩展库移除');
+            }}
+          >
+            <Button size="small" type="text" danger icon={<Trash2 size={14} />} />
+          </Popconfirm>
+        </Space>
       ),
     },
   ];
@@ -299,6 +355,64 @@ export const ExtensionsPage: React.FC = () => {
           }}
         />
       </div>
+
+      <Modal
+        title={`批量挂载扩展：${mountExt?.name || ''}`}
+        open={Boolean(mountExt)}
+        onCancel={() => setMountExt(null)}
+        onOk={() => void handleConfirmMount()}
+        confirmLoading={mountBusy}
+        okText={`保存挂载 (${mountProfileIds.length})`}
+        width={520}
+      >
+        <div data-testid="mount-ext-modal" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}>
+            <span style={{ color: 'var(--luma-text-secondary)' }}>
+              勾选需要加载该扩展的隔离窗口（下次启动独立 Chromium 内核自动生效）
+            </span>
+            <Space size={6}>
+              <Button size="small" onClick={() => setMountProfileIds(activeProfiles.map((p) => p.id))}>
+                全选
+              </Button>
+              <Button size="small" onClick={() => setMountProfileIds([])}>
+                清空
+              </Button>
+            </Space>
+          </div>
+          <div
+            className="luma-subtle-box"
+            style={{ maxHeight: 280, overflowY: 'auto', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}
+          >
+            {activeProfiles.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可挂载的浏览器窗口" />
+            ) : (
+              activeProfiles.map((p) => {
+                const checked = mountProfileIds.includes(p.id);
+                return (
+                  <Checkbox
+                    key={p.id}
+                    data-testid={`mount-ext-profile-${p.id}`}
+                    checked={checked}
+                    onChange={(ev) => {
+                      setMountProfileIds((prev) =>
+                        ev.target.checked ? [...prev, p.id] : prev.filter((id) => id !== p.id)
+                      );
+                    }}
+                  >
+                    <span className="tabular-nums" style={{ fontWeight: 600, marginRight: 6 }}>
+                      {formatProfileCode(p.id)}
+                    </span>
+                    <span>{p.config.name}</span>
+                    {p.config.group && (
+                      <Tag style={{ marginLeft: 6, marginRight: 0, fontSize: 11 }}>{p.config.group}</Tag>
+                    )}
+                  </Checkbox>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         title={manualMode === 'crx' ? '导入本地 .crx 文件' : '导入已解压扩展目录'}

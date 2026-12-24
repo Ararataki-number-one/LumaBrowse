@@ -544,6 +544,11 @@ pub fn close_tab(port: u16, target_id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn close_browser(port: u16) -> Result<()> {
+    browser_client(port)?.call("Browser.close", json!({}))?;
+    Ok(())
+}
+
 pub fn get_cookies(port: u16) -> Result<Vec<CookieItem>> {
     let mut client = browser_client(port)?;
     let mut reply = client

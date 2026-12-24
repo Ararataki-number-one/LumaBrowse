@@ -207,6 +207,7 @@ pub fn run() {
             commands::extensions::import_extension_folder,
             commands::extensions::import_extension_crx,
             commands::extensions::update_extension_group,
+            commands::extensions::attach_extension_to_profiles,
             commands::extensions::remove_extension,
             // Platform Accounts & 2FA
             commands::accounts::list_accounts,
@@ -218,6 +219,7 @@ pub fn run() {
             commands::accounts::open_account_in_profile,
             // Cookies
             commands::cookies::list_profile_cookies,
+            commands::cookies::preview_import_cookies,
             commands::cookies::import_profile_cookies,
             commands::cookies::export_profile_cookies,
             commands::cookies::clear_profile_cookies,

@@ -1,6 +1,10 @@
 use crate::commands::err;
-use crate::core::{model::label, state::AppState};
+use crate::core::{
+    model::{label, now},
+    state::AppState,
+};
 use crate::extensions::hub::{self, ExtensionEntry};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -104,4 +108,51 @@ pub fn remove_extension(
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "remove_extension");
     Ok(())
+}
+
+#[tauri::command]
+pub fn attach_extension_to_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    extension_id: String,
+    profile_ids: Vec<u32>,
+    sync_exact: bool,
+) -> Result<usize, String> {
+    let target_set: HashSet<u32> = profile_ids.into_iter().collect();
+    let (ext_name, changed) = {
+        let mut lib = state.library.write().unwrap();
+        let ext_name = lib
+            .extensions
+            .iter()
+            .find(|e| e.id == extension_id)
+            .map(|e| e.name.clone())
+            .ok_or("找不到指定扩展")?;
+        let mut changed = 0usize;
+        for p in &mut lib.profiles {
+            if p.archived {
+                continue;
+            }
+            let want = target_set.contains(&p.id);
+            let has = p.config.extension_ids.iter().any(|id| id == &extension_id);
+            if want && !has {
+                p.config.extension_ids.push(extension_id.clone());
+                p.modified = now();
+                changed += 1;
+            } else if sync_exact && !want && has {
+                p.config.extension_ids.retain(|id| id != &extension_id);
+                p.modified = now();
+                changed += 1;
+            }
+        }
+        (ext_name, changed)
+    };
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "attach_extension");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已更新扩展「{ext_name}」的窗口挂载配置（变更 {changed} 项）"),
+        "",
+    );
+    Ok(changed)
 }
