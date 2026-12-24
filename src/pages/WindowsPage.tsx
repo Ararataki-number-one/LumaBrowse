@@ -74,16 +74,44 @@ type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 148,
-  name: 156,
+  code: 146,
+  name: 152,
   action: 108,
   kernel: 150,
-  note: 102,
-  tags: 102,
-  project: 80,
-  lastUsed: 86,
-  other: 94,
+  note: 98,
+  tags: 118,
+  project: 78,
+  lastUsed: 84,
+  other: 92,
 };
+
+function estimateTagPillWidth(tag: string): number {
+  let w = 14; // horizontal padding (5px * 2) + slight buffer
+  for (const ch of tag) {
+    w += ch.charCodeAt(0) > 255 ? 11.5 : 6.8;
+  }
+  return Math.ceil(w);
+}
+
+function fitVisibleTags(tags: string[], colWidth: number): { visible: string[]; extra: number } {
+  if (tags.length === 0) return { visible: [], extra: 0 };
+  const avail = Math.max(48, colWidth - 20);
+  const visible: string[] = [];
+  let used = 0;
+  for (let i = 0; i < tags.length; i++) {
+    const pillW = Math.min(estimateTagPillWidth(tags[i]), avail);
+    const gap = visible.length > 0 ? 4 : 0;
+    const remainingAfter = tags.length - (i + 1);
+    const reserveExtra = remainingAfter > 0 ? 30 : 0;
+    if (visible.length === 0 || used + gap + pillW + reserveExtra <= avail) {
+      visible.push(tags[i]);
+      used += gap + pillW;
+    } else {
+      break;
+    }
+  }
+  return { visible, extra: tags.length - visible.length };
+}
 
 interface ResizableThProps extends React.ThHTMLAttributes<HTMLTableCellElement> {
   colKey?: string;
@@ -1352,8 +1380,7 @@ export const WindowsPage: React.FC = () => {
         onHeaderCell: () => headerProps('tags'),
         render: (_, p) => {
           const tags = p.config.tags;
-          const visible = tags.slice(0, 2);
-          const extra = tags.length - visible.length;
+          const { visible, extra } = fitVisibleTags(tags, colWidths.tags);
           return (
             <Popover
               open={tagPopoverId === p.id}
@@ -1453,15 +1480,16 @@ export const WindowsPage: React.FC = () => {
                   return (
                     <span
                       key={t}
+                      data-testid="inline-tag-pill"
                       style={{
                         display: 'inline-block',
                         flexShrink: 0,
-                        maxWidth: 74,
+                        maxWidth: Math.max(48, colWidths.tags - 24),
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
-                        fontSize: 11.5,
-                        padding: '1px 6px',
+                        fontSize: 11,
+                        padding: '1px 5px',
                         borderRadius: 999,
                         background: resolvedDark ? pal.darkBg : pal.bg,
                         color: resolvedDark ? pal.darkText : pal.text,

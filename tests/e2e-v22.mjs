@@ -394,6 +394,19 @@ async function main() {
     await page.locator('tr[data-row-key="2"] .ant-checkbox-input').click();
     await page.waitForSelector('[data-testid="bulk-action-bar"]', { timeout: 5000 });
     await page.waitForTimeout(250);
+    // Assert zero bounding-box overlap between bulk bar and table pagination!
+    const bulkOverlapLight = await page.evaluate(() => {
+      const bulk = document.querySelector('[data-testid="bulk-action-bar"]')?.getBoundingClientRect();
+      const pag = document.querySelector('.ant-table-pagination')?.getBoundingClientRect();
+      if (!bulk || !pag) return { ok: true, bulk, pag };
+      const overlap =
+        bulk.left < pag.right && bulk.right > pag.left && bulk.top < pag.bottom && bulk.bottom > pag.top;
+      return { ok: !overlap, gapY: Math.round(pag.top - bulk.bottom), bulkBottom: Math.round(bulk.bottom), pagTop: Math.round(pag.top) };
+    });
+    if (!bulkOverlapLight.ok) {
+      throw new Error(`Bulk bar overlaps pagination in light mode: ${JSON.stringify(bulkOverlapLight)}`);
+    }
+    report.checks.bulkBarNoOverlapLight = bulkOverlapLight;
     const shotBulkLight = path.join(OUT_DIR, '05-bulk-bar-light.png');
     await page.screenshot({ path: shotBulkLight });
     report.screenshots.push(shotBulkLight);
@@ -415,6 +428,21 @@ async function main() {
     if (!domAfterBatch.includes('日本电商组') || !domAfterBatch.includes('Batch22')) {
       throw new Error('Batch edit did not apply project 日本电商组 and tag Batch22');
     }
+    // Assert zero clipped tag pills in Tags column!
+    const tagClipCheck = await page.evaluate(() => {
+      const cell = document.querySelector('[data-testid="inline-tags-cell-1"]');
+      if (!cell) return { ok: false, reason: 'missing cell' };
+      const cr = cell.getBoundingClientRect();
+      const pills = [...cell.querySelectorAll('[data-testid="inline-tag-pill"]')];
+      const clipped = pills
+        .map((p) => ({ text: p.textContent, right: Math.round(p.getBoundingClientRect().right), cellRight: Math.round(cr.right) }))
+        .filter((x) => x.right > x.cellRight + 1);
+      return { ok: clipped.length === 0, pillCount: pills.length, clipped };
+    });
+    if (!tagClipCheck.ok) {
+      throw new Error(`Tag pill clipped inside Tags column: ${JSON.stringify(tagClipCheck)}`);
+    }
+    report.checks.tagPillsNoClip = tagClipCheck;
     // Clear selection
     await page.locator('[data-testid="bulk-action-bar"] button', { hasText: '取消' }).click();
     await page.waitForTimeout(250);
@@ -482,6 +510,17 @@ async function main() {
       { timeout: 10000 }
     );
     await page.waitForTimeout(500);
+    // Assert running drawer title is strictly single-line (no orphan wrap)!
+    const drawerTitleMetrics = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="drawer-profile-title"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { height: Math.round(r.height), width: Math.round(r.width), scrollW: el.scrollWidth, clientW: el.clientWidth };
+    });
+    if (!drawerTitleMetrics || drawerTitleMetrics.height > 30) {
+      throw new Error(`Drawer title wrapped onto multiple lines: ${JSON.stringify(drawerTitleMetrics)}`);
+    }
+    report.checks.drawerTitleSingleLine = drawerTitleMetrics;
     const shotDrawerTabsLight = path.join(OUT_DIR, '07-drawer-live-tabs-light.png');
     await page.screenshot({ path: shotDrawerTabsLight });
     report.screenshots.push(shotDrawerTabsLight);
@@ -533,6 +572,18 @@ async function main() {
     await page.locator('tr[data-row-key="2"] .ant-checkbox-input').click();
     await page.waitForSelector('[data-testid="bulk-action-bar"]', { timeout: 5000 });
     await page.waitForTimeout(200);
+    const bulkOverlapDark = await page.evaluate(() => {
+      const bulk = document.querySelector('[data-testid="bulk-action-bar"]')?.getBoundingClientRect();
+      const pag = document.querySelector('.ant-table-pagination')?.getBoundingClientRect();
+      if (!bulk || !pag) return { ok: true };
+      const overlap =
+        bulk.left < pag.right && bulk.right > pag.left && bulk.top < pag.bottom && bulk.bottom > pag.top;
+      return { ok: !overlap, gapY: Math.round(pag.top - bulk.bottom) };
+    });
+    if (!bulkOverlapDark.ok) {
+      throw new Error(`Bulk bar overlaps pagination in dark mode: ${JSON.stringify(bulkOverlapDark)}`);
+    }
+    report.checks.bulkBarNoOverlapDark = bulkOverlapDark;
     const shotBulkDark = path.join(OUT_DIR, '09-bulk-bar-dark.png');
     await page.screenshot({ path: shotBulkDark });
     report.screenshots.push(shotBulkDark);

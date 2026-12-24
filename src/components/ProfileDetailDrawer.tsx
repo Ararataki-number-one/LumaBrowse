@@ -165,7 +165,7 @@ export const ProfileDetailDrawer: React.FC = () => {
       <Drawer
         open={false}
         onClose={() => setInspectorProfileId(null)}
-        width={560}
+        width={600}
         title="窗口详情"
       />
     );
@@ -364,39 +364,66 @@ export const ProfileDetailDrawer: React.FC = () => {
       <Drawer
         open={Boolean(inspectorProfileId)}
         onClose={() => setInspectorProfileId(null)}
-        width={580}
+        width={600}
         destroyOnHidden
         title={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <OsIcon os={fp.os} size={16} />
-            <span style={{ fontWeight: 650 }}>{profile.config.name}</span>
-            <Tag className="tabular-nums" style={{ margin: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
+            <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+              <OsIcon os={fp.os} size={16} />
+            </span>
+            <Tooltip title={profile.config.name}>
+              <span
+                data-testid="drawer-profile-title"
+                style={{
+                  fontWeight: 650,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  minWidth: 0,
+                }}
+              >
+                {profile.config.name}
+              </span>
+            </Tooltip>
+            <Tag className="tabular-nums" style={{ margin: 0, flexShrink: 0, fontSize: 11.5 }}>
               {formatProfileCode(profile.id)}
             </Tag>
             {runningSession ? (
-              <Tag color="green" style={{ margin: 0 }}>
-                运行中 · PID {runningSession.pid}
+              <Tag
+                color="green"
+                className="tabular-nums"
+                style={{
+                  margin: 0,
+                  flexShrink: 0,
+                  fontSize: 11.5,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <span className="luma-live-dot" />
+                PID {runningSession.pid}
               </Tag>
             ) : (
-              <Tag style={{ margin: 0 }}>未运行</Tag>
+              <Tag style={{ margin: 0, flexShrink: 0, fontSize: 11.5 }}>未运行</Tag>
             )}
           </div>
         }
         extra={
-          <Space size={6}>
+          <Space size={5} style={{ flexShrink: 0 }}>
             <Button
               size="small"
               type={runningSession ? 'default' : 'primary'}
-              icon={<Play size={13} />}
+              icon={<Play size={12} />}
               onClick={() => void handleOpenOrFocus()}
             >
-              {runningSession ? '定位窗口' : '打开'}
+              {runningSession ? '定位' : '打开'}
             </Button>
             {runningSession && (
               <Button
                 size="small"
                 danger
-                icon={<Square size={12} />}
+                icon={<Square size={11} />}
                 onClick={() => void handleCloseProfile()}
               >
                 关闭
@@ -404,7 +431,7 @@ export const ProfileDetailDrawer: React.FC = () => {
             )}
             <Button
               size="small"
-              icon={<Pencil size={13} />}
+              icon={<Pencil size={12} />}
               onClick={() => {
                 setInspectorProfileId(null);
                 openEditProfile(profile.id);
@@ -414,7 +441,7 @@ export const ProfileDetailDrawer: React.FC = () => {
             </Button>
           </Space>
         }
-        styles={{ body: { padding: '8px 20px 20px' } }}
+        styles={{ header: { padding: '14px 18px' }, body: { padding: '8px 20px 20px' } }}
       >
         <Tabs
           activeKey={activeTab}

@@ -768,7 +768,7 @@ code,
 .luma-bulk-bar {
   position: absolute;
   left: 50%;
-  bottom: 18px;
+  bottom: 62px;
   transform: translateX(-50%);
   z-index: 30;
   width: max-content;
