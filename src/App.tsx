@@ -2,8 +2,10 @@ import React, { Suspense, lazy, useEffect } from 'react';
 import { App as AntApp, ConfigProvider, Result, Spin } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { useAppStore } from './store/useAppStore';
+import { useBatchTaskStore } from './store/useBatchTaskStore';
 import { getAntdTheme } from './theme/tokens';
 import { AppShell } from './components/AppShell';
+import { RouteSkeleton } from './components/RouteSkeleton';
 import { WindowsPage } from './pages/WindowsPage';
 
 // Lazy-load non-initial routes & heavy overlays so cold start only parses the active workspace shell
@@ -47,20 +49,11 @@ const ShortcutsHelpModal = lazy(() =>
 const CloseGuardModal = lazy(() =>
   import('./components/CloseGuardModal').then((m) => ({ default: m.CloseGuardModal }))
 );
-
-const RouteFallback: React.FC = () => (
-  <div
-    style={{
-      height: '100%',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      opacity: 0.72,
-    }}
-  >
-    <Spin />
-  </div>
+const BatchProgressPill = lazy(() =>
+  import('./components/BatchProgressPill').then((m) => ({ default: m.BatchProgressPill }))
 );
+
+const RouteFallback: React.FC = () => <RouteSkeleton />;
 
 const PageRouter: React.FC = () => {
   const page = useAppStore((s) => s.page);
@@ -116,6 +109,7 @@ const LazyOverlays: React.FC = () => {
   const activityOpen = useAppStore((s) => s.activityDrawerOpen);
   const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
   const closeGuardOpen = useAppStore((s) => s.closeGuardOpen);
+  const batchPillVisible = useBatchTaskStore((s) => s.task !== null && !s.task.hidden);
 
   return (
     <Suspense fallback={null}>
@@ -124,6 +118,7 @@ const LazyOverlays: React.FC = () => {
       {activityOpen && <ActivityDrawer />}
       {shortcutsHelpOpen && <ShortcutsHelpModal />}
       {closeGuardOpen && <CloseGuardModal />}
+      {batchPillVisible && <BatchProgressPill />}
     </Suspense>
   );
 };

@@ -37,6 +37,8 @@ export interface LumaPerfCounters {
   tableRenders: number;
   rowCellRenders: Record<number, number>;
   trafficCellRenders: Record<number, number>;
+  bootstrapFetchCalls: number;
+  optimisticRollbacks: number;
 }
 
 declare global {
@@ -47,10 +49,22 @@ declare global {
 
 export function getPerfCounters(): LumaPerfCounters {
   if (typeof window === 'undefined') {
-    return { tableRenders: 0, rowCellRenders: {}, trafficCellRenders: {} };
+    return {
+      tableRenders: 0,
+      rowCellRenders: {},
+      trafficCellRenders: {},
+      bootstrapFetchCalls: 0,
+      optimisticRollbacks: 0,
+    };
   }
   if (!window.__LUMA_PERF__) {
-    window.__LUMA_PERF__ = { tableRenders: 0, rowCellRenders: {}, trafficCellRenders: {} };
+    window.__LUMA_PERF__ = {
+      tableRenders: 0,
+      rowCellRenders: {},
+      trafficCellRenders: {},
+      bootstrapFetchCalls: 0,
+      optimisticRollbacks: 0,
+    };
   }
   return window.__LUMA_PERF__;
 }
@@ -557,6 +571,8 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, width: '100%' }}>
             <button
               type="button"
+              data-testid={`fav-star-btn-${p.id}`}
+              data-fav={p.favorite ? '1' : '0'}
               aria-label={p.favorite ? '取消收藏' : '收藏窗口'}
               onClick={(e) => {
                 e.stopPropagation();
@@ -576,6 +592,8 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             </button>
             <button
               type="button"
+              data-testid={`color-dot-btn-${p.id}`}
+              data-color-id={p.color || 0}
               title={`色彩标记：${dotMeta.label}（右键可快速改色）`}
               className={`luma-color-dot-trigger${p.color > 0 ? ' has-color' : ''}`}
               onClick={(e) => {

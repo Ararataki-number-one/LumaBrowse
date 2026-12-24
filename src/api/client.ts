@@ -166,7 +166,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.9.0',
+  version: '2.10.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -438,7 +438,21 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
 
 export const api = {
   // System & Window
-  getBootstrapState: () => tauriInvoke<BootstrapState>('get_bootstrap_state'),
+  getBootstrapState: () => {
+    if (typeof window !== 'undefined') {
+      if (!window.__LUMA_PERF__) {
+        window.__LUMA_PERF__ = {
+          tableRenders: 0,
+          rowCellRenders: {},
+          trafficCellRenders: {},
+          bootstrapFetchCalls: 0,
+          optimisticRollbacks: 0,
+        };
+      }
+      window.__LUMA_PERF__.bootstrapFetchCalls += 1;
+    }
+    return tauriInvoke<BootstrapState>('get_bootstrap_state');
+  },
   getPrefs: () => tauriInvoke<Preferences>('get_prefs'),
   savePrefs: (prefs: Preferences) => tauriInvoke<Preferences>('save_prefs', { prefs }),
   windowMinimize: () => tauriInvoke<void>('window_minimize'),

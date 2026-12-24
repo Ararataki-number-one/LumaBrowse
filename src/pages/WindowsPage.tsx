@@ -1,4 +1,13 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Alert,
@@ -11,7 +20,6 @@ import {
   Input,
   Modal,
   Popover,
-  Radio,
   Select,
   Space,
   Switch,
@@ -53,15 +61,14 @@ import {
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
 import type {
-  EngineFamily,
   LayoutMode,
   ProfileView,
   RouteView,
   RunningSessionView,
   SavedFilter,
-  TagPatchMode,
 } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
+import { useBatchTaskStore } from '../store/useBatchTaskStore';
 import {
   PROFILE_COLOR_DOTS,
   TAG_PALETTE,
@@ -86,6 +93,12 @@ const BatchCloneModal = lazy(() =>
 const BulkBookmarksModal = lazy(() =>
   import('../components/BulkBookmarksModal').then((m) => ({ default: m.BulkBookmarksModal }))
 );
+const AssignProxyModal = lazy(() =>
+  import('../components/WindowsBatchModals').then((m) => ({ default: m.AssignProxyModal }))
+);
+const BatchEditModal = lazy(() =>
+  import('../components/WindowsBatchModals').then((m) => ({ default: m.BatchEditModal }))
+);
 
 function formatFreedBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -95,8 +108,28 @@ function formatFreedBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+// Per-object WeakMap search blob cache: 503/504 profiles hit cache in O(1) on single-row optimistic updates
+const PROFILE_SEARCH_BLOB_CACHE = new WeakMap<ProfileView, string>();
+
+function getProfileSearchBlob(p: ProfileView): string {
+  let cached = PROFILE_SEARCH_BLOB_CACHE.get(p);
+  if (cached === undefined) {
+    cached = [
+      formatProfileCode(p.id),
+      p.config.name,
+      p.config.note,
+      p.config.group || '默认项目',
+      p.proxyDisplay,
+      ...p.config.tags,
+    ]
+      .join(' ')
+      .toLowerCase();
+    PROFILE_SEARCH_BLOB_CACHE.set(p, cached);
+  }
+  return cached;
+}
+
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
-type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
   code: 166,
@@ -261,9 +294,14 @@ export const WindowsPage: React.FC = () => {
     setActiveProjectFilter,
     savePreferences,
     refreshState,
+    optimisticInlineUpdate,
+    optimisticReorderProfiles,
+    optimisticTrashProfiles,
+    optimisticRestoreProfiles,
   } = useAppStore();
 
   const [statusTab, setStatusTab] = useState<StatusTab>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<string>('');
   const [kernelFilter, setKernelFilter] = useState<string>('');
@@ -299,22 +337,10 @@ export const WindowsPage: React.FC = () => {
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [ctxActiveIdx, setCtxActiveIdx] = useState<number>(0);
 
-  // Batch / Modal Proxy Assign
+  // Batch / Modal Proxy Assign & Batch Edit (lazy-loaded in WindowsBatchModals)
   const [proxyModalIds, setProxyModalIds] = useState<number[] | null>(null);
   const [selectedRouteIds, setSelectedRouteIds] = useState<string[]>([]);
-  const [assignStrategy, setAssignStrategy] = useState<ProxyAssignStrategy>('round_robin');
-  const [distinctAssign, setDistinctAssign] = useState(true);
-  const [syncGeoAssign, setSyncGeoAssign] = useState(true);
-  const [assignBusy, setAssignBusy] = useState(false);
-
-  // Batch Edit Modal
   const [batchModalOpen, setBatchModalOpen] = useState(false);
-  const [batchProject, setBatchProject] = useState<string | undefined>(undefined);
-  const [batchTags, setBatchTags] = useState<string[]>([]);
-  const [batchTagMode, setBatchTagMode] = useState<TagPatchMode>('append');
-  const [batchRuntime, setBatchRuntime] = useState<EngineFamily | undefined>(undefined);
-  const [batchReroll, setBatchReroll] = useState(false);
-  const [batchBusy, setBatchBusy] = useState(false);
 
   // v2.8.0: Batch Clone, Bulk Bookmarks & Empty Trash Confirmation
   const [batchCloneSource, setBatchCloneSource] = useState<ProfileView | null>(null);
@@ -372,27 +398,6 @@ export const WindowsPage: React.FC = () => {
     },
     [routeLookup]
   );
-
-  // Pre-indexed lowercase search blobs for sub-20ms filtering across 500+ profiles
-  const searchBlobMap = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const p of profiles) {
-      map.set(
-        p.id,
-        [
-          formatProfileCode(p.id),
-          p.config.name,
-          p.config.note,
-          p.config.group || '默认项目',
-          p.proxyDisplay,
-          ...p.config.tags,
-        ]
-          .join(' ')
-          .toLowerCase()
-      );
-    }
-    return map;
-  }, [profiles]);
 
   const runningMap = useMemo(() => {
     const m = new Map<number, RunningSessionView>();
@@ -480,8 +485,7 @@ export const WindowsPage: React.FC = () => {
       if (kernelFilter && p.config.runtime !== kernelFilter) return false;
       if (colorFilter !== null && p.color !== colorFilter) return false;
       if (q) {
-        const hay = searchBlobMap.get(p.id) || '';
-        if (!hay.includes(q)) return false;
+        if (!getProfileSearchBlob(p).includes(q)) return false;
       }
       return true;
     });
@@ -492,10 +496,20 @@ export const WindowsPage: React.FC = () => {
     profiles,
     runningMap,
     search,
-    searchBlobMap,
     statusTab,
     tagFilter,
   ]);
+
+  const pageSize = prefs?.perPage || 20;
+  const maxPage = Math.max(1, Math.ceil(filteredProfiles.length / pageSize));
+  const safePage = Math.min(currentPage, maxPage);
+  const pagedProfiles = useMemo(
+    () =>
+      virtualAllMode
+        ? filteredProfiles
+        : filteredProfiles.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredProfiles, pageSize, safePage, virtualAllMode]
+  );
 
   const virtualRowHeight = prefs?.compact ? 46 : 58;
   const rowVirtualizer = useVirtualizer({
@@ -527,12 +541,20 @@ export const WindowsPage: React.FC = () => {
       statusTab !== 'all'
   );
 
+  // Stabilize tag options identity so single-row fav/color/note clicks NEVER rebuild AntD Table columns!
+  const prevTagsRef = useRef<{ key: string; list: string[] }>({ key: '', list: [] });
   const allTagOptions = useMemo(() => {
     const s = new Set<string>(Object.keys(prefs?.tags ?? {}));
     for (const p of profiles) {
       for (const t of p.config.tags) s.add(t);
     }
-    return Array.from(s);
+    const arr = Array.from(s);
+    const key = arr.join('\u0001');
+    if (key === prevTagsRef.current.key) {
+      return prevTagsRef.current.list;
+    }
+    prevTagsRef.current = { key, list: arr };
+    return arr;
   }, [prefs?.tags, profiles]);
 
   const tagSelectOptions = useMemo(
@@ -655,11 +677,14 @@ export const WindowsPage: React.FC = () => {
 
   const handleRestoreSingleProfile = useCallback(
     async (p: ProfileView) => {
-      await api.restoreProfiles([p.id]);
-      await refreshState();
-      message.success(`已恢复窗口「${p.config.name}」`);
+      try {
+        await optimisticRestoreProfiles([p.id]);
+        message.success(`已恢复窗口「${p.config.name}」`);
+      } catch (e) {
+        message.error(String(e));
+      }
     },
-    [message, refreshState]
+    [message, optimisticRestoreProfiles]
   );
 
   const handleInspectTab = useCallback(
@@ -672,10 +697,9 @@ export const WindowsPage: React.FC = () => {
   const handleSaveInlineName = async (p: ProfileView) => {
     const trimmed = editingNameVal.trim();
     setEditingNameId(null);
-    if (!trimmed || trimmed === p.config.name) return;
+    if (trimmed === p.config.name) return;
     try {
-      await api.inlineUpdateProfile({ id: p.id, name: trimmed });
-      await refreshState();
+      await optimisticInlineUpdate({ id: p.id, name: trimmed });
       message.success('已更新窗口名称');
     } catch (e) {
       message.error(String(e));
@@ -687,8 +711,7 @@ export const WindowsPage: React.FC = () => {
     setEditingNoteId(null);
     if (trimmed === p.config.note) return;
     try {
-      await api.inlineUpdateProfile({ id: p.id, note: trimmed });
-      await refreshState();
+      await optimisticInlineUpdate({ id: p.id, note: trimmed });
       message.success('已更新备注');
     } catch (e) {
       message.error(String(e));
@@ -701,8 +724,7 @@ export const WindowsPage: React.FC = () => {
       ? p.config.tags.filter((t) => t !== tag)
       : [...p.config.tags, tag];
     try {
-      await api.inlineUpdateProfile({ id: p.id, tags: nextTags });
-      await refreshState();
+      await optimisticInlineUpdate({ id: p.id, tags: nextTags });
     } catch (e) {
       message.error(String(e));
     }
@@ -716,9 +738,8 @@ export const WindowsPage: React.FC = () => {
       return;
     }
     try {
-      await api.inlineUpdateProfile({ id: p.id, tags: [...p.config.tags, t] });
       setNewTagInput('');
-      await refreshState();
+      await optimisticInlineUpdate({ id: p.id, tags: [...p.config.tags, t] });
       message.success(`已添加标签「${t}」`);
     } catch (e) {
       message.error(String(e));
@@ -728,13 +749,12 @@ export const WindowsPage: React.FC = () => {
   const handleToggleFavorite = useCallback(
     async (p: ProfileView) => {
       try {
-        await api.inlineUpdateProfile({ id: p.id, favorite: !p.favorite });
-        await refreshState();
+        await optimisticInlineUpdate({ id: p.id, favorite: !p.favorite });
       } catch (e) {
         message.error(String(e));
       }
     },
-    [message, refreshState]
+    [message, optimisticInlineUpdate]
   );
 
   const handleToggleVirtualSelect = useCallback(
@@ -773,13 +793,12 @@ export const WindowsPage: React.FC = () => {
     async (p: ProfileView, colorId: number) => {
       try {
         setColorPopoverId(null);
-        await api.inlineUpdateProfile({ id: p.id, color: colorId });
-        await refreshState();
+        await optimisticInlineUpdate({ id: p.id, color: colorId });
       } catch (e) {
         message.error(String(e));
       }
     },
-    [message, refreshState]
+    [message, optimisticInlineUpdate]
   );
 
   const handleReorderDrop = useCallback(
@@ -795,14 +814,13 @@ export const WindowsPage: React.FC = () => {
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
       try {
-        await api.reorderProfiles(next);
-        await refreshState();
+        await optimisticReorderProfiles(next);
         message.success('已保存窗口自定义排序');
       } catch (e) {
         message.error(String(e));
       }
     },
-    [message, profiles, refreshState]
+    [message, optimisticReorderProfiles, profiles]
   );
 
   const handleQuickProxyApply = async (p: ProfileView, directMode = false) => {
@@ -883,32 +901,74 @@ export const WindowsPage: React.FC = () => {
   };
 
   const handleBatchOpen = async () => {
+    const targets = selectedProfileIds.filter((id) => !runningMap.has(id));
+    if (targets.length === 0) return;
+    let cancelled = false;
+    const taskId = `batch-open-${Date.now()}`;
+    const batch = useBatchTaskStore.getState();
+    batch.startTask({
+      id: taskId,
+      title: '批量启动窗口',
+      total: targets.length,
+      cancellable: true,
+      detail: `准备启动 ${targets.length} 个独立内核`,
+      onCancel: () => {
+        cancelled = true;
+      },
+    });
     let ok = 0;
-    for (const id of selectedProfileIds) {
-      if (!runningMap.has(id)) {
-        try {
-          await api.openProfile(id);
-          ok += 1;
-        } catch (e) {
-          message.error(`启动 #${id} 失败：${String(e)}`);
-        }
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      if (cancelled) break;
+      const id = targets[i];
+      try {
+        await api.openProfile(id);
+        ok += 1;
+      } catch (e) {
+        failed += 1;
+        message.error(`启动 #${id} 失败：${String(e)}`);
       }
+      batch.updateTask(taskId, {
+        done: i + 1,
+        ok,
+        failed,
+        detail: `已处理 ${formatProfileCode(id)}`,
+      });
     }
+    batch.finishTask(taskId, {
+      ok,
+      failed,
+      cancelled,
+      detail: cancelled ? `已中止（成功 ${ok} 个）` : `全部启动完成`,
+    });
     if (ok > 0) message.success(`已发起启动 ${ok} 个窗口`);
   };
 
   const handleBatchClose = async () => {
+    const targets = selectedProfileIds.filter((id) => runningMap.has(id));
+    if (targets.length === 0) return;
+    const taskId = `batch-close-${Date.now()}`;
+    const batch = useBatchTaskStore.getState();
+    batch.startTask({
+      id: taskId,
+      title: '批量关闭窗口',
+      total: targets.length,
+      cancellable: false,
+      detail: `安全释放 ${targets.length} 个浏览器进程`,
+    });
     let ok = 0;
-    for (const id of selectedProfileIds) {
-      if (runningMap.has(id)) {
-        try {
-          await api.closeProfile(id);
-          ok += 1;
-        } catch {
-          // ignore
-        }
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const id = targets[i];
+      try {
+        await api.closeProfile(id);
+        ok += 1;
+      } catch {
+        failed += 1;
       }
+      batch.updateTask(taskId, { done: i + 1, ok, failed });
     }
+    batch.finishTask(taskId, { ok, failed, detail: `已关闭 ${ok} 个窗口` });
     if (ok > 0) message.success(`已关闭 ${ok} 个运行窗口`);
   };
 
@@ -931,9 +991,7 @@ export const WindowsPage: React.FC = () => {
                 `已彻底删除 ${res.purgedCount} 个窗口，释放 ${formatFreedBytes(res.freedBytes)} 本地磁盘空间`
               );
             } else {
-              await api.deleteProfiles(ids, false);
-              setSelectedProfileIds(selectedProfileIds.filter((id) => !ids.includes(id)));
-              await refreshState();
+              await optimisticTrashProfiles(ids);
               message.success('已移入回收站');
             }
           } catch (e) {
@@ -942,7 +1000,7 @@ export const WindowsPage: React.FC = () => {
         },
       });
     },
-    [message, modal, refreshState, selectedProfileIds, setSelectedProfileIds]
+    [message, modal, optimisticTrashProfiles, refreshState, selectedProfileIds, setSelectedProfileIds]
   );
 
   const handlePurgeSingleProfile = useCallback(
@@ -969,71 +1027,6 @@ export const WindowsPage: React.FC = () => {
     }
   };
 
-  const handleAssignProxySubmit = async () => {
-    if (!proxyModalIds || proxyModalIds.length === 0) return;
-    if (selectedRouteIds.length === 0) {
-      message.warning('请选择至少一条代理线路');
-      return;
-    }
-    setAssignBusy(true);
-    try {
-      if (proxyModalIds.length === 1 && runningMap.has(proxyModalIds[0])) {
-        await api.hotSwapProxy(proxyModalIds[0], selectedRouteIds[0], true);
-        message.success('运行中已零重启热切代理线路');
-      } else {
-        let orderedRoutes = [...selectedRouteIds];
-        if (assignStrategy === 'fixed') {
-          orderedRoutes = [selectedRouteIds[0]];
-        } else if (assignStrategy === 'random' && orderedRoutes.length > 1) {
-          for (let i = orderedRoutes.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [orderedRoutes[i], orderedRoutes[j]] = [orderedRoutes[j], orderedRoutes[i]];
-          }
-        }
-        const n = await api.assignProxiesToProfiles(
-          proxyModalIds,
-          orderedRoutes,
-          distinctAssign && assignStrategy !== 'fixed' && proxyModalIds.length > 1,
-          syncGeoAssign
-        );
-        message.success(`已为 ${n} 个窗口分配代理线路`);
-      }
-      setProxyModalIds(null);
-      setSelectedRouteIds([]);
-      await refreshState();
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setAssignBusy(false);
-    }
-  };
-
-  const handleBatchEditSubmit = async () => {
-    if (selectedProfileIds.length === 0) return;
-    setBatchBusy(true);
-    try {
-      const n = await api.batchEditProfiles({
-        ids: selectedProfileIds,
-        group: batchProject ?? null,
-        tags: batchTags.length > 0 ? batchTags : null,
-        tagMode: batchTagMode,
-        runtime: batchRuntime ?? null,
-        rerollFingerprint: batchReroll,
-      });
-      setBatchModalOpen(false);
-      setBatchProject(undefined);
-      setBatchTags([]);
-      setBatchRuntime(undefined);
-      setBatchReroll(false);
-      await refreshState();
-      message.success(`已批量更新 ${n} 个窗口配置`);
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setBatchBusy(false);
-    }
-  };
-
   // Context menu action list builder
   const ctxActions = useMemo<ContextActionItem[]>(() => {
     if (!ctxMenu) return [];
@@ -1046,8 +1039,7 @@ export const WindowsPage: React.FC = () => {
           label: '恢复窗口',
           icon: <RotateCcw size={14} />,
           run: async () => {
-            await api.restoreProfiles([p.id]);
-            await refreshState();
+            await optimisticRestoreProfiles([p.id]);
             message.success(`已恢复窗口「${p.config.name}」`);
           },
         },
@@ -1152,6 +1144,7 @@ export const WindowsPage: React.FC = () => {
     lookupRoute,
     message,
     openEditProfile,
+    optimisticRestoreProfiles,
     refreshState,
     runningMap,
     setInspectorProfileId,
@@ -1362,6 +1355,79 @@ export const WindowsPage: React.FC = () => {
 
   const needsHorizontalScroll = rawColsTotalWidth > tableWrapWidth + 2;
 
+  // Row-targeted cell memoization: skip re-rendering all 19 unchanged rows on single-row optimistic mutations
+  const prevUiRef = useRef({
+    editingNameId: null as number | null,
+    editingNoteId: null as number | null,
+    colorPopoverId: null as number | null,
+    tagPopoverId: null as number | null,
+    quickProxyId: null as number | null,
+    runningMap,
+    statusTab,
+    resolvedDark,
+    routes,
+    colWidths,
+    tagsPalette: prefs?.tags,
+    detectedEngines: bootstrap?.detectedEngines,
+  });
+  const prevUi = prevUiRef.current;
+  const cellStateRef = useRef({
+    editingNameId: null as number | null,
+    prevEditingNameId: null as number | null,
+    editingNoteId: null as number | null,
+    prevEditingNoteId: null as number | null,
+    colorPopoverId: null as number | null,
+    prevColorPopoverId: null as number | null,
+    tagPopoverId: null as number | null,
+    prevTagPopoverId: null as number | null,
+    quickProxyId: null as number | null,
+    prevQuickProxyId: null as number | null,
+    runningChanged: false,
+    statusTabChanged: false,
+    routesChanged: false,
+    darkChanged: false,
+    tagsPaletteChanged: false,
+    enginesChanged: false,
+    colWidths,
+    prevColWidths: prevUi.colWidths,
+  });
+  cellStateRef.current = {
+    editingNameId,
+    prevEditingNameId: prevUi.editingNameId,
+    editingNoteId,
+    prevEditingNoteId: prevUi.editingNoteId,
+    colorPopoverId,
+    prevColorPopoverId: prevUi.colorPopoverId,
+    tagPopoverId,
+    prevTagPopoverId: prevUi.tagPopoverId,
+    quickProxyId,
+    prevQuickProxyId: prevUi.quickProxyId,
+    runningChanged: prevUi.runningMap !== runningMap,
+    statusTabChanged: prevUi.statusTab !== statusTab,
+    routesChanged: prevUi.routes !== routes,
+    darkChanged: prevUi.resolvedDark !== resolvedDark,
+    tagsPaletteChanged: prevUi.tagsPalette !== prefs?.tags,
+    enginesChanged: prevUi.detectedEngines !== bootstrap?.detectedEngines,
+    colWidths,
+    prevColWidths: prevUi.colWidths,
+  };
+  useLayoutEffect(() => {
+    prevUiRef.current = {
+      editingNameId,
+      editingNoteId,
+      colorPopoverId,
+      tagPopoverId,
+      quickProxyId,
+      runningMap,
+      statusTab,
+      resolvedDark,
+      routes,
+      colWidths,
+      tagsPalette: prefs?.tags,
+      detectedEngines: bootstrap?.detectedEngines,
+    };
+  });
+
   const columns: TableColumnsType<ProfileView> = useMemo(() => {
     const headerProps = (colKey: string) => ({
       colKey,
@@ -1370,6 +1436,16 @@ export const WindowsPage: React.FC = () => {
       onColReset: handleColReset,
       onGuideChange: handleGuideChange,
     });
+    const cellCheck =
+      (colKey: string, extra?: (id: number, s: typeof cellStateRef.current) => boolean) =>
+      (rec: ProfileView, prev: ProfileView) => {
+        const s = cellStateRef.current;
+        return (
+          rec !== prev ||
+          s.prevColWidths[colKey] !== s.colWidths[colKey] ||
+          Boolean(extra?.(rec.id, s))
+        );
+      };
 
     const list: TableColumnsType<ProfileView> = [
       {
@@ -1378,6 +1454,15 @@ export const WindowsPage: React.FC = () => {
         width: colWidths.code,
         fixed: needsHorizontalScroll ? 'left' : undefined,
         onHeaderCell: () => headerProps('code'),
+        shouldCellUpdate: cellCheck(
+          'code',
+          (id, s) =>
+            id === s.quickProxyId ||
+            id === s.prevQuickProxyId ||
+            s.runningChanged ||
+            s.routesChanged ||
+            s.statusTabChanged
+        ),
         render: (_, p) => {
           const session = runningMap.get(p.id);
           const running = Boolean(session);
@@ -1551,6 +1636,14 @@ export const WindowsPage: React.FC = () => {
         width: colWidths.name,
         fixed: needsHorizontalScroll ? 'left' : undefined,
         onHeaderCell: () => headerProps('name'),
+        shouldCellUpdate: cellCheck(
+          'name',
+          (id, s) =>
+            id === s.editingNameId ||
+            id === s.prevEditingNameId ||
+            id === s.colorPopoverId ||
+            id === s.prevColorPopoverId
+        ),
         render: (_, p) => {
           const isEditing = editingNameId === p.id;
           const dotMeta = getProfileColorDot(p.color);
@@ -1558,6 +1651,8 @@ export const WindowsPage: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
               <button
                 type="button"
+                data-testid={`fav-star-btn-${p.id}`}
+                data-fav={p.favorite ? '1' : '0'}
                 aria-label={p.favorite ? '取消收藏' : '收藏窗口'}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -1711,6 +1806,7 @@ export const WindowsPage: React.FC = () => {
         key: 'action',
         width: colWidths.action,
         onHeaderCell: () => headerProps('action'),
+        shouldCellUpdate: cellCheck('action', (_, s) => s.runningChanged || s.statusTabChanged),
         render: (_, p) => (
           <MemoActionCell
             profile={p}
@@ -1732,6 +1828,7 @@ export const WindowsPage: React.FC = () => {
         width: colWidths.kernel,
         ellipsis: true,
         onHeaderCell: () => headerProps('kernel'),
+        shouldCellUpdate: cellCheck('kernel', (_, s) => s.runningChanged || s.enginesChanged),
         render: (_, p) => {
           const session = runningMap.get(p.id);
           const fp = p.config.fingerprint;
@@ -1761,6 +1858,10 @@ export const WindowsPage: React.FC = () => {
         width: colWidths.note,
         ellipsis: true,
         onHeaderCell: () => headerProps('note'),
+        shouldCellUpdate: cellCheck(
+          'note',
+          (id, s) => id === s.editingNoteId || id === s.prevEditingNoteId
+        ),
         render: (_, p) => {
           if (editingNoteId === p.id) {
             return (
@@ -1811,6 +1912,17 @@ export const WindowsPage: React.FC = () => {
         key: 'tags',
         width: colWidths.tags,
         onHeaderCell: () => headerProps('tags'),
+        shouldCellUpdate: (rec, prev) => {
+          const s = cellStateRef.current;
+          return (
+            rec !== prev ||
+            s.prevColWidths.tags !== s.colWidths.tags ||
+            rec.id === s.tagPopoverId ||
+            rec.id === s.prevTagPopoverId ||
+            (s.darkChanged && rec.config.tags.length > 0) ||
+            (s.tagsPaletteChanged && rec.config.tags.length > 0)
+          );
+        },
         render: (_, p) => {
           const tags = p.config.tags;
           const { visible, extra } = fitVisibleTags(tags, colWidths.tags);
@@ -1968,6 +2080,7 @@ export const WindowsPage: React.FC = () => {
         width: colWidths.project,
         ellipsis: true,
         onHeaderCell: () => headerProps('project'),
+        shouldCellUpdate: cellCheck('project'),
         render: (_, p) => (
           <Tooltip title={p.config.group || '默认项目'}>
             <Tag
@@ -1996,6 +2109,7 @@ export const WindowsPage: React.FC = () => {
         key: 'lastUsed',
         width: colWidths.lastUsed,
         onHeaderCell: () => headerProps('lastUsed'),
+        shouldCellUpdate: cellCheck('lastUsed'),
         render: (_, p) => (
           <Tooltip title={formatTimestamp(p.lastUsed)}>
             <span
@@ -2020,6 +2134,7 @@ export const WindowsPage: React.FC = () => {
       key: 'other',
       width: colWidths.other,
       fixed: needsHorizontalScroll ? 'right' : undefined,
+      shouldCellUpdate: cellCheck('other', (_, s) => s.statusTabChanged || s.routesChanged),
       render: (_, p) => {
         const moreItems: MenuProps['items'] =
           statusTab === 'trash'
@@ -2029,8 +2144,7 @@ export const WindowsPage: React.FC = () => {
                   label: '恢复窗口',
                   icon: <RotateCcw size={13} />,
                   onClick: async () => {
-                    await api.restoreProfiles([p.id]);
-                    await refreshState();
+                    await optimisticRestoreProfiles([p.id]);
                     message.success('已恢复窗口');
                   },
                 },
@@ -2611,7 +2725,7 @@ export const WindowsPage: React.FC = () => {
           rowKey="id"
           tableLayout="fixed"
           size={prefs?.compact ? 'small' : 'middle'}
-          dataSource={filteredProfiles}
+          dataSource={pagedProfiles}
           columns={columns}
           components={{ header: { cell: ResizableHeaderCell } }}
           onRow={(record) => ({
@@ -2673,11 +2787,17 @@ export const WindowsPage: React.FC = () => {
                 : undefined
           }
           pagination={{
-            pageSize: prefs?.perPage || 20,
+            current: safePage,
+            pageSize,
+            total: filteredProfiles.length,
             showSizeChanger: true,
             pageSizeOptions: ['10', '20', '50', '100'],
             showTotal: (total) => `总计 ${total} 个窗口`,
-            onShowSizeChange: (_, size) => void savePreferences({ perPage: size }),
+            onChange: (p) => setCurrentPage(p),
+            onShowSizeChange: (_, size) => {
+              setCurrentPage(1);
+              void savePreferences({ perPage: size });
+            },
           }}
           locale={{
             emptyText: (
@@ -2789,9 +2909,7 @@ export const WindowsPage: React.FC = () => {
                 type="primary"
                 icon={<RotateCcw size={13} />}
                 onClick={async () => {
-                  await api.restoreProfiles(selectedProfileIds);
-                  setSelectedProfileIds([]);
-                  await refreshState();
+                  await optimisticRestoreProfiles(selectedProfileIds);
                   message.success('已批量恢复所选窗口');
                 }}
               >
@@ -2881,136 +2999,34 @@ export const WindowsPage: React.FC = () => {
         </div>
       )}
 
-      <Modal
-        title={
-          proxyModalIds && proxyModalIds.length === 1
-            ? `为窗口 #${proxyModalIds[0]} 分配 / 热切代理`
-            : `为已选 ${proxyModalIds?.length ?? 0} 个窗口批量分配代理`
-        }
-        open={Boolean(proxyModalIds)}
-        onCancel={() => setProxyModalIds(null)}
-        onOk={() => void handleAssignProxySubmit()}
-        confirmLoading={assignBusy}
-        okText="确认分配"
-      >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          {proxyModalIds && proxyModalIds.length > 1 && (
-            <div>
-              <div style={{ marginBottom: 5, fontSize: 12.5 }}>分配策略</div>
-              <Radio.Group
-                size="small"
-                optionType="button"
-                value={assignStrategy}
-                onChange={(e) => setAssignStrategy(e.target.value as ProxyAssignStrategy)}
-                options={[
-                  { label: '顺序轮询', value: 'round_robin' },
-                  { label: '随机分配', value: 'random' },
-                  { label: '固定单条', value: 'fixed' },
-                ]}
-              />
-            </div>
-          )}
-          <Select
-            mode={
-              proxyModalIds && proxyModalIds.length > 1 && assignStrategy !== 'fixed'
-                ? 'multiple'
-                : undefined
-            }
-            showSearch
-            style={{ width: '100%' }}
-            placeholder="从代理 IP 库选择线路"
-            value={
-              proxyModalIds && proxyModalIds.length > 1 && assignStrategy !== 'fixed'
-                ? selectedRouteIds
-                : selectedRouteIds[0]
-            }
-            onChange={(v) => setSelectedRouteIds(Array.isArray(v) ? v : v ? [v] : [])}
-            options={routes.map((r) => ({
-              value: r.id,
-              label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
-            }))}
+      {proxyModalIds && proxyModalIds.length > 0 && (
+        <Suspense fallback={null}>
+          <AssignProxyModal
+            key={proxyModalIds.join(',')}
+            profileIds={proxyModalIds}
+            initialRouteIds={selectedRouteIds}
+            isSingleRunning={proxyModalIds.length === 1 && runningMap.has(proxyModalIds[0])}
+            routes={routes}
+            onClose={() => {
+              setProxyModalIds(null);
+              setSelectedRouteIds([]);
+            }}
+            onSuccess={refreshState}
           />
-          {proxyModalIds && proxyModalIds.length > 1 && assignStrategy !== 'fixed' && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>独享模式（每个窗口分配不同代理 IP）</span>
-              <Switch checked={distinctAssign} onChange={setDistinctAssign} />
-            </div>
-          )}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>按代理地区自动同步时区与语言指纹</span>
-            <Switch checked={syncGeoAssign} onChange={setSyncGeoAssign} />
-          </div>
-        </Space>
-      </Modal>
+        </Suspense>
+      )}
 
-      <Modal
-        title={`批量编辑 ${selectedProfileIds.length} 个窗口`}
-        open={batchModalOpen}
-        onCancel={() => setBatchModalOpen(false)}
-        onOk={() => void handleBatchEditSubmit()}
-        confirmLoading={batchBusy}
-        okText="应用修改"
-      >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          <div>
-            <div style={{ marginBottom: 4, fontSize: 12.5 }}>移动至项目</div>
-            <Select
-              allowClear
-              data-testid="batch-project-select"
-              style={{ width: '100%' }}
-              placeholder="保持原项目不变"
-              value={batchProject}
-              onChange={setBatchProject}
-              options={(bootstrap?.projects ?? []).map((pr) => ({
-                value: pr.name,
-                label: pr.label,
-              }))}
-            />
-          </div>
-          <div>
-            <div style={{ marginBottom: 4, fontSize: 12.5 }}>标签批量处理</div>
-            <Space direction="vertical" style={{ width: '100%' }} size={6}>
-              <Radio.Group
-                size="small"
-                value={batchTagMode}
-                onChange={(e) => setBatchTagMode(e.target.value)}
-                options={[
-                  { label: '追加标签', value: 'append' },
-                  { label: '覆盖替换', value: 'replace' },
-                  { label: '移除标签', value: 'remove' },
-                ]}
-              />
-              <Select
-                mode="tags"
-                data-testid="batch-tags-select"
-                style={{ width: '100%' }}
-                placeholder="选择或输入标签"
-                value={batchTags}
-                onChange={setBatchTags}
-                options={allTagOptions.map((t) => ({ value: t, label: t }))}
-              />
-            </Space>
-          </div>
-          <div>
-            <div style={{ marginBottom: 4, fontSize: 12.5 }}>统一内核引擎</div>
-            <Select
-              allowClear
-              style={{ width: '100%' }}
-              placeholder="保持原内核不变"
-              value={batchRuntime}
-              onChange={setBatchRuntime}
-              options={[
-                { value: 'chromium', label: 'Fingerprint-Chromium / Chromium 真实独立内核' },
-                { value: 'camoucat', label: 'Camoucat (Gecko C++ 高风控内核)' },
-              ]}
-            />
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>同时重新随机化一套 OS 强一致指纹</span>
-            <Switch checked={batchReroll} onChange={setBatchReroll} />
-          </div>
-        </Space>
-      </Modal>
+      {batchModalOpen && (
+        <Suspense fallback={null}>
+          <BatchEditModal
+            profileIds={selectedProfileIds}
+            projects={bootstrap?.projects ?? []}
+            allTagOptions={allTagOptions}
+            onClose={() => setBatchModalOpen(false)}
+            onSuccess={refreshState}
+          />
+        </Suspense>
+      )}
 
       {batchCloneSource && (
         <Suspense fallback={null}>

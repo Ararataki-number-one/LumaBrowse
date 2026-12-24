@@ -31,7 +31,13 @@ import { formatProfileCode } from '../theme/tokens';
 
 export const AccountsPage: React.FC = () => {
   const { message } = AntApp.useApp();
-  const { bootstrap, setInspectorProfileId, refreshState } = useAppStore();
+  const {
+    bootstrap,
+    setInspectorProfileId,
+    refreshState,
+    optimisticSaveAccount,
+    optimisticDeleteAccount,
+  } = useAppStore();
 
   const [search, setSearch] = useState('');
   const [profileFilter, setProfileFilter] = useState<number | undefined>(undefined);
@@ -194,7 +200,7 @@ export const AccountsPage: React.FC = () => {
     }
     setSaving(true);
     try {
-      const saved = await api.saveAccount({
+      const saved = await optimisticSaveAccount({
         id: editing?.id,
         profileId,
         platform: platform.trim(),
@@ -213,7 +219,6 @@ export const AccountsPage: React.FC = () => {
         }
       }
       setModalOpen(false);
-      await refreshState();
       message.success(editing ? '已更新平台账号' : '已保存平台账号（密码与 2FA 已 DPAPI 加密）');
     } catch (e) {
       message.error(String(e));
@@ -357,8 +362,7 @@ export const AccountsPage: React.FC = () => {
           <Popconfirm
             title={`删除账号「${a.platform} · ${a.username}」？`}
             onConfirm={async () => {
-              await api.deleteAccount(a.id);
-              await refreshState();
+              await optimisticDeleteAccount(a.id);
               message.success('已删除平台账号');
             }}
           >

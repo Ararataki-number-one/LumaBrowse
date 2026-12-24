@@ -14,6 +14,7 @@ import {
 import { api } from '../api/client';
 import type { LayoutMode, ProjectSummary } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
+import { useBatchTaskStore } from '../store/useBatchTaskStore';
 
 const LAYOUT_OPTIONS: Array<{ value: LayoutMode; label: string }> = [
   { value: 'grid', label: '智能网格' },
@@ -286,10 +287,30 @@ export const ProjectsPage: React.FC = () => {
                     icon={<Play size={12} />}
                     disabled={pr.count === 0}
                     onClick={async () => {
+                      const taskId = `project-open-${Date.now()}`;
+                      const batch = useBatchTaskStore.getState();
+                      batch.startTask({
+                        id: taskId,
+                        title: `启动项目「${pr.label}」`,
+                        total: Math.max(1, pr.count),
+                        cancellable: false,
+                        detail: '批量拉起隔离浏览器并自动排布',
+                      });
                       try {
                         const opened = await api.openProjectProfiles(pr.name);
+                        batch.finishTask(taskId, {
+                          ok: opened.length,
+                          failed: Math.max(0, pr.count - opened.length),
+                          detail: `已启动 ${opened.length} 个窗口`,
+                        });
                         message.success(`已为「${pr.label}」发起启动 ${opened.length} 个窗口`);
                       } catch (e) {
+                        batch.finishTask(taskId, {
+                          ok: 0,
+                          failed: pr.count,
+                          cancelled: true,
+                          detail: String(e),
+                        });
                         message.error(String(e));
                       }
                     }}

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo } from 'react';
-import { App as AntApp, Badge, Button, Tooltip } from 'antd';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { App as AntApp, Badge, Button, Popover, Tooltip } from 'antd';
 import {
   Bell,
   Copy,
@@ -29,6 +29,10 @@ import { useAppStore, type NavPage } from '../store/useAppStore';
 import { isEditableElement, matchesShortcut, resolveShortcuts } from '../utils/shortcuts';
 import { BrandLogo } from './BrandLogo';
 
+const RunningQuickControl = lazy(() =>
+  import('./RunningQuickControl').then((m) => ({ default: m.RunningQuickControl }))
+);
+
 const PAGE_TITLES: Record<NavPage, string> = {
   windows: '浏览器窗口',
   create: '创建 / 编辑窗口',
@@ -52,27 +56,43 @@ interface NavItemDef {
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { message } = AntApp.useApp();
-  const {
-    bootstrap,
-    page,
-    editingProfileId,
-    sidebarCollapsed,
-    windowMaximized,
-    resolvedDark,
-    setPage,
-    openCreateProfile,
-    setCommandPaletteOpen,
-    setActivityDrawerOpen,
-    setShortcutsHelpOpen,
-    setCloseGuardOpen,
-    setSidebarCollapsed,
-    setThemeMode,
-  } = useAppStore();
+  const [quickRunOpen, setQuickRunOpen] = useState(false);
 
-  const shortcuts = useMemo(
-    () => resolveShortcuts(bootstrap?.prefs.shortcuts),
-    [bootstrap?.prefs.shortcuts]
-  );
+  // Granular primitive/slice selectors so single-profile optimistic mutations NEVER re-render AppShell!
+  const page = useAppStore((s) => s.page);
+  const editingProfileId = useAppStore((s) => s.editingProfileId);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const windowMaximized = useAppStore((s) => s.windowMaximized);
+  const resolvedDark = useAppStore((s) => s.resolvedDark);
+  const version = useAppStore((s) => s.bootstrap?.version ?? '2.10.0');
+  const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
+  const detectedEngines = useAppStore((s) => s.bootstrap?.detectedEngines);
+  const controlApiRunning = useAppStore((s) => Boolean(s.bootstrap?.controlApi.running));
+  const activeProfilesCount = useAppStore((s) => {
+    const list = s.bootstrap?.profiles;
+    if (!list) return 0;
+    let cnt = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].trashed === 0 && !list[i].archived) cnt += 1;
+    }
+    return cnt;
+  });
+  const runningCount = useAppStore((s) => s.bootstrap?.running.length ?? 0);
+  const routesCount = useAppStore((s) => s.bootstrap?.routes.length ?? 0);
+  const accountsCount = useAppStore((s) => s.bootstrap?.accounts.length ?? 0);
+  const extensionsCount = useAppStore((s) => s.bootstrap?.extensions.length ?? 0);
+  const unreadActivities = useAppStore((s) => s.bootstrap?.unreadActivities ?? 0);
+
+  const setPage = useAppStore((s) => s.setPage);
+  const openCreateProfile = useAppStore((s) => s.openCreateProfile);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setActivityDrawerOpen = useAppStore((s) => s.setActivityDrawerOpen);
+  const setShortcutsHelpOpen = useAppStore((s) => s.setShortcutsHelpOpen);
+  const setCloseGuardOpen = useAppStore((s) => s.setCloseGuardOpen);
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
+  const setThemeMode = useAppStore((s) => s.setThemeMode);
+
+  const shortcuts = useMemo(() => resolveShortcuts(prefsShortcuts), [prefsShortcuts]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -136,8 +156,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   ]);
 
   const handleCloseButtonClick = async () => {
-    const behavior = bootstrap?.prefs.closeBehavior || 'ask';
-    const runningNow = bootstrap?.running.length ?? 0;
+    const boot = useAppStore.getState().bootstrap;
+    const behavior = boot?.prefs.closeBehavior || 'ask';
+    const runningNow = boot?.running.length ?? 0;
     if (behavior === 'tray') {
       await api.windowHideToTray();
       message.info('主控台已收起至系统托盘，隔离窗口继续运行');
@@ -150,16 +171,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     await api.windowClose();
   };
 
-  const activeProfilesCount =
-    bootstrap?.profiles.filter((p) => p.trashed === 0 && !p.archived).length ?? 0;
-  const runningCount = bootstrap?.running.length ?? 0;
-  const routesCount = bootstrap?.routes.length ?? 0;
-  const accountsCount = bootstrap?.accounts.length ?? 0;
-  const extensionsCount = bootstrap?.extensions.length ?? 0;
-  const unreadActivities = bootstrap?.unreadActivities ?? 0;
-
-  const detectedChromium = bootstrap?.detectedEngines.find((e) => e.family === 'chromium');
-  const detectedCamoucat = bootstrap?.detectedEngines.find((e) => e.family === 'camoucat');
+  const detectedChromium = detectedEngines?.find((e) => e.family === 'chromium');
+  const detectedCamoucat = detectedEngines?.find((e) => e.family === 'camoucat');
   const readyKernelLabel = detectedChromium?.available
     ? detectedChromium.isFingerprintPatched
       ? `FP-Chromium ${detectedChromium.version.split('.')[0] || ''}`.trim()
@@ -214,8 +227,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       key: 'api',
       label: 'API & AI MCP',
       icon: <Terminal size={16} strokeWidth={1.8} />,
-      badge: bootstrap?.controlApi.running ? 'ON' : undefined,
-      badgeRunning: Boolean(bootstrap?.controlApi.running),
+      badge: controlApiRunning ? 'ON' : undefined,
+      badgeRunning: controlApiRunning,
     },
     {
       key: 'data',
@@ -337,7 +350,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   <span>DPAPI 硬件级加密</span>
                 </span>
                 <span className="tabular-nums" style={{ color: 'var(--luma-text-muted)' }}>
-                  v{bootstrap?.version || '2.0.0'}
+                  v{version}
                 </span>
               </div>
               <div className="luma-sidebar-foot-row">
@@ -392,6 +405,32 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </div>
 
           <div className="luma-topbar-right">
+            {runningCount > 0 && (
+              <Popover
+                open={quickRunOpen}
+                onOpenChange={setQuickRunOpen}
+                trigger="click"
+                placement="bottomRight"
+                destroyOnHidden
+                transitionName=""
+                content={
+                  <Suspense fallback={null}>
+                    <RunningQuickControl onDismiss={() => setQuickRunOpen(false)} />
+                  </Suspense>
+                }
+              >
+                <button
+                  type="button"
+                  className="luma-top-pill luma-running-pill"
+                  data-testid="topbar-running-pill"
+                  aria-label="运行中窗口速控"
+                >
+                  <span className="luma-live-dot" />
+                  <span className="tabular-nums">{runningCount} 运行中</span>
+                </button>
+              </Popover>
+            )}
+
             <button
               type="button"
               className="luma-top-pill"

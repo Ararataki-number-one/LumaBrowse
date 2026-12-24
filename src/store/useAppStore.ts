@@ -4,13 +4,55 @@ import type {
   ActivityEntry,
   BootstrapState,
   CdpTarget,
+  InlineProfileUpdatePayload,
   KernelDownloadProgressEvent,
+  PlatformAccountInput,
+  PlatformAccountView,
   Preferences,
+  ProfileView,
   ProxyProbeProgressEvent,
+  RouteInput,
+  RouteView,
   ThemeMode,
 } from '../api/types';
 import { resolveThemeDark } from '../theme/tokens';
+import { useBatchTaskStore } from './useBatchTaskStore';
 import { useTelemetryStore } from './useTelemetryStore';
+
+// Self-triggered state-changed echo suppression queue: prevents redundant full get_bootstrap_state
+// reloads after in-place optimistic UI patches while preserving instant sync for external API/CLI mutations.
+const pendingSelfReasons = new Map<string, { count: number; expiresAt: number }>();
+
+export function markSelfMutation(reason: string, ttlMs = 3500) {
+  const now = Date.now();
+  const cur = pendingSelfReasons.get(reason);
+  const activeCount = cur && cur.expiresAt > now ? cur.count : 0;
+  pendingSelfReasons.set(reason, { count: activeCount + 1, expiresAt: now + ttlMs });
+}
+
+function consumeSelfMutation(reason: string): boolean {
+  const now = Date.now();
+  const cur = pendingSelfReasons.get(reason);
+  if (!cur || cur.expiresAt <= now || cur.count <= 0) {
+    pendingSelfReasons.delete(reason);
+    return false;
+  }
+  if (cur.count === 1) {
+    pendingSelfReasons.delete(reason);
+  } else {
+    pendingSelfReasons.set(reason, { count: cur.count - 1, expiresAt: cur.expiresAt });
+  }
+  return true;
+}
+
+function bumpRollbackCounter() {
+  if (typeof window !== 'undefined' && window.__LUMA_PERF__) {
+    window.__LUMA_PERF__.optimisticRollbacks += 1;
+  }
+}
+
+let proxyProbeOkCount = 0;
+let proxyProbeFailCount = 0;
 
 // Overlap Rust bootstrap IPC + maximized query with React initial mount for faster cold start
 let earlyBootPromise: Promise<[BootstrapState, boolean]> | null =
@@ -68,6 +110,17 @@ export interface AppStoreState {
   savePreferences: (patch: Partial<Preferences>) => Promise<void>;
   markActivitiesRead: () => Promise<void>;
   setProfileTabs: (profileId: number, tabs: CdpTarget[]) => void;
+
+  // v2.10.0: 0ms Optimistic UI + Incremental Patch Actions (with automatic rollback on IPC error)
+  optimisticInlineUpdate: (payload: InlineProfileUpdatePayload) => Promise<ProfileView>;
+  optimisticReorderProfiles: (orderedIds: number[]) => Promise<void>;
+  optimisticTrashProfiles: (ids: number[]) => Promise<void>;
+  optimisticRestoreProfiles: (ids: number[]) => Promise<void>;
+  optimisticSaveRoute: (input: RouteInput) => Promise<RouteView>;
+  optimisticDeleteRoutes: (ids: string[]) => Promise<void>;
+  optimisticBatchUpdateRouteGroup: (ids: string[], group: string) => Promise<number>;
+  optimisticSaveAccount: (input: PlatformAccountInput) => Promise<PlatformAccountView>;
+  optimisticDeleteAccount: (id: string) => Promise<void>;
 }
 
 function applyThemeAttr(isDark: boolean) {
@@ -129,7 +182,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     const registered = await Promise.all([
-      api.onStateChanged(() => {
+      api.onStateChanged((payload) => {
+        if (payload?.reason && consumeSelfMutation(payload.reason)) {
+          return;
+        }
         scheduleRefresh();
       }),
       api.onProfileStatusChanged((ev) => {
@@ -175,9 +231,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         useTelemetryStore.getState().setTabs(ev.profileId, ev.tabs);
       }),
       api.onProxyProbeProgress((ev) => {
-        set({
-          probeProgress: ev.done >= ev.total ? null : ev,
-        });
+        const batchStore = useBatchTaskStore.getState();
+        if (ev.done <= 1) {
+          proxyProbeOkCount = 0;
+          proxyProbeFailCount = 0;
+          batchStore.startTask({
+            id: 'proxy-probe',
+            title: '代理并发探活',
+            total: ev.total,
+            cancellable: false,
+            detail: ev.addressKey,
+          });
+        }
+        if (ev.result?.ok) proxyProbeOkCount += 1;
+        else proxyProbeFailCount += 1;
+        if (ev.done >= ev.total) {
+          batchStore.finishTask('proxy-probe', {
+            ok: proxyProbeOkCount,
+            failed: proxyProbeFailCount,
+            detail: `可用 ${proxyProbeOkCount} / 异常 ${proxyProbeFailCount}`,
+          });
+          set({ probeProgress: null });
+        } else {
+          batchStore.updateTask('proxy-probe', {
+            done: ev.done,
+            total: ev.total,
+            ok: proxyProbeOkCount,
+            failed: proxyProbeFailCount,
+            detail: ev.addressKey,
+          });
+          set({ probeProgress: ev });
+        }
       }),
       api.onKernelDownloadProgress((ev) => {
         set((state) => {
@@ -301,6 +385,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         : null,
     }));
+    markSelfMutation('theme');
     await api.windowSetTheme(mode).catch(() => {});
   },
 
@@ -311,6 +396,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       bootstrap: state.bootstrap ? { ...state.bootstrap, prefs: next } : null,
     }));
+    markSelfMutation('save_prefs');
     try {
       const saved = await api.savePrefs(next);
       if (saved) {
@@ -335,5 +421,276 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setProfileTabs: (profileId, tabs) => {
     useTelemetryStore.getState().setTabs(profileId, tabs);
+  },
+
+  optimisticInlineUpdate: async (payload) => {
+    const prevBoot = get().bootstrap;
+    const prevProfiles = prevBoot?.profiles;
+    const prevTags = prevBoot?.prefs.tags;
+    if (prevBoot) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const nextTagsMap = payload.tags ? { ...prevBoot.prefs.tags } : prevBoot.prefs.tags;
+      if (payload.tags) {
+        for (const t of payload.tags) {
+          const clean = t.trim();
+          if (clean && !(clean in nextTagsMap)) {
+            nextTagsMap[clean] = (Object.keys(nextTagsMap).length % 6) + 1;
+          }
+        }
+      }
+      const nextProfiles = prevBoot.profiles.map((p) => {
+        if (p.id !== payload.id) return p;
+        return {
+          ...p,
+          favorite: payload.favorite !== undefined ? payload.favorite : p.favorite,
+          pinned: payload.pinned !== undefined ? payload.pinned : p.pinned,
+          color: payload.color !== undefined ? payload.color : p.color,
+          modified: nowSec,
+          config: {
+            ...p.config,
+            name: payload.name !== undefined ? payload.name : p.config.name,
+            note: payload.note !== undefined ? payload.note : p.config.note,
+            group:
+              payload.group !== undefined
+                ? payload.group === '默认项目'
+                  ? ''
+                  : payload.group
+                : p.config.group,
+            tags: payload.tags !== undefined ? payload.tags : p.config.tags,
+          },
+        };
+      });
+      set({
+        bootstrap: {
+          ...prevBoot,
+          profiles: nextProfiles,
+          prefs: payload.tags ? { ...prevBoot.prefs, tags: nextTagsMap } : prevBoot.prefs,
+        },
+      });
+    }
+    markSelfMutation('inline_update');
+    try {
+      const updated = await api.inlineUpdateProfile(payload);
+      if (updated) {
+        set((state) => {
+          if (!state.bootstrap) return state;
+          return {
+            bootstrap: {
+              ...state.bootstrap,
+              profiles: state.bootstrap.profiles.map((p) => (p.id === updated.id ? updated : p)),
+            },
+          };
+        });
+      }
+      return updated;
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevProfiles) {
+        set((state) => {
+          if (!state.bootstrap) return state;
+          return {
+            bootstrap: {
+              ...state.bootstrap,
+              profiles: prevProfiles,
+              prefs: prevTags ? { ...state.bootstrap.prefs, tags: prevTags } : state.bootstrap.prefs,
+            },
+          };
+        });
+      }
+      throw err;
+    }
+  },
+
+  optimisticReorderProfiles: async (orderedIds) => {
+    const prevBoot = get().bootstrap;
+    const prevProfiles = prevBoot?.profiles;
+    if (prevBoot) {
+      const order = new Map<number, number>();
+      orderedIds.forEach((id, idx) => order.set(id, idx));
+      const nextProfiles = [...prevBoot.profiles].sort(
+        (a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+      );
+      set({ bootstrap: { ...prevBoot, profiles: nextProfiles } });
+    }
+    markSelfMutation('reorder_profiles');
+    try {
+      await api.reorderProfiles(orderedIds);
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevProfiles) {
+        set((state) => (state.bootstrap ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles } } : state));
+      }
+      throw err;
+    }
+  },
+
+  optimisticTrashProfiles: async (ids) => {
+    const idSet = new Set(ids);
+    const prevBoot = get().bootstrap;
+    const prevProfiles = prevBoot?.profiles;
+    const prevSelected = get().selectedProfileIds;
+    if (prevBoot) {
+      const ts = Math.floor(Date.now() / 1000);
+      const nextProfiles = prevBoot.profiles.map((p) =>
+        idSet.has(p.id) ? { ...p, archived: true, trashed: ts, pinned: false } : p
+      );
+      set({
+        bootstrap: { ...prevBoot, profiles: nextProfiles },
+        selectedProfileIds: prevSelected.filter((id) => !idSet.has(id)),
+      });
+    }
+    markSelfMutation('delete_profiles');
+    try {
+      await api.deleteProfiles(ids, false);
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevProfiles) {
+        set((state) =>
+          state.bootstrap
+            ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles }, selectedProfileIds: prevSelected }
+            : state
+        );
+      }
+      throw err;
+    }
+  },
+
+  optimisticRestoreProfiles: async (ids) => {
+    const idSet = new Set(ids);
+    const prevBoot = get().bootstrap;
+    const prevProfiles = prevBoot?.profiles;
+    const prevSelected = get().selectedProfileIds;
+    if (prevBoot) {
+      const ts = Math.floor(Date.now() / 1000);
+      const nextProfiles = prevBoot.profiles.map((p) =>
+        idSet.has(p.id) ? { ...p, archived: false, trashed: 0, modified: ts } : p
+      );
+      set({
+        bootstrap: { ...prevBoot, profiles: nextProfiles },
+        selectedProfileIds: prevSelected.filter((id) => !idSet.has(id)),
+      });
+    }
+    markSelfMutation('restore_profiles');
+    try {
+      await api.restoreProfiles(ids);
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevProfiles) {
+        set((state) =>
+          state.bootstrap
+            ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles }, selectedProfileIds: prevSelected }
+            : state
+        );
+      }
+      throw err;
+    }
+  },
+
+  optimisticSaveRoute: async (input) => {
+    markSelfMutation('save_route');
+    const saved = await api.saveRoute(input);
+    if (saved) {
+      set((state) => {
+        if (!state.bootstrap) return state;
+        const exists = state.bootstrap.routes.some((r) => r.id === saved.id);
+        const nextRoutes = exists
+          ? state.bootstrap.routes.map((r) => (r.id === saved.id ? saved : r))
+          : [...state.bootstrap.routes, saved];
+        return { bootstrap: { ...state.bootstrap, routes: nextRoutes } };
+      });
+    }
+    return saved;
+  },
+
+  optimisticDeleteRoutes: async (ids) => {
+    const idSet = new Set(ids);
+    const prevRoutes = get().bootstrap?.routes;
+    set((state) =>
+      state.bootstrap
+        ? {
+            bootstrap: {
+              ...state.bootstrap,
+              routes: state.bootstrap.routes.filter((r) => !idSet.has(r.id)),
+            },
+          }
+        : state
+    );
+    markSelfMutation('delete_routes');
+    try {
+      await api.deleteRoutes(ids);
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevRoutes) {
+        set((state) => (state.bootstrap ? { bootstrap: { ...state.bootstrap, routes: prevRoutes } } : state));
+      }
+      throw err;
+    }
+  },
+
+  optimisticBatchUpdateRouteGroup: async (ids, group) => {
+    const idSet = new Set(ids);
+    const prevRoutes = get().bootstrap?.routes;
+    set((state) =>
+      state.bootstrap
+        ? {
+            bootstrap: {
+              ...state.bootstrap,
+              routes: state.bootstrap.routes.map((r) => (idSet.has(r.id) ? { ...r, group } : r)),
+            },
+          }
+        : state
+    );
+    markSelfMutation('batch_update_route_group');
+    try {
+      return await api.batchUpdateRouteGroup(ids, group);
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevRoutes) {
+        set((state) => (state.bootstrap ? { bootstrap: { ...state.bootstrap, routes: prevRoutes } } : state));
+      }
+      throw err;
+    }
+  },
+
+  optimisticSaveAccount: async (input) => {
+    markSelfMutation('save_account');
+    const saved = await api.saveAccount(input);
+    if (saved) {
+      set((state) => {
+        if (!state.bootstrap) return state;
+        const exists = state.bootstrap.accounts.some((a) => a.id === saved.id);
+        const nextAccounts = exists
+          ? state.bootstrap.accounts.map((a) => (a.id === saved.id ? saved : a))
+          : [...state.bootstrap.accounts, saved];
+        return { bootstrap: { ...state.bootstrap, accounts: nextAccounts } };
+      });
+    }
+    return saved;
+  },
+
+  optimisticDeleteAccount: async (id) => {
+    const prevAccounts = get().bootstrap?.accounts;
+    set((state) =>
+      state.bootstrap
+        ? {
+            bootstrap: {
+              ...state.bootstrap,
+              accounts: state.bootstrap.accounts.filter((a) => a.id !== id),
+            },
+          }
+        : state
+    );
+    markSelfMutation('delete_account');
+    try {
+      await api.deleteAccount(id);
+    } catch (err) {
+      bumpRollbackCounter();
+      if (prevAccounts) {
+        set((state) =>
+          state.bootstrap ? { bootstrap: { ...state.bootstrap, accounts: prevAccounts } } : state
+        );
+      }
+      throw err;
+    }
   },
 }));

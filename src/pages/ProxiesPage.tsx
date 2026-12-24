@@ -33,12 +33,22 @@ import {
 import { api } from '../api/client';
 import type { ParsedProxyPreview, ProbeResult, ProfileView, RouteView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
+import { useBatchTaskStore } from '../store/useBatchTaskStore';
 import { COUNTRY_NAMES, formatProfileCode } from '../theme/tokens';
 import { CountryFlagCircle } from '../components/BrandLogo';
 
 export const ProxiesPage: React.FC = () => {
   const { message } = AntApp.useApp();
-  const { bootstrap, probeProgress, setInspectorProfileId, setPage, refreshState } = useAppStore();
+  const {
+    bootstrap,
+    probeProgress,
+    setInspectorProfileId,
+    setPage,
+    refreshState,
+    optimisticSaveRoute,
+    optimisticDeleteRoutes,
+    optimisticBatchUpdateRouteGroup,
+  } = useAppStore();
 
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<string>('__all__');
@@ -224,11 +234,10 @@ export const ProxiesPage: React.FC = () => {
   const handleBatchGroupSave = async () => {
     if (selectedIds.length === 0) return;
     try {
-      const n = await api.batchUpdateRouteGroup(selectedIds, batchGroupValue.trim());
+      const n = await optimisticBatchUpdateRouteGroup(selectedIds, batchGroupValue.trim());
       setBatchGroupOpen(false);
       setBatchGroupValue('');
       setSelectedIds([]);
-      await refreshState();
       message.success(`已更新 ${n} 条代理的分组`);
     } catch (e) {
       message.error(String(e));
@@ -238,12 +247,27 @@ export const ProxiesPage: React.FC = () => {
   const handleProbe = async (ids: string[]) => {
     if (ids.length === 0) return;
     setProbing(true);
+    const batch = useBatchTaskStore.getState();
+    batch.startTask({
+      id: 'proxy-probe',
+      title: '代理并发探活',
+      total: ids.length,
+      cancellable: false,
+      detail: `正在并发探测 ${ids.length} 条代理节点`,
+    });
     try {
       const res = await api.probeProxies(ids);
       const okCnt = (res || []).filter((x) => x.ok).length;
+      const failCnt = ids.length - okCnt;
+      batch.finishTask('proxy-probe', {
+        ok: okCnt,
+        failed: failCnt,
+        detail: `可用 ${okCnt} / 异常 ${failCnt}`,
+      });
       await refreshState();
       message.success(`测速完成：${okCnt}/${ids.length} 条代理连通`);
     } catch (e) {
+      batch.finishTask('proxy-probe', { ok: 0, failed: ids.length, cancelled: true, detail: String(e) });
       message.error(String(e));
     } finally {
       setProbing(false);
@@ -286,7 +310,7 @@ export const ProxiesPage: React.FC = () => {
       return;
     }
     try {
-      await api.saveRoute({
+      await optimisticSaveRoute({
         id: editingRoute?.id,
         name: routeName.trim(),
         address: routeAddr.trim() || '__LUMA_KEEP_PROXY__',
@@ -294,7 +318,6 @@ export const ProxiesPage: React.FC = () => {
         note: routeNote.trim(),
       });
       setRouteModalOpen(false);
-      await refreshState();
       message.success(editingRoute ? '已更新代理配置' : '已添加代理线路');
     } catch (e) {
       message.error(String(e));
@@ -507,8 +530,7 @@ export const ProxiesPage: React.FC = () => {
             <Popconfirm
               title={`删除代理「${r.name}」？`}
               onConfirm={async () => {
-                await api.deleteRoutes([r.id]);
-                await refreshState();
+                await optimisticDeleteRoutes([r.id]);
                 message.success('已删除代理线路');
               }}
             >
@@ -876,9 +898,8 @@ export const ProxiesPage: React.FC = () => {
           <Popconfirm
             title={`确认删除已选 ${selectedIds.length} 条代理？`}
             onConfirm={async () => {
-              await api.deleteRoutes(selectedIds);
+              await optimisticDeleteRoutes(selectedIds);
               setSelectedIds([]);
-              await refreshState();
               message.success('已批量删除所选代理');
             }}
           >
