@@ -87,6 +87,11 @@ export const ProxiesPage: React.FC = () => {
     return Array.from(s).sort();
   }, [routes]);
 
+  const failedRouteIds = useMemo(
+    () => routes.filter((r) => Boolean(r.lastError)).map((r) => r.id),
+    [routes]
+  );
+
   const deferredSearch = useDeferredValue(search);
   const filteredRoutes = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
@@ -312,7 +317,7 @@ export const ProxiesPage: React.FC = () => {
           );
         }
         if (r.lastLatencyMs !== null) {
-          const color = r.lastLatencyMs < 200 ? 'green' : r.lastLatencyMs < 550 ? 'orange' : 'red';
+          const color = r.lastLatencyMs < 150 ? 'green' : r.lastLatencyMs <= 400 ? 'orange' : 'red';
           return (
             <Tag color={color} className="tabular-nums" style={{ margin: 0 }}>
               {r.lastLatencyMs} ms
@@ -464,18 +469,31 @@ export const ProxiesPage: React.FC = () => {
           />
           <Select
             allowClear
+            data-testid="proxy-health-filter"
             placeholder="连通状态"
-            style={{ width: 118 }}
+            style={{ width: 134 }}
             value={healthFilter || undefined}
             onChange={(v) => setHealthFilter(v || '')}
             options={[
               { value: 'ok', label: '连通正常' },
-              { value: 'err', label: '探测异常' },
+              { value: 'err', label: '仅看异常 / 超时' },
               { value: 'untested', label: '未检测' },
             ]}
           />
         </div>
         <div className="luma-toolbar-group">
+          {failedRouteIds.length > 0 && (
+            <Button
+              danger
+              ghost
+              data-testid="proxy-retry-failed-btn"
+              icon={<RefreshCw size={13} />}
+              loading={probing}
+              onClick={() => void handleProbe(failedRouteIds)}
+            >
+              重试失败 ({failedRouteIds.length})
+            </Button>
+          )}
           {selectedIds.length > 0 && (
             <Popconfirm
               title={`确认删除已选 ${selectedIds.length} 条代理？`}

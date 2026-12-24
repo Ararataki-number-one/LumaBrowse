@@ -160,7 +160,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.6.0',
+  version: '2.7.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -348,6 +348,14 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case 'preview_account_totp':
     case 'copy_account_totp':
       return { code: '482916', remaining: 24, period: 30 } as T;
+    case 'batch_preview_totp': {
+      const ids = Array.isArray(args?.ids) ? (args.ids as string[]) : [];
+      const out: Record<string, TotpPreview> = {};
+      for (const id of ids) {
+        out[id] = { code: '482916', remaining: 24, period: 30 };
+      }
+      return out as T;
+    }
     case 'window_is_maximized':
       return false as T;
     case 'fetch_kernel_catalog':
@@ -574,6 +582,8 @@ export const api = {
   deleteAccount: (id: string) => tauriInvoke<void>('delete_account', { id }),
   copyAccountPassword: (id: string) => tauriInvoke<void>('copy_account_password', { id }),
   previewAccountTotp: (id: string) => tauriInvoke<TotpPreview>('preview_account_totp', { id }),
+  batchPreviewTotp: (ids: string[]) =>
+    tauriInvoke<Record<string, TotpPreview>>('batch_preview_totp', { ids }),
   copyAccountTotp: (id: string) => tauriInvoke<TotpPreview>('copy_account_totp', { id }),
   openAccountInProfile: (id: string) => tauriInvoke<void>('open_account_in_profile', { id }),
 

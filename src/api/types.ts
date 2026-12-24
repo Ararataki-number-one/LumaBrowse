@@ -236,6 +236,7 @@ export interface DetectedEngine {
   systemPath?: string;
   systemName?: string;
   systemVersion?: string;
+  fallbackNotice?: string;
 }
 
 export interface WindowRectView {

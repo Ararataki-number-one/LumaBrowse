@@ -3,6 +3,7 @@ use crate::browser::{cdp, win32_layout};
 use crate::commands::err;
 use crate::core::{model::now, state::AppState};
 use serde::Deserialize;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
@@ -155,6 +156,28 @@ pub fn preview_account_totp(
         acc.totp_secret.clone()
     };
     accounts::totp_code(&secret, now()).map_err(err)
+}
+
+#[tauri::command]
+pub fn batch_preview_totp(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+) -> BTreeMap<String, TotpPreview> {
+    let wanted: HashSet<String> = ids.into_iter().collect();
+    let ts = now();
+    let lib = state.library.read().unwrap();
+    let mut out = BTreeMap::new();
+    for acc in &lib.accounts {
+        if !wanted.is_empty() && !wanted.contains(&acc.id) {
+            continue;
+        }
+        if !acc.totp_secret.is_empty()
+            && let Ok(preview) = accounts::totp_code(&acc.totp_secret, ts)
+        {
+            out.insert(acc.id.clone(), preview);
+        }
+    }
+    out
 }
 
 #[tauri::command]

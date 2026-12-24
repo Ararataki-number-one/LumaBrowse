@@ -137,6 +137,29 @@ const RESOLUTION_PRESETS = [
   { label: '3840 × 2160 (4K)', w: 3840, h: 2160 },
 ];
 
+/**
+ * Masks any proxy string (protocol://user:pass@host:port, host:port:user:pass, user:pass@host:port)
+ * so plaintext proxy credentials NEVER echo into the summary card DOM (anti-shoulder-surfing / anti-recording).
+ */
+function maskProxyForSummary(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '直连网络';
+  const protoMatch = s.match(/^(socks5|http|https):\/\/(.*)$/i);
+  const scheme = (protoMatch ? protoMatch[1] : 'http').toUpperCase();
+  const rest = (protoMatch ? protoMatch[2] : s).split(/[/?#]/)[0];
+
+  if (rest.includes('@')) {
+    const idx = rest.lastIndexOf('@');
+    const hostPort = rest.slice(idx + 1).trim();
+    return hostPort ? `${scheme} · ${hostPort} (已认证)` : `${scheme} · 已认证代理`;
+  }
+  const parts = rest.split(':');
+  if (parts.length === 4 && /^\d+$/.test(parts[1])) {
+    return `${scheme} · ${parts[0]}:${parts[1]} (已认证)`;
+  }
+  return `${scheme} · ${rest}`;
+}
+
 function cloneDefaultConfig(bootstrap: ReturnType<typeof useAppStore.getState>['bootstrap']): ProfileConfig {
   const base = bootstrap?.prefs.quick;
   if (base) {
@@ -533,7 +556,7 @@ export const ProfileEditorPage: React.FC = () => {
   const proxyPreviewLabel = selectedRoute
     ? `${selectedRoute.name} (${selectedRoute.addressDisplay})`
     : customProxyInput.trim()
-      ? customProxyInput.trim()
+      ? maskProxyForSummary(customProxyInput)
       : existingProfile && config.proxy === KEEP_PROXY_SENTINEL
         ? `${existingProfile.proxyDisplay}（DPAPI 加密保持）`
         : '直连网络';
@@ -1765,6 +1788,7 @@ export const ProfileEditorPage: React.FC = () => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                   <span style={{ color: 'var(--luma-text-muted)', flexShrink: 0 }}>出口代理</span>
                   <span
+                    data-testid="editor-summary-proxy"
                     style={{
                       fontWeight: 500,
                       textAlign: 'right',

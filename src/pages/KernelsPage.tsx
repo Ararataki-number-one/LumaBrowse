@@ -201,6 +201,15 @@ export const KernelsPage: React.FC = () => {
                 ? `${eng.detectedName || eng.name} — ${eng.path}`
                 : '暂未在本机探测到该内核，可从下方官方目录一键下载或指定本地 .exe 路径。'}
             </div>
+            {eng.fallbackNotice && (
+              <Alert
+                type="warning"
+                showIcon
+                data-testid={`kernel-fallback-notice-${eng.family}`}
+                message={eng.fallbackNotice}
+                style={{ padding: '6px 10px', fontSize: 12 }}
+              />
+            )}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {eng.isFingerprintPatched && (
                 <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>

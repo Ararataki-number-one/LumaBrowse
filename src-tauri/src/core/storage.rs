@@ -104,6 +104,52 @@ impl Storage {
     }
 
     pub fn load_live_session(&self) -> Option<LiveSession> {
+        self.load_live_session_checked().0
+    }
+
+    /// Loads recovery snapshot while auto-quarantining any corrupted/truncated `live_session.json`
+    /// so startup never panics and the user receives a clear Chinese warning.
+    pub fn load_live_session_checked(&self) -> (Option<LiveSession>, Option<String>) {
+        let mut corrupt_notice: Option<String> = None;
+        let json_path = self.dir.join("live_session.json");
+        let mut from_disk: Option<LiveSession> = None;
+
+        if json_path.is_file() {
+            match fs::read(&json_path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<LiveSession>(&raw).ok())
+            {
+                Some(sess) if !sess.windows.is_empty() => {
+                    from_disk = Some(sess);
+                }
+                Some(_) => {
+                    let _ = fs::remove_file(&json_path);
+                }
+                None => {
+                    let corrupt_name = format!("live_session.corrupt.{}.json", now());
+                    let quarantine = self.dir.join(&corrupt_name);
+                    if fs::rename(&json_path, &quarantine).is_err() {
+                        let _ = fs::copy(&json_path, &quarantine);
+                        let _ = fs::remove_file(&json_path);
+                    }
+                    // Also clear stale redb key so corrupt snapshot does not linger
+                    if let Ok(write_txn) = self.db.begin_write() {
+                        if let Ok(mut table) = write_txn.open_table(STATE_TABLE) {
+                            let _ = table.remove(KEY_LIVE_SESSION);
+                        }
+                        let _ = write_txn.commit();
+                    }
+                    corrupt_notice = Some(format!(
+                        "检测到损坏的会话快照 live_session.json，已自动隔离备份为 {corrupt_name}，主控台已正常启动"
+                    ));
+                }
+            }
+        }
+
+        if corrupt_notice.is_some() {
+            return (None, corrupt_notice);
+        }
+
         let from_redb = (|| {
             let read_txn = self.db.begin_read().ok()?;
             let table = read_txn.open_table(STATE_TABLE).ok()?;
@@ -111,13 +157,9 @@ impl Storage {
             serde_json::from_slice::<LiveSession>(guard.value()).ok()
         })();
         if let Some(sess) = from_redb.filter(|s| !s.windows.is_empty()) {
-            return Some(sess);
+            return (Some(sess), None);
         }
-        let json_path = self.dir.join("live_session.json");
-        let raw = fs::read(&json_path).ok()?;
-        serde_json::from_slice::<LiveSession>(&raw)
-            .ok()
-            .filter(|s| !s.windows.is_empty())
+        (from_disk, None)
     }
 
     pub fn clear_live_session(&self) -> Result<()> {
@@ -677,6 +719,22 @@ mod tests {
         store.clear_live_session()?;
         assert!(!dir.join("live_session.json").exists());
         assert!(store.load_live_session().is_none());
+
+        // Test corrupt live_session.json auto-quarantine & zero-crash self-healing
+        fs::write(dir.join("live_session.json"), "{truncated_json_corrupt...")?;
+        let (healed, notice) = store.load_live_session_checked();
+        assert!(healed.is_none());
+        assert!(notice.is_some_and(|m| m.contains("live_session.corrupt.")));
+        assert!(!dir.join("live_session.json").exists());
+        let quarantined_count = fs::read_dir(&dir)?
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("live_session.corrupt.")
+            })
+            .count();
+        assert_eq!(quarantined_count, 1);
 
         // Single-transaction 500-profile batch save & reload performance check
         let mut bulk_lib = Library::empty();

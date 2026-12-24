@@ -334,6 +334,7 @@ pub fn run() {
             commands::accounts::delete_account,
             commands::accounts::copy_account_password,
             commands::accounts::preview_account_totp,
+            commands::accounts::batch_preview_totp,
             commands::accounts::copy_account_totp,
             commands::accounts::open_account_in_profile,
             // Cookies

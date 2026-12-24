@@ -14,19 +14,22 @@ use crate::core::{
     storage::Storage,
     vault::Result,
 };
-use crate::network::proxy_bridge::{BridgeSnapshot, ProxyBridge};
+use crate::network::{
+    address,
+    proxy_bridge::{BridgeSnapshot, ProxyBridge},
+};
 use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
-    net::TcpListener,
+    net::{TcpListener, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 
@@ -108,12 +111,65 @@ impl LiveBrowser {
     }
 }
 
+struct OpeningGuard<'a> {
+    set: &'a Mutex<HashSet<u32>>,
+    id: u32,
+}
+
+impl Drop for OpeningGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.set.lock() {
+            g.remove(&self.id);
+        }
+    }
+}
+
+fn check_proxy_tcp_reachable(raw_proxy: &str) -> Result<()> {
+    let Some(parts) = address::proxy_parts(raw_proxy)? else {
+        return Ok(());
+    };
+    let display = address::proxy_display(raw_proxy);
+    let addrs: Vec<_> = parts
+        .host_port
+        .to_socket_addrs()
+        .map_err(|e| {
+            format!(
+                "启动前代理检测失败：无法解析代理节点 {display}（{e}），已拦截启动防止暴露真实 IP"
+            )
+        })?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!(
+            "启动前代理检测失败：无法解析代理节点 {display}，已拦截启动防止暴露真实 IP"
+        )
+        .into());
+    }
+    let timeout = Duration::from_millis(1800);
+    let mut last_err = String::from("连接超时或被拒绝");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => {
+                drop(stream);
+                return Ok(());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+    Err(format!(
+        "启动前代理检测失败：无法连接代理节点 {display}（{last_err}），已拦截启动防止暴露真实 IP"
+    )
+    .into())
+}
+
 pub struct AppState {
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
     pub storage: Mutex<Storage>,
     pub library: RwLock<Library>,
     pub sessions: Mutex<BTreeMap<u32, Arc<LiveBrowser>>>,
+    pub opening_profiles: Mutex<HashSet<u32>>,
     pub activities: Mutex<Vec<ActivityEntry>>,
     pub unread_activities: AtomicU64,
     pub next_activity_id: AtomicU64,
@@ -148,16 +204,42 @@ impl AppState {
                     &installed,
                 )
             };
-        let recovery = storage.load_live_session();
+        let (recovery, corrupt_notice) = storage.load_live_session_checked();
+        let mut boot_activities = Vec::new();
+        let mut next_id = 1u64;
+        if let Some(msg) = corrupt_notice {
+            boot_activities.push(ActivityEntry {
+                id: next_id,
+                at: now(),
+                level: "warn".into(),
+                message: "已自动隔离损坏的会话恢复文件".into(),
+                detail: msg,
+            });
+            next_id += 1;
+        }
+        for eng in &detected_final {
+            if !eng.fallback_notice.is_empty() {
+                boot_activities.push(ActivityEntry {
+                    id: next_id,
+                    at: now(),
+                    level: "warn".into(),
+                    message: "浏览器内核路径缺失，已平滑回退".into(),
+                    detail: eng.fallback_notice.clone(),
+                });
+                next_id += 1;
+            }
+        }
+        let unread_init = boot_activities.len() as u64;
         let state = Arc::new(Self {
             data_dir,
             exe_dir,
             storage: Mutex::new(storage),
             library: RwLock::new(library),
             sessions: Mutex::new(BTreeMap::new()),
-            activities: Mutex::new(Vec::new()),
-            unread_activities: AtomicU64::new(0),
-            next_activity_id: AtomicU64::new(1),
+            opening_profiles: Mutex::new(HashSet::new()),
+            activities: Mutex::new(boot_activities),
+            unread_activities: AtomicU64::new(unread_init),
+            next_activity_id: AtomicU64::new(next_id),
             recovery: Mutex::new(recovery),
             control_server: Mutex::new(None),
             catalog_cache: Mutex::new(None),
@@ -239,7 +321,15 @@ impl AppState {
         {
             let guard = self.detected_engines_cache.lock().unwrap();
             if let Some(ref cached) = *guard {
-                return cached.clone();
+                let paths_still_valid = cached.iter().all(|e| {
+                    (!e.available || Path::new(&e.path).is_file())
+                        && (e.custom_path.is_empty()
+                            || !e.fallback_notice.is_empty()
+                            || Path::new(&e.custom_path).is_file())
+                });
+                if paths_still_valid {
+                    return cached.clone();
+                }
             }
         }
         let (paths, active) = {
@@ -354,12 +444,32 @@ impl AppState {
         profile_id: u32,
         override_urls: Option<Vec<String>>,
     ) -> Result<RunningSessionView> {
+        // Per-profile RAII concurrency guard: prevents duplicate SingletonLock races & orphan bridges
+        let _opening_guard = {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                if let Some(existing) = self.sessions.lock().unwrap().get(&profile_id).cloned() {
+                    win32_layout::focus_process_window(existing.pid);
+                    return Ok(existing.view());
+                }
+                if self.opening_profiles.lock().unwrap().insert(profile_id) {
+                    break OpeningGuard {
+                        set: &self.opening_profiles,
+                        id: profile_id,
+                    };
+                }
+                if Instant::now() >= deadline {
+                    return Err("该窗口正在启动中，请稍候片刻再试".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
         if let Some(existing) = self.sessions.lock().unwrap().get(&profile_id).cloned() {
             win32_layout::focus_process_window(existing.pid);
             return Ok(existing.view());
         }
 
-        let (mut profile, active_kernels, ext_paths, dark) = {
+        let (mut profile, active_kernels, ext_paths, dark, check_proxy_before_open) = {
             let lib = self.library.read().unwrap();
             let p = lib.get(profile_id)?.clone();
             if p.archived {
@@ -376,8 +486,49 @@ impl AppState {
             }
             let dark = p.config.theme == "dark"
                 || (p.config.theme == "system" && lib.prefs.theme == "dark");
-            (p, lib.prefs.active_kernels.clone(), ext_paths, dark)
+            (
+                p,
+                lib.prefs.active_kernels.clone(),
+                ext_paths,
+                dark,
+                lib.prefs.check_proxy_before_open,
+            )
         };
+
+        // Pre-open proxy reachability gate BEFORE creating ProxyBridge or spawning Chromium (zero resource leak)
+        if check_proxy_before_open
+            && !profile.config.proxy.is_empty()
+            && let Err(err) = check_proxy_tcp_reachable(&profile.config.proxy)
+        {
+            let err_msg = err.to_string();
+            let target_disp = address::proxy_display(&profile.config.proxy);
+            {
+                let mut lib = self.library.write().unwrap();
+                let mut touched = false;
+                for r in &mut lib.routes {
+                    if r.address == profile.config.proxy
+                        || address::proxy_display(&r.address) == target_disp
+                    {
+                        r.last_error = "代理节点不可达（启动前拦截）".into();
+                        r.last_latency_ms = None;
+                        r.last_checked_at = now();
+                        touched = true;
+                    }
+                }
+                drop(lib);
+                if touched {
+                    let _ = self.persist();
+                    self.emit_state_changed(app, "pre_open_proxy_blocked");
+                }
+            }
+            self.log_activity(
+                app,
+                "warn",
+                format!("启动前代理检测拦截：「{}」", profile.config.name),
+                err_msg.clone(),
+            );
+            return Err(err_msg.into());
+        }
 
         let installed = self.installed_kernels();
         let detected = self.detected_engines();
@@ -389,6 +540,9 @@ impl AppState {
             &installed,
             &detected,
         )?;
+        if let Some(ref notice) = resolved.fallback_notice {
+            self.log_activity(app, "warn", "浏览器内核已平滑回退", notice.clone());
+        }
 
         // Auto-align browser major version to the real engine major version when userAgentMode == "auto"
         if profile.config.fingerprint.user_agent_mode == "auto" && !resolved.version.is_empty() {

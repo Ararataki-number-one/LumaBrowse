@@ -66,26 +66,26 @@ export const AccountsPage: React.FC = () => {
   }, [profiles]);
 
   useEffect(() => {
-    const withTotp = accounts.filter((a) => a.hasTotp);
-    if (withTotp.length === 0) {
+    const withTotpIds = accounts.filter((a) => a.hasTotp).map((a) => a.id);
+    if (withTotpIds.length === 0) {
       setTotpMap({});
       return;
     }
+    let cancelled = false;
     const tick = async () => {
-      const next: Record<string, TotpPreview> = {};
-      for (const acc of withTotp) {
-        try {
-          const res = await api.previewAccountTotp(acc.id);
-          if (res) next[acc.id] = res;
-        } catch {
-          // ignore
-        }
+      try {
+        const res = await api.batchPreviewTotp(withTotpIds);
+        if (!cancelled && res) setTotpMap(res);
+      } catch {
+        // ignore
       }
-      setTotpMap(next);
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [accounts]);
 
   const deferredSearch = useDeferredValue(search);
@@ -155,6 +155,13 @@ export const AccountsPage: React.FC = () => {
     try {
       const created = await api.batchSaveAccounts(batchParsed.valid);
       const elapsed = Math.round(performance.now() - t0);
+      const createdTotpIds = (created ?? []).filter((a) => a.hasTotp).map((a) => a.id);
+      if (createdTotpIds.length > 0) {
+        const freshTotp = await api.batchPreviewTotp(createdTotpIds).catch(() => null);
+        if (freshTotp) {
+          setTotpMap((prev) => ({ ...prev, ...freshTotp }));
+        }
+      }
       setBatchOpen(false);
       setBatchText('');
       await refreshState();
@@ -187,7 +194,7 @@ export const AccountsPage: React.FC = () => {
     }
     setSaving(true);
     try {
-      await api.saveAccount({
+      const saved = await api.saveAccount({
         id: editing?.id,
         profileId,
         platform: platform.trim(),
@@ -199,6 +206,12 @@ export const AccountsPage: React.FC = () => {
         keepTotp: Boolean(editing && !totpSecret.trim()),
         note: note.trim(),
       });
+      if (saved?.hasTotp) {
+        const freshTotp = await api.batchPreviewTotp([saved.id]).catch(() => null);
+        if (freshTotp) {
+          setTotpMap((prev) => ({ ...prev, ...freshTotp }));
+        }
+      }
       setModalOpen(false);
       await refreshState();
       message.success(editing ? '已更新平台账号' : '已保存平台账号（密码与 2FA 已 DPAPI 加密）');

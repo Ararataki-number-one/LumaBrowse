@@ -61,6 +61,8 @@ pub struct DetectedEngine {
     pub system_name: String,
     #[serde(default)]
     pub system_version: String,
+    #[serde(default)]
+    pub fallback_notice: String,
 }
 
 type Candidate = (&'static str, &'static str, &'static str);
@@ -299,6 +301,23 @@ fn detect_with(
         Some((p, lbl, ver, _)) => (p.to_string_lossy().into_owned(), lbl, ver),
         None => (String::new(), String::new(), String::new()),
     };
+    let mut cr_fallback_notice = String::new();
+    if !custom_cr.is_empty() && !Path::new(custom_cr).is_file() {
+        cr_fallback_notice = if cr_avail {
+            format!("自定义 Chromium 内核路径缺失（{custom_cr}），已自动回退至 {cr_label}")
+        } else {
+            format!("自定义 Chromium 内核路径缺失（{custom_cr}），请在「内核中心」重新指定或下载")
+        };
+    } else if !active_cr_pref.is_empty()
+        && active_cr_pref != SYSTEM_KERNEL_ID
+        && !installed.iter().any(|k| {
+            k.family == "chromium" && k.id == active_cr_pref && Path::new(&k.executable).is_file()
+        })
+        && cr_avail
+    {
+        cr_fallback_notice =
+            format!("已配置的托管内核「{active_cr_pref}」文件缺失，已平滑回退至 {cr_label}");
+    }
     engines.push(DetectedEngine {
         family: "chromium".into(),
         name: "Fingerprint-Chromium / Chrome".into(),
@@ -319,6 +338,7 @@ fn detect_with(
         system_path: sys_cr_path,
         system_name: sys_cr_name,
         system_version: sys_cr_ver,
+        fallback_notice: cr_fallback_notice,
     });
 
     // 2. Camoucat / Camoufox (Gecko C++ fingerprint family)
@@ -410,6 +430,14 @@ fn detect_with(
         Some((p, lbl, ver)) => (p.to_string_lossy().into_owned(), lbl, ver),
         None => (String::new(), String::new(), String::new()),
     };
+    let mut cc_fallback_notice = String::new();
+    if !custom_cc.is_empty() && !Path::new(custom_cc).is_file() {
+        cc_fallback_notice = if cc_avail {
+            format!("自定义 Camoucat 内核路径缺失（{custom_cc}），已自动回退至 {cc_label}")
+        } else {
+            format!("自定义 Camoucat 内核路径缺失（{custom_cc}），请在「内核中心」重新指定或下载")
+        };
+    }
     engines.push(DetectedEngine {
         family: "camoucat".into(),
         name: "Camoucat (Gecko C++ 指纹)".into(),
@@ -429,6 +457,7 @@ fn detect_with(
         system_path: sys_cc_path,
         system_name: sys_cc_name,
         system_version: sys_cc_ver,
+        fallback_notice: cc_fallback_notice,
     });
 
     engines
@@ -440,10 +469,11 @@ pub struct ResolvedEngine {
     pub label: String,
     pub version: String,
     pub is_fingerprint_patched: bool,
+    pub fallback_notice: Option<String>,
 }
 
 /// Priority resolution:
-/// 1) Pinned `runtime_version`
+/// 1) Pinned `runtime_version` (falls back smoothly with notice if deleted from disk)
 /// 2) `active_kernels[family]`
 /// 3) Installed `Fingerprint-Chromium` (for chromium) / installed `Camoucat` (for camoucat)
 /// 4) Local detected Chrome/Edge/Brave (or fallback to Camoucat if Chromium unavailable)
@@ -456,20 +486,28 @@ pub fn resolve_executable(
 ) -> Result<ResolvedEngine> {
     let family = requested.as_str();
     let pinned = runtime_version.trim();
+    let mut fallback_notice: Option<String> = detected
+        .iter()
+        .find(|e| e.family == family && !e.fallback_notice.is_empty())
+        .map(|e| e.fallback_notice.clone());
+
     if !pinned.is_empty() {
-        return installed
+        if let Some(k) = installed
             .iter()
             .find(|k| k.id == pinned && k.family == family && Path::new(&k.executable).is_file())
-            .map(|k| ResolvedEngine {
+        {
+            return Ok(ResolvedEngine {
                 kind: requested,
                 executable: PathBuf::from(&k.executable),
                 label: k.name.clone(),
                 version: k.version.clone(),
                 is_fingerprint_patched: k.is_fingerprint_patched,
-            })
-            .ok_or_else(|| {
-                "窗口绑定的内核版本未安装或文件缺失，请在「内核中心」重新安装或切换".into()
+                fallback_notice,
             });
+        }
+        fallback_notice = Some(format!(
+            "窗口绑定的内核版本「{pinned}」文件缺失，已平滑回退至当前可用真实内核"
+        ));
     }
     if let Some(active_id) = active_kernels
         .get(family)
@@ -495,6 +533,7 @@ pub fn resolve_executable(
                     },
                     version: d.system_version.clone(),
                     is_fingerprint_patched: patched,
+                    fallback_notice,
                 });
             }
         } else if let Some(k) = installed
@@ -507,6 +546,7 @@ pub fn resolve_executable(
                 label: k.name.clone(),
                 version: k.version.clone(),
                 is_fingerprint_patched: k.is_fingerprint_patched,
+                fallback_notice,
             });
         }
     }
@@ -521,6 +561,7 @@ pub fn resolve_executable(
             label: fp_k.name.clone(),
             version: fp_k.version.clone(),
             is_fingerprint_patched: true,
+            fallback_notice,
         });
     }
     if let Some(d) = detected
@@ -537,6 +578,7 @@ pub fn resolve_executable(
             },
             version: d.version.clone(),
             is_fingerprint_patched: d.is_fingerprint_patched,
+            fallback_notice,
         });
     }
     // Smooth fallback if Chromium was requested but only Camoucat is available (or vice versa)
@@ -544,12 +586,19 @@ pub fn resolve_executable(
         .iter()
         .find(|e| e.available && Path::new(&e.path).is_file())
     {
+        let notice = fallback_notice.unwrap_or_else(|| {
+            format!(
+                "请求的 {} 内核不可用，已平滑回退至 {}",
+                family, other.detected_name
+            )
+        });
         return Ok(ResolvedEngine {
             kind: EngineKind::parse(&other.family),
             executable: PathBuf::from(&other.path),
             label: other.detected_name.clone(),
             version: other.version.clone(),
             is_fingerprint_patched: other.is_fingerprint_patched,
+            fallback_notice: Some(notice),
         });
     }
     Err("未检测到可用浏览器内核，请在「内核中心」一键下载 Fingerprint-Chromium 或 Camoucat".into())
@@ -1095,6 +1144,7 @@ mod tests {
             system_path: sys_exe.display().to_string(),
             system_name: "Google Chrome".into(),
             system_version: "159.0.0.0".into(),
+            fallback_notice: String::new(),
         }];
         let resolved = resolve_executable(
             EngineKind::Chromium,
@@ -1105,6 +1155,22 @@ mod tests {
         )?;
         assert_eq!(resolved.executable, fp_exe);
         assert!(resolved.is_fingerprint_patched);
+
+        // Missing pinned kernel smoothly falls back to Fingerprint-Chromium with a clear notice
+        let resolved_missing_pin = resolve_executable(
+            EngineKind::Chromium,
+            "deleted-kernel-v999",
+            &BTreeMap::new(),
+            &installed,
+            &detected,
+        )?;
+        assert_eq!(resolved_missing_pin.executable, fp_exe);
+        assert!(
+            resolved_missing_pin
+                .fallback_notice
+                .as_deref()
+                .is_some_and(|m| m.contains("deleted-kernel-v999"))
+        );
 
         // Switching active kernel explicitly to SYSTEM_KERNEL_ID selects system Google Chrome
         let mut active_sys = BTreeMap::new();
