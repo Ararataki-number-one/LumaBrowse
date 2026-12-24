@@ -61,15 +61,18 @@ pub fn run() {
             .data_directory(state_for_setup.data_dir.join("manager_webview"));
 
             if bg {
+                let mut extra_args = String::from(
+                    "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding",
+                );
                 if let Some(port) = std::env::var("LUMA_TEST_CDP_PORT")
                     .ok()
                     .and_then(|s| s.trim().parse::<u16>().ok())
                     .filter(|&p| p > 0)
                 {
-                    builder =
-                        builder.additional_browser_args(&format!("--remote-debugging-port={port}"));
+                    extra_args.push_str(&format!(" --remote-debugging-port={port}"));
                 }
                 builder = builder
+                    .additional_browser_args(&extra_args)
                     .focused(false)
                     .focusable(false)
                     .skip_taskbar(true)

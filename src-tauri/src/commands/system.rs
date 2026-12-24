@@ -98,6 +98,7 @@ pub fn save_prefs(
         lib.prefs = prefs;
     }
     state.persist().map_err(err)?;
+    state.invalidate_engine_cache();
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {

@@ -33,6 +33,7 @@ import {
 import { api, isTauriRuntime } from '../api/client';
 import type { CdpTarget, CookieParsePreview, ProfileCookiesView, TotpPreview } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
+import { useTelemetryStore } from '../store/useTelemetryStore';
 import {
   COUNTRY_NAMES,
   findRouteForProfile,
@@ -50,13 +51,18 @@ export const ProfileDetailDrawer: React.FC = () => {
     bootstrap,
     inspectorProfileId,
     inspectorTab,
-    liveTabs,
     setInspectorProfileId,
     setPage,
     openEditProfile,
     refreshState,
     setProfileTabs,
   } = useAppStore();
+  const liveBridge = useTelemetryStore((s) =>
+    inspectorProfileId ? s.trafficByProfileId[inspectorProfileId] : undefined
+  );
+  const liveTabsForProfile = useTelemetryStore((s) =>
+    inspectorProfileId ? s.tabsByProfileId[inspectorProfileId] : undefined
+  );
 
   const [activeTab, setActiveTab] = useState('overview');
 
@@ -114,10 +120,11 @@ export const ProfileDetailDrawer: React.FC = () => {
     [bootstrap, inspectorProfileId]
   );
 
-  const runningSession = useMemo(
-    () => bootstrap?.running.find((r) => r.profileId === inspectorProfileId) ?? null,
-    [bootstrap, inspectorProfileId]
-  );
+  const runningSession = useMemo(() => {
+    const base = bootstrap?.running.find((r) => r.profileId === inspectorProfileId) ?? null;
+    if (!base) return null;
+    return liveBridge ? { ...base, bridge: liveBridge } : base;
+  }, [bootstrap, inspectorProfileId, liveBridge]);
 
   const matchedRoute = useMemo(
     () => (profile && bootstrap ? findRouteForProfile(profile, bootstrap.routes) : null),
@@ -129,7 +136,7 @@ export const ProfileDetailDrawer: React.FC = () => {
     [bootstrap, inspectorProfileId]
   );
 
-  const tabs: CdpTarget[] = inspectorProfileId ? liveTabs[inspectorProfileId] || [] : [];
+  const tabs: CdpTarget[] = liveTabsForProfile || [];
 
   const loadLiveTabs = useCallback(async () => {
     if (!inspectorProfileId || !runningSession) return;

@@ -1,12 +1,32 @@
 //! Current-user Windows DPAPI protection for local credentials and optional encrypted backups.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{ffi::c_void, io, ptr, slice};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    io, ptr, slice,
+    sync::{Mutex, OnceLock},
+};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub const PREFIX: &str = "dpapi:v1:";
 const FORMAT: &str = "LumaBrowse/encrypted-backup-v1";
 const CRYPTPROTECT_UI_FORBIDDEN: u32 = 1;
+const MAX_CACHE_ENTRIES: usize = 4096;
+
+fn dpapi_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_put(plain: &str, cipher: &str) {
+    if let Ok(mut map) = dpapi_cache().lock() {
+        if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(plain) {
+            map.clear();
+        }
+        map.insert(plain.to_owned(), cipher.to_owned());
+    }
+}
 
 #[repr(C)]
 struct Blob {
@@ -100,20 +120,26 @@ pub fn protect_string(plain: &str) -> Result<String> {
     if plain.is_empty() || is_protected(plain) {
         return Ok(plain.to_owned());
     }
-    Ok(format!(
+    if let Ok(map) = dpapi_cache().lock()
+        && let Some(cached) = map.get(plain)
+    {
+        return Ok(cached.clone());
+    }
+    let cipher = format!(
         "{PREFIX}{}",
         STANDARD.encode(dpapi(plain.as_bytes(), true)?)
-    ))
+    );
+    cache_put(plain, &cipher);
+    Ok(cipher)
 }
 
 pub fn unprotect_string(stored: &str) -> Result<String> {
     let Some(encoded) = stored.strip_prefix(PREFIX) else {
         return Ok(stored.to_owned());
     };
-    Ok(String::from_utf8(dpapi(
-        &STANDARD.decode(encoded)?,
-        false,
-    )?)?)
+    let plain = String::from_utf8(dpapi(&STANDARD.decode(encoded)?, false)?)?;
+    cache_put(&plain, stored);
+    Ok(plain)
 }
 
 pub fn protect_proxy_if_secret(proxy: &str) -> Result<String> {

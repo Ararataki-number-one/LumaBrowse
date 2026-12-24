@@ -678,6 +678,28 @@ mod tests {
         assert!(!dir.join("live_session.json").exists());
         assert!(store.load_live_session().is_none());
 
+        // Single-transaction 500-profile batch save & reload performance check
+        let mut bulk_lib = Library::empty();
+        let ids = bulk_lib.save_profile(
+            0,
+            ProfileConfig {
+                name: "压测批量窗".into(),
+                group: "批量压测组".into(),
+                ..Default::default()
+            },
+            500,
+        )?;
+        assert_eq!(ids.len(), 500);
+        store.save_library(&bulk_lib)?;
+        let reloaded = store.load_library()?;
+        assert_eq!(reloaded.profiles.len(), 500);
+        let summaries = reloaded.project_summaries(&std::collections::HashSet::new());
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.name == "批量压测组" && s.count == 500)
+        );
+
         drop(store);
         let _ = fs::remove_dir_all(&dir);
         Ok(())

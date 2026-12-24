@@ -1,27 +1,68 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { App as AntApp, ConfigProvider, Result, Spin } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { useAppStore } from './store/useAppStore';
 import { getAntdTheme } from './theme/tokens';
 import { AppShell } from './components/AppShell';
-import { CommandPalette } from './components/CommandPalette';
-import { ActivityDrawer } from './components/ActivityDrawer';
-import { ProfileDetailDrawer } from './components/ProfileDetailDrawer';
 import { WindowsPage } from './pages/WindowsPage';
-import { ProfileEditorPage } from './pages/ProfileEditorPage';
-import { ProjectsPage } from './pages/ProjectsPage';
-import { ProxiesPage } from './pages/ProxiesPage';
-import { AccountsPage } from './pages/AccountsPage';
-import { ExtensionsPage } from './pages/ExtensionsPage';
-import { KernelsPage } from './pages/KernelsPage';
-import { ApiMcpPage } from './pages/ApiMcpPage';
-import { DataPage } from './pages/DataPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+// Lazy-load non-initial routes & heavy overlays so cold start only parses the active workspace shell
+const ProfileEditorPage = lazy(() =>
+  import('./pages/ProfileEditorPage').then((m) => ({ default: m.ProfileEditorPage }))
+);
+const ProjectsPage = lazy(() =>
+  import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage }))
+);
+const ProxiesPage = lazy(() =>
+  import('./pages/ProxiesPage').then((m) => ({ default: m.ProxiesPage }))
+);
+const AccountsPage = lazy(() =>
+  import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage }))
+);
+const ExtensionsPage = lazy(() =>
+  import('./pages/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage }))
+);
+const KernelsPage = lazy(() =>
+  import('./pages/KernelsPage').then((m) => ({ default: m.KernelsPage }))
+);
+const ApiMcpPage = lazy(() =>
+  import('./pages/ApiMcpPage').then((m) => ({ default: m.ApiMcpPage }))
+);
+const DataPage = lazy(() => import('./pages/DataPage').then((m) => ({ default: m.DataPage })));
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const ProfileDetailDrawer = lazy(() =>
+  import('./components/ProfileDetailDrawer').then((m) => ({ default: m.ProfileDetailDrawer }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ActivityDrawer = lazy(() =>
+  import('./components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
+);
+
+const RouteFallback: React.FC = () => (
+  <div
+    style={{
+      height: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      opacity: 0.72,
+    }}
+  >
+    <Spin />
+  </div>
+);
 
 const PageRouter: React.FC = () => {
-  const { page, loading, error, bootstrap } = useAppStore();
+  const page = useAppStore((s) => s.page);
+  const loading = useAppStore((s) => s.loading);
+  const error = useAppStore((s) => s.error);
+  const hasBootstrap = useAppStore((s) => s.bootstrap !== null);
 
-  if (loading && !bootstrap) {
+  if (loading && !hasBootstrap) {
     return (
       <div
         style={{
@@ -36,7 +77,7 @@ const PageRouter: React.FC = () => {
     );
   }
 
-  if (error && !bootstrap) {
+  if (error && !hasBootstrap) {
     return (
       <div style={{ padding: 32 }}>
         <Result status="error" title="状态初始化失败" subTitle={error} />
@@ -44,29 +85,37 @@ const PageRouter: React.FC = () => {
     );
   }
 
-  switch (page) {
-    case 'create':
-      return <ProfileEditorPage />;
-    case 'projects':
-      return <ProjectsPage />;
-    case 'proxies':
-      return <ProxiesPage />;
-    case 'accounts':
-      return <AccountsPage />;
-    case 'extensions':
-      return <ExtensionsPage />;
-    case 'kernels':
-      return <KernelsPage />;
-    case 'api':
-      return <ApiMcpPage />;
-    case 'data':
-      return <DataPage />;
-    case 'settings':
-      return <SettingsPage />;
-    case 'windows':
-    default:
-      return <WindowsPage />;
+  if (page === 'windows') {
+    return <WindowsPage />;
   }
+
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      {page === 'create' && <ProfileEditorPage />}
+      {page === 'projects' && <ProjectsPage />}
+      {page === 'proxies' && <ProxiesPage />}
+      {page === 'accounts' && <AccountsPage />}
+      {page === 'extensions' && <ExtensionsPage />}
+      {page === 'kernels' && <KernelsPage />}
+      {page === 'api' && <ApiMcpPage />}
+      {page === 'data' && <DataPage />}
+      {page === 'settings' && <SettingsPage />}
+    </Suspense>
+  );
+};
+
+const LazyOverlays: React.FC = () => {
+  const inspectorOpen = useAppStore((s) => s.inspectorProfileId !== null);
+  const commandOpen = useAppStore((s) => s.commandPaletteOpen);
+  const activityOpen = useAppStore((s) => s.activityDrawerOpen);
+
+  return (
+    <Suspense fallback={null}>
+      {inspectorOpen && <ProfileDetailDrawer />}
+      {commandOpen && <CommandPalette />}
+      {activityOpen && <ActivityDrawer />}
+    </Suspense>
+  );
 };
 
 export const App: React.FC = () => {
@@ -89,9 +138,7 @@ export const App: React.FC = () => {
         <AppShell>
           <PageRouter />
         </AppShell>
-        <ProfileDetailDrawer />
-        <CommandPalette />
-        <ActivityDrawer />
+        <LazyOverlays />
       </AntApp>
     </ConfigProvider>
   );

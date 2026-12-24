@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Alert,
   App as AntApp,
@@ -40,7 +41,6 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldCheck,
   SlidersHorizontal,
   Square,
   Star,
@@ -54,6 +54,7 @@ import type {
   EngineFamily,
   LayoutMode,
   ProfileView,
+  RouteView,
   RunningSessionView,
   SavedFilter,
   TagPatchMode,
@@ -62,16 +63,19 @@ import { useAppStore } from '../store/useAppStore';
 import {
   PROFILE_COLOR_DOTS,
   TAG_PALETTE,
-  findRouteForProfile,
-  formatBytes,
   formatProfileCode,
   formatShortTime,
   formatTimestamp,
   getProfileColorDot,
   inferCountryCode,
-  resolveActualKernelMeta,
 } from '../theme/tokens';
 import { EnvChainBadge } from '../components/BrandLogo';
+import {
+  LiveKernelTrafficCell,
+  MemoActionCell,
+  VirtualProfileRow,
+  getPerfCounters,
+} from '../components/WindowsCells';
 
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
@@ -87,6 +91,21 @@ const DEFAULT_COL_WIDTHS: Record<string, number> = {
   lastUsed: 84,
   other: 92,
 };
+
+const KERNEL_SELECT_OPTIONS = [
+  { value: 'chromium', label: 'Chromium' },
+  { value: 'camoucat', label: 'Camoucat' },
+];
+
+const COLOR_SELECT_OPTIONS = PROFILE_COLOR_DOTS.filter((c) => c.id > 0).map((c) => ({
+  value: c.id,
+  label: (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <span className="luma-color-dot" style={{ background: c.hex }} />
+      <span>{c.label}</span>
+    </span>
+  ),
+}));
 
 function estimateTagPillWidth(tag: string): number {
   let w = 14; // horizontal padding (5px * 2) + slight buffer
@@ -210,6 +229,7 @@ interface ContextActionItem {
 }
 
 export const WindowsPage: React.FC = () => {
+  getPerfCounters().tableRenders += 1;
   const { message, modal } = AntApp.useApp();
   const {
     bootstrap,
@@ -276,16 +296,77 @@ export const WindowsPage: React.FC = () => {
   const [batchReroll, setBatchReroll] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
-  // Column widths & vertical drag guide
+  // Column widths, container width observer & vertical drag guide
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const virtualScrollRef = useRef<HTMLDivElement | null>(null);
+  const [tableWrapWidth, setTableWrapWidth] = useState<number>(1132);
   const [guideLeft, setGuideLeft] = useState<number | null>(null);
   const [localWidths, setLocalWidths] = useState<Record<string, number>>({});
   const widthSaveTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = tableWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 200) setTableWrapWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const profiles = bootstrap?.profiles ?? [];
   const routes = bootstrap?.routes ?? [];
   const prefs = bootstrap?.prefs;
   const savedFilters = prefs?.filters ?? [];
+  const virtualAllMode = (prefs?.perPage ?? 20) === 0;
+
+  // O(1) route lookup index (eliminates O(N*M) scans across 500+ profiles & 150+ routes)
+  const routeLookup = useMemo(() => {
+    const byDisplay = new Map<string, RouteView>();
+    const byHostPort: Array<[string, RouteView]> = [];
+    for (const r of routes) {
+      if (r.addressDisplay) byDisplay.set(r.addressDisplay, r);
+      if (r.hostPort) byHostPort.push([r.hostPort, r]);
+    }
+    return { byDisplay, byHostPort };
+  }, [routes]);
+
+  const lookupRoute = useCallback(
+    (p: ProfileView): RouteView | null => {
+      if (!p.proxyDisplay) return null;
+      const exact = routeLookup.byDisplay.get(p.proxyDisplay);
+      if (exact) return exact;
+      for (const [hp, r] of routeLookup.byHostPort) {
+        if (p.proxyDisplay.includes(hp)) return r;
+      }
+      return null;
+    },
+    [routeLookup]
+  );
+
+  // Pre-indexed lowercase search blobs for sub-20ms filtering across 500+ profiles
+  const searchBlobMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const p of profiles) {
+      map.set(
+        p.id,
+        [
+          formatProfileCode(p.id),
+          p.config.name,
+          p.config.note,
+          p.config.group || '默认项目',
+          p.proxyDisplay,
+          ...p.config.tags,
+        ]
+          .join(' ')
+          .toLowerCase()
+      );
+    }
+    return map;
+  }, [profiles]);
 
   const runningMap = useMemo(() => {
     const m = new Map<number, RunningSessionView>();
@@ -293,7 +374,7 @@ export const WindowsPage: React.FC = () => {
       m.set(r.profileId, r);
     }
     return m;
-  }, [bootstrap]);
+  }, [bootstrap?.running]);
 
   const hiddenCols = useMemo(() => new Set(prefs?.hiddenColumns ?? []), [prefs?.hiddenColumns]);
   const colWidths = useMemo(
@@ -373,21 +454,32 @@ export const WindowsPage: React.FC = () => {
       if (kernelFilter && p.config.runtime !== kernelFilter) return false;
       if (colorFilter !== null && p.color !== colorFilter) return false;
       if (q) {
-        const hay = [
-          formatProfileCode(p.id),
-          p.config.name,
-          p.config.note,
-          p.config.group || '默认项目',
-          p.proxyDisplay,
-          ...p.config.tags,
-        ]
-          .join(' ')
-          .toLowerCase();
+        const hay = searchBlobMap.get(p.id) || '';
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [activeProjectFilter, colorFilter, kernelFilter, profiles, runningMap, search, statusTab, tagFilter]);
+  }, [
+    activeProjectFilter,
+    colorFilter,
+    kernelFilter,
+    profiles,
+    runningMap,
+    search,
+    searchBlobMap,
+    statusTab,
+    tagFilter,
+  ]);
+
+  const virtualRowHeight = prefs?.compact ? 46 : 58;
+  const rowVirtualizer = useVirtualizer({
+    count: virtualAllMode ? filteredProfiles.length : 0,
+    getScrollElement: () => virtualScrollRef.current,
+    estimateSize: () => virtualRowHeight,
+    overscan: 6,
+  });
+
+  const selectedIdSet = useMemo(() => new Set(selectedProfileIds), [selectedProfileIds]);
 
   const hasActiveFilters = Boolean(
     search.trim() ||
@@ -405,6 +497,30 @@ export const WindowsPage: React.FC = () => {
     }
     return Array.from(s);
   }, [prefs?.tags, profiles]);
+
+  const tagSelectOptions = useMemo(
+    () => allTagOptions.map((t) => ({ value: t, label: t })),
+    [allTagOptions]
+  );
+
+  const projectSelectOptions = useMemo(
+    () =>
+      (bootstrap?.projects ?? []).map((pr) => ({
+        value: pr.name,
+        label: `${pr.favorite ? '★ ' : ''}${pr.label} (${pr.count})`,
+      })),
+    [bootstrap?.projects]
+  );
+
+  const statusTabItems = useMemo(
+    () => [
+      { key: 'all', label: `全部窗口 (${counts.all})` },
+      { key: 'favorite', label: `收藏 (${counts.favorite})` },
+      { key: 'running', label: `已打开 (${counts.running})` },
+      { key: 'trash', label: `回收站 (${counts.trash})` },
+    ],
+    [counts.all, counts.favorite, counts.running, counts.trash]
+  );
 
   const handleSaveFilterView = async () => {
     const name = filterNameInput.trim();
@@ -492,6 +608,30 @@ export const WindowsPage: React.FC = () => {
     [message, runningMap]
   );
 
+  const handleCloseProfile = useCallback(
+    async (p: ProfileView) => {
+      await api.closeProfile(p.id);
+      message.success(`已关闭 ${p.config.name}`);
+    },
+    [message]
+  );
+
+  const handleRestoreSingleProfile = useCallback(
+    async (p: ProfileView) => {
+      await api.restoreProfiles([p.id]);
+      await refreshState();
+      message.success(`已恢复窗口「${p.config.name}」`);
+    },
+    [message, refreshState]
+  );
+
+  const handleInspectTab = useCallback(
+    (profileId: number, tab: string) => {
+      setInspectorProfileId(profileId, tab);
+    },
+    [setInspectorProfileId]
+  );
+
   const handleSaveInlineName = async (p: ProfileView) => {
     const trimmed = editingNameVal.trim();
     setEditingNameId(null);
@@ -548,14 +688,49 @@ export const WindowsPage: React.FC = () => {
     }
   };
 
-  const handleToggleFavorite = async (p: ProfileView) => {
-    try {
-      await api.inlineUpdateProfile({ id: p.id, favorite: !p.favorite });
-      await refreshState();
-    } catch (e) {
-      message.error(String(e));
-    }
-  };
+  const handleToggleFavorite = useCallback(
+    async (p: ProfileView) => {
+      try {
+        await api.inlineUpdateProfile({ id: p.id, favorite: !p.favorite });
+        await refreshState();
+      } catch (e) {
+        message.error(String(e));
+      }
+    },
+    [message, refreshState]
+  );
+
+  const handleToggleVirtualSelect = useCallback(
+    (id: number, checked: boolean) => {
+      if (checked) {
+        setSelectedProfileIds([...selectedProfileIds, id]);
+      } else {
+        setSelectedProfileIds(selectedProfileIds.filter((x) => x !== id));
+      }
+    },
+    [selectedProfileIds, setSelectedProfileIds]
+  );
+
+  const handleOpenProxyModalForProfile = useCallback(
+    (p: ProfileView) => {
+      const matched = lookupRoute(p);
+      setProxyModalIds([p.id]);
+      setSelectedRouteIds(matched ? [matched.id] : []);
+    },
+    [lookupRoute]
+  );
+
+  const handleOpenContextMenuAt = useCallback(
+    (p: ProfileView, clientX: number, clientY: number) => {
+      const menuW = 224;
+      const menuH = statusTab === 'trash' ? 96 : runningMap.has(p.id) ? 386 : 352;
+      const x = Math.max(12, Math.min(clientX, window.innerWidth - menuW - 12));
+      const y = Math.max(12, Math.min(clientY, window.innerHeight - menuH - 12));
+      setCtxActiveIdx(0);
+      setCtxMenu({ profile: p, x, y });
+    },
+    [runningMap, statusTab]
+  );
 
   const handleSetProfileColor = useCallback(
     async (p: ProfileView, colorId: number) => {
@@ -855,7 +1030,7 @@ export const WindowsPage: React.FC = () => {
         label: isRunning ? '运行中零重启热切代理' : '快捷绑定 / 切换代理',
         icon: <Globe size={14} />,
         run: () => {
-          const matched = findRouteForProfile(p, routes);
+          const matched = lookupRoute(p);
           setProxyModalIds([p.id]);
           setSelectedRouteIds(matched ? [matched.id] : []);
         },
@@ -898,10 +1073,10 @@ export const WindowsPage: React.FC = () => {
     handleDeleteProfiles,
     handleExportProfileBackup,
     handleOpenOrFocus,
+    lookupRoute,
     message,
     openEditProfile,
     refreshState,
-    routes,
     runningMap,
     setInspectorProfileId,
     statusTab,
@@ -971,6 +1146,18 @@ export const WindowsPage: React.FC = () => {
     void savePreferences({ hiddenColumns: Array.from(next) });
   };
 
+  const rawColsTotalWidth = useMemo(() => {
+    let sum = 38 + colWidths.code + colWidths.name + colWidths.action + colWidths.other;
+    if (!hiddenCols.has('kernel')) sum += colWidths.kernel;
+    if (!hiddenCols.has('note') && !prefs?.hideNotes) sum += colWidths.note;
+    if (!hiddenCols.has('tags')) sum += colWidths.tags;
+    if (!hiddenCols.has('project')) sum += colWidths.project;
+    if (!hiddenCols.has('lastUsed')) sum += colWidths.lastUsed;
+    return sum;
+  }, [colWidths, hiddenCols, prefs?.hideNotes]);
+
+  const needsHorizontalScroll = rawColsTotalWidth > tableWrapWidth + 2;
+
   const columns: TableColumnsType<ProfileView> = useMemo(() => {
     const headerProps = (colKey: string) => ({
       colKey,
@@ -985,12 +1172,12 @@ export const WindowsPage: React.FC = () => {
         title: '编号 / 环境链',
         key: 'code',
         width: colWidths.code,
-        fixed: 'left',
+        fixed: needsHorizontalScroll ? 'left' : undefined,
         onHeaderCell: () => headerProps('code'),
         render: (_, p) => {
           const session = runningMap.get(p.id);
           const running = Boolean(session);
-          const matchedRoute = findRouteForProfile(p, routes);
+          const matchedRoute = lookupRoute(p);
           const cc = inferCountryCode(p, matchedRoute);
           const healthy: 'ok' | 'warn' | 'err' | 'none' = matchedRoute
             ? matchedRoute.lastError
@@ -1018,6 +1205,7 @@ export const WindowsPage: React.FC = () => {
               trigger="click"
               placement="bottomLeft"
               destroyOnHidden
+              transitionName=""
               content={
                 <div
                   data-testid={`quick-proxy-popover-${p.id}`}
@@ -1157,7 +1345,7 @@ export const WindowsPage: React.FC = () => {
         title: '窗口名称',
         key: 'name',
         width: colWidths.name,
-        fixed: 'left',
+        fixed: needsHorizontalScroll ? 'left' : undefined,
         onHeaderCell: () => headerProps('name'),
         render: (_, p) => {
           const isEditing = editingNameId === p.id;
@@ -1189,6 +1377,7 @@ export const WindowsPage: React.FC = () => {
                 trigger="click"
                 placement="bottomLeft"
                 destroyOnHidden
+                transitionName=""
                 content={
                   <div
                     data-testid="color-dot-popover"
@@ -1318,60 +1507,16 @@ export const WindowsPage: React.FC = () => {
         key: 'action',
         width: colWidths.action,
         onHeaderCell: () => headerProps('action'),
-        render: (_, p) => {
-          if (statusTab === 'trash') {
-            return (
-              <Button
-                size="small"
-                icon={<RotateCcw size={13} />}
-                onClick={async () => {
-                  await api.restoreProfiles([p.id]);
-                  await refreshState();
-                  message.success(`已恢复窗口「${p.config.name}」`);
-                }}
-              >
-                恢复
-              </Button>
-            );
-          }
-          const running = runningMap.has(p.id);
-          return (
-            <Space size={5}>
-              <Button
-                size="small"
-                type={running ? 'primary' : 'default'}
-                ghost={running}
-                data-testid={`open-profile-btn-${p.id}`}
-                icon={<Play size={12} />}
-                style={{
-                  borderRadius: 7,
-                  fontWeight: 500,
-                  height: 28,
-                  paddingInline: 8,
-                  fontSize: 12.5,
-                }}
-                onClick={() => void handleOpenOrFocus(p)}
-              >
-                {running ? '查看' : '打开窗口'}
-              </Button>
-              {running && (
-                <Tooltip title="关闭该运行窗口">
-                  <Button
-                    size="small"
-                    danger
-                    data-testid={`close-profile-btn-${p.id}`}
-                    icon={<Square size={11} />}
-                    style={{ height: 28, width: 28, padding: 0 }}
-                    onClick={async () => {
-                      await api.closeProfile(p.id);
-                      message.success(`已关闭 ${p.config.name}`);
-                    }}
-                  />
-                </Tooltip>
-              )}
-            </Space>
-          );
-        },
+        render: (_, p) => (
+          <MemoActionCell
+            profile={p}
+            isTrash={statusTab === 'trash'}
+            isRunning={runningMap.has(p.id)}
+            onOpenOrFocus={handleOpenOrFocus}
+            onCloseProfile={handleCloseProfile}
+            onRestoreProfile={handleRestoreSingleProfile}
+          />
+        ),
       },
     ];
 
@@ -1385,73 +1530,20 @@ export const WindowsPage: React.FC = () => {
         render: (_, p) => {
           const session = runningMap.get(p.id);
           const fp = p.config.fingerprint;
-          const isCamoucat = p.config.runtime === 'camoucat';
-          const kmeta = resolveActualKernelMeta(
-            p.config.runtime,
-            bootstrap?.detectedEngines,
-            fp.browserVersion
-          );
           return (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 2,
-                cursor: 'pointer',
-                minWidth: 0,
-                paddingRight: 4,
-              }}
-              onClick={() => setInspectorProfileId(p.id, session ? 'tabs' : 'overview')}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                <Tooltip title={`${kmeta.title} · ${kmeta.modeTag}`}>
-                  <Tag
-                    icon={
-                      kmeta.isFingerprintPatched ? (
-                        <ShieldCheck size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
-                      ) : undefined
-                    }
-                    color={isCamoucat ? 'purple' : kmeta.isFingerprintPatched ? 'green' : 'blue'}
-                    style={{ margin: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}
-                  >
-                    {kmeta.shortBadge}
-                  </Tag>
-                </Tooltip>
-                {session && (
-                  <span
-                    className="luma-live-tabs-pill tabular-nums"
-                    data-testid={`live-tabs-badge-${p.id}`}
-                  >
-                    <span className="luma-live-dot" />
-                    {session.tabsCount} 标签
-                  </span>
-                )}
-              </div>
-              <Tooltip
-                title={
-                  session?.bridge
-                    ? `本地桥接 127.0.0.1:${session.bridge.port} · ${session.bridge.mode.toUpperCase()} · 连接 ${session.bridge.connections}`
-                    : `${kmeta.title} (${kmeta.modeTag}) · ${fp.timezone} · ${fp.screenWidth}×${fp.screenHeight}`
-                }
-              >
-                <span
-                  className="tabular-nums"
-                  data-testid={session?.bridge ? `live-traffic-${p.id}` : undefined}
-                  style={{
-                    fontSize: 11.5,
-                    color: session?.bridge ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    display: 'block',
-                  }}
-                >
-                  {session?.bridge
-                    ? `${session.bridge.mode === 'direct' ? '直连' : session.bridge.mode.toUpperCase()} · 出 ${formatBytes(session.bridge.bytesUp)} / 入 ${formatBytes(session.bridge.bytesDown)}`
-                    : `${fp.timezone || '自动时区'} · ${fp.screenWidth}×${fp.screenHeight}`}
-                </span>
-              </Tooltip>
-            </div>
+            <LiveKernelTrafficCell
+              profileId={p.id}
+              runtime={p.config.runtime}
+              browserVersion={fp.browserVersion}
+              timezone={fp.timezone}
+              screenWidth={fp.screenWidth}
+              screenHeight={fp.screenHeight}
+              isRunning={Boolean(session)}
+              initialTabsCount={session?.tabsCount ?? 0}
+              initialBridge={session?.bridge ?? null}
+              detectedEngines={bootstrap?.detectedEngines}
+              onInspect={handleInspectTab}
+            />
           );
         },
       });
@@ -1527,6 +1619,7 @@ export const WindowsPage: React.FC = () => {
               trigger="click"
               placement="bottomLeft"
               destroyOnHidden
+              transitionName=""
               content={
                 <div
                   data-testid="inline-tags-popover"
@@ -1721,7 +1814,7 @@ export const WindowsPage: React.FC = () => {
       title: '其他',
       key: 'other',
       width: colWidths.other,
-      fixed: 'right',
+      fixed: needsHorizontalScroll ? 'right' : undefined,
       render: (_, p) => {
         const moreItems: MenuProps['items'] =
           statusTab === 'trash'
@@ -1808,7 +1901,7 @@ export const WindowsPage: React.FC = () => {
                 size="small"
                 icon={<Globe size={14} />}
                 onClick={() => {
-                  const matched = findRouteForProfile(p, routes);
+                  const matched = lookupRoute(p);
                   setProxyModalIds([p.id]);
                   setSelectedRouteIds(matched ? [matched.id] : []);
                 }}
@@ -1834,13 +1927,18 @@ export const WindowsPage: React.FC = () => {
     editingNoteVal,
     handleColReset,
     handleColResize,
+    handleCloseProfile,
     handleDeleteProfiles,
     handleExportProfileBackup,
     handleGuideChange,
+    handleInspectTab,
     handleOpenOrFocus,
+    handleRestoreSingleProfile,
     handleSetProfileColor,
     hiddenCols,
+    lookupRoute,
     message,
+    needsHorizontalScroll,
     newTagInput,
     openEditProfile,
     prefs?.hideNotes,
@@ -1859,10 +1957,7 @@ export const WindowsPage: React.FC = () => {
     tagPopoverId,
   ]);
 
-  const totalTableScrollX = useMemo(() => {
-    const colsSum = columns.reduce((acc, c) => acc + (typeof c.width === 'number' ? c.width : 100), 38);
-    return Math.max(980, colsSum);
-  }, [columns]);
+  const totalTableScrollX = rawColsTotalWidth;
 
   return (
     <div className="luma-page">
@@ -1922,12 +2017,7 @@ export const WindowsPage: React.FC = () => {
             setSelectedProfileIds([]);
           }}
           style={{ marginBottom: -1 }}
-          items={[
-            { key: 'all', label: `全部窗口 (${counts.all})` },
-            { key: 'favorite', label: `收藏 (${counts.favorite})` },
-            { key: 'running', label: `已打开 (${counts.running})` },
-            { key: 'trash', label: `回收站 (${counts.trash})` },
-          ]}
+          items={statusTabItems}
         />
         <Space size={6}>
           <Dropdown menu={{ items: arrangeMenu }} trigger={['click']}>
@@ -1968,6 +2058,18 @@ export const WindowsPage: React.FC = () => {
               列设置
             </Button>
           </Popover>
+          <Tooltip title={virtualAllMode ? '当前已开启全量虚拟滚动（点击切回分页）' : '启用 500+ 窗口全量虚拟滚动模式'}>
+            <Button
+              size="small"
+              type={virtualAllMode ? 'primary' : 'default'}
+              ghost={virtualAllMode}
+              data-testid="virtual-scroll-toggle"
+              icon={<Layers size={13} />}
+              onClick={() => void savePreferences({ perPage: virtualAllMode ? 20 : 0 })}
+            >
+              {virtualAllMode ? '全部 (虚拟滚动)' : '虚拟滚动'}
+            </Button>
+          </Tooltip>
           <Tooltip title={prefs?.compact ? '切换为舒适行高' : '切换为紧凑行高'}>
             <Button
               size="small"
@@ -1993,6 +2095,7 @@ export const WindowsPage: React.FC = () => {
           </Button>
           <Input
             allowClear
+            data-testid="windows-search-input"
             prefix={<Search size={14} color="var(--luma-text-muted)" />}
             placeholder="搜索窗口名称、编号、备注或标签"
             style={{ width: 224 }}
@@ -2005,10 +2108,7 @@ export const WindowsPage: React.FC = () => {
             style={{ width: 138 }}
             value={activeProjectFilter ?? undefined}
             onChange={(v) => setActiveProjectFilter(v === undefined ? null : v)}
-            options={(bootstrap?.projects ?? []).map((pr) => ({
-              value: pr.name,
-              label: `${pr.favorite ? '★ ' : ''}${pr.label} (${pr.count})`,
-            }))}
+            options={projectSelectOptions}
           />
           <Select
             allowClear
@@ -2016,7 +2116,7 @@ export const WindowsPage: React.FC = () => {
             style={{ width: 116 }}
             value={tagFilter || undefined}
             onChange={(v) => setTagFilter(v || '')}
-            options={allTagOptions.map((t) => ({ value: t, label: t }))}
+            options={tagSelectOptions}
           />
           <Select
             allowClear
@@ -2024,10 +2124,7 @@ export const WindowsPage: React.FC = () => {
             style={{ width: 112 }}
             value={kernelFilter || undefined}
             onChange={(v) => setKernelFilter(v || '')}
-            options={[
-              { value: 'chromium', label: 'Chromium' },
-              { value: 'camoucat', label: 'Camoucat' },
-            ]}
+            options={KERNEL_SELECT_OPTIONS}
           />
           <Select
             allowClear
@@ -2036,48 +2133,47 @@ export const WindowsPage: React.FC = () => {
             style={{ width: 110 }}
             value={colorFilter ?? undefined}
             onChange={(v) => setColorFilter(v === undefined ? null : v)}
-            options={PROFILE_COLOR_DOTS.filter((c) => c.id > 0).map((c) => ({
-              value: c.id,
-              label: (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span className="luma-color-dot" style={{ background: c.hex }} />
-                  <span>{c.label}</span>
-                </span>
-              ),
-            }))}
+            options={COLOR_SELECT_OPTIONS}
           />
-          {hasActiveFilters && (
-            <Popover
-              open={saveFilterOpen}
-              onOpenChange={setSaveFilterOpen}
-              trigger="click"
-              placement="bottomLeft"
-              content={
-                <Space.Compact style={{ width: 236 }}>
-                  <Input
-                    size="small"
-                    autoFocus
-                    data-testid="save-filter-name-input"
-                    placeholder="输入筛选视图名称"
-                    value={filterNameInput}
-                    onChange={(e) => setFilterNameInput(e.target.value)}
-                    onPressEnter={() => void handleSaveFilterView()}
-                  />
-                  <Button size="small" type="primary" onClick={() => void handleSaveFilterView()}>
-                    保存
-                  </Button>
-                </Space.Compact>
-              }
-            >
+          {hasActiveFilters &&
+            (saveFilterOpen ? (
+              <Popover
+                open
+                onOpenChange={setSaveFilterOpen}
+                trigger="click"
+                placement="bottomLeft"
+                transitionName=""
+                content={
+                  <Space.Compact style={{ width: 236 }}>
+                    <Input
+                      size="small"
+                      autoFocus
+                      data-testid="save-filter-name-input"
+                      placeholder="输入筛选视图名称"
+                      value={filterNameInput}
+                      onChange={(e) => setFilterNameInput(e.target.value)}
+                      onPressEnter={() => void handleSaveFilterView()}
+                    />
+                    <Button size="small" type="primary" onClick={() => void handleSaveFilterView()}>
+                      保存
+                    </Button>
+                  </Space.Compact>
+                }
+              >
+                <Button size="small" icon={<Bookmark size={13} />} data-testid="save-filter-btn">
+                  保存筛选
+                </Button>
+              </Popover>
+            ) : (
               <Button
                 size="small"
                 icon={<Bookmark size={13} />}
                 data-testid="save-filter-btn"
+                onClick={() => setSaveFilterOpen(true)}
               >
                 保存筛选
               </Button>
-            </Popover>
-          )}
+            ))}
         </div>
 
         <div className="luma-toolbar-group">
@@ -2160,10 +2256,130 @@ export const WindowsPage: React.FC = () => {
         </div>
       )}
 
-      <div className="luma-table-wrap" ref={tableWrapRef} style={{ position: 'relative' }}>
+      <div
+        className={`luma-table-wrap${needsHorizontalScroll ? '' : ' no-x-scroll'}`}
+        ref={tableWrapRef}
+        style={{ position: 'relative' }}
+      >
         {guideLeft !== null && (
           <div className="luma-col-resize-guide" style={{ left: guideLeft }} />
         )}
+        {virtualAllMode ? (
+          <div className="luma-vtable-shell" data-testid="virtual-table-shell">
+            {filteredProfiles.length === 0 ? (
+              <div style={{ padding: 48 }}>
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={statusTab === 'trash' ? '回收站为空' : '暂无匹配的浏览器窗口'}
+                >
+                  {statusTab !== 'trash' && (
+                    <Button type="primary" icon={<Plus size={14} />} onClick={openCreateProfile}>
+                      创建第一个窗口
+                    </Button>
+                  )}
+                </Empty>
+              </div>
+            ) : (
+              <div
+                ref={virtualScrollRef}
+                className="luma-vtable-scroll"
+                data-testid="virtual-table-body"
+                data-virtual-total={filteredProfiles.length}
+              >
+                <div
+                  className="luma-vtable-header"
+                  style={{ width: Math.max(totalTableScrollX, tableWrapWidth) }}
+                >
+                  <div className="luma-vtable-hcell" style={{ width: 38, justifyContent: 'center' }}>
+                    <input
+                      type="checkbox"
+                      className="luma-vcheck"
+                      checked={
+                        filteredProfiles.length > 0 &&
+                        selectedProfileIds.length === filteredProfiles.length
+                      }
+                      onChange={(e) =>
+                        setSelectedProfileIds(
+                          e.target.checked ? filteredProfiles.map((p) => p.id) : []
+                        )
+                      }
+                    />
+                  </div>
+                  {columns.map((col) => (
+                    <div
+                      key={String(col.key)}
+                      className="luma-vtable-hcell"
+                      style={{
+                        width: typeof col.width === 'number' ? col.width : 100,
+                        flex:
+                          !needsHorizontalScroll && col.key === 'name'
+                            ? '1 1 auto'
+                            : '0 0 auto',
+                      }}
+                    >
+                      {typeof col.title === 'function' ? col.title({}) : col.title}
+                    </div>
+                  ))}
+                </div>
+                <div
+                  style={{
+                    height: rowVirtualizer.getTotalSize(),
+                    width: Math.max(totalTableScrollX, tableWrapWidth),
+                    position: 'relative',
+                  }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((vRow) => {
+                    const record = filteredProfiles[vRow.index];
+                    if (!record) return null;
+                    return (
+                      <VirtualProfileRow
+                        key={record.id}
+                        profile={record}
+                        virtualIndex={vRow.index}
+                        startY={vRow.start}
+                        height={vRow.size}
+                        checked={selectedIdSet.has(record.id)}
+                        isTrash={statusTab === 'trash'}
+                        resolvedDark={resolvedDark}
+                        needsHorizontalScroll={needsHorizontalScroll}
+                        session={runningMap.get(record.id)}
+                        matchedRoute={lookupRoute(record)}
+                        detectedEngines={bootstrap?.detectedEngines}
+                        tagColors={prefs?.tags}
+                        colWidths={colWidths}
+                        showKernel={!hiddenCols.has('kernel')}
+                        showNote={!hiddenCols.has('note') && !prefs?.hideNotes}
+                        showTags={!hiddenCols.has('tags')}
+                        showProject={!hiddenCols.has('project')}
+                        showLastUsed={!hiddenCols.has('lastUsed')}
+                        onToggleSelect={handleToggleVirtualSelect}
+                        onToggleFavorite={handleToggleFavorite}
+                        onOpenOrFocus={handleOpenOrFocus}
+                        onCloseProfile={handleCloseProfile}
+                        onRestoreProfile={handleRestoreSingleProfile}
+                        onInspect={handleInspectTab}
+                        onOpenProxyModal={handleOpenProxyModalForProfile}
+                        onOpenContextMenu={handleOpenContextMenuAt}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="luma-vtable-footer">
+              <span className="tabular-nums" data-testid="virtual-table-stats">
+                虚拟滚动模式 · 共 {filteredProfiles.length} 个窗口 · 当前 DOM 仅挂载{' '}
+                {rowVirtualizer.getVirtualItems().length} 行
+              </span>
+              <Button
+                size="small"
+                onClick={() => void savePreferences({ perPage: 20 })}
+              >
+                切回分页 (20 条/页)
+              </Button>
+            </div>
+          </div>
+        ) : (
         <Table<ProfileView>
           rowKey="id"
           tableLayout="fixed"
@@ -2217,10 +2433,16 @@ export const WindowsPage: React.FC = () => {
             selectedRowKeys: selectedProfileIds,
             onChange: (keys) => setSelectedProfileIds(keys.map(Number)),
           }}
-          scroll={{
-            x: totalTableScrollX,
-            y: filteredProfiles.length > 8 ? 'calc(100vh - 256px)' : undefined,
-          }}
+          scroll={
+            needsHorizontalScroll
+              ? {
+                  x: totalTableScrollX,
+                  y: filteredProfiles.length > 8 ? 'calc(100vh - 256px)' : undefined,
+                }
+              : filteredProfiles.length > 8
+                ? { y: 'calc(100vh - 256px)' }
+                : undefined
+          }
           pagination={{
             pageSize: prefs?.perPage || 20,
             showSizeChanger: true,
@@ -2243,6 +2465,7 @@ export const WindowsPage: React.FC = () => {
             ),
           }}
         />
+        )}
       </div>
 
       {/* Commercial Row Context Menu */}

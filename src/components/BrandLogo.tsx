@@ -223,6 +223,7 @@ interface EnvChainBadgeProps {
   proxyHealthy?: 'ok' | 'warn' | 'err' | 'none';
   onQuickProxyClick?: () => void;
   quickProxySlot?: React.ReactNode;
+  lightweight?: boolean;
 }
 
 export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
@@ -236,6 +237,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
   proxyHealthy = 'none',
   onQuickProxyClick,
   quickProxySlot,
+  lightweight = false,
 }) => {
   const linkSvg = running ? (
     <span className="luma-chain-link" aria-hidden="true">
@@ -285,21 +287,55 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
     </span>
   );
 
+  const osTitle = `系统指纹：${os.toUpperCase()} ${osVersion || ''}`;
+  const proxyTitle = hasProxy
+    ? `代理线路：${proxyLabel}${countryCode ? ` (${COUNTRY_NAMES[countryCode] || countryCode})` : ''}`
+    : '直连网络（未配置独立代理）';
+
+  if (lightweight) {
+    return (
+      <span className={`luma-env-chain${running ? ' running' : ''}`}>
+        <span className={`luma-chain-node${running ? ' running-node' : ''}`} title={osTitle}>
+          <OsIcon os={os} size={13} />
+        </span>
+        {linkSvg}
+        <span className={`luma-chain-node${running ? ' running-node' : ''}`} title={proxyTitle}>
+          {hasProxy && countryCode ? (
+            <CountryFlagCircle code={countryCode} size={15} />
+          ) : (
+            <Wifi size={13} strokeWidth={1.85} />
+          )}
+          {proxyHealthy !== 'none' && <span className={`luma-chain-dot ${proxyHealthy}`} />}
+        </span>
+        {linkSvg}
+        {quickProxySlot ?? (
+          <button
+            type="button"
+            className="luma-chain-node clickable"
+            title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}
+            data-testid={profileId ? `quick-proxy-btn-${profileId}` : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickProxyClick?.();
+            }}
+            aria-label="切换代理"
+          >
+            <Plus size={12} strokeWidth={2.2} />
+          </button>
+        )}
+      </span>
+    );
+  }
+
   return (
     <span className={`luma-env-chain${running ? ' running' : ''}`}>
-      <Tooltip title={`系统指纹：${os.toUpperCase()} ${osVersion || ''}`}>
+      <Tooltip title={osTitle}>
         <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
           <OsIcon os={os} size={13} />
         </span>
       </Tooltip>
       {linkSvg}
-      <Tooltip
-        title={
-          hasProxy
-            ? `代理线路：${proxyLabel}${countryCode ? ` (${COUNTRY_NAMES[countryCode] || countryCode})` : ''}`
-            : '直连网络（未配置独立代理）'
-        }
-      >
+      <Tooltip title={proxyTitle}>
         <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
           {hasProxy && countryCode ? (
             <CountryFlagCircle code={countryCode} size={15} />

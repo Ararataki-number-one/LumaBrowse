@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_BATCH: usize = 100;
+pub const MAX_CREATE_BATCH: usize = 500;
 pub const MAX_PROFILES: usize = 3000;
 pub const MAX_TAGS: usize = 8;
 pub const MAX_TABS: usize = 32;
@@ -488,7 +489,7 @@ impl Preferences {
             return Err("API 端口范围为 1024～65535".into());
         }
         if !matches!(self.theme.as_str(), "system" | "dark" | "light")
-            || !matches!(self.per_page, 10 | 20 | 50 | 100)
+            || !matches!(self.per_page, 0 | 10 | 20 | 50 | 100)
         {
             return Err("显示设置无效".into());
         }
@@ -943,8 +944,8 @@ impl Library {
             return Ok(vec![id]);
         }
 
-        if !(1..=MAX_BATCH).contains(&count) {
-            return Err("单次最多批量创建 100 个窗口".into());
+        if !(1..=MAX_CREATE_BATCH).contains(&count) {
+            return Err("单次最多批量创建 500 个窗口".into());
         }
         if self.profiles.len() + count > MAX_PROFILES {
             return Err(format!("最多支持 {MAX_PROFILES} 个窗口").into());
@@ -1100,8 +1101,8 @@ impl Library {
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .collect();
-        if lines.is_empty() || lines.len() > MAX_BATCH {
-            return Err("每次可批量导入 1～100 条代理".into());
+        if lines.is_empty() || lines.len() > MAX_CREATE_BATCH {
+            return Err("每次可批量导入 1～500 条代理".into());
         }
         let mut staged = Vec::with_capacity(lines.len());
         let mut seen: HashSet<String> = self.routes.iter().map(|r| r.address.clone()).collect();
@@ -1237,32 +1238,38 @@ impl Library {
 
     pub fn project_summaries(&self, running_ids: &HashSet<u32>) -> Vec<ProjectSummary> {
         let mut names = vec![String::new()];
+        let mut seen = HashSet::new();
+        seen.insert(String::new());
         for g in &self.groups {
-            if !g.is_empty() && !names.contains(g) {
+            if !g.is_empty() && seen.insert(g.clone()) {
                 names.push(g.clone());
             }
         }
+        let mut tallies: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
         for p in &self.profiles {
-            if !p.archived && !p.config.group.is_empty() && !names.contains(&p.config.group) {
+            if p.archived {
+                continue;
+            }
+            if !p.config.group.is_empty() && seen.insert(p.config.group.clone()) {
                 names.push(p.config.group.clone());
             }
+            let entry = tallies.entry(p.config.group.as_str()).or_insert((0, 0));
+            entry.0 += 1;
+            if running_ids.contains(&p.id) {
+                entry.1 += 1;
+            }
         }
+        let fav_set: HashSet<&str> = self
+            .prefs
+            .favorite_projects
+            .iter()
+            .map(String::as_str)
+            .collect();
         let mut summaries: Vec<ProjectSummary> = names
             .into_iter()
             .map(|name| {
-                let count = self
-                    .profiles
-                    .iter()
-                    .filter(|p| !p.archived && p.config.group == name)
-                    .count();
-                let running = self
-                    .profiles
-                    .iter()
-                    .filter(|p| {
-                        !p.archived && p.config.group == name && running_ids.contains(&p.id)
-                    })
-                    .count();
-                let favorite = self.prefs.favorite_projects.iter().any(|f| f == &name);
+                let (count, running) = tallies.get(name.as_str()).copied().unwrap_or((0, 0));
+                let favorite = fav_set.contains(name.as_str());
                 let layout = self
                     .prefs
                     .project_layouts

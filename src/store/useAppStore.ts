@@ -10,6 +10,7 @@ import type {
   ThemeMode,
 } from '../api/types';
 import { resolveThemeDark } from '../theme/tokens';
+import { useTelemetryStore } from './useTelemetryStore';
 
 export type NavPage =
   | 'windows'
@@ -100,6 +101,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const data = await api.getBootstrapState();
       const dark = resolveThemeDark(data.prefs.theme);
       applyThemeAttr(dark);
+      useTelemetryStore.getState().syncFromRunning(data.running);
       const maximized = await api.windowIsMaximized().catch(() => false);
       set({
         bootstrap: data,
@@ -119,6 +121,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     unlisteners.push(
       await api.onProfileStatusChanged((ev) => {
+        if (!ev.running) {
+          useTelemetryStore.getState().clearProfile(ev.profileId);
+        } else if (ev.tabsCount !== undefined) {
+          useTelemetryStore.getState().setTabsCount(ev.profileId, ev.tabsCount);
+        }
         set((state) => {
           if (!state.bootstrap) return state;
           const prev = state.bootstrap.running.filter((r) => r.profileId !== ev.profileId);
@@ -150,33 +157,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       })
     );
 
+    // High-frequency 1 Hz telemetry updates go exclusively to useTelemetryStore (zero main store / table re-renders!)
     unlisteners.push(
       await api.onProxyTraffic((ev) => {
-        set((state) => {
-          if (!state.bootstrap) return state;
-          const running = state.bootstrap.running.map((r) =>
-            r.profileId === ev.profileId ? { ...r, bridge: ev.snapshot } : r
-          );
-          return {
-            bootstrap: { ...state.bootstrap, running },
-          };
-        });
+        useTelemetryStore.getState().setTraffic(ev.profileId, ev.snapshot);
       })
     );
 
     unlisteners.push(
       await api.onProfileTabsUpdated((ev) => {
-        set((state) => {
-          const nextTabs = { ...state.liveTabs, [ev.profileId]: ev.tabs };
-          if (!state.bootstrap) return { liveTabs: nextTabs };
-          const running = state.bootstrap.running.map((r) =>
-            r.profileId === ev.profileId ? { ...r, tabsCount: ev.tabs.length } : r
-          );
-          return {
-            liveTabs: nextTabs,
-            bootstrap: { ...state.bootstrap, running },
-          };
-        });
+        useTelemetryStore.getState().setTabs(ev.profileId, ev.tabs);
       })
     );
 
@@ -263,6 +253,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const data = await api.getBootstrapState();
       const dark = resolveThemeDark(data.prefs.theme);
       applyThemeAttr(dark);
+      useTelemetryStore.getState().syncFromRunning(data.running);
       set({ bootstrap: data, resolvedDark: dark, error: null });
     } catch (e) {
       set({ error: String(e) });
@@ -341,8 +332,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setProfileTabs: (profileId, tabs) => {
-    set((state) => ({
-      liveTabs: { ...state.liveTabs, [profileId]: tabs },
-    }));
+    useTelemetryStore.getState().setTabs(profileId, tabs);
   },
 }));

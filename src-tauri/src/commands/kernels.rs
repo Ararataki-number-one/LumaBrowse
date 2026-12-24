@@ -126,6 +126,7 @@ pub async fn install_kernel_from_catalog(
         }
     }
     let _ = state.persist();
+    state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "install_kernel");
     state.log_activity(
         Some(&app),
@@ -200,6 +201,7 @@ pub async fn install_kernel_from_zip(
     .map_err(err)?
     .map_err(err)?;
 
+    state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "install_kernel_zip");
     Ok(installed)
 }
@@ -216,6 +218,7 @@ pub fn remove_installed_kernel(
         lib.prefs.active_kernels.retain(|_, v| v != &kernel_id);
     }
     state.persist().map_err(err)?;
+    state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "remove_kernel");
     Ok(())
 }
@@ -237,6 +240,7 @@ pub fn set_active_kernel(
         }
     }
     state.persist().map_err(err)?;
+    state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "set_active_kernel");
     Ok(())
 }
@@ -262,6 +266,7 @@ pub fn set_custom_engine_path(
         }
     }
     state.persist().map_err(err)?;
+    state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "set_engine_path");
     Ok(state.detected_engines())
 }

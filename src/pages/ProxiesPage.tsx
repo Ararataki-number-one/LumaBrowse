@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp,
   Button,
@@ -87,8 +87,9 @@ export const ProxiesPage: React.FC = () => {
     return Array.from(s).sort();
   }, [routes]);
 
+  const deferredSearch = useDeferredValue(search);
   const filteredRoutes = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return routes.filter((r) => {
       if (countryFilter && r.countryCode.toUpperCase() !== countryFilter) return false;
       if (healthFilter === 'ok' && (r.lastError || r.lastLatencyMs === null)) return false;
@@ -102,7 +103,7 @@ export const ProxiesPage: React.FC = () => {
       }
       return true;
     });
-  }, [countryFilter, healthFilter, routes, search]);
+  }, [countryFilter, deferredSearch, healthFilter, routes]);
 
   const parsedStats = useMemo(() => {
     const existingDisplays = new Set(routes.map((r) => r.addressDisplay));
@@ -127,14 +128,23 @@ export const ProxiesPage: React.FC = () => {
     return { valid, duplicate, invalid, annotated };
   }, [parsedPreview, routes]);
 
+  // O(profiles + routes) single-pass index instead of O(routes * profiles) nested filter
   const boundCountMap = useMemo(() => {
+    const byDisplay = new Map<string, number>();
+    const nonEmptyDisplays: string[] = [];
+    for (const p of profiles) {
+      if (p.trashed !== 0 || !p.proxyDisplay) continue;
+      byDisplay.set(p.proxyDisplay, (byDisplay.get(p.proxyDisplay) ?? 0) + 1);
+      nonEmptyDisplays.push(p.proxyDisplay);
+    }
     const map = new Map<string, number>();
     for (const r of routes) {
-      const count = profiles.filter(
-        (p) =>
-          p.trashed === 0 &&
-          (p.proxyDisplay === r.addressDisplay || (r.hostPort && p.proxyDisplay.includes(r.hostPort)))
-      ).length;
+      let count = byDisplay.get(r.addressDisplay) ?? 0;
+      if (count === 0 && r.hostPort) {
+        for (const disp of nonEmptyDisplays) {
+          if (disp.includes(r.hostPort)) count += 1;
+        }
+      }
       map.set(r.id, count);
     }
     return map;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp,
   Button,
@@ -49,7 +49,15 @@ export const AccountsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   const accounts = bootstrap?.accounts ?? [];
-  const profiles = bootstrap?.profiles.filter((p) => p.trashed === 0) ?? [];
+  const profiles = useMemo(
+    () => (bootstrap?.profiles ?? []).filter((p) => p.trashed === 0),
+    [bootstrap?.profiles]
+  );
+  const profileByIdMap = useMemo(() => {
+    const m = new Map<number, (typeof profiles)[number]>();
+    for (const p of profiles) m.set(p.id, p);
+    return m;
+  }, [profiles]);
 
   useEffect(() => {
     const withTotp = accounts.filter((a) => a.hasTotp);
@@ -74,8 +82,9 @@ export const AccountsPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [accounts]);
 
+  const deferredSearch = useDeferredValue(search);
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return accounts.filter((a) => {
       if (profileFilter !== undefined && a.profileId !== profileFilter) return false;
       if (q) {
@@ -83,7 +92,7 @@ export const AccountsPage: React.FC = () => {
       }
       return true;
     });
-  }, [accounts, profileFilter, search]);
+  }, [accounts, deferredSearch, profileFilter]);
 
   const openModal = (acc?: PlatformAccountView) => {
     setEditing(acc ?? null);
@@ -160,7 +169,7 @@ export const AccountsPage: React.FC = () => {
       key: 'profile',
       width: 165,
       render: (_, a) => {
-        const prof = profiles.find((p) => p.id === a.profileId);
+        const prof = profileByIdMap.get(a.profileId);
         return prof ? (
           <Tag
             color="blue"

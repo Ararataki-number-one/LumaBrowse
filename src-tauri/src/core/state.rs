@@ -121,18 +121,32 @@ pub struct AppState {
     pub control_server: Mutex<Option<ControlServer>>,
     pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
     pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
+    pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,
 }
 
 impl AppState {
     pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
         let storage = Storage::open(&data_dir)?;
         let installed = engine_manager::list_installed_with_shared(&data_dir);
-        let detected_major =
-            engines::detect_engines(&exe_dir, &BTreeMap::new(), &BTreeMap::new(), &installed)
-                .into_iter()
-                .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
-                .map(|e| e.version);
+        let initial_detected =
+            engines::detect_engines(&exe_dir, &BTreeMap::new(), &BTreeMap::new(), &installed);
+        let detected_major = initial_detected
+            .iter()
+            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+            .map(|e| e.version.clone());
         let library = storage.load_library_aligned(detected_major.as_deref())?;
+        let detected_final =
+            if library.prefs.engine_paths.is_empty() && library.prefs.active_kernels.is_empty() {
+                initial_detected
+            } else {
+                engines::detect_engines(
+                    &exe_dir,
+                    &library.prefs.engine_paths,
+                    &library.prefs.active_kernels,
+                    &installed,
+                )
+            };
         let recovery = storage.load_live_session();
         let state = Arc::new(Self {
             data_dir,
@@ -147,8 +161,15 @@ impl AppState {
             control_server: Mutex::new(None),
             catalog_cache: Mutex::new(None),
             kernel_download_cancels: Mutex::new(BTreeMap::new()),
+            installed_kernels_cache: Mutex::new(Some(installed)),
+            detected_engines_cache: Mutex::new(Some(detected_final)),
         });
         Ok(state)
+    }
+
+    pub fn invalidate_engine_cache(&self) {
+        *self.installed_kernels_cache.lock().unwrap() = None;
+        *self.detected_engines_cache.lock().unwrap() = None;
     }
 
     pub fn persist(&self) -> Result<()> {
@@ -203,10 +224,22 @@ impl AppState {
     }
 
     pub fn installed_kernels(&self) -> Vec<InstalledKernel> {
-        engine_manager::list_installed_with_shared(&self.data_dir)
+        let mut guard = self.installed_kernels_cache.lock().unwrap();
+        if let Some(ref cached) = *guard {
+            return cached.clone();
+        }
+        let fresh = engine_manager::list_installed_with_shared(&self.data_dir);
+        *guard = Some(fresh.clone());
+        fresh
     }
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {
+        {
+            let guard = self.detected_engines_cache.lock().unwrap();
+            if let Some(ref cached) = *guard {
+                return cached.clone();
+            }
+        }
         let (paths, active) = {
             let lib = self.library.read().unwrap();
             (
@@ -215,7 +248,9 @@ impl AppState {
             )
         };
         let installed = self.installed_kernels();
-        engines::detect_engines(&self.exe_dir, &paths, &active, &installed)
+        let fresh = engines::detect_engines(&self.exe_dir, &paths, &active, &installed);
+        *self.detected_engines_cache.lock().unwrap() = Some(fresh.clone());
+        fresh
     }
 
     pub fn running_window_rects(&self, ids: Option<&[u32]>) -> Vec<WindowRectView> {
@@ -479,12 +514,16 @@ impl AppState {
             .spawn(move || {
                 let mut tick = 0u64;
                 loop {
+                    if !session.alive.load(Ordering::Acquire) {
+                        break;
+                    }
                     match child.try_wait() {
                         Ok(Some(_)) | Err(_) => break,
                         Ok(None) => {}
                     }
                     tick += 1;
-                    if tick.is_multiple_of(8)
+                    // Smooth 1 Hz live bridge telemetry updates (isolated in frontend useTelemetryStore)
+                    if tick.is_multiple_of(4)
                         && let Some(ref b) = session.bridge
                         && let Some(ref handle) = app
                     {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import {
   App as AntApp,
   Button,
@@ -39,7 +39,25 @@ export const ExtensionsPage: React.FC = () => {
 
   const extensions = bootstrap?.extensions ?? [];
   const profiles = bootstrap?.profiles ?? [];
-  const activeProfiles = useMemo(() => profiles.filter((p) => p.trashed === 0 && !p.archived), [profiles]);
+  const activeProfiles = useMemo(
+    () => profiles.filter((p) => p.trashed === 0 && !p.archived),
+    [profiles]
+  );
+  // O(profiles * avgExts) pre-index instead of O(extensions * profiles) per row render
+  const mountedByExtId = useMemo(() => {
+    const map = new Map<string, typeof activeProfiles>();
+    for (const p of activeProfiles) {
+      for (const eid of p.config.extensionIds) {
+        let list = map.get(eid);
+        if (!list) {
+          list = [];
+          map.set(eid, list);
+        }
+        list.push(p);
+      }
+    }
+    return map;
+  }, [activeProfiles]);
 
   const openMountModal = (ext: ExtensionEntry) => {
     const currentlyMounted = activeProfiles
@@ -72,8 +90,9 @@ export const ExtensionsPage: React.FC = () => {
     return Array.from(s);
   }, [extensions]);
 
+  const deferredSearch = useDeferredValue(search);
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return extensions.filter((e) => {
       if (groupFilter && e.group !== groupFilter) return false;
       if (q) {
@@ -81,7 +100,7 @@ export const ExtensionsPage: React.FC = () => {
       }
       return true;
     });
-  }, [extensions, groupFilter, search]);
+  }, [deferredSearch, extensions, groupFilter]);
 
   const handleImportFolder = async () => {
     if (!isTauriRuntime()) {
@@ -222,7 +241,7 @@ export const ExtensionsPage: React.FC = () => {
       key: 'bound',
       width: 115,
       render: (_, e) => {
-        const mounted = activeProfiles.filter((p) => p.config.extensionIds.includes(e.id));
+        const mounted = mountedByExtId.get(e.id) ?? [];
         const tip =
           mounted.length > 0
             ? mounted.map((p) => `${formatProfileCode(p.id)} · ${p.config.name}`).join(' / ')
@@ -363,6 +382,7 @@ export const ExtensionsPage: React.FC = () => {
         onOk={() => void handleConfirmMount()}
         confirmLoading={mountBusy}
         okText={`保存挂载 (${mountProfileIds.length})`}
+        transitionName=""
         width={520}
       >
         <div data-testid="mount-ext-modal" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
