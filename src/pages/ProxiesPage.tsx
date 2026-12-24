@@ -6,6 +6,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Popover,
   Progress,
   Select,
   Space,
@@ -18,29 +19,36 @@ import {
   Activity,
   Compass,
   Edit3,
+  ExternalLink,
+  FolderKanban,
   Globe,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { ParsedProxyPreview, ProbeResult, RouteView } from '../api/types';
+import type { ParsedProxyPreview, ProbeResult, ProfileView, RouteView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
-import { COUNTRY_NAMES } from '../theme/tokens';
+import { COUNTRY_NAMES, formatProfileCode } from '../theme/tokens';
 import { CountryFlagCircle } from '../components/BrandLogo';
 
 export const ProxiesPage: React.FC = () => {
   const { message } = AntApp.useApp();
-  const { bootstrap, probeProgress, refreshState } = useAppStore();
+  const { bootstrap, probeProgress, setInspectorProfileId, setPage, refreshState } = useAppStore();
 
   const [search, setSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState<string>('__all__');
   const [countryFilter, setCountryFilter] = useState<string>('');
   const [healthFilter, setHealthFilter] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [probing, setProbing] = useState(false);
+  const [dedupBusy, setDedupBusy] = useState(false);
+  const [batchGroupOpen, setBatchGroupOpen] = useState(false);
+  const [batchGroupValue, setBatchGroupValue] = useState('');
 
   // Local network probe
   const [localNet, setLocalNet] = useState<ProbeResult | null>(null);
@@ -92,10 +100,42 @@ export const ProxiesPage: React.FC = () => {
     [routes]
   );
 
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let ungrouped = 0;
+    for (const r of routes) {
+      const g = (r.group || '').trim();
+      if (!g) {
+        ungrouped += 1;
+      } else {
+        counts.set(g, (counts.get(g) ?? 0) + 1);
+      }
+    }
+    return {
+      ungrouped,
+      named: Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+    };
+  }, [routes]);
+
+  const duplicateEstimate = useMemo(() => {
+    const seen = new Set<string>();
+    let dups = 0;
+    for (const r of routes) {
+      const key = `${r.scheme}|${r.hostPort.toLowerCase()}|${r.hasAuth ? '1' : '0'}`;
+      if (seen.has(key)) dups += 1;
+      else seen.add(key);
+    }
+    return dups;
+  }, [routes]);
+
   const deferredSearch = useDeferredValue(search);
   const filteredRoutes = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     return routes.filter((r) => {
+      if (groupFilter === '__ungrouped__' && (r.group || '').trim() !== '') return false;
+      if (groupFilter !== '__all__' && groupFilter !== '__ungrouped__' && (r.group || '').trim() !== groupFilter) {
+        return false;
+      }
       if (countryFilter && r.countryCode.toUpperCase() !== countryFilter) return false;
       if (healthFilter === 'ok' && (r.lastError || r.lastLatencyMs === null)) return false;
       if (healthFilter === 'err' && !r.lastError) return false;
@@ -108,7 +148,7 @@ export const ProxiesPage: React.FC = () => {
       }
       return true;
     });
-  }, [countryFilter, deferredSearch, healthFilter, routes]);
+  }, [countryFilter, deferredSearch, groupFilter, healthFilter, routes]);
 
   const parsedStats = useMemo(() => {
     const existingDisplays = new Set(routes.map((r) => r.addressDisplay));
@@ -133,27 +173,67 @@ export const ProxiesPage: React.FC = () => {
     return { valid, duplicate, invalid, annotated };
   }, [parsedPreview, routes]);
 
-  // O(profiles + routes) single-pass index instead of O(routes * profiles) nested filter
-  const boundCountMap = useMemo(() => {
-    const byDisplay = new Map<string, number>();
-    const nonEmptyDisplays: string[] = [];
+  // O(profiles + routes) single-pass reverse lookup index for bidirectional proxy <-> profile inspection
+  const boundProfilesMap = useMemo(() => {
+    const byDisplay = new Map<string, ProfileView[]>();
+    const activeWithProxy: ProfileView[] = [];
     for (const p of profiles) {
-      if (p.trashed !== 0 || !p.proxyDisplay) continue;
-      byDisplay.set(p.proxyDisplay, (byDisplay.get(p.proxyDisplay) ?? 0) + 1);
-      nonEmptyDisplays.push(p.proxyDisplay);
-    }
-    const map = new Map<string, number>();
-    for (const r of routes) {
-      let count = byDisplay.get(r.addressDisplay) ?? 0;
-      if (count === 0 && r.hostPort) {
-        for (const disp of nonEmptyDisplays) {
-          if (disp.includes(r.hostPort)) count += 1;
-        }
+      if (p.trashed !== 0 || p.archived || !p.proxyDisplay) continue;
+      let list = byDisplay.get(p.proxyDisplay);
+      if (!list) {
+        list = [];
+        byDisplay.set(p.proxyDisplay, list);
       }
-      map.set(r.id, count);
+      list.push(p);
+      activeWithProxy.push(p);
+    }
+    const map = new Map<string, ProfileView[]>();
+    for (const r of routes) {
+      const exact = byDisplay.get(r.addressDisplay);
+      if (exact && exact.length > 0) {
+        map.set(r.id, exact);
+      } else if (r.hostPort) {
+        const matched = activeWithProxy.filter((p) => p.proxyDisplay.includes(r.hostPort));
+        map.set(r.id, matched);
+      } else {
+        map.set(r.id, []);
+      }
     }
     return map;
   }, [profiles, routes]);
+
+  const handleDeduplicate = async () => {
+    setDedupBusy(true);
+    try {
+      const res = await api.deduplicateRoutes();
+      await refreshState();
+      if (res && res.removed > 0) {
+        message.success(
+          `去重完成：已合并移除 ${res.removed} 条重复节点，保留 ${res.kept} 条最优线路（重绑 ${res.remappedProfiles} 个窗口）`
+        );
+      } else {
+        message.info('当前代理池无重复节点');
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setDedupBusy(false);
+    }
+  };
+
+  const handleBatchGroupSave = async () => {
+    if (selectedIds.length === 0) return;
+    try {
+      const n = await api.batchUpdateRouteGroup(selectedIds, batchGroupValue.trim());
+      setBatchGroupOpen(false);
+      setBatchGroupValue('');
+      setSelectedIds([]);
+      await refreshState();
+      message.success(`已更新 ${n} 条代理的分组`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
 
   const handleProbe = async (ids: string[]) => {
     if (ids.length === 0) return;
@@ -330,12 +410,63 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '已绑窗口',
       key: 'bound',
-      width: 82,
-      render: (_, r) => (
-        <span className="tabular-nums" style={{ fontWeight: 600 }}>
-          {boundCountMap.get(r.id) ?? 0}
-        </span>
-      ),
+      width: 96,
+      render: (_, r) => {
+        const boundList = boundProfilesMap.get(r.id) ?? [];
+        if (boundList.length === 0) {
+          return (
+            <span className="tabular-nums" style={{ color: 'var(--luma-text-muted)', fontSize: 12.5 }}>
+              0
+            </span>
+          );
+        }
+        return (
+          <Popover
+            trigger="click"
+            placement="bottom"
+            destroyOnHidden
+            transitionName=""
+            title={`绑定此线路的窗口 (${boundList.length})`}
+            content={
+              <div
+                data-testid={`route-bound-popover-${r.id}`}
+                style={{ width: 256, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}
+              >
+                {boundList.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`route-bound-jump-${p.id}`}
+                    className="luma-context-menu-item"
+                    style={{ justifyContent: 'space-between', padding: '5px 8px' }}
+                    onClick={() => {
+                      setPage('windows');
+                      setInspectorProfileId(p.id, 'overview');
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <strong className="tabular-nums" style={{ color: 'var(--luma-accent)', marginRight: 6 }}>
+                        {formatProfileCode(p.id)}
+                      </strong>
+                      {p.config.name}
+                    </span>
+                    <ExternalLink size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
+                  </button>
+                ))}
+              </div>
+            }
+          >
+            <Tag
+              color="blue"
+              data-testid={`route-bound-btn-${r.id}`}
+              className="tabular-nums"
+              style={{ margin: 0, cursor: 'pointer', fontWeight: 600 }}
+            >
+              {boundList.length} 个窗口
+            </Tag>
+          </Popover>
+        );
+      },
     },
     {
       title: '操作',
@@ -343,7 +474,7 @@ export const ProxiesPage: React.FC = () => {
       width: 204,
       fixed: 'right',
       render: (_, r) => {
-        const boundCnt = boundCountMap.get(r.id) ?? 0;
+        const boundCnt = (boundProfilesMap.get(r.id) ?? []).length;
         const canSyncGeo = boundCnt > 0 && Boolean(r.timezone || r.countryCode);
         return (
           <Space size={4}>
@@ -435,6 +566,54 @@ export const ProxiesPage: React.FC = () => {
         </div>
       )}
 
+      {/* Proxy Pool Group Pills Bar */}
+      {routes.length > 0 && (
+        <div
+          data-testid="proxy-groups-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'wrap',
+            marginBottom: 8,
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>分组：</span>
+          <button
+            type="button"
+            data-testid="proxy-group-pill-all"
+            className={`luma-preset-pill${groupFilter === '__all__' ? ' active' : ''}`}
+            onClick={() => setGroupFilter('__all__')}
+          >
+            <span>全部 ({routes.length})</span>
+          </button>
+          {groupCounts.ungrouped > 0 && (
+            <button
+              type="button"
+              data-testid="proxy-group-pill-ungrouped"
+              className={`luma-preset-pill${groupFilter === '__ungrouped__' ? ' active' : ''}`}
+              onClick={() => setGroupFilter('__ungrouped__')}
+            >
+              <span>未分组 ({groupCounts.ungrouped})</span>
+            </button>
+          )}
+          {groupCounts.named.map(([grp, cnt]) => (
+            <button
+              key={grp}
+              type="button"
+              data-testid={`proxy-group-pill-${grp}`}
+              className={`luma-preset-pill${groupFilter === grp ? ' active' : ''}`}
+              onClick={() => setGroupFilter(grp)}
+            >
+              <span>
+                {grp} ({cnt})
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="luma-toolbar-row" style={{ paddingTop: 2 }}>
         <div className="luma-toolbar-group">
           <Button
@@ -482,6 +661,18 @@ export const ProxiesPage: React.FC = () => {
           />
         </div>
         <div className="luma-toolbar-group">
+          {routes.length > 1 && (
+            <Button
+              icon={<Sparkles size={13} />}
+              data-testid="proxy-dedup-btn"
+              loading={dedupBusy}
+              type={duplicateEstimate > 0 ? 'primary' : 'default'}
+              ghost={duplicateEstimate > 0}
+              onClick={() => void handleDeduplicate()}
+            >
+              一键去重{duplicateEstimate > 0 ? ` (${duplicateEstimate})` : ''}
+            </Button>
+          )}
           {failedRouteIds.length > 0 && (
             <Button
               danger
@@ -495,19 +686,28 @@ export const ProxiesPage: React.FC = () => {
             </Button>
           )}
           {selectedIds.length > 0 && (
-            <Popconfirm
-              title={`确认删除已选 ${selectedIds.length} 条代理？`}
-              onConfirm={async () => {
-                await api.deleteRoutes(selectedIds);
-                setSelectedIds([]);
-                await refreshState();
-                message.success('已批量删除所选代理');
-              }}
-            >
-              <Button danger icon={<Trash2 size={14} />}>
-                删除已选 ({selectedIds.length})
+            <>
+              <Button
+                icon={<FolderKanban size={13} />}
+                data-testid="proxy-batch-group-btn"
+                onClick={() => setBatchGroupOpen(true)}
+              >
+                批量分组 ({selectedIds.length})
               </Button>
-            </Popconfirm>
+              <Popconfirm
+                title={`确认删除已选 ${selectedIds.length} 条代理？`}
+                onConfirm={async () => {
+                  await api.deleteRoutes(selectedIds);
+                  setSelectedIds([]);
+                  await refreshState();
+                  message.success('已批量删除所选代理');
+                }}
+              >
+                <Button danger icon={<Trash2 size={14} />}>
+                  删除已选 ({selectedIds.length})
+                </Button>
+              </Popconfirm>
+            </>
           )}
           <Button
             icon={<RefreshCw size={14} />}
@@ -674,6 +874,22 @@ export const ProxiesPage: React.FC = () => {
             </div>
           )}
         </Space>
+      </Modal>
+
+      <Modal
+        title={`为已选 ${selectedIds.length} 条代理统一设置分组`}
+        open={batchGroupOpen}
+        transitionName=""
+        onCancel={() => setBatchGroupOpen(false)}
+        onOk={() => void handleBatchGroupSave()}
+        okText="应用分组"
+      >
+        <Input
+          placeholder="输入目标分组名（留空则移入未分组）"
+          value={batchGroupValue}
+          onChange={(e) => setBatchGroupValue(e.target.value)}
+          onPressEnter={() => void handleBatchGroupSave()}
+        />
       </Modal>
     </div>
   );

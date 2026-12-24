@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Square,
   Star,
+  Trash2,
 } from 'lucide-react';
 import type {
   BridgeSnapshot,
@@ -239,6 +240,7 @@ interface MemoActionCellProps {
   onOpenOrFocus: (p: ProfileView) => void;
   onCloseProfile: (p: ProfileView) => void;
   onRestoreProfile: (p: ProfileView) => void;
+  onPurgeProfile?: (p: ProfileView) => void;
   lightweight?: boolean;
 }
 
@@ -250,20 +252,35 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
     onOpenOrFocus,
     onCloseProfile,
     onRestoreProfile,
+    onPurgeProfile,
     lightweight = false,
   }) => {
     recordRowCellRender(profile.id);
     if (lightweight) {
       if (isTrash) {
         return (
-          <button
-            type="button"
-            className="luma-vaction-btn"
-            onClick={() => onRestoreProfile(profile)}
-          >
-            <RotateCcw size={12} />
-            <span>恢复</span>
-          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <button
+              type="button"
+              className="luma-vaction-btn"
+              data-testid={`restore-profile-btn-${profile.id}`}
+              onClick={() => onRestoreProfile(profile)}
+            >
+              <RotateCcw size={12} />
+              <span>恢复</span>
+            </button>
+            {onPurgeProfile && (
+              <button
+                type="button"
+                title="彻底删除并释放磁盘缓存"
+                className="luma-vaction-btn danger icon-only"
+                data-testid={`purge-profile-btn-${profile.id}`}
+                onClick={() => onPurgeProfile(profile)}
+              >
+                <Trash2 size={12} />
+              </button>
+            )}
+          </div>
         );
       }
       return (
@@ -293,13 +310,27 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
     }
     if (isTrash) {
       return (
-        <Button
-          size="small"
-          icon={<RotateCcw size={13} />}
-          onClick={() => onRestoreProfile(profile)}
-        >
-          恢复
-        </Button>
+        <Space size={4}>
+          <Button
+            size="small"
+            data-testid={`restore-profile-btn-${profile.id}`}
+            icon={<RotateCcw size={13} />}
+            onClick={() => onRestoreProfile(profile)}
+          >
+            恢复
+          </Button>
+          {onPurgeProfile && (
+            <Tooltip title="彻底删除并释放磁盘缓存">
+              <Button
+                size="small"
+                danger
+                data-testid={`purge-profile-btn-${profile.id}`}
+                icon={<Trash2 size={12} />}
+                onClick={() => onPurgeProfile(profile)}
+              />
+            </Tooltip>
+          )}
+        </Space>
       );
     }
     return (
@@ -388,6 +419,7 @@ export interface VirtualProfileRowProps {
   onOpenOrFocus: (p: ProfileView) => void;
   onCloseProfile: (p: ProfileView) => void;
   onRestoreProfile: (p: ProfileView) => void;
+  onPurgeProfile?: (p: ProfileView) => void;
   onInspect: (profileId: number, tab: string) => void;
   onOpenProxyModal: (p: ProfileView) => void;
   onOpenContextMenu: (p: ProfileView, x: number, y: number) => void;
@@ -423,6 +455,7 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     onOpenOrFocus,
     onCloseProfile,
     onRestoreProfile,
+    onPurgeProfile,
     onInspect,
     onOpenProxyModal,
     onOpenContextMenu,
@@ -588,6 +621,7 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             onOpenOrFocus={onOpenOrFocus}
             onCloseProfile={onCloseProfile}
             onRestoreProfile={onRestoreProfile}
+            onPurgeProfile={onPurgeProfile}
           />
         </div>
 

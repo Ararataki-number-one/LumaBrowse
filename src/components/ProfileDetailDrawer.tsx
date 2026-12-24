@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import {
   ArrowDownUp,
+  Bookmark,
   Copy,
   ExternalLink,
   Globe,
@@ -31,7 +32,13 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
-import type { CdpTarget, CookieParsePreview, ProfileCookiesView, TotpPreview } from '../api/types';
+import type {
+  BookmarkItem,
+  CdpTarget,
+  CookieParsePreview,
+  ProfileCookiesView,
+  TotpPreview,
+} from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import {
@@ -88,6 +95,11 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [cookiePreviewErr, setCookiePreviewErr] = useState<string>('');
 
   const [totpMap, setTotpMap] = useState<Record<string, TotpPreview>>({});
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [bmLoading, setBmLoading] = useState(false);
+  const [bmTitle, setBmTitle] = useState('');
+  const [bmUrl, setBmUrl] = useState('');
+  const [bmSaving, setBmSaving] = useState(false);
 
   useEffect(() => {
     if (!cookieModalOpen || !inspectorProfileId) {
@@ -164,14 +176,72 @@ export const ProfileDetailDrawer: React.FC = () => {
     }
   }, [inspectorProfileId, message]);
 
+  const loadBookmarks = useCallback(async () => {
+    if (!inspectorProfileId) return;
+    setBmLoading(true);
+    try {
+      const list = await api.listProfileBookmarks(inspectorProfileId);
+      setBookmarks(list || []);
+    } catch {
+      setBookmarks([]);
+    } finally {
+      setBmLoading(false);
+    }
+  }, [inspectorProfileId]);
+
   useEffect(() => {
     if (!inspectorProfileId) return;
     if (activeTab === 'tabs' && runningSession) {
       void loadLiveTabs();
     } else if (activeTab === 'accounts') {
       void loadCookies();
+    } else if (activeTab === 'bookmarks') {
+      void loadBookmarks();
     }
-  }, [activeTab, inspectorProfileId, loadCookies, loadLiveTabs, runningSession]);
+  }, [activeTab, inspectorProfileId, loadBookmarks, loadCookies, loadLiveTabs, runningSession]);
+
+  const handleAddBookmark = async () => {
+    if (!inspectorProfileId) return;
+    const rawUrl = bmUrl.trim();
+    if (!rawUrl) {
+      message.warning('请输入书签网址（https:// 或 http:// 开头）');
+      return;
+    }
+    const nextUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const nextItems: BookmarkItem[] = [
+      ...bookmarks.filter((b) => b.url !== nextUrl),
+      { title: bmTitle.trim() || nextUrl, url: nextUrl },
+    ];
+    setBmSaving(true);
+    try {
+      const saved = await api.saveProfileBookmarks(inspectorProfileId, nextItems);
+      setBookmarks(saved || nextItems);
+      setBmTitle('');
+      setBmUrl('');
+      await refreshState();
+      message.success('已保存书签（下次启动 Chromium 自动同步至书签栏）');
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setBmSaving(false);
+    }
+  };
+
+  const handleDeleteBookmark = async (urlToRemove: string) => {
+    if (!inspectorProfileId) return;
+    const nextItems = bookmarks.filter((b) => b.url !== urlToRemove);
+    setBmSaving(true);
+    try {
+      const saved = await api.saveProfileBookmarks(inspectorProfileId, nextItems);
+      setBookmarks(saved || nextItems);
+      await refreshState();
+      message.success('已移除书签');
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setBmSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!inspectorProfileId || activeTab !== 'accounts') return;
@@ -1184,6 +1254,133 @@ export const ProfileDetailDrawer: React.FC = () => {
                       </div>
                     )}
                   </div>
+                </div>
+              ),
+            },
+            {
+              key: 'bookmarks',
+              label: (
+                <span data-testid="drawer-tab-bookmarks">
+                  书签栏 ({profile.bookmarksCount})
+                </span>
+              ),
+              children: (
+                <div
+                  data-testid="drawer-bookmarks-panel"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+                >
+                  <div
+                    className="luma-subtle-box"
+                    style={{
+                      padding: '10px 12px',
+                      fontSize: 12,
+                      color: 'var(--luma-text-secondary)',
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    此处配置的业务书签会在启动独立 Fingerprint-Chromium / Chrome 时无损合并写入原生书签栏（自动保留浏览器内自建书签不覆盖，并自动开启书签栏显示）。
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <Input
+                      size="small"
+                      data-testid="drawer-bm-title-input"
+                      placeholder="书签名称（如：Amazon 后台）"
+                      style={{ width: 170 }}
+                      value={bmTitle}
+                      onChange={(e) => setBmTitle(e.target.value)}
+                    />
+                    <Input
+                      size="small"
+                      data-testid="drawer-bm-url-input"
+                      placeholder="https://sellercentral.amazon.com/"
+                      style={{ flex: 1, minWidth: 200 }}
+                      value={bmUrl}
+                      onChange={(e) => setBmUrl(e.target.value)}
+                      onPressEnter={() => void handleAddBookmark()}
+                    />
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<Plus size={13} />}
+                      data-testid="drawer-bm-add-btn"
+                      loading={bmSaving}
+                      onClick={() => void handleAddBookmark()}
+                    >
+                      添加书签
+                    </Button>
+                  </div>
+
+                  {bmLoading ? (
+                    <div className="luma-subtle-box" style={{ padding: 16, textAlign: 'center', fontSize: 12.5 }}>
+                      正在读取书签列表...
+                    </div>
+                  ) : bookmarks.length === 0 ? (
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description="当前窗口尚未配置集中书签，可在上方添加或在窗口列表批量下发"
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {bookmarks.map((bm, idx) => (
+                        <div
+                          key={bm.url}
+                          data-testid="drawer-bm-item"
+                          className="luma-subtle-box"
+                          style={{
+                            padding: '8px 10px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <Bookmark size={14} color="var(--luma-accent)" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, fontSize: 12.5 }}>{bm.title}</div>
+                              <div
+                                className="luma-selectable"
+                                style={{
+                                  fontSize: 11.5,
+                                  color: 'var(--luma-text-muted)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {bm.url}
+                              </div>
+                            </div>
+                          </div>
+                          <Space size={4}>
+                            {runningSession && (
+                              <Tooltip title="在当前运行窗口打开此书签">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<ExternalLink size={13} />}
+                                  onClick={async () => {
+                                    await api.createProfileTab(profile.id, bm.url);
+                                    message.success(`已在窗口中打开「${bm.title}」`);
+                                  }}
+                                />
+                              </Tooltip>
+                            )}
+                            <Button
+                              size="small"
+                              type="text"
+                              danger
+                              data-testid={`drawer-bm-del-${idx}`}
+                              icon={<Trash2 size={13} />}
+                              loading={bmSaving}
+                              onClick={() => void handleDeleteBookmark(bm.url)}
+                            />
+                          </Space>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ),
             },

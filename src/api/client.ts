@@ -1,13 +1,16 @@
 import type {
   ActivityEntry,
   BackupPreview,
+  BatchCloneProfilePayload,
   BatchProfileEditPayload,
+  BookmarkItem,
   BootstrapState,
   BridgeSnapshot,
   CatalogKernel,
   CdpTarget,
   ControlApiStatus,
   CookieParsePreview,
+  DeduplicateRoutesReport,
   DetectedEngine,
   EngineFamily,
   ExtensionEntry,
@@ -29,6 +32,7 @@ import type {
   ProfileView,
   ProxyProbeProgressEvent,
   ProxyTrafficEvent,
+  PurgeTrashReport,
   RouteInput,
   RouteView,
   ThemeMode,
@@ -160,7 +164,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.7.0',
+  version: '2.8.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -356,6 +360,12 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       }
       return out as T;
     }
+    case 'list_profile_bookmarks':
+      return [] as T;
+    case 'deduplicate_routes':
+      return { removed: 0, kept: mockState.routes.length, remappedProfiles: 0 } as T;
+    case 'purge_trashed_profiles':
+      return { purgedCount: 0, freedBytes: 0 } as T;
     case 'window_is_maximized':
       return false as T;
     case 'fetch_kernel_catalog':
@@ -433,9 +443,19 @@ export const api = {
   inlineUpdateProfile: (payload: InlineProfileUpdatePayload) =>
     tauriInvoke<ProfileView>('inline_update_profile', { payload }),
   cloneProfile: (id: number) => tauriInvoke<ProfileView>('clone_profile', { id }),
+  batchCloneProfile: (payload: BatchCloneProfilePayload) =>
+    tauriInvoke<ProfileView[]>('batch_clone_profile', { payload }),
+  listProfileBookmarks: (profileId: number) =>
+    tauriInvoke<BookmarkItem[]>('list_profile_bookmarks', { profileId }),
+  saveProfileBookmarks: (profileId: number, items: BookmarkItem[]) =>
+    tauriInvoke<BookmarkItem[]>('save_profile_bookmarks', { profileId, items }),
+  batchApplyBookmarks: (profileIds: number[], items: BookmarkItem[]) =>
+    tauriInvoke<number>('batch_apply_bookmarks', { profileIds, items }),
   deleteProfiles: (ids: number[], permanent = false) =>
     tauriInvoke<void>('delete_profiles', { ids, permanent }),
   restoreProfiles: (ids: number[]) => tauriInvoke<void>('restore_profiles', { ids }),
+  purgeTrashedProfiles: (ids?: number[]) =>
+    tauriInvoke<PurgeTrashReport>('purge_trashed_profiles', { ids: ids ?? null }),
   reorderProfiles: (orderedIds: number[]) =>
     tauriInvoke<void>('reorder_profiles', { orderedIds }),
   batchEditProfiles: (payload: BatchProfileEditPayload) =>
@@ -497,6 +517,9 @@ export const api = {
   listRoutes: () => tauriInvoke<RouteView[]>('list_routes'),
   saveRoute: (input: RouteInput) => tauriInvoke<RouteView>('save_route', { input }),
   deleteRoutes: (ids: string[]) => tauriInvoke<void>('delete_routes', { ids }),
+  deduplicateRoutes: () => tauriInvoke<DeduplicateRoutesReport>('deduplicate_routes'),
+  batchUpdateRouteGroup: (ids: string[], group: string) =>
+    tauriInvoke<number>('batch_update_route_group', { ids, group }),
   smartParseProxies: (rawText: string) =>
     tauriInvoke<ParsedProxyPreview[]>('smart_parse_proxies', { rawText }),
   batchImportRoutes: (rawText: string, group: string) =>

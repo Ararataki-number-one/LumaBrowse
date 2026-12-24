@@ -5,13 +5,57 @@ use crate::browser::{
 };
 use crate::commands::err;
 use crate::core::{
-    model::{ProfileConfig, ProfileView, label, normalize_runtime, now},
+    model::{BookmarkItem, ProfileConfig, ProfileView, label, normalize_runtime, now},
     state::{AppState, WindowRectView},
 };
 use crate::network::address::valid;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCloneProfilePayload {
+    pub source_id: u32,
+    pub count: usize,
+    pub name_prefix: String,
+    pub start_index: u32,
+    pub unique_fingerprints: bool,
+    pub proxy_group: Option<String>,
+    pub unique_proxy_only: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeTrashReport {
+    pub purged_count: usize,
+    pub freed_bytes: u64,
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    if path.is_file() {
+        return std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,6 +221,180 @@ pub fn clone_profile(
 }
 
 #[tauri::command]
+pub fn batch_clone_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    payload: BatchCloneProfilePayload,
+) -> Result<Vec<ProfileView>, String> {
+    let align_major = state
+        .detected_engines()
+        .into_iter()
+        .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+        .map(|e| e.version);
+    let created = state
+        .library
+        .write()
+        .unwrap()
+        .batch_clone_profile(
+            payload.source_id,
+            payload.count,
+            &payload.name_prefix,
+            payload.start_index,
+            payload.unique_fingerprints,
+            payload.proxy_group.as_deref(),
+            payload.unique_proxy_only,
+            align_major.as_deref(),
+        )
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "batch_clone_profile");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已批量衍生克隆 {} 个独立隔离窗口", created.len()),
+        format!(
+            "源窗口 #{} · {}",
+            payload.source_id,
+            if payload.unique_fingerprints {
+                "独立 46 项指纹"
+            } else {
+                "保留源指纹"
+            }
+        ),
+    );
+    Ok(created.iter().map(|p| p.view()).collect())
+}
+
+#[tauri::command]
+pub fn list_profile_bookmarks(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<Vec<BookmarkItem>, String> {
+    let lib = state.library.read().unwrap();
+    let p = lib.get(profile_id).map_err(err)?;
+    Ok(p.bookmarks_list())
+}
+
+#[tauri::command]
+pub fn save_profile_bookmarks(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    items: Vec<BookmarkItem>,
+) -> Result<Vec<BookmarkItem>, String> {
+    let updated = {
+        let mut lib = state.library.write().unwrap();
+        let p = lib.get_mut(profile_id).map_err(err)?;
+        p.set_bookmarks(items).map_err(err)?;
+        p.bookmarks_list()
+    };
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_profile_bookmarks");
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn batch_apply_bookmarks(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_ids: Vec<u32>,
+    items: Vec<BookmarkItem>,
+) -> Result<usize, String> {
+    if profile_ids.is_empty() || items.is_empty() {
+        return Err("请选择至少一个目标窗口并填写至少一条有效书签".into());
+    }
+    let mut updated_profiles = 0usize;
+    {
+        let mut lib = state.library.write().unwrap();
+        for &pid in &profile_ids {
+            if let Ok(p) = lib.get_mut(pid) {
+                p.merge_bookmarks(&items).map_err(err)?;
+                updated_profiles += 1;
+            }
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "batch_apply_bookmarks");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!(
+            "已向 {updated_profiles} 个窗口批量下发 {} 条书签",
+            items.len()
+        ),
+        "下次启动 Chromium 自动无损合并至原生书签栏",
+    );
+    Ok(updated_profiles)
+}
+
+#[tauri::command]
+pub fn purge_trashed_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Option<Vec<u32>>,
+) -> Result<PurgeTrashReport, String> {
+    let running = state.running_ids();
+    let targets: Vec<u32> = {
+        let lib = state.library.read().unwrap();
+        match ids.filter(|v| !v.is_empty()) {
+            Some(requested) => {
+                for &id in &requested {
+                    if running.contains(&id) {
+                        return Err("请先关闭正在运行的窗口再彻底清理".into());
+                    }
+                    let p = lib.get(id).map_err(err)?;
+                    if p.trashed == 0 && !p.archived {
+                        return Err("只能彻底清理已移入回收站的窗口".into());
+                    }
+                }
+                requested
+            }
+            None => lib
+                .profiles
+                .iter()
+                .filter(|p| (p.trashed > 0 || p.archived) && !running.contains(&p.id))
+                .map(|p| p.id)
+                .collect(),
+        }
+    };
+    if targets.is_empty() {
+        return Ok(PurgeTrashReport {
+            purged_count: 0,
+            freed_bytes: 0,
+        });
+    }
+
+    let mut freed_bytes = 0u64;
+    for &id in &targets {
+        let session_dir = state.data_dir.join("sessions").join(id.to_string());
+        freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&session_dir));
+        let _ = std::fs::remove_dir_all(&session_dir);
+        let cookie_file = state.data_dir.join("cookies").join(format!("{id}.json"));
+        freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&cookie_file));
+        let _ = std::fs::remove_file(&cookie_file);
+    }
+
+    state
+        .library
+        .write()
+        .unwrap()
+        .delete_profiles(&targets, true);
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "purge_trashed_profiles");
+    let mb = (freed_bytes as f64) / (1024.0 * 1024.0);
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已彻底清理 {} 个回收站窗口", targets.len()),
+        format!("物理释放本地缓存 {:.2} MB", mb),
+    );
+    Ok(PurgeTrashReport {
+        purged_count: targets.len(),
+        freed_bytes,
+    })
+}
+
+#[tauri::command]
 pub fn delete_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -196,6 +414,8 @@ pub fn delete_profiles(
         for id in &ids {
             let dir = state.data_dir.join("sessions").join(id.to_string());
             let _ = std::fs::remove_dir_all(dir);
+            let cookie_file = state.data_dir.join("cookies").join(format!("{id}.json"));
+            let _ = std::fs::remove_file(cookie_file);
         }
     }
     state.persist().map_err(err)?;

@@ -490,3 +490,29 @@ export interface InlineProfileUpdatePayload {
   pinned?: boolean;
   color?: number;
 }
+
+export interface BookmarkItem {
+  title: string;
+  url: string;
+}
+
+export interface BatchCloneProfilePayload {
+  sourceId: number;
+  count: number;
+  namePrefix: string;
+  startIndex: number;
+  uniqueFingerprints: boolean;
+  proxyGroup?: string | null;
+  uniqueProxyOnly: boolean;
+}
+
+export interface DeduplicateRoutesReport {
+  removed: number;
+  kept: number;
+  remappedProfiles: number;
+}
+
+export interface PurgeTrashReport {
+  purgedCount: number;
+  freedBytes: number;
+}

@@ -1,6 +1,6 @@
 use crate::commands::err;
 use crate::core::{
-    model::{ProfileView, RouteView, now},
+    model::{DeduplicateRoutesReport, ProfileView, RouteView, label, now},
     state::AppState,
 };
 use crate::network::{
@@ -68,6 +68,54 @@ pub fn delete_routes(
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "delete_routes");
     Ok(())
+}
+
+#[tauri::command]
+pub fn deduplicate_routes(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<DeduplicateRoutesReport, String> {
+    let report = state.library.write().unwrap().deduplicate_routes();
+    if report.removed > 0 {
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "deduplicate_routes");
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("代理池一键去重完成：合并移除 {} 条重复节点", report.removed),
+            format!(
+                "保留 {} 条最优线路，无损重绑 {} 个窗口",
+                report.kept, report.remapped_profiles
+            ),
+        );
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn batch_update_route_group(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+    group: String,
+) -> Result<usize, String> {
+    let clean_group = label(&group, 30, false).map_err(err)?;
+    let target_set: std::collections::HashSet<String> = ids.into_iter().collect();
+    let mut updated = 0usize;
+    {
+        let mut lib = state.library.write().unwrap();
+        for r in &mut lib.routes {
+            if target_set.contains(&r.id) {
+                r.group = clean_group.clone();
+                updated += 1;
+            }
+        }
+    }
+    if updated > 0 {
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "batch_update_route_group");
+    }
+    Ok(updated)
 }
 
 #[tauri::command]

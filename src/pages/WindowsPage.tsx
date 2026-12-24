@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Alert,
@@ -29,6 +29,7 @@ import {
   Check,
   Columns3,
   Copy,
+  CopyPlus,
   Download,
   Edit3,
   Globe,
@@ -78,6 +79,21 @@ import {
   getPerfCounters,
 } from '../components/WindowsCells';
 import { isEditableElement } from '../utils/shortcuts';
+
+const BatchCloneModal = lazy(() =>
+  import('../components/BatchCloneModal').then((m) => ({ default: m.BatchCloneModal }))
+);
+const BulkBookmarksModal = lazy(() =>
+  import('../components/BulkBookmarksModal').then((m) => ({ default: m.BulkBookmarksModal }))
+);
+
+function formatFreedBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
@@ -299,6 +315,12 @@ export const WindowsPage: React.FC = () => {
   const [batchRuntime, setBatchRuntime] = useState<EngineFamily | undefined>(undefined);
   const [batchReroll, setBatchReroll] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+
+  // v2.8.0: Batch Clone, Bulk Bookmarks & Empty Trash Confirmation
+  const [batchCloneSource, setBatchCloneSource] = useState<ProfileView | null>(null);
+  const [bulkBookmarksOpen, setBulkBookmarksOpen] = useState(false);
+  const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
+  const [emptyTrashBusy, setEmptyTrashBusy] = useState(false);
 
   // Column widths, container width observer & vertical drag guide
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
@@ -895,16 +917,25 @@ export const WindowsPage: React.FC = () => {
       modal.confirm({
         title: permanent ? `彻底删除 ${ids.length} 个窗口？` : `将 ${ids.length} 个窗口移入回收站？`,
         content: permanent
-          ? '彻底删除会清除对应的独立浏览器配置目录与本地数据，操作不可恢复。'
+          ? '彻底删除会物理清除对应的独立浏览器会话目录与 Cookie 缓存，释放磁盘空间，操作不可恢复。'
           : '移入回收站后可随时一键恢复。',
-        okText: permanent ? '彻底删除' : '移入回收站',
+        okText: permanent ? '彻底删除并释放空间' : '移入回收站',
         okButtonProps: { danger: true },
         onOk: async () => {
           try {
-            await api.deleteProfiles(ids, permanent);
-            setSelectedProfileIds(selectedProfileIds.filter((id) => !ids.includes(id)));
-            await refreshState();
-            message.success(permanent ? '已彻底删除所选窗口' : '已移入回收站');
+            if (permanent) {
+              const res = await api.purgeTrashedProfiles(ids);
+              setSelectedProfileIds(selectedProfileIds.filter((id) => !ids.includes(id)));
+              await refreshState();
+              message.success(
+                `已彻底删除 ${res.purgedCount} 个窗口，释放 ${formatFreedBytes(res.freedBytes)} 本地磁盘空间`
+              );
+            } else {
+              await api.deleteProfiles(ids, false);
+              setSelectedProfileIds(selectedProfileIds.filter((id) => !ids.includes(id)));
+              await refreshState();
+              message.success('已移入回收站');
+            }
           } catch (e) {
             message.error(String(e));
           }
@@ -913,6 +944,30 @@ export const WindowsPage: React.FC = () => {
     },
     [message, modal, refreshState, selectedProfileIds, setSelectedProfileIds]
   );
+
+  const handlePurgeSingleProfile = useCallback(
+    (p: ProfileView) => {
+      handleDeleteProfiles([p.id], true);
+    },
+    [handleDeleteProfiles]
+  );
+
+  const handleEmptyTrashConfirm = async () => {
+    setEmptyTrashBusy(true);
+    try {
+      const res = await api.purgeTrashedProfiles();
+      setEmptyTrashOpen(false);
+      setSelectedProfileIds([]);
+      await refreshState();
+      message.success(
+        `已清空回收站（${res.purgedCount} 个窗口），释放 ${formatFreedBytes(res.freedBytes)} 本地磁盘空间`
+      );
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setEmptyTrashBusy(false);
+    }
+  };
 
   const handleAssignProxySubmit = async () => {
     if (!proxyModalIds || proxyModalIds.length === 0) return;
@@ -1061,6 +1116,12 @@ export const WindowsPage: React.FC = () => {
         },
       },
       {
+        key: 'batch-clone',
+        label: '批量衍生克隆...',
+        icon: <CopyPlus size={14} />,
+        run: () => setBatchCloneSource(p),
+      },
+      {
         key: 'cookies',
         label: 'Cookie 与账号管理',
         dividerBefore: true,
@@ -1139,6 +1200,9 @@ export const WindowsPage: React.FC = () => {
         ctxMenu ||
         proxyModalIds ||
         batchModalOpen ||
+        batchCloneSource !== null ||
+        bulkBookmarksOpen ||
+        emptyTrashOpen ||
         editingNameId !== null ||
         editingNoteId !== null ||
         colorPopoverId !== null ||
@@ -1230,11 +1294,14 @@ export const WindowsPage: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    batchCloneSource,
     batchModalOpen,
+    bulkBookmarksOpen,
     colorPopoverId,
     ctxMenu,
     editingNameId,
     editingNoteId,
+    emptyTrashOpen,
     filteredProfiles,
     focusedProfileId,
     handleDeleteProfiles,
@@ -1652,6 +1719,7 @@ export const WindowsPage: React.FC = () => {
             onOpenOrFocus={handleOpenOrFocus}
             onCloseProfile={handleCloseProfile}
             onRestoreProfile={handleRestoreSingleProfile}
+            onPurgeProfile={handlePurgeSingleProfile}
           />
         ),
       },
@@ -1992,6 +2060,12 @@ export const WindowsPage: React.FC = () => {
                   },
                 },
                 {
+                  key: 'batch-clone',
+                  label: '批量衍生克隆...',
+                  icon: <CopyPlus size={13} />,
+                  onClick: () => setBatchCloneSource(p),
+                },
+                {
                   key: 'sync-geo',
                   label: '按代理 IP 同步时区/语言',
                   icon: <Globe size={13} />,
@@ -2070,6 +2144,7 @@ export const WindowsPage: React.FC = () => {
     handleGuideChange,
     handleInspectTab,
     handleOpenOrFocus,
+    handlePurgeSingleProfile,
     handleRestoreSingleProfile,
     handleSetProfileColor,
     hiddenCols,
@@ -2221,15 +2296,17 @@ export const WindowsPage: React.FC = () => {
 
       <div className="luma-toolbar-row">
         <div className="luma-toolbar-group">
-          <Button
-            icon={<Zap size={14} />}
-            type="primary"
-            ghost
-            data-testid="quick-create-btn"
-            onClick={() => void handleQuickCreate()}
-          >
-            快速创建
-          </Button>
+          {statusTab !== 'trash' && (
+            <Button
+              icon={<Zap size={14} />}
+              type="primary"
+              ghost
+              data-testid="quick-create-btn"
+              onClick={() => void handleQuickCreate()}
+            >
+              快速创建
+            </Button>
+          )}
           <Input
             allowClear
             data-testid="windows-search-input"
@@ -2272,7 +2349,8 @@ export const WindowsPage: React.FC = () => {
             onChange={(v) => setColorFilter(v === undefined ? null : v)}
             options={COLOR_SELECT_OPTIONS}
           />
-          {hasActiveFilters &&
+          {statusTab !== 'trash' &&
+            hasActiveFilters &&
             (saveFilterOpen ? (
               <Popover
                 open
@@ -2314,7 +2392,17 @@ export const WindowsPage: React.FC = () => {
         </div>
 
         <div className="luma-toolbar-group">
-          {routes.length > 0 && (
+          {statusTab === 'trash' && counts.trash > 0 && (
+            <Button
+              danger
+              data-testid="empty-trash-btn"
+              icon={<Trash2 size={14} />}
+              onClick={() => setEmptyTrashOpen(true)}
+            >
+              清空回收站（释放本地缓存）
+            </Button>
+          )}
+          {statusTab !== 'trash' && routes.length > 0 && (
             <Button
               icon={<Globe size={14} />}
               onClick={async () => {
@@ -2495,6 +2583,7 @@ export const WindowsPage: React.FC = () => {
                         onOpenOrFocus={handleOpenOrFocus}
                         onCloseProfile={handleCloseProfile}
                         onRestoreProfile={handleRestoreSingleProfile}
+                        onPurgeProfile={handlePurgeSingleProfile}
                         onInspect={handleInspectTab}
                         onOpenProxyModal={handleOpenProxyModalForProfile}
                         onOpenContextMenu={handleOpenContextMenuAt}
@@ -2770,6 +2859,14 @@ export const WindowsPage: React.FC = () => {
               </Button>
               <Button
                 size="small"
+                data-testid="bulk-bookmarks-btn"
+                icon={<Bookmark size={13} />}
+                onClick={() => setBulkBookmarksOpen(true)}
+              >
+                批量下发书签
+              </Button>
+              <Button
+                size="small"
                 danger
                 icon={<Trash2 size={13} />}
                 onClick={() => handleDeleteProfiles(selectedProfileIds, false)}
@@ -2913,6 +3010,60 @@ export const WindowsPage: React.FC = () => {
             <Switch checked={batchReroll} onChange={setBatchReroll} />
           </div>
         </Space>
+      </Modal>
+
+      {batchCloneSource && (
+        <Suspense fallback={null}>
+          <BatchCloneModal
+            key={batchCloneSource.id}
+            sourceProfile={batchCloneSource}
+            routes={routes}
+            profiles={profiles}
+            onClose={() => setBatchCloneSource(null)}
+            onSuccess={refreshState}
+          />
+        </Suspense>
+      )}
+
+      {bulkBookmarksOpen && (
+        <Suspense fallback={null}>
+          <BulkBookmarksModal
+            open={bulkBookmarksOpen}
+            profileIds={selectedProfileIds}
+            onClose={() => setBulkBookmarksOpen(false)}
+            onSuccess={refreshState}
+          />
+        </Suspense>
+      )}
+
+      <Modal
+        title={`清空回收站（共 ${counts.trash} 个窗口）？`}
+        open={emptyTrashOpen}
+        onCancel={() => !emptyTrashBusy && setEmptyTrashOpen(false)}
+        transitionName=""
+        footer={[
+          <Button
+            key="cancel"
+            disabled={emptyTrashBusy}
+            onClick={() => setEmptyTrashOpen(false)}
+          >
+            取消
+          </Button>,
+          <Button
+            key="confirm"
+            type="primary"
+            danger
+            data-testid="empty-trash-confirm-btn"
+            loading={emptyTrashBusy}
+            onClick={() => void handleEmptyTrashConfirm()}
+          >
+            确认彻底清空并释放空间
+          </Button>,
+        ]}
+      >
+        <div data-testid="empty-trash-modal" style={{ fontSize: 13, lineHeight: 1.65 }}>
+          将永久删除回收站内全部 <strong>{counts.trash}</strong> 个窗口的配置记录，并物理清除对应的独立会话目录（<code>sessions/&lt;id&gt;</code>）与本地 Cookie 缓存以释放磁盘空间。此操作不可撤销。
+        </div>
       </Modal>
     </div>
   );

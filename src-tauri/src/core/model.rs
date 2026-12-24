@@ -185,8 +185,7 @@ impl ProfileConfig {
         self.home = self.home.trim().into();
         if (!self.home.is_empty() && !valid(&self.home))
             || self.pages.iter().any(|s| !valid(s))
-            || self.pages.len() > 7
-            || (self.home.is_empty() && !self.pages.is_empty())
+            || self.pages.len() > 8
         {
             return Err(
                 "启动页最多 8 个，需以 https:// 或 http:// 开头，且不能包含用户名和密码".into(),
@@ -281,7 +280,101 @@ pub struct ProfileView {
     pub bookmarks_count: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkItem {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeduplicateRoutesReport {
+    pub removed: usize,
+    pub kept: usize,
+    pub remapped_profiles: usize,
+}
+
 impl Profile {
+    pub fn bookmarks_list(&self) -> Vec<BookmarkItem> {
+        self.bookmarks
+            .iter()
+            .map(|url| {
+                let title = self
+                    .bookmark_titles
+                    .get(url)
+                    .cloned()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        url::Url::parse(url)
+                            .ok()
+                            .and_then(|u| u.host_str().map(str::to_owned))
+                            .unwrap_or_else(|| url.clone())
+                    });
+                BookmarkItem {
+                    title,
+                    url: url.clone(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn set_bookmarks(&mut self, items: Vec<BookmarkItem>) -> Result<()> {
+        if items.len() > 200 {
+            return Err("单个窗口最多保存 200 个书签".into());
+        }
+        let mut urls = Vec::new();
+        let mut titles = BTreeMap::new();
+        let mut seen = HashSet::new();
+        for item in items {
+            let url = item.url.trim().to_owned();
+            if url.is_empty() {
+                continue;
+            }
+            if !valid(&url) {
+                return Err(format!("无效的书签网址（需 http:// 或 https:// 开头）：{url}").into());
+            }
+            let title = label(&item.title, 80, false)?;
+            if seen.insert(url.clone()) {
+                urls.push(url.clone());
+            }
+            if !title.is_empty() {
+                titles.insert(url, title);
+            }
+        }
+        self.bookmarks = urls;
+        self.bookmark_titles = titles;
+        self.modified = now();
+        Ok(())
+    }
+
+    pub fn merge_bookmarks(&mut self, items: &[BookmarkItem]) -> Result<usize> {
+        let mut existing: HashSet<String> = self.bookmarks.iter().cloned().collect();
+        let mut added = 0usize;
+        for item in items {
+            let url = item.url.trim().to_owned();
+            if url.is_empty() {
+                continue;
+            }
+            if !valid(&url) {
+                return Err(format!("无效的书签网址（需 http:// 或 https:// 开头）：{url}").into());
+            }
+            let title = label(&item.title, 80, false)?;
+            if existing.insert(url.clone()) {
+                if self.bookmarks.len() >= 200 {
+                    break;
+                }
+                self.bookmarks.push(url.clone());
+                added += 1;
+            }
+            if !title.is_empty() {
+                self.bookmark_titles.insert(url, title);
+            }
+        }
+        self.modified = now();
+        Ok(added)
+    }
+
     pub fn view(&self) -> ProfileView {
         ProfileView {
             id: self.id,
@@ -1049,6 +1142,276 @@ impl Library {
         Ok(cloned)
     }
 
+    /// Smart batch derivation from a source profile in one atomic operation:
+    /// - Inherits project, extensions, bookmarks, startup pages, runtime & window preferences
+    /// - Optionally generates strictly pairwise-unique 46-item fingerprints (Seed / MAC / DeviceName)
+    /// - Optionally auto-assigns proxies from a chosen proxy group (with unique-only anti-collision guard)
+    #[allow(clippy::too_many_arguments)]
+    pub fn batch_clone_profile(
+        &mut self,
+        source_id: u32,
+        count: usize,
+        name_prefix: &str,
+        start_index: u32,
+        unique_fingerprints: bool,
+        proxy_group: Option<&str>,
+        unique_proxy_only: bool,
+        align_major: Option<&str>,
+    ) -> Result<Vec<Profile>> {
+        if !(1..=100).contains(&count) {
+            return Err("单次批量衍生克隆数量范围为 1～100 个".into());
+        }
+        if self.profiles.len() + count > MAX_PROFILES {
+            return Err(format!("最多支持 {MAX_PROFILES} 个窗口").into());
+        }
+        let src = self.get(source_id)?.clone();
+        let raw_prefix = if name_prefix.trim().is_empty() {
+            src.config.name.clone()
+        } else {
+            label(name_prefix, 32, true)?
+        };
+        let prefix: String = raw_prefix.chars().take(32).collect();
+
+        // Resolve optional proxy pool candidates
+        let assigned_routes: Vec<Option<Route>> =
+            if let Some(grp) = proxy_group.map(str::trim).filter(|g| !g.is_empty()) {
+                let mut candidates: Vec<Route> = self
+                    .routes
+                    .iter()
+                    .filter(|r| match grp {
+                        "__all__" => true,
+                        "__ungrouped__" => r.group.is_empty(),
+                        other => r.group == other,
+                    })
+                    .cloned()
+                    .collect();
+                if unique_proxy_only {
+                    let bound_addrs: HashSet<String> = self
+                        .profiles
+                        .iter()
+                        .filter(|p| p.trashed == 0 && !p.archived && !p.config.proxy.is_empty())
+                        .map(|p| p.config.proxy.clone())
+                        .collect();
+                    candidates.retain(|r| !bound_addrs.contains(&r.address));
+                }
+                if candidates.is_empty() {
+                    return Err(format!("所选代理分组「{grp}」中没有可分配的代理节点").into());
+                }
+                if unique_proxy_only && candidates.len() < count {
+                    return Err(format!(
+                        "独享模式下可用未分配代理仅剩 {} 条，不足以分配给 {} 个衍生窗口",
+                        candidates.len(),
+                        count
+                    )
+                    .into());
+                }
+                (0..count)
+                    .map(|i| Some(candidates[i % candidates.len()].clone()))
+                    .collect()
+            } else {
+                vec![None; count]
+            };
+
+        let mut used_seeds: HashSet<u64> = self
+            .profiles
+            .iter()
+            .map(|p| p.config.fingerprint.seed)
+            .collect();
+        let mut used_macs: HashSet<String> = self
+            .profiles
+            .iter()
+            .map(|p| p.config.fingerprint.mac_address.clone())
+            .collect();
+        let mut used_devices: HashSet<String> = self
+            .profiles
+            .iter()
+            .map(|p| p.config.fingerprint.device_name.clone())
+            .collect();
+
+        let ts = now();
+        let mut created = Vec::with_capacity(count);
+        for (i, maybe_route) in assigned_routes.into_iter().enumerate() {
+            let mut config = src.config.clone();
+            config.name = format!("{prefix} {:02}", start_index.saturating_add(i as u32));
+
+            if unique_fingerprints {
+                let mut fp = FingerprintConfig::generate(
+                    Some(&src.config.fingerprint.os),
+                    Some(&src.config.fingerprint),
+                    "all",
+                    align_major.filter(|s| !s.trim().is_empty()),
+                );
+                // Preserve source's explicit timezone/language/WebRTC/noise preferences when non-default
+                fp.timezone_mode = src.config.fingerprint.timezone_mode.clone();
+                fp.timezone = src.config.fingerprint.timezone.clone();
+                fp.language_mode = src.config.fingerprint.language_mode.clone();
+                fp.languages = src.config.fingerprint.languages.clone();
+                fp.webrtc = src.config.fingerprint.webrtc.clone();
+                fp.canvas = src.config.fingerprint.canvas.clone();
+                fp.audio = src.config.fingerprint.audio.clone();
+                fp.webgl_image = src.config.fingerprint.webgl_image.clone();
+                fp.webgl_metadata = src.config.fingerprint.webgl_metadata.clone();
+                fp.client_rects = src.config.fingerprint.client_rects.clone();
+
+                // Guarantee strict pairwise uniqueness for Seed, MAC, and Device Name
+                let mut salt = (i as u64) + 1;
+                while used_seeds.contains(&fp.seed)
+                    || used_macs.contains(&fp.mac_address)
+                    || used_devices.contains(&fp.device_name)
+                {
+                    let rerolled = fp.randomize_for_batch(salt as usize);
+                    fp.seed = rerolled.seed;
+                    fp.mac_address = rerolled.mac_address;
+                    fp.device_name = rerolled.device_name;
+                    salt += 1;
+                }
+                used_seeds.insert(fp.seed);
+                used_macs.insert(fp.mac_address.clone());
+                used_devices.insert(fp.device_name.clone());
+                config.fingerprint = fp;
+            }
+
+            if let Some(route) = maybe_route {
+                config.proxy = route.address.clone();
+                if !route.timezone.is_empty() {
+                    config.fingerprint.timezone_mode = "custom".into();
+                    config.fingerprint.timezone = route.timezone.clone();
+                }
+                if !route.country_code.is_empty() {
+                    config.fingerprint.language_mode = "custom".into();
+                    config.fingerprint.languages =
+                        crate::network::probe::languages_for_country(&route.country_code);
+                }
+            }
+
+            config.normalize()?;
+            let pid = self.next_id;
+            self.next_id += 1;
+            let derived = Profile {
+                id: pid,
+                config,
+                bookmarks: src.bookmarks.clone(),
+                bookmark_titles: src.bookmark_titles.clone(),
+                color: src.color,
+                created: ts,
+                modified: ts,
+                ..Default::default()
+            };
+            self.profiles.push(derived.clone());
+            created.push(derived);
+        }
+
+        let src_group = src.config.group.clone();
+        self.ensure_group(&src_group);
+        Ok(created)
+    }
+
+    /// Safely deduplicates routes with identical `(scheme, host, port, credentials)` while keeping
+    /// the healthiest/fastest probed entry and remapping bound profiles with 0 broken links.
+    pub fn deduplicate_routes(&mut self) -> DeduplicateRoutesReport {
+        use crate::network::address::proxy_parts;
+
+        let canonical_key = |addr: &str| -> String {
+            match proxy_parts(addr) {
+                Ok(Some(p)) => {
+                    let auth = p
+                        .credentials
+                        .map(|(u, pw)| format!("{u}:{pw}"))
+                        .unwrap_or_default();
+                    format!(
+                        "{}|{}|{}|{}",
+                        p.scheme,
+                        p.host.to_ascii_lowercase(),
+                        p.port,
+                        auth
+                    )
+                }
+                _ => addr.trim().to_ascii_lowercase(),
+            }
+        };
+
+        let route_score = |r: &Route| -> (u8, u64, u8, u64) {
+            // Lower tuple is better!
+            let health_rank = if r.last_error.is_empty() && r.last_latency_ms.is_some() {
+                0
+            } else if r.last_error.is_empty() {
+                1
+            } else {
+                2
+            };
+            let latency = r.last_latency_ms.unwrap_or(u64::MAX / 2);
+            let geo_rank = if !r.country_code.is_empty() { 0 } else { 1 };
+            (health_rank, latency, geo_rank, r.created)
+        };
+
+        let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (idx, r) in self.routes.iter().enumerate() {
+            grouped
+                .entry(canonical_key(&r.address))
+                .or_default()
+                .push(idx);
+        }
+
+        let mut keep_flags = vec![false; self.routes.len()];
+        let mut remap_addrs: BTreeMap<String, String> = BTreeMap::new();
+        let mut removed = 0usize;
+
+        for indices in grouped.values() {
+            let best_idx = *indices
+                .iter()
+                .min_by_key(|&&idx| route_score(&self.routes[idx]))
+                .unwrap();
+            keep_flags[best_idx] = true;
+            let winner_addr = self.routes[best_idx].address.clone();
+            let mut merged_group = self.routes[best_idx].group.clone();
+            let mut merged_note = self.routes[best_idx].note.clone();
+
+            for &idx in indices {
+                if idx == best_idx {
+                    continue;
+                }
+                removed += 1;
+                let dup_addr = self.routes[idx].address.clone();
+                if dup_addr != winner_addr {
+                    remap_addrs.insert(dup_addr, winner_addr.clone());
+                }
+                if merged_group.is_empty() && !self.routes[idx].group.is_empty() {
+                    merged_group = self.routes[idx].group.clone();
+                }
+                if merged_note.is_empty() && !self.routes[idx].note.is_empty() {
+                    merged_note = self.routes[idx].note.clone();
+                }
+            }
+            self.routes[best_idx].group = merged_group;
+            self.routes[best_idx].note = merged_note;
+        }
+
+        let mut kept_routes = Vec::with_capacity(self.routes.len().saturating_sub(removed));
+        for (idx, r) in self.routes.drain(..).enumerate() {
+            if keep_flags[idx] {
+                kept_routes.push(r);
+            }
+        }
+        self.routes = kept_routes;
+
+        let mut remapped_profiles = 0usize;
+        if !remap_addrs.is_empty() {
+            for p in &mut self.profiles {
+                if let Some(target_addr) = remap_addrs.get(&p.config.proxy) {
+                    p.config.proxy = target_addr.clone();
+                    p.modified = now();
+                    remapped_profiles += 1;
+                }
+            }
+        }
+
+        DeduplicateRoutesReport {
+            removed,
+            kept: self.routes.len(),
+            remapped_profiles,
+        }
+    }
+
     pub fn delete_profiles(&mut self, ids: &[u32], permanent: bool) {
         let set: HashSet<u32> = ids.iter().copied().collect();
         if permanent {
@@ -1627,5 +1990,91 @@ mod tests {
         modified.config.name = "改名窗口".into();
         let diff = parsed.diff(&modified);
         assert!(diff.iter().any(|d| d.field == "name"));
+    }
+
+    #[test]
+    fn batch_clone_and_deduplicate_routes() {
+        let mut db = Library::empty();
+        let src_cfg = ProfileConfig {
+            name: "母版店铺".into(),
+            group: "日本站点".into(),
+            pages: vec![
+                "https://a.example.test/".into(),
+                "https://b.example.test/".into(),
+            ],
+            ..Default::default()
+        };
+        let ids = db.save_profile(0, src_cfg, 1).unwrap();
+        let src_id = ids[0];
+        db.get_mut(src_id)
+            .unwrap()
+            .set_bookmarks(vec![BookmarkItem {
+                title: "Seller Central".into(),
+                url: "https://sellercentral.amazon.co.jp/".into(),
+            }])
+            .unwrap();
+
+        // Add 5 distinct routes in group "日本住宅" + 1 duplicate slower route
+        for i in 1..=5 {
+            db.save_route(
+                None,
+                &format!("JP-{i}"),
+                &format!("socks5://u:p@127.0.0.1:{}", 12000 + i),
+                "",
+                "日本住宅",
+            )
+            .unwrap();
+        }
+        // Duplicate of JP-1 with worse latency vs healthy JP-1
+        db.routes[0].last_latency_ms = Some(48);
+        let dup = db
+            .save_route(
+                None,
+                "JP-1-DUP",
+                "socks5://u:p@127.0.0.1:12001",
+                "duplicate",
+                "日本住宅",
+            )
+            .unwrap();
+        db.routes
+            .iter_mut()
+            .find(|r| r.id == dup.id)
+            .unwrap()
+            .last_latency_ms = Some(320);
+
+        let dedup = db.deduplicate_routes();
+        assert_eq!(dedup.removed, 1);
+        assert_eq!(dedup.kept, 5);
+        assert_eq!(db.routes[0].last_latency_ms, Some(48));
+
+        let clones = db
+            .batch_clone_profile(
+                src_id,
+                5,
+                "衍生店",
+                1,
+                true,
+                Some("日本住宅"),
+                true,
+                Some("148"),
+            )
+            .unwrap();
+        assert_eq!(clones.len(), 5);
+        let seeds: HashSet<u64> = clones.iter().map(|c| c.config.fingerprint.seed).collect();
+        let macs: HashSet<String> = clones
+            .iter()
+            .map(|c| c.config.fingerprint.mac_address.clone())
+            .collect();
+        let devs: HashSet<String> = clones
+            .iter()
+            .map(|c| c.config.fingerprint.device_name.clone())
+            .collect();
+        let proxies: HashSet<String> = clones.iter().map(|c| c.config.proxy.clone()).collect();
+        assert_eq!(seeds.len(), 5);
+        assert_eq!(macs.len(), 5);
+        assert_eq!(devs.len(), 5);
+        assert_eq!(proxies.len(), 5);
+        assert!(clones.iter().all(|c| c.config.group == "日本站点"));
+        assert!(clones.iter().all(|c| c.bookmarks.len() == 1));
     }
 }
