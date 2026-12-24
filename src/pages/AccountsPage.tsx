@@ -335,7 +335,10 @@ export const AccountsPage: React.FC = () => {
           rowKey="id"
           dataSource={filtered}
           columns={columns}
-          scroll={{ x: 'max-content', y: 'calc(100vh - 280px)' }}
+          scroll={{
+            x: 'max-content',
+            y: filtered.length > 8 ? 'calc(100vh - 280px)' : undefined,
+          }}
           pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条平台账号` }}
           locale={{
             emptyText: (

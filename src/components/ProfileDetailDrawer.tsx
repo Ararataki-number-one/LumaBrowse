@@ -39,8 +39,8 @@ import {
   formatBytes,
   formatProfileCode,
   formatTimestamp,
-  getEngineDisplayName,
   inferCountryCode,
+  resolveActualKernelMeta,
 } from '../theme/tokens';
 import { CountryFlagCircle, OsIcon } from './BrandLogo';
 
@@ -51,6 +51,7 @@ export const ProfileDetailDrawer: React.FC = () => {
     inspectorProfileId,
     liveTabs,
     setInspectorProfileId,
+    setPage,
     openEditProfile,
     refreshState,
     setProfileTabs,
@@ -165,6 +166,11 @@ export const ProfileDetailDrawer: React.FC = () => {
 
   const fp = profile.config.fingerprint;
   const countryCode = inferCountryCode(profile, matchedRoute);
+  const kernelMeta = resolveActualKernelMeta(
+    profile.config.runtime,
+    bootstrap?.detectedEngines,
+    fp.browserVersion
+  );
 
   const handleOpenOrFocus = async () => {
     try {
@@ -385,12 +391,43 @@ export const ProfileDetailDrawer: React.FC = () => {
                   >
                     <div>
                       <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-                        真实独立隔离内核
+                        当前实际解析的独立内核
                       </div>
-                      <div style={{ fontSize: 14, fontWeight: 650, marginTop: 2 }}>
-                        {runningSession?.engineLabel ||
-                          getEngineDisplayName(profile.config.runtime, profile.config.runtimeVersion)}
+                      <div
+                        data-testid="drawer-kernel-title"
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 650,
+                          marginTop: 2,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>{runningSession?.engineLabel || kernelMeta.title}</span>
+                        <Tag
+                          color={kernelMeta.isFingerprintPatched ? 'green' : 'blue'}
+                          style={{ margin: 0, fontSize: 11 }}
+                        >
+                          {kernelMeta.modeTag}
+                        </Tag>
                       </div>
+                      {!kernelMeta.isFingerprintPatched && profile.config.runtime === 'chromium' && (
+                        <div style={{ marginTop: 4 }}>
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                            onClick={() => {
+                              setInspectorProfileId(null);
+                              setPage('kernels');
+                            }}
+                          >
+                            去内核中心安装 Fingerprint-Chromium C++ 指纹核 →
+                          </Button>
+                        </div>
+                      )}
                     </div>
                     <Space size={6}>
                       <Button size="small" onClick={() => void handleSyncGeo()}>

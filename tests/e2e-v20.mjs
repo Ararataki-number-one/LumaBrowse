@@ -60,11 +60,14 @@ async function waitForHttp(url, timeoutMs = 25000) {
   throw new Error(`Timed out waiting for ${url}`);
 }
 
-async function assertNoOverflow(page, label) {
-  const metrics = await page.evaluate(() => {
+async function assertNoOverflow(page, label, checkTableHorizontal = false) {
+  const metrics = await page.evaluate((inspectTable) => {
     const doc = document.documentElement;
     const body = document.body;
     const topbar = document.querySelector('.luma-topbar');
+    const tableScrollEl =
+      document.querySelector('.luma-table-wrap .ant-table-content') ||
+      document.querySelector('.luma-table-wrap .ant-table-body');
     return {
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
@@ -72,17 +75,34 @@ async function assertNoOverflow(page, label) {
       clientWidth: doc.clientWidth,
       topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
       theme: doc.getAttribute('data-theme'),
+      tableScrollWidth: inspectTable && tableScrollEl ? tableScrollEl.scrollWidth : 0,
+      tableClientWidth: inspectTable && tableScrollEl ? tableScrollEl.clientWidth : 0,
     };
-  });
+  }, checkTableHorizontal);
   if (metrics.scrollWidth > metrics.clientWidth + 1) {
     throw new Error(
       `Horizontal overflow on ${label}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`
+    );
+  }
+  if (checkTableHorizontal && metrics.tableClientWidth > 0 && metrics.tableScrollWidth > metrics.tableClientWidth + 1) {
+    throw new Error(
+      `Table inner horizontal overflow on ${label}: tableScrollWidth=${metrics.tableScrollWidth} > tableClientWidth=${metrics.tableClientWidth}`
     );
   }
   if (metrics.topbarHeight > 56) {
     throw new Error(`Topbar too tall on ${label}: ${metrics.topbarHeight}px (expected single layer <= 54px)`);
   }
   return metrics;
+}
+
+async function clearHoverAndFocus(page) {
+  await page.mouse.move(8, 8);
+  await page.evaluate(() => {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+  });
+  await page.waitForTimeout(260);
 }
 
 function resolveHeadlessExecutable() {
@@ -134,7 +154,7 @@ async function runPartAPreview(report) {
     };
 
     // 1440x900 Light — all 10 pages + CommandPalette + ProfileDetailDrawer
-    const mWin = await assertNoOverflow(page, 'windows-1440-light');
+    const mWin = await assertNoOverflow(page, 'windows-1440-light', true);
     report.checks.push({ name: 'windows-1440-light', ok: true, metrics: mWin });
     await shot('01-windows-1440-light.png');
 
@@ -194,8 +214,8 @@ async function runPartAPreview(report) {
     await page.click('[data-nav="windows"]');
     await page.waitForTimeout(200);
     await page.click('[data-testid="topbar-theme-toggle"]');
-    await page.waitForTimeout(300);
-    const darkMetrics = await assertNoOverflow(page, 'windows-1440-dark');
+    await clearHoverAndFocus(page);
+    const darkMetrics = await assertNoOverflow(page, 'windows-1440-dark', true);
     if (darkMetrics.theme !== 'dark') throw new Error('Dark theme toggle did not set data-theme=dark');
     await shot('13-windows-1440-dark.png');
 
@@ -209,10 +229,15 @@ async function runPartAPreview(report) {
     await assertNoOverflow(page, 'kernels-1440-dark');
     await shot('15-kernels-1440-dark.png');
 
-    // Back to Light for 1280x800 and 960x680
+    // Back to Light for 1380x860 (default desktop window), 1280x800, and 960x680
     await page.click('[data-testid="topbar-theme-toggle"]');
     await page.click('[data-nav="windows"]');
-    await page.waitForTimeout(220);
+    await clearHoverAndFocus(page);
+
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await page.waitForTimeout(260);
+    const m1380 = await assertNoOverflow(page, 'windows-1380-light', true);
+    report.checks.push({ name: 'windows-1380-light', ok: true, metrics: m1380 });
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(260);
@@ -405,10 +430,24 @@ async function runPartBRealExe(exePath, report) {
       { timeout: 8000 }
     );
 
-    // 3. Open ProfileDetailDrawer on real exe
+    // 3. Open ProfileDetailDrawer on real exe & verify honest kernel label + aligned LB-001 major version
+    const detectedPillText = await page.textContent('[data-testid="topbar-kernel-pill"]');
+    const detectedMajorMatch = (detectedPillText || '').match(/\b(1\d{2})\b/);
     await page.click('[data-testid="inspect-profile-btn-1"]');
     await page.waitForSelector('.ant-drawer-content', { timeout: 5000 });
     await page.waitForTimeout(350);
+    const drawerText = await page.textContent('.ant-drawer-content');
+    const drawerKernelTitle = await page.textContent('[data-testid="drawer-kernel-title"]');
+    if (detectedMajorMatch && !(drawerText || '').includes(`v${detectedMajorMatch[1]}`)) {
+      throw new Error(
+        `LB-001 browserVersion not aligned with detected real kernel major ${detectedMajorMatch[1]}! Drawer text: ${drawerText}`
+      );
+    }
+    if ((detectedPillText || '').includes('Chrome') && (drawerKernelTitle || '').includes('Fingerprint-Chromium')) {
+      throw new Error(
+        `ProfileDetailDrawer falsely labeled system Chrome as Fingerprint-Chromium: ${drawerKernelTitle}`
+      );
+    }
     const shotDrawer = path.join(OUT_DIR, '18-real-exe-drawer-light.png');
     await page.screenshot({ path: shotDrawer });
     report.screenshots.push(shotDrawer);
@@ -463,12 +502,12 @@ async function runPartBRealExe(exePath, report) {
     await page.screenshot({ path: shotAcc });
     report.screenshots.push(shotAcc);
 
-    // 6. Toggle Dark Mode on real exe & capture WindowsPage
+    // 6. Toggle Dark Mode on real exe & capture WindowsPage (with hover cleared + 0 table horizontal overflow!)
     await page.click('[data-nav="windows"]');
     await page.waitForTimeout(250);
     await page.click('[data-testid="topbar-theme-toggle"]');
-    await page.waitForTimeout(350);
-    await assertNoOverflow(page, 'real-exe-windows-dark');
+    await clearHoverAndFocus(page);
+    await assertNoOverflow(page, 'real-exe-windows-dark', true);
     const shotRealDark = path.join(OUT_DIR, '20-real-exe-windows-dark.png');
     await page.screenshot({ path: shotRealDark });
     report.screenshots.push(shotRealDark);

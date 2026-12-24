@@ -834,14 +834,25 @@ impl Library {
     }
 
     pub fn seed_defaults() -> Self {
+        Self::seed_defaults_aligned(None)
+    }
+
+    pub fn seed_defaults_aligned(align_major: Option<&str>) -> Self {
         let mut db = Self::empty();
+        if let Some(major) = align_major.filter(|s| !s.trim().is_empty()) {
+            db.prefs.quick.fingerprint.align_to_kernel_major(major);
+        }
         let mut c1 = ProfileConfig {
             name: "日常工作区".into(),
             note: "默认隔离浏览器环境".into(),
             ..Default::default()
         };
-        c1.fingerprint =
-            FingerprintConfig::generate(Some("windows"), Some(&c1.fingerprint), "all", None);
+        c1.fingerprint = FingerprintConfig::generate(
+            Some("windows"),
+            Some(&c1.fingerprint),
+            "all",
+            align_major.filter(|s| !s.trim().is_empty()),
+        );
         let _ = db.save_profile(0, c1, 1);
         db
     }

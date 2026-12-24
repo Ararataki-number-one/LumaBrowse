@@ -56,23 +56,23 @@ import {
   formatProfileCode,
   formatShortTime,
   formatTimestamp,
-  getEngineDisplayName,
   inferCountryCode,
+  resolveActualKernelMeta,
 } from '../theme/tokens';
 import { EnvChainBadge } from '../components/BrandLogo';
 
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 174,
-  name: 148,
-  action: 108,
-  kernel: 158,
-  note: 130,
+  code: 162,
+  name: 128,
+  action: 104,
+  kernel: 132,
+  note: 104,
   tags: 112,
-  project: 88,
-  lastUsed: 102,
-  other: 88,
+  project: 82,
+  lastUsed: 94,
+  other: 98,
 };
 
 interface ResizableThProps extends React.ThHTMLAttributes<HTMLTableCellElement> {
@@ -490,14 +490,15 @@ export const WindowsPage: React.FC = () => {
               ? 'ok'
               : 'none';
           return (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span
                 className="tabular-nums"
                 style={{
-                  fontSize: 12.5,
+                  fontSize: 12,
                   fontWeight: 600,
                   color: running ? 'var(--luma-accent)' : 'var(--luma-text-secondary)',
-                  minWidth: 52,
+                  minWidth: 44,
+                  flexShrink: 0,
                 }}
               >
                 {formatProfileCode(p.id)}
@@ -657,8 +658,9 @@ export const WindowsPage: React.FC = () => {
                 style={{
                   borderRadius: 7,
                   fontWeight: 500,
-                  height: 29,
-                  paddingInline: 11,
+                  height: 28,
+                  paddingInline: 8,
+                  fontSize: 12.5,
                 }}
                 onClick={() => void handleOpenOrFocus(p)}
               >
@@ -689,6 +691,7 @@ export const WindowsPage: React.FC = () => {
         title: '内核与指纹',
         key: 'kernel',
         width: colWidths.kernel,
+        ellipsis: true,
         onHeaderCell: () => ({
           colKey: 'kernel',
           width: colWidths.kernel,
@@ -698,18 +701,32 @@ export const WindowsPage: React.FC = () => {
           const session = runningMap.get(p.id);
           const fp = p.config.fingerprint;
           const isCamoucat = p.config.runtime === 'camoucat';
+          const kmeta = resolveActualKernelMeta(
+            p.config.runtime,
+            bootstrap?.detectedEngines,
+            fp.browserVersion
+          );
           return (
             <div
-              style={{ display: 'flex', flexDirection: 'column', gap: 2, cursor: 'pointer' }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                cursor: 'pointer',
+                minWidth: 0,
+                paddingRight: 6,
+              }}
               onClick={() => setInspectorProfileId(p.id)}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Tag
-                  color={isCamoucat ? 'purple' : 'blue'}
-                  style={{ margin: 0, fontSize: 11.5, lineHeight: '18px' }}
-                >
-                  {isCamoucat ? 'Camoucat' : `Chromium ${fp.browserVersion}`}
-                </Tag>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                <Tooltip title={`${kmeta.title} · ${kmeta.modeTag}`}>
+                  <Tag
+                    color={isCamoucat ? 'purple' : kmeta.isFingerprintPatched ? 'green' : 'blue'}
+                    style={{ margin: 0, fontSize: 11.5, lineHeight: '18px' }}
+                  >
+                    {kmeta.shortBadge}
+                  </Tag>
+                </Tooltip>
                 {session && (
                   <span
                     className="tabular-nums"
@@ -720,7 +737,7 @@ export const WindowsPage: React.FC = () => {
                 )}
               </div>
               <Tooltip
-                title={`${getEngineDisplayName(p.config.runtime, p.config.runtimeVersion)} · ${fp.timezone} · ${fp.screenWidth}×${fp.screenHeight}`}
+                title={`${kmeta.title} (${kmeta.modeTag}) · ${fp.timezone} · ${fp.screenWidth}×${fp.screenHeight}`}
               >
                 <span
                   className="tabular-nums"
@@ -730,6 +747,7 @@ export const WindowsPage: React.FC = () => {
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
+                    display: 'block',
                   }}
                 >
                   {session?.bridge
@@ -748,6 +766,7 @@ export const WindowsPage: React.FC = () => {
         title: '备注',
         key: 'note',
         width: colWidths.note,
+        ellipsis: true,
         onHeaderCell: () => ({
           colKey: 'note',
           width: colWidths.note,
@@ -784,6 +803,7 @@ export const WindowsPage: React.FC = () => {
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
+                  paddingRight: 8,
                 }}
               >
                 {p.config.note || '添加备注...'}
@@ -809,7 +829,7 @@ export const WindowsPage: React.FC = () => {
           const visible = tags.slice(0, 2);
           const extra = tags.length - visible.length;
           return (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap', overflow: 'hidden' }}>
               {visible.map((t) => {
                 const pal = TAG_PALETTE[(prefs?.tags?.[t] ?? 1) % 7] || TAG_PALETTE[1];
                 return (
@@ -817,12 +837,13 @@ export const WindowsPage: React.FC = () => {
                     <span
                       style={{
                         display: 'inline-block',
-                        maxWidth: 74,
+                        flexShrink: 0,
+                        maxWidth: 78,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
                         fontSize: 11.5,
-                        padding: '1px 7px',
+                        padding: '1px 6px',
                         borderRadius: 999,
                         background: resolvedDark ? pal.darkBg : pal.bg,
                         color: resolvedDark ? pal.darkText : pal.text,
@@ -897,7 +918,16 @@ export const WindowsPage: React.FC = () => {
         }),
         render: (_, p) => (
           <Tooltip title={formatTimestamp(p.lastUsed)}>
-            <span className="tabular-nums" style={{ fontSize: 12, color: 'var(--luma-text-secondary)' }}>
+            <span
+              className="tabular-nums"
+              style={{
+                fontSize: 12,
+                color: 'var(--luma-text-secondary)',
+                whiteSpace: 'nowrap',
+                display: 'inline-block',
+                paddingRight: 6,
+              }}
+            >
               {formatShortTime(p.lastUsed)}
             </span>
           </Tooltip>
@@ -1006,6 +1036,7 @@ export const WindowsPage: React.FC = () => {
 
     return list;
   }, [
+    bootstrap?.detectedEngines,
     colWidths,
     editingNameId,
     editingNameVal,
@@ -1201,15 +1232,20 @@ export const WindowsPage: React.FC = () => {
       <div className="luma-table-wrap">
         <Table<ProfileView>
           rowKey="id"
+          tableLayout="fixed"
           size={prefs?.compact ? 'small' : 'middle'}
           dataSource={filteredProfiles}
           columns={columns}
           components={{ header: { cell: ResizableHeaderCell } }}
           rowSelection={{
+            columnWidth: 38,
             selectedRowKeys: selectedProfileIds,
             onChange: (keys) => setSelectedProfileIds(keys.map(Number)),
           }}
-          scroll={{ x: 'max-content', y: 'calc(100vh - 256px)' }}
+          scroll={{
+            x: 1054,
+            y: filteredProfiles.length > 8 ? 'calc(100vh - 256px)' : undefined,
+          }}
           pagination={{
             pageSize: prefs?.perPage || 20,
             showSizeChanger: true,

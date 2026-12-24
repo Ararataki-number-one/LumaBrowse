@@ -1,5 +1,5 @@
 import { theme, type ThemeConfig } from 'antd';
-import type { ProfileView, RouteView, ThemeMode } from '../api/types';
+import type { DetectedEngine, ProfileView, RouteView, ThemeMode } from '../api/types';
 
 export const KEEP_PROXY_SENTINEL = '__LUMA_KEEP_PROXY__';
 
@@ -127,9 +127,9 @@ export function getAntdTheme(isDark: boolean): ThemeConfig {
         rowSelectedHoverBg: isDark ? 'rgba(22, 132, 255, 0.2)' : '#e4f0ff',
         borderColor: isDark ? '#1f283a' : '#eef2f7',
         cellPaddingBlock: 11,
-        cellPaddingInline: 12,
+        cellPaddingInline: 10,
         cellPaddingBlockSM: 7,
-        cellPaddingInlineSM: 10,
+        cellPaddingInlineSM: 8,
       },
       Button: {
         fontWeight: 500,
@@ -210,5 +210,77 @@ export function getEngineDisplayName(runtime: string, version?: string): string 
   if (runtime === 'camoucat') {
     return version ? `Camoucat ${version}` : 'Camoucat Gecko';
   }
-  return version ? `Chromium ${version}` : 'Fingerprint-Chromium';
+  return version ? `Chromium ${version}` : 'Chromium';
+}
+
+export interface ActualKernelMeta {
+  title: string;
+  shortBadge: string;
+  modeTag: string;
+  isFingerprintPatched: boolean;
+  available: boolean;
+  major: string;
+}
+
+export function resolveActualKernelMeta(
+  runtime: string,
+  detectedEngines: DetectedEngine[] | undefined,
+  fpBrowserVersion?: string
+): ActualKernelMeta {
+  const family = runtime === 'camoucat' ? 'camoucat' : 'chromium';
+  const eng = (detectedEngines || []).find((e) => e.family === family);
+  const detectedMajor = eng?.version ? eng.version.split('.')[0] : '';
+  const major = fpBrowserVersion || detectedMajor;
+
+  if (family === 'camoucat') {
+    return {
+      title: eng?.available
+        ? `Camoucat ${eng.version || ''}`.trim()
+        : 'Camoucat (Gecko C++ · 未安装)',
+      shortBadge: major ? `Camoucat ${major}` : 'Camoucat',
+      modeTag: 'Gecko C++ 底层指纹',
+      isFingerprintPatched: true,
+      available: Boolean(eng?.available),
+      major,
+    };
+  }
+
+  if (eng?.available && eng.isFingerprintPatched) {
+    return {
+      title: `Fingerprint-Chromium ${eng.version || major || ''}`.trim(),
+      shortBadge: major ? `FP-Cr ${major}` : 'FP-Chromium',
+      modeTag: 'C++ 底层指纹核',
+      isFingerprintPatched: true,
+      available: true,
+      major,
+    };
+  }
+
+  if (eng?.available) {
+    const rawName = eng.detectedName || 'Chromium';
+    const shortPrefix = rawName.includes('Edge')
+      ? 'Edge'
+      : rawName.includes('Brave')
+        ? 'Brave'
+        : rawName.includes('Chrome')
+          ? 'Chrome'
+          : 'Chromium';
+    return {
+      title: `${rawName}${eng.version ? ` ${eng.version}` : ''}`,
+      shortBadge: major ? `${shortPrefix} ${major}` : shortPrefix,
+      modeTag: 'CDP + Stealth 注入',
+      isFingerprintPatched: false,
+      available: true,
+      major,
+    };
+  }
+
+  return {
+    title: '未检测到本地 Chromium 内核',
+    shortBadge: major ? `Chromium ${major}` : '未就绪',
+    modeTag: '需在内核中心安装',
+    isFingerprintPatched: false,
+    available: false,
+    major,
+  };
 }

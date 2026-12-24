@@ -112,7 +112,12 @@ pub struct AppState {
 impl AppState {
     pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
         let storage = Storage::open(&data_dir)?;
-        let library = storage.load_library()?;
+        let installed = engine_manager::list_installed(&data_dir);
+        let detected_major = engines::detect_engines(&exe_dir, &BTreeMap::new(), &installed)
+            .into_iter()
+            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+            .map(|e| e.version);
+        let library = storage.load_library_aligned(detected_major.as_deref())?;
         let recovery = storage.load_live_session();
         let state = Arc::new(Self {
             data_dir,

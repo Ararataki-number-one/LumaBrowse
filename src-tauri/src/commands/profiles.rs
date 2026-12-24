@@ -230,6 +230,11 @@ pub fn batch_edit_profiles(
     payload: BatchProfileEditPayload,
 ) -> Result<usize, String> {
     let running = state.running_ids();
+    let fallback_major = state
+        .detected_engines()
+        .into_iter()
+        .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+        .map(|e| e.version);
     let mut updated = 0usize;
     {
         let mut lib = state.library.write().unwrap();
@@ -283,7 +288,10 @@ pub fn batch_edit_profiles(
                         target_os,
                         Some(&p.config.fingerprint),
                         "all",
-                        payload.browser_version.as_deref(),
+                        payload
+                            .browser_version
+                            .as_deref()
+                            .or(fallback_major.as_deref()),
                     );
                 } else if let Some(ref bv) = payload.browser_version {
                     p.config.fingerprint.align_to_kernel_major(bv);

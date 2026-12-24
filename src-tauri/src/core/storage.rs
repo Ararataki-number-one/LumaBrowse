@@ -45,6 +45,10 @@ impl Storage {
     }
 
     pub fn load_library(&self) -> Result<Library> {
+        self.load_library_aligned(None)
+    }
+
+    pub fn load_library_aligned(&self, align_major: Option<&str>) -> Result<Library> {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(STATE_TABLE)?;
         if let Some(guard) = table.get(KEY_LIBRARY)? {
@@ -54,7 +58,7 @@ impl Storage {
         }
         drop(table);
         drop(read_txn);
-        let seeded = Library::seed_defaults();
+        let seeded = Library::seed_defaults_aligned(align_major);
         self.save_library(&seeded)?;
         Ok(seeded)
     }

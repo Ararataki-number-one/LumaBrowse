@@ -28,9 +28,73 @@ import type { EngineFamily, FingerprintConfig, ProfileConfig } from '../api/type
 import { useAppStore } from '../store/useAppStore';
 import {
   KEEP_PROXY_SENTINEL,
-  getEngineDisplayName,
+  resolveActualKernelMeta,
 } from '../theme/tokens';
 import { OsIcon } from '../components/BrandLogo';
+
+interface ScenePreset {
+  id: string;
+  label: string;
+  os: FingerprintConfig['os'];
+  timezone: string;
+  languages: string[];
+  screenWidth: number;
+  screenHeight: number;
+  tag: string;
+  note: string;
+  namePrefix: string;
+}
+
+const SCENE_PRESETS: ScenePreset[] = [
+  {
+    id: 'amazon',
+    label: 'Amazon 跨境店铺',
+    os: 'windows',
+    timezone: 'America/New_York',
+    languages: ['en-US', 'en'],
+    screenWidth: 1920,
+    screenHeight: 1080,
+    tag: 'Amazon',
+    note: '跨境电商独立运营环境',
+    namePrefix: 'Amazon 店铺',
+  },
+  {
+    id: 'tiktok',
+    label: 'TikTok 广告投放',
+    os: 'macos',
+    timezone: 'America/Los_Angeles',
+    languages: ['en-US', 'en'],
+    screenWidth: 1440,
+    screenHeight: 900,
+    tag: 'TikTok',
+    note: '美区短视频与广告投放',
+    namePrefix: 'TikTok 投放',
+  },
+  {
+    id: 'social',
+    label: '社媒独立号',
+    os: 'windows',
+    timezone: 'Asia/Tokyo',
+    languages: ['ja-JP', 'ja', 'en-US'],
+    screenWidth: 1920,
+    screenHeight: 1080,
+    tag: 'Social',
+    note: '社媒矩阵独立账号',
+    namePrefix: '社媒独立号',
+  },
+  {
+    id: 'anon',
+    label: '通用匿名防关联',
+    os: 'windows',
+    timezone: 'Europe/London',
+    languages: ['en-GB', 'en'],
+    screenWidth: 1536,
+    screenHeight: 864,
+    tag: 'Private',
+    note: '高隔离匿名浏览环境',
+    namePrefix: '隐私窗口',
+  },
+];
 
 const TIMEZONE_PRESETS = [
   'Asia/Tokyo',
@@ -167,6 +231,36 @@ export const ProfileEditorPage: React.FC = () => {
 
   const [tplModalOpen, setTplModalOpen] = useState(false);
   const [tplName, setTplName] = useState('');
+  const [activeSceneId, setActiveSceneId] = useState<string>('');
+
+  const applyScenePreset = async (preset: ScenePreset) => {
+    setActiveSceneId(preset.id);
+    try {
+      const fp = await api.generateFingerprint(preset.os, config.fingerprint, 'all');
+      const nextNum = String((bootstrap?.profiles.length ?? 0) + 1).padStart(2, '0');
+      setConfig((prev) => ({
+        ...prev,
+        name: editingProfileId > 0 ? prev.name : `${preset.namePrefix} ${nextNum}`,
+        note: preset.note,
+        tags: prev.tags.includes(preset.tag) ? prev.tags : [...prev.tags, preset.tag],
+        fingerprint: {
+          ...(fp || prev.fingerprint),
+          timezoneMode: 'custom',
+          timezone: preset.timezone,
+          languageMode: 'custom',
+          languages: preset.languages,
+          screenMode: 'custom',
+          screenWidth: preset.screenWidth,
+          screenHeight: preset.screenHeight,
+          webrtc: 'disabled',
+          portScanProtection: true,
+        },
+      }));
+      message.success(`已套用「${preset.label}」一键场景配置`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
 
   useEffect(() => {
     if (existingProfile) {
@@ -280,6 +374,11 @@ export const ProfileEditorPage: React.FC = () => {
   const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? null;
   const chromiumEngine = bootstrap?.detectedEngines.find((e) => e.family === 'chromium');
   const camoucatEngine = bootstrap?.detectedEngines.find((e) => e.family === 'camoucat');
+  const kernelMeta = resolveActualKernelMeta(
+    config.runtime,
+    bootstrap?.detectedEngines,
+    fp.browserVersion
+  );
   const allTagOptions = Object.keys(bootstrap?.prefs.tags ?? {});
 
   const proxyPreviewLabel = selectedRoute
@@ -338,6 +437,29 @@ export const ProfileEditorPage: React.FC = () => {
                     随机指纹
                   </Button>
                 </Space>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  marginBottom: 14,
+                }}
+              >
+                <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>一键场景预设：</span>
+                {SCENE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`scene-preset-${preset.id}`}
+                    className={`luma-preset-pill${activeSceneId === preset.id ? ' active' : ''}`}
+                    onClick={() => void applyScenePreset(preset)}
+                  >
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
               </div>
 
               <div
@@ -1251,9 +1373,13 @@ export const ProfileEditorPage: React.FC = () => {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                  <span style={{ color: 'var(--luma-text-muted)' }}>内核引擎</span>
-                  <span style={{ fontWeight: 600, textAlign: 'right' }}>
-                    {getEngineDisplayName(config.runtime, fp.browserVersion)}
+                  <span style={{ color: 'var(--luma-text-muted)' }}>实际内核</span>
+                  <span style={{ fontWeight: 600, textAlign: 'right' }}>{kernelMeta.shortBadge}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>指纹模式</span>
+                  <span style={{ fontSize: 12, color: 'var(--luma-text-secondary)', textAlign: 'right' }}>
+                    {kernelMeta.modeTag}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>

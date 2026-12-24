@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --luma-bg-canvas: #ffffff;
   --luma-bg-sidebar: linear-gradient(180deg, #f3f7ff 0%, #f6f5ff 54%, #f4f6fc 100%);
   --luma-bg-subtle: #f6f8fc;
@@ -16,9 +17,12 @@
   --luma-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --luma-sidebar-width: 212px;
   --luma-topbar-height: 50px;
+  --luma-scroll-thumb: rgba(110, 128, 158, 0.28);
+  --luma-scroll-thumb-hover: rgba(110, 128, 158, 0.5);
 }
 
 [data-theme='dark'] {
+  color-scheme: dark;
   --luma-bg-canvas: #0f141f;
   --luma-bg-sidebar: linear-gradient(180deg, #0d121d 0%, #111626 56%, #0e1320 100%);
   --luma-bg-subtle: #151c2b;
@@ -33,6 +37,8 @@
   --luma-success: #22c55e;
   --luma-warning: #f59e0b;
   --luma-danger: #fb7185;
+  --luma-scroll-thumb: rgba(148, 163, 184, 0.24);
+  --luma-scroll-thumb-hover: rgba(148, 163, 184, 0.44);
 }
 
 *,
@@ -70,23 +76,33 @@ code,
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom sleek desktop scrollbars */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+/* Custom sleek 6px adaptive WebView2 / Chromium scrollbars */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-::-webkit-scrollbar-track {
+*::-webkit-scrollbar-track {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(128, 145, 173, 0.28);
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--luma-scroll-thumb);
   border-radius: 999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 145, 173, 0.48);
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--luma-scroll-thumb-hover);
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Accessible focus ring */
@@ -487,8 +503,8 @@ code,
 }
 
 .luma-chain-node {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 6px;
   border: 1px solid var(--luma-border);
   background: var(--luma-bg-canvas);
@@ -512,8 +528,8 @@ code,
 }
 
 .luma-chain-link {
-  width: 22px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -665,6 +681,35 @@ code,
 
 .luma-table-wrap .ant-table-body {
   overflow-y: auto !important;
+}
+
+.luma-table-wrap .ant-table-cell-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+
+.luma-preset-pill {
+  border: 1px solid var(--luma-border);
+  background: var(--luma-bg-subtle);
+  color: var(--luma-text-secondary);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 140ms var(--luma-ease);
+}
+
+.luma-preset-pill:hover,
+.luma-preset-pill.active {
+  border-color: var(--luma-accent);
+  background: var(--luma-accent-soft);
+  color: var(--luma-accent);
 }
 
 /* Status pill */

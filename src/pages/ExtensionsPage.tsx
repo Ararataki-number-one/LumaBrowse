@@ -284,7 +284,10 @@ export const ExtensionsPage: React.FC = () => {
           rowKey="id"
           dataSource={filtered}
           columns={columns}
-          scroll={{ x: 'max-content', y: 'calc(100vh - 230px)' }}
+          scroll={{
+            x: 'max-content',
+            y: filtered.length > 8 ? 'calc(100vh - 230px)' : undefined,
+          }}
           pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 个扩展` }}
           locale={{
             emptyText: (

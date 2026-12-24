@@ -413,7 +413,10 @@ export const ProxiesPage: React.FC = () => {
             selectedRowKeys: selectedIds,
             onChange: (keys) => setSelectedIds(keys.map(String)),
           }}
-          scroll={{ x: 'max-content', y: 'calc(100vh - 280px)' }}
+          scroll={{
+            x: 'max-content',
+            y: filteredRoutes.length > 8 ? 'calc(100vh - 280px)' : undefined,
+          }}
           pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条代理 IP` }}
           locale={{
             emptyText: (

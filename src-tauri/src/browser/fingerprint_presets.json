@@ -6,7 +6,7 @@
     { "id": "android", "label": "Android", "versions": ["15", "14", "13"] },
     { "id": "ios", "label": "iOS", "versions": ["18.2", "17.7"] }
   ],
-  "browserVersions": ["159", "150", "138", "137", "136", "135", "134", "133", "132", "131", "130"],
+  "browserVersions": ["159", "150", "146", "144", "140", "138", "136", "135", "134"],
   "timezones": ["America/New_York", "America/Los_Angeles", "America/Chicago", "Europe/London", "Europe/Berlin", "Europe/Paris", "Asia/Tokyo", "Asia/Singapore", "Asia/Hong_Kong", "Asia/Shanghai", "Asia/Seoul", "Australia/Sydney", "UTC"],
   "languages": [
     { "code": "en-US", "label": "English (US)", "chain": ["en-US", "en"] },

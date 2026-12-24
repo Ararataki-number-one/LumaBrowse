@@ -235,7 +235,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
 }) => {
   const linkSvg = running ? (
     <span className="luma-chain-link" aria-hidden="true">
-      <svg width="22" height="16" viewBox="0 0 22 16" fill="none">
+      <svg width="16" height="14" viewBox="0 0 22 16" fill="none">
         <defs>
           <linearGradient id="lumaRainbow1" x1="0" y1="8" x2="22" y2="8" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#1684ff" />
@@ -267,11 +267,11 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
     </span>
   ) : (
     <span className="luma-chain-link" aria-hidden="true">
-      <svg width="22" height="12" viewBox="0 0 22 12" fill="none">
+      <svg width="16" height="12" viewBox="0 0 18 12" fill="none">
         <line
           x1="1"
           y1="6"
-          x2="21"
+          x2="17"
           y2="6"
           stroke="var(--luma-border-strong)"
           strokeWidth="1.25"
