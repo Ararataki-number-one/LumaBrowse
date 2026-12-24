@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Empty, Input, Modal, Tag } from 'antd';
 import {
   Cpu,
@@ -38,29 +38,20 @@ export const CommandPalette: React.FC = () => {
     resolvedDark,
     setCommandPaletteOpen,
     setPage,
+    setActiveProjectFilter,
     openCreateProfile,
     openEditProfile,
     setThemeMode,
   } = useAppStore();
   const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const close = () => {
     setCommandPaletteOpen(false);
     setQuery('');
+    setActiveIdx(0);
   };
-
-  useEffect(() => {
-    if (!commandPaletteOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setCommandPaletteOpen(false);
-        setQuery('');
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [commandPaletteOpen, setCommandPaletteOpen]);
 
   const commands = useMemo<QuickCommand[]>(() => {
     const items: QuickCommand[] = [];
@@ -96,6 +87,7 @@ export const CommandPalette: React.FC = () => {
       group: '快捷动作',
       title: resolvedDark ? '切换到浅色模式' : '切换到深色模式',
       subtitle: '同步切换工作台与 Windows 11 DWM 窗口主题',
+      badge: 'Ctrl+Shift+D',
       icon: resolvedDark ? <Sun size={15} /> : <Moon size={15} />,
       run: async () => {
         close();
@@ -157,6 +149,37 @@ export const CommandPalette: React.FC = () => {
       });
     }
 
+    for (const pr of bootstrap?.projects || []) {
+      items.push({
+        id: `proj-${pr.name || '__default'}`,
+        group: '项目分组',
+        title: `筛选项目：${pr.label}`,
+        subtitle: `共 ${pr.count} 个窗口 · ${pr.running} 运行中 · 默认布局 ${pr.layout}`,
+        badge: pr.favorite ? '★ 星标' : '项目',
+        icon: <FolderKanban size={14} />,
+        run: () => {
+          close();
+          setActiveProjectFilter(pr.name);
+          setPage('windows');
+        },
+      });
+    }
+
+    for (const r of bootstrap?.routes || []) {
+      items.push({
+        id: `route-${r.id}`,
+        group: '代理 IP',
+        title: `代理线路：${r.name}`,
+        subtitle: `${r.addressDisplay}${r.countryCode ? ` · ${r.countryCode}` : ''}${r.lastLatencyMs ? ` · ${r.lastLatencyMs}ms` : ''}`,
+        badge: r.scheme.toUpperCase(),
+        icon: <Globe size={14} />,
+        run: () => {
+          close();
+          setPage('proxies');
+        },
+      });
+    }
+
     for (const nav of navTargets) {
       items.push({
         id: `nav-${nav.page}`,
@@ -172,7 +195,16 @@ export const CommandPalette: React.FC = () => {
     }
 
     return items;
-  }, [bootstrap, message, openCreateProfile, openEditProfile, resolvedDark, setPage, setThemeMode]);
+  }, [
+    bootstrap,
+    message,
+    openCreateProfile,
+    openEditProfile,
+    resolvedDark,
+    setActiveProjectFilter,
+    setPage,
+    setThemeMode,
+  ]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -184,8 +216,43 @@ export const CommandPalette: React.FC = () => {
           c.subtitle.toLowerCase().includes(q) ||
           c.group.toLowerCase().includes(q)
       )
-      .slice(0, 18);
+      .slice(0, 20);
   }, [commands, query]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query, commandPaletteOpen]);
+
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIdx((i) => (filtered.length ? (i + 1) % filtered.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIdx((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
+      } else if (e.key === 'Enter') {
+        const target = filtered[activeIdx] || filtered[0];
+        if (target) {
+          e.preventDefault();
+          void target.run();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [activeIdx, commandPaletteOpen, filtered]);
+
+  useEffect(() => {
+    const container = listRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(`[data-cmd-idx="${activeIdx}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx]);
 
   return (
     <Modal
@@ -195,7 +262,7 @@ export const CommandPalette: React.FC = () => {
       closable={false}
       keyboard
       maskClosable
-      width={580}
+      width={600}
       destroyOnHidden
       styles={{ body: { padding: 0 } }}
     >
@@ -212,19 +279,11 @@ export const CommandPalette: React.FC = () => {
           autoFocus
           variant="borderless"
           size="large"
+          data-testid="cmd-palette-input"
           prefix={<Search size={16} color="var(--luma-text-muted)" />}
-          placeholder="搜索窗口名称、编号、代理、页面或快捷动作..."
+          placeholder="搜索窗口、代理 IP、项目、页面或动作（↑↓ 选择，Enter 执行）..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              close();
-            }
-          }}
-          onPressEnter={() => {
-            if (filtered[0]) void filtered[0].run();
-          }}
         />
         <button
           type="button"
@@ -244,88 +303,60 @@ export const CommandPalette: React.FC = () => {
         </button>
       </div>
 
-      <div style={{ maxHeight: 380, overflowY: 'auto', padding: '8px' }}>
+      <div ref={listRef} style={{ maxHeight: 380, overflowY: 'auto', padding: '8px' }}>
         {filtered.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的窗口或命令" />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的窗口、代理或命令" />
         ) : (
-          filtered.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => void item.run()}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                padding: '9px 11px',
-                borderRadius: 8,
-                border: 'none',
-                background: 'transparent',
-                cursor: 'pointer',
-                textAlign: 'left',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'var(--luma-accent-soft)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <span
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 7,
-                    background: 'var(--luma-bg-subtle)',
-                    border: '1px solid var(--luma-border)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: 'var(--luma-accent)',
-                    flexShrink: 0,
-                  }}
-                >
-                  {item.icon}
-                </span>
-                <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 600,
-                      color: 'var(--luma-text-primary)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {item.title}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--luma-text-muted)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {item.subtitle}
+          filtered.map((item, idx) => {
+            const isActive = idx === activeIdx;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-cmd-idx={idx}
+                className={`luma-cmd-item${isActive ? ' active' : ''}`}
+                onClick={() => void item.run()}
+                onMouseEnter={() => setActiveIdx(idx)}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <span className="luma-cmd-icon">{item.icon}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                        color: 'var(--luma-text-primary)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.title}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: 'var(--luma-text-muted)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.subtitle}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                {item.badge && (
-                  <Tag color={item.badge.includes('运行中') ? 'green' : 'blue'} style={{ margin: 0 }}>
-                    {item.badge}
-                  </Tag>
-                )}
-                <span style={{ fontSize: 11, color: 'var(--luma-text-muted)' }}>{item.group}</span>
-              </div>
-            </button>
-          ))
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <span style={{ fontSize: 11, color: 'var(--luma-text-muted)' }}>{item.group}</span>
+                  {item.badge && (
+                    <Tag style={{ margin: 0, fontSize: 11 }} className="tabular-nums">
+                      {item.badge}
+                    </Tag>
+                  )}
+                </div>
+              </button>
+            );
+          })
         )}
       </div>
     </Modal>

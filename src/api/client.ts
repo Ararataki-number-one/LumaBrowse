@@ -158,7 +158,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.1.0',
+  version: '2.2.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -258,12 +258,12 @@ const mockState: BootstrapState = {
       family: 'chromium',
       name: 'Fingerprint-Chromium / Chrome',
       available: true,
-      version: '150.0.7871.186',
-      path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      version: '148.0.7778.215',
+      path: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2\\engines\\fp-chromium-148.0.7778.215\\chrome.exe',
       customPath: '',
-      detectedName: 'Google Chrome',
-      isFingerprintPatched: false,
-      capabilities: ['真实独立进程', '持久 CDP', 'Stealth 引擎', 'SOCKS5 认证', '运行中热切代理'],
+      detectedName: 'Fingerprint-Chromium',
+      isFingerprintPatched: true,
+      capabilities: ['C++ 底层指纹核', '持久 CDP', '原生扩展加载', 'SOCKS5 认证', '运行中热切代理'],
     },
     {
       family: 'camoucat',
@@ -464,6 +464,8 @@ export const api = {
     tauriInvoke<void>('set_project_layout', { name, layout }),
   openProjectProfiles: (name: string) =>
     tauriInvoke<number[]>('open_project_profiles', { name }),
+  closeProjectProfiles: (name: string) =>
+    tauriInvoke<number>('close_project_profiles', { name }),
   saveTag: (oldName: string, newName: string, color: number) =>
     tauriInvoke<void>('save_tag', { oldName, newName, color }),
   deleteTag: (name: string) => tauriInvoke<void>('delete_tag', { name }),
@@ -493,6 +495,10 @@ export const api = {
   probeProxies: (routeIds: string[]) =>
     tauriInvoke<ProbeResult[]>('probe_proxies', { routeIds }),
   probeLocalNetwork: () => tauriInvoke<ProbeResult>('probe_local_network'),
+  probeProxyAddress: (proxy: string) =>
+    tauriInvoke<ProbeResult>('probe_proxy_address', { proxy }),
+  syncRouteGeoToBoundProfiles: (routeId: string) =>
+    tauriInvoke<number>('sync_route_geo_to_bound_profiles', { routeId }),
   hotSwapProxy: (profileId: number, proxyOrRouteId: string, isRouteId = false) =>
     tauriInvoke<BridgeSnapshot>('hot_swap_proxy', {
       profileId,

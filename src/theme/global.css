@@ -23,17 +23,17 @@
 
 [data-theme='dark'] {
   color-scheme: dark;
-  --luma-bg-canvas: #0f141f;
-  --luma-bg-sidebar: linear-gradient(180deg, #0d121d 0%, #111626 56%, #0e1320 100%);
-  --luma-bg-subtle: #151c2b;
-  --luma-bg-elevated: rgba(21, 27, 40, 0.94);
-  --luma-border: #202a3d;
-  --luma-border-strong: #2e3b55;
-  --luma-text-primary: #e8eef9;
-  --luma-text-secondary: #9aa9c2;
-  --luma-text-muted: #6e7e99;
-  --luma-accent: #2c8fff;
-  --luma-accent-soft: rgba(22, 132, 255, 0.18);
+  --luma-bg-canvas: #0e131e;
+  --luma-bg-sidebar: linear-gradient(180deg, #0b101a 0%, #101625 56%, #0d121e 100%);
+  --luma-bg-subtle: #151d2e;
+  --luma-bg-elevated: rgba(22, 30, 46, 0.94);
+  --luma-border: #222d42;
+  --luma-border-strong: #31415e;
+  --luma-text-primary: #e8eef8;
+  --luma-text-secondary: #a4b3ca;
+  --luma-text-muted: #7888a3;
+  --luma-accent: #3b99ff;
+  --luma-accent-soft: rgba(44, 143, 255, 0.17);
   --luma-success: #22c55e;
   --luma-warning: #f59e0b;
   --luma-danger: #fb7185;
@@ -599,17 +599,180 @@ code,
   transition: background 140ms ease;
 }
 
-.luma-col-resize-handle:hover::after {
+.luma-chain-node.running-node {
+  border-color: rgba(22, 132, 255, 0.34);
+  box-shadow: 0 0 0 2px rgba(22, 132, 255, 0.08);
+}
+
+[data-theme='dark'] .luma-chain-node.running-node {
+  border-color: rgba(59, 153, 255, 0.45);
+  box-shadow: 0 0 0 2px rgba(59, 153, 255, 0.14);
+}
+
+.luma-live-tabs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--luma-success);
+  background: rgba(22, 163, 74, 0.11);
+  border: 1px solid rgba(22, 163, 74, 0.24);
+  border-radius: 999px;
+  padding: 0 5px;
+  line-height: 17px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.luma-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--luma-success);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
+}
+
+.luma-col-resize-handle:hover::after,
+.luma-col-resize-handle.dragging::after {
   background: var(--luma-accent);
 }
 
+.luma-col-resize-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--luma-accent);
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0.78;
+}
+
+/* Commercial Row Context Menu */
+.luma-context-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 218px;
+  padding: 6px;
+  border-radius: 11px;
+  background: var(--luma-bg-elevated);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--luma-border-strong);
+  box-shadow: 0 14px 36px rgba(15, 35, 72, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-theme='dark'] .luma-context-menu {
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.56);
+}
+
+.luma-context-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--luma-border);
+  font-size: 11.5px;
+  color: var(--luma-text-secondary);
+}
+
+.luma-context-menu-divider {
+  height: 1px;
+  background: var(--luma-border);
+  margin: 4px 4px;
+}
+
+.luma-context-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--luma-text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.luma-context-menu-item:hover,
+.luma-context-menu-item.active {
+  background: var(--luma-accent-soft);
+  color: var(--luma-accent);
+}
+
+.luma-context-menu-item.danger {
+  color: var(--luma-danger);
+}
+
+.luma-context-menu-item.danger:hover,
+.luma-context-menu-item.danger.active {
+  background: rgba(225, 29, 72, 0.12);
+  color: var(--luma-danger);
+}
+
+/* Command Palette Item */
+.luma-cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.luma-cmd-item.active {
+  background: var(--luma-accent-soft);
+  border-color: rgba(22, 132, 255, 0.22);
+}
+
+.luma-cmd-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--luma-bg-subtle);
+  border: 1px solid var(--luma-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--luma-accent);
+  flex-shrink: 0;
+}
+
 /* Floating Frosted Bulk Action Bar */
+@keyframes lumaBulkSlideUp {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
 .luma-bulk-bar {
   position: absolute;
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
   z-index: 30;
+  width: max-content;
+  max-width: calc(100% - 32px);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -619,8 +782,50 @@ code,
   backdrop-filter: blur(14px);
   border: 1px solid var(--luma-border-strong);
   box-shadow: 0 12px 32px rgba(15, 35, 72, 0.16);
-  max-width: calc(100% - 32px);
   flex-wrap: wrap;
+  animation: lumaBulkSlideUp 180ms var(--luma-ease);
+}
+
+[data-theme='dark'] .luma-bulk-bar {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+/* Dark mode fine polish for cards, code blocks, and popovers */
+[data-theme='dark'] .luma-surface-card {
+  background: #131926;
+  border-color: #222d42;
+}
+
+[data-theme='dark'] .luma-subtle-box {
+  background: #161f31;
+  border-color: #243047;
+}
+
+[data-theme='dark'] pre.luma-subtle-box {
+  background: #0c111c;
+  border-color: #222d42;
+  color: #cfe0f8;
+}
+
+[data-theme='dark'] .luma-top-pill {
+  background: #151d2e;
+  border-color: #26334c;
+  color: #b5c3da;
+}
+
+[data-theme='dark'] .luma-top-pill:hover {
+  background: #1a2438;
+  border-color: #364869;
+  color: #edf3fc;
+}
+
+[data-theme='dark'] .ant-popover-inner,
+[data-theme='dark'] .ant-dropdown-menu {
+  border: 1px solid #2a3750;
+}
+
+[data-theme='dark'] .ant-table-tbody > tr > td {
+  border-bottom-color: #1d2638 !important;
 }
 
 /* Editor Split Layout */

@@ -111,6 +111,7 @@ pub fn inline_update_profile(
                 g
             };
         }
+        let mut new_tags_to_register: Vec<String> = Vec::new();
         if let Some(tags) = payload.tags {
             let mut clean = Vec::new();
             for t in tags {
@@ -122,6 +123,7 @@ pub fn inline_update_profile(
             if clean.len() > 8 {
                 return Err("最多使用 8 个标签".into());
             }
+            new_tags_to_register = clean.clone();
             p.config.tags = clean;
         }
         if let Some(fav) = payload.favorite {
@@ -135,6 +137,12 @@ pub fn inline_update_profile(
         }
         p.modified = now();
         let v = p.view();
+        for t in new_tags_to_register {
+            if !lib.prefs.tags.contains_key(&t) {
+                let color = ((lib.prefs.tags.len() % 6) + 1) as u8;
+                lib.prefs.tags.insert(t, color);
+            }
+        }
         if let Some(g) = group_to_ensure {
             lib.ensure_group(&g);
         }
@@ -621,6 +629,30 @@ pub fn open_project_profiles(
         let _ = win32_layout::arrange_process_windows(&pids, &layout);
     }
     Ok(opened)
+}
+
+#[tauri::command]
+pub fn close_project_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<usize, String> {
+    let running = state.running_ids();
+    let ids: Vec<u32> = {
+        let lib = state.library.read().unwrap();
+        lib.profiles
+            .iter()
+            .filter(|p| !p.archived && p.config.group == name && running.contains(&p.id))
+            .map(|p| p.id)
+            .collect()
+    };
+    let mut closed = 0usize;
+    for id in ids {
+        if state.close_profile(Some(&app), id).is_ok() {
+            closed += 1;
+        }
+    }
+    Ok(closed)
 }
 
 #[tauri::command]

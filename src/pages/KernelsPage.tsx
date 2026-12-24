@@ -8,6 +8,7 @@ import {
   Popconfirm,
   Progress,
   Select,
+  Skeleton,
   Space,
   Tag,
 } from 'antd';
@@ -390,6 +391,15 @@ export const KernelsPage: React.FC = () => {
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {catalogLoading && catalog.length === 0 && (
+          <>
+            {[0, 1].map((idx) => (
+              <div key={idx} className="luma-surface-card" style={{ padding: '14px 16px' }}>
+                <Skeleton active title={{ width: '42%' }} paragraph={{ rows: 2 }} />
+              </div>
+            ))}
+          </>
+        )}
         {catalog.map((item) => {
           const dl = kernelDownloads[item.id];
           const isInstalled = installed.some((k) => k.id === item.id);

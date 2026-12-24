@@ -69,6 +69,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        void setThemeMode(resolvedDark ? 'light' : 'dark');
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
@@ -79,7 +82,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openCreateProfile, setCommandPaletteOpen]);
+  }, [openCreateProfile, resolvedDark, setCommandPaletteOpen, setThemeMode]);
 
   const activeProfilesCount =
     bootstrap?.profiles.filter((p) => p.trashed === 0 && !p.archived).length ?? 0;

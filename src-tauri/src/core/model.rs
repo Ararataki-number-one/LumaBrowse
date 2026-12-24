@@ -525,6 +525,13 @@ impl Preferences {
                 return Err("标签设置无效".into());
             }
         }
+        for w in self.column_widths.values_mut() {
+            *w = (*w).clamp(64, 560);
+        }
+        self.filters.retain(|f| !f.name.trim().is_empty());
+        if self.filters.len() > 24 {
+            self.filters.truncate(24);
+        }
         Ok(())
     }
 
@@ -1240,7 +1247,7 @@ impl Library {
                 names.push(p.config.group.clone());
             }
         }
-        names
+        let mut summaries: Vec<ProjectSummary> = names
             .into_iter()
             .map(|name| {
                 let count = self
@@ -1275,7 +1282,9 @@ impl Library {
                     layout,
                 }
             })
-            .collect()
+            .collect();
+        summaries.sort_by_key(|s| !s.favorite);
+        summaries
     }
 
     pub fn export_settings_json(&self) -> Result<String> {

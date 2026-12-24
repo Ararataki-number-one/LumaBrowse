@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App as AntApp,
   Button,
   Checkbox,
+  Divider,
   Dropdown,
   Empty,
   Input,
@@ -21,11 +22,16 @@ import {
   type TableColumnsType,
 } from 'antd';
 import {
+  ArrowDownUp,
+  Bookmark,
+  Check,
   Columns3,
   Copy,
+  Download,
   Edit3,
   Globe,
   Info,
+  Layers,
   LayoutGrid,
   MoreVertical,
   Play,
@@ -39,14 +45,16 @@ import {
   Star,
   Tag as TagIcon,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, isTauriRuntime } from '../api/client';
 import type {
   EngineFamily,
   LayoutMode,
   ProfileView,
   RunningSessionView,
+  SavedFilter,
   TagPatchMode,
 } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
@@ -63,34 +71,40 @@ import {
 import { EnvChainBadge } from '../components/BrandLogo';
 
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
+type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 152,
-  name: 142,
-  action: 100,
-  kernel: 130,
-  note: 110,
-  tags: 108,
+  code: 148,
+  name: 156,
+  action: 108,
+  kernel: 150,
+  note: 102,
+  tags: 102,
   project: 80,
-  lastUsed: 94,
-  other: 98,
+  lastUsed: 86,
+  other: 94,
 };
 
 interface ResizableThProps extends React.ThHTMLAttributes<HTMLTableCellElement> {
   colKey?: string;
   width?: number;
-  onColResize?: (key: string, width: number) => void;
+  onColResize?: (key: string, width: number, commit: boolean) => void;
+  onColReset?: (key: string) => void;
+  onGuideChange?: (clientX: number | null) => void;
 }
 
 const ResizableHeaderCell: React.FC<ResizableThProps> = ({
   colKey,
   width,
   onColResize,
+  onColReset,
+  onGuideChange,
   children,
   ...rest
 }) => {
   const startX = useRef(0);
   const startW = useRef(0);
+  const [dragging, setDragging] = useState(false);
 
   if (!colKey || !width || !onColResize) {
     return <th {...rest}>{children}</th>;
@@ -101,30 +115,68 @@ const ResizableHeaderCell: React.FC<ResizableThProps> = ({
     e.stopPropagation();
     startX.current = e.clientX;
     startW.current = width;
+    let latestW = width;
+    setDragging(true);
+    onGuideChange?.(e.clientX);
+    document.body.style.cursor = 'col-resize';
+
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(96, Math.min(460, startW.current + (ev.clientX - startX.current)));
-      onColResize(colKey, next);
+      latestW = Math.round(Math.max(84, Math.min(480, startW.current + (ev.clientX - startX.current))));
+      onColResize(colKey, latestW, false);
+      onGuideChange?.(ev.clientX);
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      setDragging(false);
+      onGuideChange?.(null);
+      if (latestW !== startW.current) {
+        onColResize(colKey, latestW, true);
+      }
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
 
   return (
-    <th {...rest} className={`${rest.className || ''} luma-resizable-th`}>
+    <th
+      {...rest}
+      data-col-key={colKey}
+      className={`${rest.className || ''} luma-resizable-th`}
+    >
       {children}
       <span
-        className="luma-col-resize-handle"
+        className={`luma-col-resize-handle${dragging ? ' dragging' : ''}`}
+        data-testid={`col-resize-${colKey}`}
+        title="拖拽调整列宽，双击恢复默认宽度"
         onMouseDown={onMouseDown}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onColReset?.(colKey);
+        }}
         role="separator"
         aria-orientation="vertical"
       />
     </th>
   );
 };
+
+interface ContextMenuState {
+  profile: ProfileView;
+  x: number;
+  y: number;
+}
+
+interface ContextActionItem {
+  key: string;
+  label: string;
+  icon: React.ReactNode;
+  danger?: boolean;
+  dividerBefore?: boolean;
+  run: () => void | Promise<void>;
+}
 
 export const WindowsPage: React.FC = () => {
   const { message, modal } = AntApp.useApp();
@@ -147,15 +199,33 @@ export const WindowsPage: React.FC = () => {
   const [tagFilter, setTagFilter] = useState<string>('');
   const [kernelFilter, setKernelFilter] = useState<string>('');
 
+  // Saved filters popover
+  const [saveFilterOpen, setSaveFilterOpen] = useState(false);
+  const [filterNameInput, setFilterNameInput] = useState('');
+
   // Inline editing state
   const [editingNameId, setEditingNameId] = useState<number | null>(null);
   const [editingNameVal, setEditingNameVal] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
   const [editingNoteVal, setEditingNoteVal] = useState('');
+  const [tagPopoverId, setTagPopoverId] = useState<number | null>(null);
+  const [newTagInput, setNewTagInput] = useState('');
 
-  // Quick Proxy Assign Modal (single or batch)
+  // Inline `+` Quick Proxy / Hot-Swap Popover
+  const [quickProxyId, setQuickProxyId] = useState<number | null>(null);
+  const [quickProxyRouteId, setQuickProxyRouteId] = useState<string>('');
+  const [quickProxyCustom, setQuickProxyCustom] = useState<string>('');
+  const [quickProxySyncGeo, setQuickProxySyncGeo] = useState<boolean>(true);
+  const [quickProxyBusy, setQuickProxyBusy] = useState<boolean>(false);
+
+  // Right-click Context Menu
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [ctxActiveIdx, setCtxActiveIdx] = useState<number>(0);
+
+  // Batch / Modal Proxy Assign
   const [proxyModalIds, setProxyModalIds] = useState<number[] | null>(null);
   const [selectedRouteIds, setSelectedRouteIds] = useState<string[]>([]);
+  const [assignStrategy, setAssignStrategy] = useState<ProxyAssignStrategy>('round_robin');
   const [distinctAssign, setDistinctAssign] = useState(true);
   const [syncGeoAssign, setSyncGeoAssign] = useState(true);
   const [assignBusy, setAssignBusy] = useState(false);
@@ -169,12 +239,17 @@ export const WindowsPage: React.FC = () => {
   const [batchReroll, setBatchReroll] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  // Column widths & vertical drag guide
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const [guideLeft, setGuideLeft] = useState<number | null>(null);
   const [localWidths, setLocalWidths] = useState<Record<string, number>>({});
   const widthSaveTimer = useRef<number | null>(null);
 
   const profiles = bootstrap?.profiles ?? [];
   const routes = bootstrap?.routes ?? [];
   const prefs = bootstrap?.prefs;
+  const savedFilters = prefs?.filters ?? [];
+
   const runningMap = useMemo(() => {
     const m = new Map<number, RunningSessionView>();
     for (const r of bootstrap?.running ?? []) {
@@ -189,13 +264,50 @@ export const WindowsPage: React.FC = () => {
     [localWidths, prefs?.columnWidths]
   );
 
-  const handleColResize = (key: string, nextWidth: number) => {
-    setLocalWidths((prev) => ({ ...prev, [key]: nextWidth }));
-    if (widthSaveTimer.current) window.clearTimeout(widthSaveTimer.current);
-    widthSaveTimer.current = window.setTimeout(() => {
-      void savePreferences({ columnWidths: { ...(prefs?.columnWidths ?? {}), [key]: nextWidth } });
-    }, 350);
-  };
+  const handleGuideChange = useCallback((clientX: number | null) => {
+    if (clientX === null || !tableWrapRef.current) {
+      setGuideLeft(null);
+      return;
+    }
+    const rect = tableWrapRef.current.getBoundingClientRect();
+    setGuideLeft(Math.max(0, Math.min(rect.width, clientX - rect.left)));
+  }, []);
+
+  const handleColResize = useCallback(
+    (key: string, nextWidth: number, commit: boolean) => {
+      setLocalWidths((prev) => ({ ...prev, [key]: nextWidth }));
+      if (widthSaveTimer.current) {
+        window.clearTimeout(widthSaveTimer.current);
+        widthSaveTimer.current = null;
+      }
+      const nextPersisted = { ...(prefs?.columnWidths ?? {}), ...localWidths, [key]: nextWidth };
+      if (commit) {
+        void savePreferences({ columnWidths: nextPersisted });
+      } else {
+        widthSaveTimer.current = window.setTimeout(() => {
+          void savePreferences({ columnWidths: nextPersisted });
+        }, 320);
+      }
+    },
+    [localWidths, prefs?.columnWidths, savePreferences]
+  );
+
+  const handleColReset = useCallback(
+    (key: string) => {
+      const defW = DEFAULT_COL_WIDTHS[key];
+      if (!defW) return;
+      setLocalWidths((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      const nextPersisted = { ...(prefs?.columnWidths ?? {}) };
+      delete nextPersisted[key];
+      void savePreferences({ columnWidths: nextPersisted });
+      message.info('已恢复该列默认宽度');
+    },
+    [message, prefs?.columnWidths, savePreferences]
+  );
 
   const counts = useMemo(() => {
     const normal = profiles.filter((p) => p.trashed === 0 && !p.archived);
@@ -239,6 +351,14 @@ export const WindowsPage: React.FC = () => {
     });
   }, [activeProjectFilter, kernelFilter, profiles, runningMap, search, statusTab, tagFilter]);
 
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+      activeProjectFilter !== null ||
+      tagFilter ||
+      kernelFilter ||
+      statusTab !== 'all'
+  );
+
   const allTagOptions = useMemo(() => {
     const s = new Set<string>(Object.keys(prefs?.tags ?? {}));
     for (const p of profiles) {
@@ -246,6 +366,52 @@ export const WindowsPage: React.FC = () => {
     }
     return Array.from(s);
   }, [prefs?.tags, profiles]);
+
+  const handleSaveFilterView = async () => {
+    const name = filterNameInput.trim();
+    if (!name) {
+      message.warning('请输入筛选视图名称');
+      return;
+    }
+    const fields: Record<string, string> = {};
+    if (statusTab !== 'all') fields.status = statusTab;
+    if (search.trim()) fields.search = search.trim();
+    if (activeProjectFilter !== null) fields.project = activeProjectFilter;
+    if (tagFilter) fields.tag = tagFilter;
+    if (kernelFilter) fields.kernel = kernelFilter;
+    const next: SavedFilter[] = [
+      ...savedFilters.filter((f) => f.name !== name),
+      { name, fields },
+    ];
+    await savePreferences({ filters: next });
+    setFilterNameInput('');
+    setSaveFilterOpen(false);
+    message.success(`已保存筛选视图「${name}」`);
+  };
+
+  const handleApplySavedFilter = (f: SavedFilter) => {
+    setStatusTab((f.fields.status as StatusTab) || 'all');
+    setSearch(f.fields.search || '');
+    setActiveProjectFilter(f.fields.project !== undefined ? f.fields.project : null);
+    setTagFilter(f.fields.tag || '');
+    setKernelFilter(f.fields.kernel || '');
+    message.info(`已切换至筛选视图「${f.name}」`);
+  };
+
+  const handleDeleteSavedFilter = async (name: string) => {
+    const next = savedFilters.filter((f) => f.name !== name);
+    await savePreferences({ filters: next });
+  };
+
+  const isSavedFilterActive = (f: SavedFilter): boolean => {
+    const statusMatch = (f.fields.status || 'all') === statusTab;
+    const searchMatch = (f.fields.search || '') === search.trim();
+    const projMatch =
+      (f.fields.project !== undefined ? f.fields.project : null) === activeProjectFilter;
+    const tagMatch = (f.fields.tag || '') === tagFilter;
+    const kernelMatch = (f.fields.kernel || '') === kernelFilter;
+    return statusMatch && searchMatch && projMatch && tagMatch && kernelMatch;
+  };
 
   const handleQuickCreate = async () => {
     if (!prefs) return;
@@ -266,19 +432,22 @@ export const WindowsPage: React.FC = () => {
     }
   };
 
-  const handleOpenOrFocus = async (p: ProfileView) => {
-    try {
-      if (runningMap.has(p.id)) {
-        await api.focusProfile(p.id);
-        message.success(`已前置定位窗口「${p.config.name}」`);
-      } else {
-        await api.openProfile(p.id);
-        message.success(`正在启动独立内核窗口「${p.config.name}」`);
+  const handleOpenOrFocus = useCallback(
+    async (p: ProfileView) => {
+      try {
+        if (runningMap.has(p.id)) {
+          await api.focusProfile(p.id);
+          message.success(`已前置定位窗口「${p.config.name}」`);
+        } else {
+          await api.openProfile(p.id);
+          message.success(`正在启动独立内核窗口「${p.config.name}」`);
+        }
+      } catch (e) {
+        message.error(String(e));
       }
-    } catch (e) {
-      message.error(String(e));
-    }
-  };
+    },
+    [message, runningMap]
+  );
 
   const handleSaveInlineName = async (p: ProfileView) => {
     const trimmed = editingNameVal.trim();
@@ -306,6 +475,36 @@ export const WindowsPage: React.FC = () => {
     }
   };
 
+  const handleToggleProfileTag = async (p: ProfileView, tag: string) => {
+    const exists = p.config.tags.includes(tag);
+    const nextTags = exists
+      ? p.config.tags.filter((t) => t !== tag)
+      : [...p.config.tags, tag];
+    try {
+      await api.inlineUpdateProfile({ id: p.id, tags: nextTags });
+      await refreshState();
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handleCreateInlineTag = async (p: ProfileView) => {
+    const t = newTagInput.trim();
+    if (!t) return;
+    if (p.config.tags.includes(t)) {
+      setNewTagInput('');
+      return;
+    }
+    try {
+      await api.inlineUpdateProfile({ id: p.id, tags: [...p.config.tags, t] });
+      setNewTagInput('');
+      await refreshState();
+      message.success(`已添加标签「${t}」`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
   const handleToggleFavorite = async (p: ProfileView) => {
     try {
       await api.inlineUpdateProfile({ id: p.id, favorite: !p.favorite });
@@ -314,6 +513,71 @@ export const WindowsPage: React.FC = () => {
       message.error(String(e));
     }
   };
+
+  const handleQuickProxyApply = async (p: ProfileView, directMode = false) => {
+    const isRunning = runningMap.has(p.id);
+    setQuickProxyBusy(true);
+    try {
+      if (isRunning) {
+        if (directMode) {
+          await api.hotSwapProxy(p.id, '', false);
+          message.success(`窗口「${p.config.name}」已零重启切换为直连网络`);
+        } else if (quickProxyRouteId) {
+          await api.hotSwapProxy(p.id, quickProxyRouteId, true);
+          message.success(`窗口「${p.config.name}」已零重启热切代理线路`);
+        } else if (quickProxyCustom.trim()) {
+          await api.hotSwapProxy(p.id, quickProxyCustom.trim(), false);
+          message.success(`窗口「${p.config.name}」已零重启热切自定义代理`);
+        } else {
+          message.warning('请选择线路或粘贴临时代理地址');
+          return;
+        }
+      } else {
+        if (directMode) {
+          await api.saveProfile(p.id, { ...p.config, proxy: '' }, 1);
+          message.success('已切换为直连网络');
+        } else if (quickProxyRouteId) {
+          await api.assignProxiesToProfiles([p.id], [quickProxyRouteId], false, quickProxySyncGeo);
+          message.success('已绑定所选代理线路');
+        } else if (quickProxyCustom.trim()) {
+          await api.saveProfile(p.id, { ...p.config, proxy: quickProxyCustom.trim() }, 1);
+          message.success('已更新代理地址');
+        } else {
+          message.warning('请选择线路或粘贴临时代理地址');
+          return;
+        }
+      }
+      setQuickProxyId(null);
+      setQuickProxyCustom('');
+      await refreshState();
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setQuickProxyBusy(false);
+    }
+  };
+
+  const handleExportProfileBackup = useCallback(
+    async (p: ProfileView) => {
+      if (!isTauriRuntime()) {
+        message.info('桌面运行态下将导出 DPAPI 加密单窗口备份文件');
+        return;
+      }
+      try {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const dest = await save({
+          title: `导出窗口「${p.config.name}」DPAPI 加密备份`,
+          defaultPath: `${formatProfileCode(p.id).toLowerCase()}.lumabak.json`,
+        });
+        if (!dest) return;
+        await api.exportProfileBackup(p.id, dest, true);
+        message.success('已导出 DPAPI 加密单窗口备份');
+      } catch (e) {
+        message.error(String(e));
+      }
+    },
+    [message]
+  );
 
   const handleArrange = async (mode: LayoutMode) => {
     try {
@@ -357,26 +621,29 @@ export const WindowsPage: React.FC = () => {
     if (ok > 0) message.success(`已关闭 ${ok} 个运行窗口`);
   };
 
-  const handleDeleteProfiles = (ids: number[], permanent: boolean) => {
-    modal.confirm({
-      title: permanent ? `彻底删除 ${ids.length} 个窗口？` : `将 ${ids.length} 个窗口移入回收站？`,
-      content: permanent
-        ? '彻底删除会清除对应的独立浏览器配置目录与本地数据，操作不可恢复。'
-        : '移入回收站后可随时一键恢复。',
-      okText: permanent ? '彻底删除' : '移入回收站',
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        try {
-          await api.deleteProfiles(ids, permanent);
-          setSelectedProfileIds(selectedProfileIds.filter((id) => !ids.includes(id)));
-          await refreshState();
-          message.success(permanent ? '已彻底删除所选窗口' : '已移入回收站');
-        } catch (e) {
-          message.error(String(e));
-        }
-      },
-    });
-  };
+  const handleDeleteProfiles = useCallback(
+    (ids: number[], permanent: boolean) => {
+      modal.confirm({
+        title: permanent ? `彻底删除 ${ids.length} 个窗口？` : `将 ${ids.length} 个窗口移入回收站？`,
+        content: permanent
+          ? '彻底删除会清除对应的独立浏览器配置目录与本地数据，操作不可恢复。'
+          : '移入回收站后可随时一键恢复。',
+        okText: permanent ? '彻底删除' : '移入回收站',
+        okButtonProps: { danger: true },
+        onOk: async () => {
+          try {
+            await api.deleteProfiles(ids, permanent);
+            setSelectedProfileIds(selectedProfileIds.filter((id) => !ids.includes(id)));
+            await refreshState();
+            message.success(permanent ? '已彻底删除所选窗口' : '已移入回收站');
+          } catch (e) {
+            message.error(String(e));
+          }
+        },
+      });
+    },
+    [message, modal, refreshState, selectedProfileIds, setSelectedProfileIds]
+  );
 
   const handleAssignProxySubmit = async () => {
     if (!proxyModalIds || proxyModalIds.length === 0) return;
@@ -390,10 +657,19 @@ export const WindowsPage: React.FC = () => {
         await api.hotSwapProxy(proxyModalIds[0], selectedRouteIds[0], true);
         message.success('运行中已零重启热切代理线路');
       } else {
+        let orderedRoutes = [...selectedRouteIds];
+        if (assignStrategy === 'fixed') {
+          orderedRoutes = [selectedRouteIds[0]];
+        } else if (assignStrategy === 'random' && orderedRoutes.length > 1) {
+          for (let i = orderedRoutes.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [orderedRoutes[i], orderedRoutes[j]] = [orderedRoutes[j], orderedRoutes[i]];
+          }
+        }
         const n = await api.assignProxiesToProfiles(
           proxyModalIds,
-          selectedRouteIds,
-          distinctAssign && proxyModalIds.length > 1,
+          orderedRoutes,
+          distinctAssign && assignStrategy !== 'fixed' && proxyModalIds.length > 1,
           syncGeoAssign
         );
         message.success(`已为 ${n} 个窗口分配代理线路`);
@@ -434,6 +710,157 @@ export const WindowsPage: React.FC = () => {
     }
   };
 
+  // Context menu action list builder
+  const ctxActions = useMemo<ContextActionItem[]>(() => {
+    if (!ctxMenu) return [];
+    const p = ctxMenu.profile;
+    const isRunning = runningMap.has(p.id);
+    if (statusTab === 'trash') {
+      return [
+        {
+          key: 'restore',
+          label: '恢复窗口',
+          icon: <RotateCcw size={14} />,
+          run: async () => {
+            await api.restoreProfiles([p.id]);
+            await refreshState();
+            message.success(`已恢复窗口「${p.config.name}」`);
+          },
+        },
+        {
+          key: 'purge',
+          label: '彻底删除',
+          danger: true,
+          dividerBefore: true,
+          icon: <Trash2 size={14} />,
+          run: () => handleDeleteProfiles([p.id], true),
+        },
+      ];
+    }
+    const items: ContextActionItem[] = [
+      {
+        key: 'open',
+        label: isRunning ? '前置聚焦该窗口' : '打开浏览器窗口',
+        icon: <Play size={14} />,
+        run: () => handleOpenOrFocus(p),
+      },
+    ];
+    if (isRunning) {
+      items.push({
+        key: 'close',
+        label: '关闭运行窗口',
+        danger: true,
+        icon: <Square size={13} />,
+        run: async () => {
+          await api.closeProfile(p.id);
+          message.success(`已关闭 ${p.config.name}`);
+        },
+      });
+    }
+    items.push(
+      {
+        key: 'edit',
+        label: '编辑完整指纹配置',
+        dividerBefore: true,
+        icon: <Edit3 size={14} />,
+        run: () => openEditProfile(p.id),
+      },
+      {
+        key: 'inspect',
+        label: '查看实时详情 / 标签页',
+        icon: <Info size={14} />,
+        run: () => setInspectorProfileId(p.id, isRunning ? 'tabs' : 'overview'),
+      },
+      {
+        key: 'proxy',
+        label: isRunning ? '运行中零重启热切代理' : '快捷绑定 / 切换代理',
+        icon: <Globe size={14} />,
+        run: () => {
+          const matched = findRouteForProfile(p, routes);
+          setProxyModalIds([p.id]);
+          setSelectedRouteIds(matched ? [matched.id] : []);
+        },
+      },
+      {
+        key: 'clone',
+        label: '克隆为新窗口',
+        icon: <Copy size={14} />,
+        run: async () => {
+          const cloned = await api.cloneProfile(p.id);
+          await refreshState();
+          message.success(`已克隆创建「${cloned.config.name}」`);
+        },
+      },
+      {
+        key: 'cookies',
+        label: 'Cookie 与账号管理',
+        dividerBefore: true,
+        icon: <Layers size={14} />,
+        run: () => setInspectorProfileId(p.id, 'accounts'),
+      },
+      {
+        key: 'backup',
+        label: '导出 DPAPI 加密备份',
+        icon: <Download size={14} />,
+        run: () => handleExportProfileBackup(p),
+      },
+      {
+        key: 'trash',
+        label: '移入回收站',
+        danger: true,
+        dividerBefore: true,
+        icon: <Trash2 size={14} />,
+        run: () => handleDeleteProfiles([p.id], false),
+      }
+    );
+    return items;
+  }, [
+    ctxMenu,
+    handleDeleteProfiles,
+    handleExportProfileBackup,
+    handleOpenOrFocus,
+    message,
+    openEditProfile,
+    refreshState,
+    routes,
+    runningMap,
+    setInspectorProfileId,
+    statusTab,
+  ]);
+
+  // Context menu keyboard nav & click-outside close
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setCtxMenu(null);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setCtxActiveIdx((i) => (ctxActions.length ? (i + 1) % ctxActions.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setCtxActiveIdx((i) =>
+          ctxActions.length ? (i - 1 + ctxActions.length) % ctxActions.length : 0
+        );
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const act = ctxActions[ctxActiveIdx];
+        setCtxMenu(null);
+        if (act) void act.run();
+      }
+    };
+    const onPointer = () => setCtxMenu(null);
+    window.addEventListener('keydown', onDown, true);
+    window.addEventListener('click', onPointer);
+    window.addEventListener('scroll', onPointer, true);
+    return () => {
+      window.removeEventListener('keydown', onDown, true);
+      window.removeEventListener('click', onPointer);
+      window.removeEventListener('scroll', onPointer, true);
+    };
+  }, [ctxActions, ctxActiveIdx, ctxMenu]);
+
   const arrangeMenu: MenuProps['items'] = [
     { key: 'grid', label: '智能网格平铺', onClick: () => void handleArrange('grid') },
     { key: 'cascade', label: '层叠阶梯排列', onClick: () => void handleArrange('cascade') },
@@ -466,19 +893,24 @@ export const WindowsPage: React.FC = () => {
   };
 
   const columns: TableColumnsType<ProfileView> = useMemo(() => {
+    const headerProps = (colKey: string) => ({
+      colKey,
+      width: colWidths[colKey],
+      onColResize: handleColResize,
+      onColReset: handleColReset,
+      onGuideChange: handleGuideChange,
+    });
+
     const list: TableColumnsType<ProfileView> = [
       {
         title: '编号 / 环境链',
         key: 'code',
         width: colWidths.code,
         fixed: 'left',
-        onHeaderCell: () => ({
-          colKey: 'code',
-          width: colWidths.code,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('code'),
         render: (_, p) => {
-          const running = runningMap.has(p.id);
+          const session = runningMap.get(p.id);
+          const running = Boolean(session);
           const matchedRoute = findRouteForProfile(p, routes);
           const cc = inferCountryCode(p, matchedRoute);
           const healthy: 'ok' | 'warn' | 'err' | 'none' = matchedRoute
@@ -490,6 +922,107 @@ export const WindowsPage: React.FC = () => {
             : running
               ? 'ok'
               : 'none';
+          const isOpen = quickProxyId === p.id;
+
+          const quickProxyPopover = (
+            <Popover
+              open={isOpen}
+              onOpenChange={(open) => {
+                if (open) {
+                  setQuickProxyId(p.id);
+                  setQuickProxyRouteId(matchedRoute ? matchedRoute.id : '');
+                  setQuickProxyCustom('');
+                } else if (quickProxyId === p.id) {
+                  setQuickProxyId(null);
+                }
+              }}
+              trigger="click"
+              placement="bottomLeft"
+              destroyOnHidden
+              content={
+                <div
+                  data-testid={`quick-proxy-popover-${p.id}`}
+                  style={{ width: 292, display: 'flex', flexDirection: 'column', gap: 10 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontWeight: 650, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <ArrowDownUp size={13} color="var(--luma-accent)" />
+                      {running ? '运行中零重启热切代理' : '快捷绑定 / 切换代理'}
+                    </span>
+                    <Tag color={running ? 'green' : 'default'} style={{ margin: 0, fontSize: 11 }}>
+                      {session?.bridge ? session.bridge.mode.toUpperCase() : p.proxyDisplay ? '已绑定' : '直连'}
+                    </Tag>
+                  </div>
+                  <Select
+                    allowClear
+                    showSearch
+                    size="small"
+                    style={{ width: '100%' }}
+                    placeholder="从代理 IP 库选择线路"
+                    value={quickProxyRouteId || undefined}
+                    onChange={(v) => {
+                      setQuickProxyRouteId(v || '');
+                      if (v) setQuickProxyCustom('');
+                    }}
+                    options={routes.map((r) => ({
+                      value: r.id,
+                      label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
+                    }))}
+                  />
+                  <Input
+                    size="small"
+                    data-testid="quick-swap-input"
+                    placeholder="或粘贴代理：http/socks5://ip:port"
+                    value={quickProxyCustom}
+                    onChange={(e) => {
+                      setQuickProxyCustom(e.target.value);
+                      if (e.target.value.trim()) setQuickProxyRouteId('');
+                    }}
+                    onPressEnter={() => void handleQuickProxyApply(p, false)}
+                  />
+                  {!running && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ color: 'var(--luma-text-secondary)' }}>按线路同步时区与语言</span>
+                      <Switch size="small" checked={quickProxySyncGeo} onChange={setQuickProxySyncGeo} />
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                    <Button
+                      size="small"
+                      data-testid="quick-swap-direct-btn"
+                      loading={quickProxyBusy}
+                      onClick={() => void handleQuickProxyApply(p, true)}
+                    >
+                      切为直连
+                    </Button>
+                    <Button
+                      size="small"
+                      type="primary"
+                      data-testid="quick-swap-apply-btn"
+                      loading={quickProxyBusy}
+                      onClick={() => void handleQuickProxyApply(p, false)}
+                    >
+                      {running ? '立即热切' : '确认绑定'}
+                    </Button>
+                  </div>
+                </div>
+              }
+            >
+              <Tooltip title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>
+                <button
+                  type="button"
+                  className="luma-chain-node clickable"
+                  data-testid={`quick-proxy-btn-${p.id}`}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label="切换代理"
+                >
+                  <Plus size={12} strokeWidth={2.2} />
+                </button>
+              </Tooltip>
+            </Popover>
+          );
+
           return (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <span
@@ -505,6 +1038,7 @@ export const WindowsPage: React.FC = () => {
                 {formatProfileCode(p.id)}
               </span>
               <EnvChainBadge
+                profileId={p.id}
                 os={p.config.fingerprint.os}
                 osVersion={p.config.fingerprint.osVersion}
                 countryCode={cc}
@@ -512,10 +1046,7 @@ export const WindowsPage: React.FC = () => {
                 proxyLabel={p.proxyDisplay}
                 running={running}
                 proxyHealthy={healthy}
-                onQuickProxyClick={() => {
-                  setProxyModalIds([p.id]);
-                  setSelectedRouteIds(matchedRoute ? [matchedRoute.id] : []);
-                }}
+                quickProxySlot={quickProxyPopover}
               />
             </div>
           );
@@ -526,11 +1057,7 @@ export const WindowsPage: React.FC = () => {
         key: 'name',
         width: colWidths.name,
         fixed: 'left',
-        onHeaderCell: () => ({
-          colKey: 'name',
-          width: colWidths.name,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('name'),
         render: (_, p) => {
           const isEditing = editingNameId === p.id;
           return (
@@ -626,11 +1153,7 @@ export const WindowsPage: React.FC = () => {
         title: '操作',
         key: 'action',
         width: colWidths.action,
-        onHeaderCell: () => ({
-          colKey: 'action',
-          width: colWidths.action,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('action'),
         render: (_, p) => {
           if (statusTab === 'trash') {
             return (
@@ -672,8 +1195,9 @@ export const WindowsPage: React.FC = () => {
                   <Button
                     size="small"
                     danger
+                    data-testid={`close-profile-btn-${p.id}`}
                     icon={<Square size={11} />}
-                    style={{ height: 29, width: 29, padding: 0 }}
+                    style={{ height: 28, width: 28, padding: 0 }}
                     onClick={async () => {
                       await api.closeProfile(p.id);
                       message.success(`已关闭 ${p.config.name}`);
@@ -693,11 +1217,7 @@ export const WindowsPage: React.FC = () => {
         key: 'kernel',
         width: colWidths.kernel,
         ellipsis: true,
-        onHeaderCell: () => ({
-          colKey: 'kernel',
-          width: colWidths.kernel,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('kernel'),
         render: (_, p) => {
           const session = runningMap.get(p.id);
           const fp = p.config.fingerprint;
@@ -715,37 +1235,47 @@ export const WindowsPage: React.FC = () => {
                 gap: 2,
                 cursor: 'pointer',
                 minWidth: 0,
-                paddingRight: 6,
+                paddingRight: 4,
               }}
-              onClick={() => setInspectorProfileId(p.id)}
+              onClick={() => setInspectorProfileId(p.id, session ? 'tabs' : 'overview')}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                 <Tooltip title={`${kmeta.title} · ${kmeta.modeTag}`}>
                   <Tag
-                    icon={kmeta.isFingerprintPatched ? <ShieldCheck size={11} style={{ marginRight: 3, verticalAlign: -1 }} /> : undefined}
+                    icon={
+                      kmeta.isFingerprintPatched ? (
+                        <ShieldCheck size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
+                      ) : undefined
+                    }
                     color={isCamoucat ? 'purple' : kmeta.isFingerprintPatched ? 'green' : 'blue'}
-                    style={{ margin: 0, fontSize: 11.5, lineHeight: '18px' }}
+                    style={{ margin: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}
                   >
                     {kmeta.shortBadge}
                   </Tag>
                 </Tooltip>
                 {session && (
                   <span
-                    className="tabular-nums"
-                    style={{ fontSize: 11.5, color: 'var(--luma-success)', fontWeight: 600 }}
+                    className="luma-live-tabs-pill tabular-nums"
+                    data-testid={`live-tabs-badge-${p.id}`}
                   >
+                    <span className="luma-live-dot" />
                     {session.tabsCount} 标签
                   </span>
                 )}
               </div>
               <Tooltip
-                title={`${kmeta.title} (${kmeta.modeTag}) · ${fp.timezone} · ${fp.screenWidth}×${fp.screenHeight}`}
+                title={
+                  session?.bridge
+                    ? `本地桥接 127.0.0.1:${session.bridge.port} · ${session.bridge.mode.toUpperCase()} · 连接 ${session.bridge.connections}`
+                    : `${kmeta.title} (${kmeta.modeTag}) · ${fp.timezone} · ${fp.screenWidth}×${fp.screenHeight}`
+                }
               >
                 <span
                   className="tabular-nums"
+                  data-testid={session?.bridge ? `live-traffic-${p.id}` : undefined}
                   style={{
                     fontSize: 11.5,
-                    color: 'var(--luma-text-muted)',
+                    color: session?.bridge ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -753,7 +1283,7 @@ export const WindowsPage: React.FC = () => {
                   }}
                 >
                   {session?.bridge
-                    ? `↑${formatBytes(session.bridge.bytesUp)} ↓${formatBytes(session.bridge.bytesDown)}`
+                    ? `${session.bridge.mode === 'direct' ? '直连' : session.bridge.mode.toUpperCase()} · 出 ${formatBytes(session.bridge.bytesUp)} / 入 ${formatBytes(session.bridge.bytesDown)}`
                     : `${fp.timezone || '自动时区'} · ${fp.screenWidth}×${fp.screenHeight}`}
                 </span>
               </Tooltip>
@@ -769,17 +1299,14 @@ export const WindowsPage: React.FC = () => {
         key: 'note',
         width: colWidths.note,
         ellipsis: true,
-        onHeaderCell: () => ({
-          colKey: 'note',
-          width: colWidths.note,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('note'),
         render: (_, p) => {
           if (editingNoteId === p.id) {
             return (
               <Input
                 size="small"
                 autoFocus
+                data-testid={`inline-note-input-${p.id}`}
                 value={editingNoteVal}
                 placeholder="输入备注，回车保存"
                 onChange={(e) => setEditingNoteVal(e.target.value)}
@@ -794,6 +1321,7 @@ export const WindowsPage: React.FC = () => {
           return (
             <Tooltip title={p.config.note || '点击添加备注'}>
               <div
+                data-testid={`inline-note-cell-${p.id}`}
                 onClick={() => {
                   setEditingNoteId(p.id);
                   setEditingNoteVal(p.config.note);
@@ -821,26 +1349,114 @@ export const WindowsPage: React.FC = () => {
         title: '标签',
         key: 'tags',
         width: colWidths.tags,
-        onHeaderCell: () => ({
-          colKey: 'tags',
-          width: colWidths.tags,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('tags'),
         render: (_, p) => {
           const tags = p.config.tags;
           const visible = tags.slice(0, 2);
           const extra = tags.length - visible.length;
           return (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap', overflow: 'hidden' }}>
-              {visible.map((t) => {
-                const pal = TAG_PALETTE[(prefs?.tags?.[t] ?? 1) % 7] || TAG_PALETTE[1];
-                return (
-                  <Tooltip key={t} title={t}>
+            <Popover
+              open={tagPopoverId === p.id}
+              onOpenChange={(open) => {
+                setTagPopoverId(open ? p.id : null);
+                if (!open) setNewTagInput('');
+              }}
+              trigger="click"
+              placement="bottomLeft"
+              destroyOnHidden
+              content={
+                <div
+                  data-testid="inline-tags-popover"
+                  style={{ width: 232, display: 'flex', flexDirection: 'column', gap: 8 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--luma-text-secondary)' }}>
+                    行内快速管理标签 ({tags.length}/8)
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, maxHeight: 140, overflowY: 'auto' }}>
+                    {allTagOptions.length === 0 ? (
+                      <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+                        暂无已有标签，在下方输入新标签回车创建
+                      </span>
+                    ) : (
+                      allTagOptions.map((t) => {
+                        const checked = tags.includes(t);
+                        const pal = TAG_PALETTE[(prefs?.tags?.[t] ?? 1) % 7] || TAG_PALETTE[1];
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            data-testid={`inline-tag-opt-${t}`}
+                            onClick={() => void handleToggleProfileTag(p, t)}
+                            style={{
+                              border: `1px solid ${checked ? (resolvedDark ? pal.darkText : pal.text) : 'var(--luma-border)'}`,
+                              background: checked
+                                ? resolvedDark
+                                  ? pal.darkBg
+                                  : pal.bg
+                                : 'var(--luma-bg-subtle)',
+                              color: checked
+                                ? resolvedDark
+                                  ? pal.darkText
+                                  : pal.text
+                                : 'var(--luma-text-secondary)',
+                              borderRadius: 999,
+                              padding: '2px 8px',
+                              fontSize: 11.5,
+                              fontWeight: checked ? 600 : 500,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            {checked && <Check size={11} />}
+                            <span>{t}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  <Input
+                    size="small"
+                    data-testid="inline-tag-create-input"
+                    placeholder="输入新标签名回车创建..."
+                    value={newTagInput}
+                    onChange={(e) => setNewTagInput(e.target.value)}
+                    onPressEnter={() => void handleCreateInlineTag(p)}
+                    suffix={
+                      <Plus
+                        size={13}
+                        style={{ cursor: 'pointer', color: 'var(--luma-accent)' }}
+                        onClick={() => void handleCreateInlineTag(p)}
+                      />
+                    }
+                  />
+                </div>
+              }
+            >
+              <div
+                data-testid={`inline-tags-cell-${p.id}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  flexWrap: 'nowrap',
+                  overflow: 'hidden',
+                  cursor: 'pointer',
+                  minHeight: 24,
+                }}
+                title="点击快速编辑标签"
+              >
+                {visible.map((t) => {
+                  const pal = TAG_PALETTE[(prefs?.tags?.[t] ?? 1) % 7] || TAG_PALETTE[1];
+                  return (
                     <span
+                      key={t}
                       style={{
                         display: 'inline-block',
                         flexShrink: 0,
-                        maxWidth: 78,
+                        maxWidth: 74,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -854,30 +1470,30 @@ export const WindowsPage: React.FC = () => {
                     >
                       {t}
                     </span>
+                  );
+                })}
+                {extra > 0 && (
+                  <Tooltip title={tags.join(' / ')}>
+                    <span
+                      className="tabular-nums"
+                      style={{
+                        fontSize: 11,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: 'var(--luma-bg-subtle)',
+                        color: 'var(--luma-text-secondary)',
+                        border: '1px solid var(--luma-border)',
+                      }}
+                    >
+                      +{extra}
+                    </span>
                   </Tooltip>
-                );
-              })}
-              {extra > 0 && (
-                <Tooltip title={tags.join(' / ')}>
-                  <span
-                    className="tabular-nums"
-                    style={{
-                      fontSize: 11,
-                      padding: '1px 6px',
-                      borderRadius: 999,
-                      background: 'var(--luma-bg-subtle)',
-                      color: 'var(--luma-text-secondary)',
-                      border: '1px solid var(--luma-border)',
-                    }}
-                  >
-                    +{extra}
-                  </span>
-                </Tooltip>
-              )}
-              {tags.length === 0 && (
-                <span style={{ color: 'var(--luma-text-muted)', fontSize: 12 }}>—</span>
-              )}
-            </div>
+                )}
+                {tags.length === 0 && (
+                  <span style={{ color: 'var(--luma-text-muted)', fontSize: 12 }}>+ 标签</span>
+                )}
+              </div>
+            </Popover>
           );
         },
       });
@@ -888,11 +1504,7 @@ export const WindowsPage: React.FC = () => {
         title: '项目',
         key: 'project',
         width: colWidths.project,
-        onHeaderCell: () => ({
-          colKey: 'project',
-          width: colWidths.project,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('project'),
         render: (_, p) => (
           <Tag
             style={{
@@ -913,11 +1525,7 @@ export const WindowsPage: React.FC = () => {
         title: '最后打开',
         key: 'lastUsed',
         width: colWidths.lastUsed,
-        onHeaderCell: () => ({
-          colKey: 'lastUsed',
-          width: colWidths.lastUsed,
-          onColResize: handleColResize,
-        }),
+        onHeaderCell: () => headerProps('lastUsed'),
         render: (_, p) => (
           <Tooltip title={formatTimestamp(p.lastUsed)}>
             <span
@@ -995,6 +1603,12 @@ export const WindowsPage: React.FC = () => {
                     }
                   },
                 },
+                {
+                  key: 'backup',
+                  label: '导出 DPAPI 加密备份',
+                  icon: <Download size={13} />,
+                  onClick: () => void handleExportProfileBackup(p),
+                },
                 { type: 'divider' },
                 {
                   key: 'trash',
@@ -1038,24 +1652,43 @@ export const WindowsPage: React.FC = () => {
 
     return list;
   }, [
+    allTagOptions,
     bootstrap?.detectedEngines,
     colWidths,
     editingNameId,
     editingNameVal,
     editingNoteId,
     editingNoteVal,
+    handleColReset,
+    handleColResize,
+    handleDeleteProfiles,
+    handleExportProfileBackup,
+    handleGuideChange,
+    handleOpenOrFocus,
     hiddenCols,
     message,
+    newTagInput,
     openEditProfile,
     prefs?.hideNotes,
     prefs?.tags,
+    quickProxyBusy,
+    quickProxyCustom,
+    quickProxyId,
+    quickProxyRouteId,
+    quickProxySyncGeo,
     refreshState,
     resolvedDark,
     routes,
     runningMap,
     setInspectorProfileId,
     statusTab,
+    tagPopoverId,
   ]);
+
+  const totalTableScrollX = useMemo(() => {
+    const colsSum = columns.reduce((acc, c) => acc + (typeof c.width === 'number' ? c.width : 100), 38);
+    return Math.max(1060, colsSum);
+  }, [columns]);
 
   return (
     <div className="luma-page">
@@ -1124,9 +1757,9 @@ export const WindowsPage: React.FC = () => {
           <Popover
             trigger="click"
             placement="bottomRight"
-            title="自定义列表列"
+            title="自定义列表列与宽度"
             content={
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 150 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 165 }}>
                 {toggleableColumns.map((col) => (
                   <Checkbox
                     key={col.key}
@@ -1136,6 +1769,17 @@ export const WindowsPage: React.FC = () => {
                     {col.label}
                   </Checkbox>
                 ))}
+                <Divider style={{ margin: '6px 0' }} />
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setLocalWidths({});
+                    void savePreferences({ columnWidths: {} });
+                    message.success('已重置全部列宽');
+                  }}
+                >
+                  重置全部列宽
+                </Button>
               </div>
             }
           >
@@ -1170,25 +1814,25 @@ export const WindowsPage: React.FC = () => {
             allowClear
             prefix={<Search size={14} color="var(--luma-text-muted)" />}
             placeholder="搜索窗口名称、编号、备注或标签"
-            style={{ width: 240 }}
+            style={{ width: 224 }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
           <Select
             allowClear
             placeholder="全部项目"
-            style={{ width: 132 }}
+            style={{ width: 138 }}
             value={activeProjectFilter ?? undefined}
             onChange={(v) => setActiveProjectFilter(v === undefined ? null : v)}
             options={(bootstrap?.projects ?? []).map((pr) => ({
               value: pr.name,
-              label: `${pr.label} (${pr.count})`,
+              label: `${pr.favorite ? '★ ' : ''}${pr.label} (${pr.count})`,
             }))}
           />
           <Select
             allowClear
             placeholder="标签筛选"
-            style={{ width: 120 }}
+            style={{ width: 116 }}
             value={tagFilter || undefined}
             onChange={(v) => setTagFilter(v || '')}
             options={allTagOptions.map((t) => ({ value: t, label: t }))}
@@ -1196,7 +1840,7 @@ export const WindowsPage: React.FC = () => {
           <Select
             allowClear
             placeholder="内核筛选"
-            style={{ width: 126 }}
+            style={{ width: 120 }}
             value={kernelFilter || undefined}
             onChange={(v) => setKernelFilter(v || '')}
             options={[
@@ -1204,6 +1848,38 @@ export const WindowsPage: React.FC = () => {
               { value: 'camoucat', label: 'Camoucat' },
             ]}
           />
+          {hasActiveFilters && (
+            <Popover
+              open={saveFilterOpen}
+              onOpenChange={setSaveFilterOpen}
+              trigger="click"
+              placement="bottomLeft"
+              content={
+                <Space.Compact style={{ width: 236 }}>
+                  <Input
+                    size="small"
+                    autoFocus
+                    data-testid="save-filter-name-input"
+                    placeholder="输入筛选视图名称"
+                    value={filterNameInput}
+                    onChange={(e) => setFilterNameInput(e.target.value)}
+                    onPressEnter={() => void handleSaveFilterView()}
+                  />
+                  <Button size="small" type="primary" onClick={() => void handleSaveFilterView()}>
+                    保存
+                  </Button>
+                </Space.Compact>
+              }
+            >
+              <Button
+                size="small"
+                icon={<Bookmark size={13} />}
+                data-testid="save-filter-btn"
+              >
+                保存筛选
+              </Button>
+            </Popover>
+          )}
         </div>
 
         <div className="luma-toolbar-group">
@@ -1231,7 +1907,64 @@ export const WindowsPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="luma-table-wrap">
+      {savedFilters.length > 0 && (
+        <div
+          data-testid="saved-filters-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'wrap',
+            marginBottom: 8,
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>快捷视图：</span>
+          {savedFilters.map((sf) => {
+            const active = isSavedFilterActive(sf);
+            return (
+              <span
+                key={sf.name}
+                className={`luma-preset-pill${active ? ' active' : ''}`}
+                data-testid={`saved-filter-pill-${sf.name}`}
+                onClick={() => handleApplySavedFilter(sf)}
+              >
+                <Bookmark size={11} />
+                <span>{sf.name}</span>
+                <X
+                  size={11}
+                  style={{ opacity: 0.7 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDeleteSavedFilter(sf.name);
+                  }}
+                />
+              </span>
+            );
+          })}
+          {hasActiveFilters && (
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: '0 4px', height: 22, fontSize: 12 }}
+              onClick={() => {
+                setStatusTab('all');
+                setSearch('');
+                setActiveProjectFilter(null);
+                setTagFilter('');
+                setKernelFilter('');
+              }}
+            >
+              重置筛选
+            </Button>
+          )}
+        </div>
+      )}
+
+      <div className="luma-table-wrap" ref={tableWrapRef} style={{ position: 'relative' }}>
+        {guideLeft !== null && (
+          <div className="luma-col-resize-guide" style={{ left: guideLeft }} />
+        )}
         <Table<ProfileView>
           rowKey="id"
           tableLayout="fixed"
@@ -1239,13 +1972,25 @@ export const WindowsPage: React.FC = () => {
           dataSource={filteredProfiles}
           columns={columns}
           components={{ header: { cell: ResizableHeaderCell } }}
+          onRow={(record) => ({
+            'data-row-profile-id': record.id,
+            onContextMenu: (e: React.MouseEvent) => {
+              e.preventDefault();
+              const menuW = 218;
+              const menuH = statusTab === 'trash' ? 96 : runningMap.has(record.id) ? 350 : 316;
+              const x = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
+              const y = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
+              setCtxActiveIdx(0);
+              setCtxMenu({ profile: record, x, y });
+            },
+          })}
           rowSelection={{
             columnWidth: 38,
             selectedRowKeys: selectedProfileIds,
             onChange: (keys) => setSelectedProfileIds(keys.map(Number)),
           }}
           scroll={{
-            x: 1054,
+            x: totalTableScrollX,
             y: filteredProfiles.length > 8 ? 'calc(100vh - 256px)' : undefined,
           }}
           pagination={{
@@ -1271,6 +2016,45 @@ export const WindowsPage: React.FC = () => {
           }}
         />
       </div>
+
+      {/* Commercial Row Context Menu */}
+      {ctxMenu && (
+        <div
+          className="luma-context-menu"
+          data-testid="row-context-menu"
+          role="menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="luma-context-menu-head">
+            <span className="tabular-nums" style={{ color: 'var(--luma-accent)', fontWeight: 600 }}>
+              {formatProfileCode(ctxMenu.profile.id)}
+            </span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {ctxMenu.profile.config.name}
+            </span>
+          </div>
+          {ctxActions.map((act, idx) => (
+            <React.Fragment key={act.key}>
+              {act.dividerBefore && <div className="luma-context-menu-divider" />}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid={`ctx-item-${act.key}`}
+                className={`luma-context-menu-item${act.danger ? ' danger' : ''}${idx === ctxActiveIdx ? ' active' : ''}`}
+                onMouseEnter={() => setCtxActiveIdx(idx)}
+                onClick={() => {
+                  setCtxMenu(null);
+                  void act.run();
+                }}
+              >
+                {act.icon}
+                <span>{act.label}</span>
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
 
       {selectedProfileIds.length > 0 && (
         <div className="luma-bulk-bar" data-testid="bulk-action-bar">
@@ -1311,6 +2095,7 @@ export const WindowsPage: React.FC = () => {
               </Button>
               <Button
                 size="small"
+                data-testid="bulk-assign-proxy-btn"
                 icon={<Globe size={13} />}
                 onClick={() => {
                   setProxyModalIds([...selectedProfileIds]);
@@ -1319,7 +2104,12 @@ export const WindowsPage: React.FC = () => {
               >
                 分配代理
               </Button>
-              <Button size="small" icon={<TagIcon size={13} />} onClick={() => setBatchModalOpen(true)}>
+              <Button
+                size="small"
+                data-testid="bulk-edit-btn"
+                icon={<TagIcon size={13} />}
+                onClick={() => setBatchModalOpen(true)}
+              >
                 批量改属性
               </Button>
               <Button
@@ -1351,13 +2141,33 @@ export const WindowsPage: React.FC = () => {
         okText="确认分配"
       >
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          {proxyModalIds && proxyModalIds.length > 1 && (
+            <div>
+              <div style={{ marginBottom: 5, fontSize: 12.5 }}>分配策略</div>
+              <Radio.Group
+                size="small"
+                optionType="button"
+                value={assignStrategy}
+                onChange={(e) => setAssignStrategy(e.target.value as ProxyAssignStrategy)}
+                options={[
+                  { label: '顺序轮询', value: 'round_robin' },
+                  { label: '随机分配', value: 'random' },
+                  { label: '固定单条', value: 'fixed' },
+                ]}
+              />
+            </div>
+          )}
           <Select
-            mode={proxyModalIds && proxyModalIds.length > 1 ? 'multiple' : undefined}
+            mode={
+              proxyModalIds && proxyModalIds.length > 1 && assignStrategy !== 'fixed'
+                ? 'multiple'
+                : undefined
+            }
             showSearch
             style={{ width: '100%' }}
             placeholder="从代理 IP 库选择线路"
             value={
-              proxyModalIds && proxyModalIds.length > 1
+              proxyModalIds && proxyModalIds.length > 1 && assignStrategy !== 'fixed'
                 ? selectedRouteIds
                 : selectedRouteIds[0]
             }
@@ -1367,7 +2177,7 @@ export const WindowsPage: React.FC = () => {
               label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
             }))}
           />
-          {proxyModalIds && proxyModalIds.length > 1 && (
+          {proxyModalIds && proxyModalIds.length > 1 && assignStrategy !== 'fixed' && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>独享模式（每个窗口分配不同代理 IP）</span>
               <Switch checked={distinctAssign} onChange={setDistinctAssign} />
@@ -1393,6 +2203,7 @@ export const WindowsPage: React.FC = () => {
             <div style={{ marginBottom: 4, fontSize: 12.5 }}>移动至项目</div>
             <Select
               allowClear
+              data-testid="batch-project-select"
               style={{ width: '100%' }}
               placeholder="保持原项目不变"
               value={batchProject}
@@ -1418,6 +2229,7 @@ export const WindowsPage: React.FC = () => {
               />
               <Select
                 mode="tags"
+                data-testid="batch-tags-select"
                 style={{ width: '100%' }}
                 placeholder="选择或输入标签"
                 value={batchTags}

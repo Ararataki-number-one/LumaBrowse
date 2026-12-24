@@ -247,6 +247,75 @@ pub async fn probe_local_network() -> ProbeResult {
 }
 
 #[tauri::command]
+pub async fn probe_proxy_address(proxy: String) -> Result<ProbeResult, String> {
+    let trimmed = proxy.trim();
+    if trimmed.is_empty() {
+        return Ok(probe::probe_proxy("", 10).await);
+    }
+    let (_, normalized) = crate::network::address::normalize_proxy_line(trimmed).map_err(err)?;
+    Ok(probe::probe_proxy(&normalized, 12).await)
+}
+
+#[tauri::command]
+pub fn sync_route_geo_to_bound_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    route_id: String,
+) -> Result<usize, String> {
+    let running = state.running_ids();
+    let mut updated = 0usize;
+    {
+        let mut lib = state.library.write().unwrap();
+        let route = lib
+            .routes
+            .iter()
+            .find(|r| r.id == route_id)
+            .cloned()
+            .ok_or("找不到指定代理线路")?;
+        if route.timezone.is_empty() && route.country_code.is_empty() {
+            return Err("该线路尚未探测到地区或时区信息，请先执行测速".into());
+        }
+        let route_view = route.view();
+        let langs = if route.country_code.is_empty() {
+            Vec::new()
+        } else {
+            probe::languages_for_country(&route.country_code)
+        };
+        for p in &mut lib.profiles {
+            if p.archived || running.contains(&p.id) {
+                continue;
+            }
+            let p_disp = crate::network::address::proxy_display(&p.config.proxy);
+            let matched = p.config.proxy == route.address
+                || (!route_view.address_display.is_empty() && p_disp == route_view.address_display)
+                || (!route_view.host_port.is_empty() && p_disp.contains(&route_view.host_port));
+            if !matched {
+                continue;
+            }
+            if !route.timezone.is_empty() {
+                p.config.fingerprint.timezone_mode = "custom".into();
+                p.config.fingerprint.timezone = route.timezone.clone();
+            }
+            if !langs.is_empty() {
+                p.config.fingerprint.language_mode = "custom".into();
+                p.config.fingerprint.languages = langs.clone();
+            }
+            p.modified = now();
+            updated += 1;
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "sync_route_geo");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已同步代理地理指纹至 {updated} 个绑定窗口"),
+        "",
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
 pub fn hot_swap_proxy(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

@@ -151,6 +151,10 @@ export const SettingsPage: React.FC = () => {
               <Tag className="tabular-nums">Ctrl + N</Tag>
               <span style={{ fontSize: 12.5 }}>快速进入创建浏览器窗口页</span>
             </div>
+            <div>
+              <Tag className="tabular-nums">Ctrl + Shift + D</Tag>
+              <span style={{ fontSize: 12.5 }}>一键切换浅色 / 深色主题</span>
+            </div>
           </Space>
         </div>
 

@@ -7,6 +7,7 @@ import {
   Modal,
   Popconfirm,
   Progress,
+  Select,
   Space,
   Table,
   Tag,
@@ -15,6 +16,7 @@ import {
 } from 'antd';
 import {
   Activity,
+  Compass,
   Edit3,
   Globe,
   Plus,
@@ -35,6 +37,8 @@ export const ProxiesPage: React.FC = () => {
   const { bootstrap, probeProgress, refreshState } = useAppStore();
 
   const [search, setSearch] = useState('');
+  const [countryFilter, setCountryFilter] = useState<string>('');
+  const [healthFilter, setHealthFilter] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [probing, setProbing] = useState(false);
 
@@ -75,16 +79,53 @@ export const ProxiesPage: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [batchOpen, batchRaw]);
 
+  const countryOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const r of routes) {
+      if (r.countryCode) s.add(r.countryCode.toUpperCase());
+    }
+    return Array.from(s).sort();
+  }, [routes]);
+
   const filteredRoutes = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return routes;
-    return routes.filter((r) =>
-      [r.name, r.addressDisplay, r.group, r.country, r.countryCode, r.city, r.lastIp, r.note]
-        .join(' ')
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [routes, search]);
+    return routes.filter((r) => {
+      if (countryFilter && r.countryCode.toUpperCase() !== countryFilter) return false;
+      if (healthFilter === 'ok' && (r.lastError || r.lastLatencyMs === null)) return false;
+      if (healthFilter === 'err' && !r.lastError) return false;
+      if (healthFilter === 'untested' && (r.lastError || r.lastLatencyMs !== null)) return false;
+      if (q) {
+        return [r.name, r.addressDisplay, r.group, r.country, r.countryCode, r.city, r.lastIp, r.note]
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      }
+      return true;
+    });
+  }, [countryFilter, healthFilter, routes, search]);
+
+  const parsedStats = useMemo(() => {
+    const existingDisplays = new Set(routes.map((r) => r.addressDisplay));
+    const seen = new Set<string>();
+    let valid = 0;
+    let duplicate = 0;
+    let invalid = 0;
+    const annotated = parsedPreview.map((item) => {
+      if (!item.valid) {
+        invalid += 1;
+        return { ...item, duplicate: false };
+      }
+      const isDup = existingDisplays.has(item.display) || seen.has(item.display);
+      seen.add(item.display);
+      if (isDup) {
+        duplicate += 1;
+        return { ...item, duplicate: true };
+      }
+      valid += 1;
+      return { ...item, duplicate: false };
+    });
+    return { valid, duplicate, invalid, annotated };
+  }, [parsedPreview, routes]);
 
   const boundCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -190,7 +231,7 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '代理名称 / 分组',
       key: 'name',
-      width: 195,
+      width: 184,
       render: (_, r) => (
         <div>
           <div style={{ fontWeight: 600 }}>{r.name}</div>
@@ -203,7 +244,7 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '代理协议与地址（脱敏展示）',
       key: 'address',
-      width: 245,
+      width: 232,
       render: (_, r) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <span className="tabular-nums" style={{ fontSize: 12.5, fontWeight: 500 }}>
@@ -225,7 +266,7 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '地区 / 出口 IP / 时区',
       key: 'geo',
-      width: 225,
+      width: 212,
       render: (_, r) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {r.countryCode ? (
@@ -249,7 +290,7 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '连通延迟',
       key: 'latency',
-      width: 120,
+      width: 102,
       render: (_, r) => {
         if (r.lastError) {
           return (
@@ -274,7 +315,7 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '已绑窗口',
       key: 'bound',
-      width: 90,
+      width: 82,
       render: (_, r) => (
         <span className="tabular-nums" style={{ fontWeight: 600 }}>
           {boundCountMap.get(r.id) ?? 0}
@@ -284,26 +325,52 @@ export const ProxiesPage: React.FC = () => {
     {
       title: '操作',
       key: 'actions',
-      width: 145,
+      width: 204,
       fixed: 'right',
-      render: (_, r) => (
-        <Space size={4}>
-          <Button size="small" onClick={() => void handleProbe([r.id])}>
-            测速
-          </Button>
-          <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openSingleModal(r)} />
-          <Popconfirm
-            title={`删除代理「${r.name}」？`}
-            onConfirm={async () => {
-              await api.deleteRoutes([r.id]);
-              await refreshState();
-              message.success('已删除代理线路');
-            }}
-          >
-            <Button size="small" type="text" danger icon={<Trash2 size={13} />} />
-          </Popconfirm>
-        </Space>
-      ),
+      render: (_, r) => {
+        const boundCnt = boundCountMap.get(r.id) ?? 0;
+        const canSyncGeo = boundCnt > 0 && Boolean(r.timezone || r.countryCode);
+        return (
+          <Space size={4}>
+            <Button size="small" onClick={() => void handleProbe([r.id])}>
+              测速
+            </Button>
+            {canSyncGeo && (
+              <Tooltip title={`一键同步地区时区与语言至已绑定的 ${boundCnt} 个窗口`}>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  data-testid={`sync-route-geo-${r.id}`}
+                  icon={<Compass size={12} />}
+                  onClick={async () => {
+                    try {
+                      const n = await api.syncRouteGeoToBoundProfiles(r.id);
+                      await refreshState();
+                      message.success(`已同步地区时区至 ${n} 个绑定窗口`);
+                    } catch (e) {
+                      message.error(String(e));
+                    }
+                  }}
+                >
+                  同步({boundCnt})
+                </Button>
+              </Tooltip>
+            )}
+            <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openSingleModal(r)} />
+            <Popconfirm
+              title={`删除代理「${r.name}」？`}
+              onConfirm={async () => {
+                await api.deleteRoutes([r.id]);
+                await refreshState();
+                message.success('已删除代理线路');
+              }}
+            >
+              <Button size="small" type="text" danger icon={<Trash2 size={13} />} />
+            </Popconfirm>
+          </Space>
+        );
+      },
     },
   ];
 
@@ -370,9 +437,32 @@ export const ProxiesPage: React.FC = () => {
             allowClear
             prefix={<Search size={14} color="var(--luma-text-muted)" />}
             placeholder="搜索名称、地区、IP 或分组"
-            style={{ width: 220 }}
+            style={{ width: 210 }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+          />
+          <Select
+            allowClear
+            placeholder="按国家筛选"
+            style={{ width: 124 }}
+            value={countryFilter || undefined}
+            onChange={(v) => setCountryFilter(v || '')}
+            options={countryOptions.map((c) => ({
+              value: c,
+              label: `${COUNTRY_NAMES[c] || c} (${c})`,
+            }))}
+          />
+          <Select
+            allowClear
+            placeholder="连通状态"
+            style={{ width: 118 }}
+            value={healthFilter || undefined}
+            onChange={(v) => setHealthFilter(v || '')}
+            options={[
+              { value: 'ok', label: '连通正常' },
+              { value: 'err', label: '探测异常' },
+              { value: 'untested', label: '未检测' },
+            ]}
           />
         </div>
         <div className="luma-toolbar-group">
@@ -468,7 +558,7 @@ export const ProxiesPage: React.FC = () => {
         onOk={() => void handleBatchImport()}
         confirmLoading={batchBusy}
         width={640}
-        okText={`导入有效代理 (${parsedPreview.filter((x) => x.valid).length})`}
+        okText={`导入有效代理 (${parsedStats.valid})`}
       >
         <Space direction="vertical" style={{ width: '100%' }} size={10}>
           <Input
@@ -486,12 +576,36 @@ export const ProxiesPage: React.FC = () => {
           {parsedPreview.length > 0 && (
             <div
               className="luma-subtle-box"
-              style={{ maxHeight: 190, overflowY: 'auto', padding: '8px 10px' }}
+              style={{ maxHeight: 205, overflowY: 'auto', padding: '8px 10px' }}
             >
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-                实时解析预览（{parsedPreview.filter((x) => x.valid).length}/{parsedPreview.length} 有效）
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  marginBottom: 6,
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 600 }}>实时解析预览</span>
+                <Space size={5}>
+                  <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                    有效 {parsedStats.valid}
+                  </Tag>
+                  {parsedStats.duplicate > 0 && (
+                    <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
+                      重复 {parsedStats.duplicate}
+                    </Tag>
+                  )}
+                  {parsedStats.invalid > 0 && (
+                    <Tag color="red" style={{ margin: 0, fontSize: 11 }}>
+                      无效 {parsedStats.invalid}
+                    </Tag>
+                  )}
+                </Space>
               </div>
-              {parsedPreview.map((item, idx) => (
+              {parsedStats.annotated.map((item, idx) => (
                 <div
                   key={idx}
                   style={{
@@ -504,17 +618,28 @@ export const ProxiesPage: React.FC = () => {
                     fontSize: 12,
                   }}
                 >
-                  <span className="tabular-nums" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span
+                    className="tabular-nums"
+                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
                     {item.valid ? item.display : item.raw}
                   </span>
                   {item.valid ? (
-                    <Tag color="green" style={{ margin: 0 }}>
-                      {item.scheme.toUpperCase()} {item.hasAuth ? '· 认证' : ''}
-                    </Tag>
+                    item.duplicate ? (
+                      <Tag color="orange" style={{ margin: 0 }}>
+                        已存在/重复
+                      </Tag>
+                    ) : (
+                      <Tag color="green" style={{ margin: 0 }}>
+                        {item.scheme.toUpperCase()} {item.hasAuth ? '· 认证' : ''}
+                      </Tag>
+                    )
                   ) : (
-                    <Tag color="red" style={{ margin: 0 }}>
-                      {item.error || '格式无效'}
-                    </Tag>
+                    <Tooltip title="请检查是否为 host:port、host:port:user:pass 或 protocol://user:pass@host:port">
+                      <Tag color="red" style={{ margin: 0 }}>
+                        {item.error || '格式无效'}
+                      </Tag>
+                    </Tooltip>
                   )}
                 </div>
               ))}

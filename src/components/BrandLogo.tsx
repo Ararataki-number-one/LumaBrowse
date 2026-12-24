@@ -213,6 +213,7 @@ export const CountryFlagCircle: React.FC<{ code?: string; size?: number }> = ({
 };
 
 interface EnvChainBadgeProps {
+  profileId?: number;
   os: FingerprintConfig['os'];
   osVersion: string;
   countryCode: string;
@@ -221,9 +222,11 @@ interface EnvChainBadgeProps {
   running: boolean;
   proxyHealthy?: 'ok' | 'warn' | 'err' | 'none';
   onQuickProxyClick?: () => void;
+  quickProxySlot?: React.ReactNode;
 }
 
 export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
+  profileId,
   os,
   osVersion,
   countryCode,
@@ -232,6 +235,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
   running,
   proxyHealthy = 'none',
   onQuickProxyClick,
+  quickProxySlot,
 }) => {
   const linkSvg = running ? (
     <span className="luma-chain-link" aria-hidden="true">
@@ -282,9 +286,9 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
   );
 
   return (
-    <span className="luma-env-chain">
+    <span className={`luma-env-chain${running ? ' running' : ''}`}>
       <Tooltip title={`系统指纹：${os.toUpperCase()} ${osVersion || ''}`}>
-        <span className="luma-chain-node">
+        <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
           <OsIcon os={os} size={13} />
         </span>
       </Tooltip>
@@ -296,7 +300,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
             : '直连网络（未配置独立代理）'
         }
       >
-        <span className="luma-chain-node">
+        <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
           {hasProxy && countryCode ? (
             <CountryFlagCircle code={countryCode} size={15} />
           ) : (
@@ -306,19 +310,22 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
         </span>
       </Tooltip>
       {linkSvg}
-      <Tooltip title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>
-        <button
-          type="button"
-          className="luma-chain-node clickable"
-          onClick={(e) => {
-            e.stopPropagation();
-            onQuickProxyClick?.();
-          }}
-          aria-label="切换代理"
-        >
-          <Plus size={12} strokeWidth={2.2} />
-        </button>
-      </Tooltip>
+      {quickProxySlot ?? (
+        <Tooltip title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>
+          <button
+            type="button"
+            className="luma-chain-node clickable"
+            data-testid={profileId ? `quick-proxy-btn-${profileId}` : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickProxyClick?.();
+            }}
+            aria-label="切换代理"
+          >
+            <Plus size={12} strokeWidth={2.2} />
+          </button>
+        </Tooltip>
+      )}
     </span>
   );
 };

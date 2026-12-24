@@ -31,6 +31,7 @@ export interface AppStoreState {
   editingProfileId: number;
   selectedProfileIds: number[];
   inspectorProfileId: number | null;
+  inspectorTab: string;
   commandPaletteOpen: boolean;
   activityDrawerOpen: boolean;
   sidebarCollapsed: boolean;
@@ -47,7 +48,7 @@ export interface AppStoreState {
   openCreateProfile: () => void;
   openEditProfile: (profileId: number) => void;
   setSelectedProfileIds: (ids: number[]) => void;
-  setInspectorProfileId: (id: number | null) => void;
+  setInspectorProfileId: (id: number | null, tab?: string) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setActivityDrawerOpen: (open: boolean) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -72,6 +73,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   editingProfileId: 0,
   selectedProfileIds: [],
   inspectorProfileId: null,
+  inspectorTab: 'overview',
   commandPaletteOpen: false,
   activityDrawerOpen: false,
   sidebarCollapsed: typeof window !== 'undefined' ? window.innerWidth <= 1080 : false,
@@ -275,7 +277,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setSelectedProfileIds: (ids) => set({ selectedProfileIds: ids }),
 
-  setInspectorProfileId: (id) => set({ inspectorProfileId: id }),
+  setInspectorProfileId: (id, tab) =>
+    set((state) => ({
+      inspectorProfileId: id,
+      inspectorTab: id === null ? 'overview' : tab ?? state.inspectorTab ?? 'overview',
+    })),
 
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 

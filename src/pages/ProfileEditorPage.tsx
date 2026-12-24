@@ -7,6 +7,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Radio,
   Select,
   Space,
@@ -14,6 +15,7 @@ import {
   Tag,
 } from 'antd';
 import {
+  Activity,
   ArrowLeft,
   BookmarkPlus,
   Cpu,
@@ -22,6 +24,7 @@ import {
   Play,
   Save,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { EngineFamily, FingerprintConfig, ProfileConfig } from '../api/types';
@@ -138,10 +141,10 @@ function cloneDefaultConfig(bootstrap: ReturnType<typeof useAppStore.getState>['
       seed: Math.floor(Math.random() * 2_000_000_000) + 1,
       os: 'windows',
       osVersion: '11',
-      browserVersion: '150',
+      browserVersion: '148',
       userAgentMode: 'auto',
       userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
       platform: 'Win32',
       languageMode: 'custom',
       languages: ['en-US', 'en'],
@@ -232,6 +235,46 @@ export const ProfileEditorPage: React.FC = () => {
   const [tplModalOpen, setTplModalOpen] = useState(false);
   const [tplName, setTplName] = useState('');
   const [activeSceneId, setActiveSceneId] = useState<string>('');
+  const [probingCustomProxy, setProbingCustomProxy] = useState(false);
+
+  const handleProbeCustomProxy = async () => {
+    const raw = customProxyInput.trim();
+    if (!raw) {
+      message.warning('请先在输入框粘贴自定义代理地址');
+      return;
+    }
+    setProbingCustomProxy(true);
+    try {
+      const res = await api.probeProxyAddress(raw);
+      if (res?.ok) {
+        setConfig((prev) => ({
+          ...prev,
+          fingerprint: {
+            ...prev.fingerprint,
+            timezoneMode: res.timezone ? 'custom' : prev.fingerprint.timezoneMode,
+            timezone: res.timezone || prev.fingerprint.timezone,
+            languageMode: res.languages?.length ? 'custom' : prev.fingerprint.languageMode,
+            languages: res.languages?.length ? res.languages : prev.fingerprint.languages,
+            geolocationMode:
+              res.latitude !== null && res.longitude !== null
+                ? 'custom'
+                : prev.fingerprint.geolocationMode,
+            geoLatitude: res.latitude ?? prev.fingerprint.geoLatitude,
+            geoLongitude: res.longitude ?? prev.fingerprint.geoLongitude,
+          },
+        }));
+        message.success(
+          `代理连通 ${res.ms}ms · ${res.ip} (${res.country || res.countryCode})，已自动对齐时区 ${res.timezone}`
+        );
+      } else {
+        message.error(res?.error || '自定义代理探活失败');
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setProbingCustomProxy(false);
+    }
+  };
 
   const applyScenePreset = async (preset: ScenePreset) => {
     setActiveSceneId(preset.id);
@@ -462,6 +505,48 @@ export const ProfileEditorPage: React.FC = () => {
                 ))}
               </div>
 
+              {(bootstrap?.templates?.length ?? 0) > 0 && (
+                <div
+                  data-testid="custom-templates-bar"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    marginBottom: 14,
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>我的自定义模板：</span>
+                  {(bootstrap?.templates ?? []).map((tpl) => (
+                    <span
+                      key={tpl.name}
+                      className="luma-preset-pill"
+                      onClick={() => {
+                        setConfig(structuredClone({ ...tpl, name: config.name }));
+                        message.success(`已套用自定义模板「${tpl.name}」`);
+                      }}
+                    >
+                      <span>{tpl.name}</span>
+                      <Popconfirm
+                        title={`删除模板「${tpl.name}」？`}
+                        onConfirm={async (ev) => {
+                          ev?.stopPropagation();
+                          await api.deleteTemplate(tpl.name);
+                          await refreshState();
+                          message.success(`已删除模板「${tpl.name}」`);
+                        }}
+                      >
+                        <X
+                          size={11}
+                          style={{ opacity: 0.72 }}
+                          onClick={(ev) => ev.stopPropagation()}
+                        />
+                      </Popconfirm>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <div
                 style={{
                   display: 'grid',
@@ -672,14 +757,25 @@ export const ProfileEditorPage: React.FC = () => {
                       label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
                     }))}
                   />
-                  <Input
-                    placeholder="或粘贴自定义代理（socks5://user:pass@ip:port / ip:port:user:pass）"
-                    value={customProxyInput}
-                    onChange={(e) => {
-                      setCustomProxyInput(e.target.value);
-                      if (e.target.value.trim()) setSelectedRouteId('');
-                    }}
-                  />
+                  <Space.Compact style={{ width: '100%' }}>
+                    <Input
+                      placeholder="或粘贴自定义代理（socks5://user:pass@ip:port / ip:port:user:pass）"
+                      value={customProxyInput}
+                      onChange={(e) => {
+                        setCustomProxyInput(e.target.value);
+                        if (e.target.value.trim()) setSelectedRouteId('');
+                      }}
+                    />
+                    <Button
+                      icon={<Activity size={13} />}
+                      data-testid="editor-probe-proxy-btn"
+                      loading={probingCustomProxy}
+                      disabled={!customProxyInput.trim()}
+                      onClick={() => void handleProbeCustomProxy()}
+                    >
+                      探活同步
+                    </Button>
+                  </Space.Compact>
                 </div>
                 <div
                   style={{
@@ -1438,7 +1534,11 @@ export const ProfileEditorPage: React.FC = () => {
                       wordBreak: 'break-word',
                     }}
                   >
-                    {fp.webglRenderer}
+                    {kernelMeta.isFingerprintPatched
+                      ? fp.webglImage === 'real' && fp.webglMetadata === 'real'
+                        ? '宿主机真实 GPU 直通（C++ 未开启 WebGL 噪点）'
+                        : `C++ 底层真实硬件 GPU + 确定性噪点（seed ${fp.seed}）`
+                      : fp.webglRenderer}
                   </div>
                 </div>
                 <div>

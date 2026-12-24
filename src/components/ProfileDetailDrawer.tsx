@@ -49,6 +49,7 @@ export const ProfileDetailDrawer: React.FC = () => {
   const {
     bootstrap,
     inspectorProfileId,
+    inspectorTab,
     liveTabs,
     setInspectorProfileId,
     setPage,
@@ -58,6 +59,12 @@ export const ProfileDetailDrawer: React.FC = () => {
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState('overview');
+
+  useEffect(() => {
+    if (inspectorProfileId) {
+      setActiveTab(inspectorTab || 'overview');
+    }
+  }, [inspectorProfileId, inspectorTab]);
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
   const [customProxy, setCustomProxy] = useState('');
   const [swapping, setSwapping] = useState(false);
@@ -811,12 +818,18 @@ export const ProfileDetailDrawer: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <Input
+                      data-testid="drawer-tab-input"
                       placeholder="输入网址打开新标签页，如 https://browserleaks.com/ip"
                       value={newTabUrl}
                       onChange={(e) => setNewTabUrl(e.target.value)}
                       onPressEnter={() => void handleCreateTab()}
                     />
-                    <Button type="primary" icon={<Plus size={14} />} onClick={() => void handleCreateTab()}>
+                    <Button
+                      type="primary"
+                      data-testid="drawer-tab-create-btn"
+                      icon={<Plus size={14} />}
+                      onClick={() => void handleCreateTab()}
+                    >
                       新建
                     </Button>
                     <Button
@@ -832,6 +845,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                       {tabs.map((t) => (
                         <div
                           key={t.id}
+                          data-testid="drawer-tab-item"
                           className="luma-subtle-box"
                           style={{
                             padding: '9px 12px',
@@ -869,6 +883,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                             <Tooltip title="切换到该标签页">
                               <Button
                                 size="small"
+                                data-testid={`drawer-tab-activate-${t.id}`}
                                 icon={<ExternalLink size={13} />}
                                 onClick={async () => {
                                   await api.activateProfileTab(profile.id, t.id);
@@ -880,6 +895,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                               <Button
                                 size="small"
                                 danger
+                                data-testid={`drawer-tab-close-${t.id}`}
                                 icon={<X size={13} />}
                                 onClick={async () => {
                                   await api.closeProfileTab(profile.id, t.id);

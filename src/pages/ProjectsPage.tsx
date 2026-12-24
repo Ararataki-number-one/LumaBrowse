@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   Play,
   Plus,
+  Square,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -145,6 +146,11 @@ export const ProjectsPage: React.FC = () => {
                   >
                     {pr.label}
                   </span>
+                  {pr.favorite && (
+                    <Tag color="gold" style={{ margin: 0, fontSize: 11, flexShrink: 0 }}>
+                      星标置顶
+                    </Tag>
+                  )}
                 </div>
                 <Space size={4}>
                   <button
@@ -244,6 +250,24 @@ export const ProjectsPage: React.FC = () => {
                   查看窗口
                 </Button>
                 <Space size={6}>
+                  {pr.running > 0 && (
+                    <Button
+                      size="small"
+                      danger
+                      icon={<Square size={11} />}
+                      onClick={async () => {
+                        try {
+                          const closed = await api.closeProjectProfiles(pr.name);
+                          await refreshState();
+                          message.success(`已关闭「${pr.label}」下 ${closed} 个运行窗口`);
+                        } catch (e) {
+                          message.error(String(e));
+                        }
+                      }}
+                    >
+                      全部关闭
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     icon={<LayoutGrid size={13} />}
