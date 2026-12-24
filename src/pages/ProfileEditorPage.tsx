@@ -778,7 +778,7 @@ export const ProfileEditorPage: React.FC = () => {
                             style={{ width: '100%' }}
                             value={fp.browserVersion}
                             onChange={(v) => updateFp('browserVersion', v)}
-                            options={['159', '150', '146', '144', '140', '134'].map((v) => ({
+                            options={['159', '150', '148', '146', '144', '140', '134'].map((v) => ({
                               value: v,
                               label: `v${v}`,
                             }))}

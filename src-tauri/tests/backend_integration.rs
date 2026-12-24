@@ -43,7 +43,7 @@ fn app_state_control_api_http_and_token_rotation() {
     let (code, body) = http_get(port, "/api/v1/health", &tok1);
     assert_eq!(code, 200);
     assert_eq!(body["ok"], true);
-    assert_eq!(body["version"], "2.0.0");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
     // Rotate token: old token returns 401, new token returns 200
     state.rotate_control_api_token(None).unwrap();

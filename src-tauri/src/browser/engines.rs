@@ -3,6 +3,7 @@
 //! WebView2 browsing shell is permanently removed in v2.0.
 use crate::browser::engine_manager::InstalledKernel;
 use crate::browser::fingerprint::FingerprintConfig;
+use crate::browser::win32_layout::{self, BrowserProcess};
 use crate::core::model::{Profile, normalize_runtime};
 use crate::core::vault::Result;
 use crate::network::address::valid;
@@ -13,7 +14,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Command,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -436,6 +437,7 @@ pub struct LaunchSpec {
     pub profile_id: u32,
     pub kind: EngineKind,
     pub executable: PathBuf,
+    pub engine_version: String,
     pub is_fingerprint_patched: bool,
     pub profile_dir: PathBuf,
     pub proxy_url: Option<String>,
@@ -482,21 +484,67 @@ impl LaunchSpec {
     }
 }
 
+fn format_accept_lang(langs: &[String]) -> String {
+    // adryfish/fingerprint-chromium parses `--accept-lang` directly into `navigator.languages`
+    // and builds HTTP `Accept-Language` q-weights automatically, so pass clean comma-separated tags.
+    langs
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn fp_platform_version(os: &str, os_version: &str) -> String {
+    match os {
+        "windows" => match os_version.trim() {
+            "11" => "15.0.0".into(),
+            "10" | "" => "10.0.19045".into(),
+            other if other.contains('.') => other.to_owned(),
+            other => format!("{other}.0.0"),
+        },
+        "macos" => {
+            let v = os_version.trim();
+            if v.is_empty() {
+                "15.2.0".into()
+            } else if v.matches('.').count() >= 2 {
+                v.to_owned()
+            } else {
+                format!("{v}.0")
+            }
+        }
+        "linux" => "6.8.0".into(),
+        _ => "15.0.0".into(),
+    }
+}
+
 pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<String>> {
     let config = &profile.config;
     let fp = &config.fingerprint;
+    let is_fp = spec.is_fingerprint_patched
+        || is_fingerprint_chromium_path(&spec.executable, &config.runtime_version);
     let mut args = vec![
         format!("--user-data-dir={}", spec.directory()?),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-sync".into(),
         "--disable-background-networking".into(),
+        "--disable-blink-features=AutomationControlled".into(),
         format!("--window-size={},{}", config.width, config.height),
     ];
-    if let Some(language) = fp.languages.first() {
+    if fp.language_mode != "system"
+        && let Some(language) = fp.languages.first()
+    {
         args.push(format!("--lang={language}"));
+        if is_fp {
+            let accept = format_accept_lang(&fp.languages);
+            if !accept.is_empty() {
+                args.push(format!("--accept-lang={accept}"));
+            }
+        }
     }
-    if fp.enabled && !fp.user_agent.is_empty() {
+    // On Fingerprint-Chromium with auto UA, let C++ --fingerprint-brand/platform synthesize 100% native UA + Client Hints + GREASE
+    if fp.enabled && (!is_fp || fp.user_agent_mode == "custom") && !fp.user_agent.is_empty() {
         args.push(format!("--user-agent={}", fp.effective_user_agent()));
     }
     if fp.enabled && !fp.hardware_acceleration {
@@ -504,28 +552,32 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
     }
     if fp.enabled && matches!(fp.webrtc.as_str(), "disabled" | "proxy_only" | "replace") {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+        args.push("--enforce-webrtc-ip-permission-check".into());
+        if is_fp {
+            args.push("--disable-non-proxied-udp".into());
+        }
     }
-    if fp.enabled
-        && (spec.is_fingerprint_patched
-            || is_fingerprint_chromium_path(&spec.executable, &config.runtime_version))
-    {
+    if fp.enabled && is_fp {
         let seed32 = ((fp.seed ^ (fp.seed >> 32)) as u32).max(1);
         let plat = match fp.os.as_str() {
             "macos" => "macos",
             "linux" => "linux",
             _ => "windows",
         };
+        let plat_ver = fp_platform_version(plat, &fp.os_version);
+        let brand_ver = if fp.user_agent_mode == "auto" && !spec.engine_version.trim().is_empty() {
+            spec.engine_version.trim().to_owned()
+        } else if !fp.browser_version.trim().is_empty() {
+            format!("{}.0.0.0", fp.browser_version.trim())
+        } else {
+            String::new()
+        };
         args.push(format!("--fingerprint={seed32}"));
         args.push(format!("--fingerprint-platform={plat}"));
-        if !fp.os_version.is_empty() {
-            args.push(format!("--fingerprint-platform-version={}", fp.os_version));
-        }
+        args.push(format!("--fingerprint-platform-version={plat_ver}"));
         args.push("--fingerprint-brand=Chrome".into());
-        if !fp.browser_version.is_empty() {
-            args.push(format!(
-                "--fingerprint-brand-version={}.0.0.0",
-                fp.browser_version
-            ));
+        if !brand_ver.is_empty() {
+            args.push(format!("--fingerprint-brand-version={brand_ver}"));
         }
         if fp.cpu_cores > 0 {
             args.push(format!(
@@ -535,6 +587,27 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         }
         if fp.timezone_mode != "system" && !fp.timezone.is_empty() {
             args.push(format!("--timezone={}", fp.timezone));
+        }
+        // Adryfish Chrome 144+ granular --disable-spoofing=<font,audio,canvas,clientrects,gpu>
+        let mut disabled_spoofs = Vec::new();
+        if fp.fonts_mode == "real" {
+            disabled_spoofs.push("font");
+        }
+        if fp.audio == "real" {
+            disabled_spoofs.push("audio");
+        }
+        if fp.canvas == "real" || spec.engine_version.trim() == "150.0.7871.186" {
+            // 150.0.7871.186 has an upstream canvas readback crash regression; guard it automatically.
+            disabled_spoofs.push("canvas");
+        }
+        if fp.client_rects == "real" {
+            disabled_spoofs.push("clientrects");
+        }
+        if fp.webgl_image == "real" && fp.webgl_metadata == "real" {
+            disabled_spoofs.push("gpu");
+        }
+        if !disabled_spoofs.is_empty() {
+            args.push(format!("--disable-spoofing={}", disabled_spoofs.join(",")));
         }
     }
     if spec.dark {
@@ -551,8 +624,8 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         args.push(format!("--remote-debugging-port={port}"));
     }
     if spec.background {
-        args.push("--window-position=-24000,-24000".into());
-        args.push("--headless=new".into());
+        // Real headed pipeline on dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`) — no --headless=new!
+        args.push("--window-position=0,0".into());
     }
     Ok(args)
 }
@@ -707,10 +780,12 @@ fn configure_chrome(
 }
 
 fn chrome_with_pipe(
-    mut command: Command,
+    exe: &Path,
+    mut flags: Vec<String>,
     extensions: Vec<String>,
     urls: Vec<String>,
-) -> Result<(Child, Option<ChromeControl>)> {
+    background: bool,
+) -> Result<(BrowserProcess, Option<ChromeControl>)> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
     let (read, input) = std::io::pipe()?;
@@ -722,14 +797,22 @@ fn chrome_with_pipe(
             SetHandleInformation(HANDLE(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
         }
     }
-    command.arg("--remote-debugging-pipe").arg(format!(
+    flags.push("--remote-debugging-pipe".into());
+    flags.push(format!(
         "--remote-debugging-io-pipes={},{}",
         handles[0] as usize, handles[1] as usize
     ));
     if !extensions.is_empty() {
-        command.arg("--enable-unsafe-extension-debugging");
+        flags.push("--enable-unsafe-extension-debugging".into());
     }
-    let mut child = command.arg("about:blank").spawn()?;
+    flags.push("about:blank".into());
+    let mut child = if background {
+        win32_layout::spawn_no_activate(exe, &flags, true)?
+    } else {
+        let mut command = Command::new(exe);
+        command.args(&flags);
+        BrowserProcess::Std(command.spawn()?)
+    };
     drop((read, write));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -753,7 +836,7 @@ fn chrome_with_pipe(
 pub fn spawn_engine(
     profile: &Profile,
     spec: &LaunchSpec,
-) -> Result<(Child, Option<ChromeControl>)> {
+) -> Result<(BrowserProcess, Option<ChromeControl>)> {
     if !spec
         .executable
         .extension()
@@ -761,21 +844,34 @@ pub fn spawn_engine(
     {
         return Err("请选择浏览器的 .exe 程序".into());
     }
-    let mut command = Command::new(&spec.executable);
     match spec.kind {
         EngineKind::Chromium => {
             let mut flags = build_chromium_flags(profile, spec)?;
-            if spec.background || !spec.extensions.is_empty() {
+            if !spec.extensions.is_empty() {
                 if spec.urls.iter().any(|u| u != "about:blank" && !valid(u)) {
                     return Err("启动页网址无效".into());
                 }
-                command.args(flags);
-                return chrome_with_pipe(command, spec.extensions.clone(), spec.urls.clone());
+                return chrome_with_pipe(
+                    &spec.executable,
+                    flags,
+                    spec.extensions.clone(),
+                    spec.urls.clone(),
+                    spec.background,
+                );
             }
             spec.append_urls(&mut flags)?;
+            if spec.background {
+                return Ok((
+                    win32_layout::spawn_no_activate(&spec.executable, &flags, false)?,
+                    None,
+                ));
+            }
+            let mut command = Command::new(&spec.executable);
             command.args(flags);
+            Ok((BrowserProcess::Std(command.spawn()?), None))
         }
         EngineKind::Camoucat => {
+            let mut command = Command::new(&spec.executable);
             if spec.background {
                 command.env("MOZ_HEADLESS", "1");
             }
@@ -784,9 +880,9 @@ pub fn spawn_engine(
             for (k, v) in env {
                 command.env(k, v);
             }
+            Ok((BrowserProcess::Std(command.spawn()?), None))
         }
     }
-    Ok((command.spawn()?, None))
 }
 
 #[cfg(test)]
@@ -802,27 +898,41 @@ mod tests {
         profile.config.fingerprint.seed = 424242;
         profile.config.fingerprint.os = "macos".into();
         profile.config.fingerprint.os_version = "15.2".into();
-        profile.config.fingerprint.browser_version = "150".into();
+        profile.config.fingerprint.browser_version = "148".into();
         profile.config.fingerprint.timezone = "Asia/Tokyo".into();
+        profile.config.fingerprint.languages = vec!["ja-JP".into(), "ja".into(), "en-US".into()];
         let spec = LaunchSpec {
             profile_id: 1,
             kind: EngineKind::Chromium,
-            executable: PathBuf::from(r"C:\engines\fp-chromium-150\chrome.exe"),
+            executable: PathBuf::from(r"C:\engines\fp-chromium-148\chrome.exe"),
+            engine_version: "148.0.7778.215".into(),
             is_fingerprint_patched: true,
             profile_dir: PathBuf::from(r"C:\data\sessions\1"),
             proxy_url: Some("http://127.0.0.1:19001".into()),
             cdp_port: Some(19002),
             extensions: vec![],
             urls: vec!["https://example.com/".into()],
-            background: false,
+            background: true,
             dark: false,
         };
         let flags = build_chromium_flags(&profile, &spec).unwrap();
         assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
         assert!(flags.contains(&"--fingerprint-platform=macos".into()));
-        assert!(flags.contains(&"--fingerprint-brand-version=150.0.0.0".into()));
+        assert!(flags.contains(&"--fingerprint-brand=Chrome".into()));
+        assert!(flags.contains(&"--fingerprint-brand-version=148.0.7778.215".into()));
+        assert!(flags.contains(&"--accept-lang=ja-JP,ja,en-US".into()));
+        assert!(flags.contains(&"--disable-blink-features=AutomationControlled".into()));
         assert!(flags.contains(&"--timezone=Asia/Tokyo".into()));
         assert!(flags.contains(&"--proxy-server=http://127.0.0.1:19001".into()));
+        assert!(!flags.iter().any(|a| a == "--headless=new"));
+        assert!(!flags.iter().any(|a| a.starts_with("--user-agent=")));
+        assert!(!flags.iter().any(|a| a.starts_with("--disable-spoofing=")));
+
+        // Verify automatic canvas crash guard for upstream regression 150.0.7871.186
+        let mut reg_spec = spec;
+        reg_spec.engine_version = "150.0.7871.186".into();
+        let reg_flags = build_chromium_flags(&profile, &reg_spec).unwrap();
+        assert!(reg_flags.contains(&"--disable-spoofing=canvas".into()));
     }
 
     #[test]
@@ -844,6 +954,7 @@ mod tests {
             sha256: String::new(),
             is_fingerprint_patched: true,
             installed_at: 1,
+            disk_size_bytes: 0,
         }];
         let detected = vec![DetectedEngine {
             family: "chromium".into(),
@@ -875,6 +986,7 @@ mod tests {
             profile_id: 2,
             kind: EngineKind::Camoucat,
             executable: dir.join("camoucat.exe"),
+            engine_version: "159.0".into(),
             is_fingerprint_patched: true,
             profile_dir: dir.join("camou_prof"),
             proxy_url: Some("http://127.0.0.1:19010".into()),

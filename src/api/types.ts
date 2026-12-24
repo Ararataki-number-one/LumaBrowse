@@ -205,6 +205,7 @@ export interface InstalledKernel {
   sha256: string;
   isFingerprintPatched: boolean;
   installedAt: number;
+  diskSizeBytes?: number;
 }
 
 export interface CatalogKernel {

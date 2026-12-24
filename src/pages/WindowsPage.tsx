@@ -33,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Star,
@@ -64,13 +65,13 @@ import { EnvChainBadge } from '../components/BrandLogo';
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 162,
-  name: 128,
-  action: 104,
-  kernel: 132,
-  note: 104,
-  tags: 112,
-  project: 82,
+  code: 152,
+  name: 142,
+  action: 100,
+  kernel: 130,
+  note: 110,
+  tags: 108,
+  project: 80,
   lastUsed: 94,
   other: 98,
 };
@@ -490,14 +491,14 @@ export const WindowsPage: React.FC = () => {
               ? 'ok'
               : 'none';
           return (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <span
                 className="tabular-nums"
                 style={{
                   fontSize: 12,
                   fontWeight: 600,
                   color: running ? 'var(--luma-accent)' : 'var(--luma-text-secondary)',
-                  minWidth: 44,
+                  minWidth: 40,
                   flexShrink: 0,
                 }}
               >
@@ -721,6 +722,7 @@ export const WindowsPage: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                 <Tooltip title={`${kmeta.title} · ${kmeta.modeTag}`}>
                   <Tag
+                    icon={kmeta.isFingerprintPatched ? <ShieldCheck size={11} style={{ marginRight: 3, verticalAlign: -1 }} /> : undefined}
                     color={isCamoucat ? 'purple' : kmeta.isFingerprintPatched ? 'green' : 'blue'}
                     style={{ margin: 0, fontSize: 11.5, lineHeight: '18px' }}
                   >

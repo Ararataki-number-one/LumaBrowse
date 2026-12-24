@@ -101,3 +101,4 @@ try {
     }
 }
 Write-Host 'PASS silent background smoke test (0 crashes, 0 foreground activations)'
+exit 0

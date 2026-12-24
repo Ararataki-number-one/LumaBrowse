@@ -67,6 +67,10 @@ export const KernelsPage: React.FC = () => {
   const detected = bootstrap?.detectedEngines ?? [];
   const installed = bootstrap?.installedKernels ?? [];
   const activeMap = bootstrap?.prefs.activeKernels ?? {};
+  const activeChromium = detected.find((e) => e.family === 'chromium');
+  const activeFpKernel = installed.find(
+    (k) => k.family === 'chromium' && k.isFingerprintPatched
+  );
 
   const handleInstallCatalog = async (kernel: CatalogKernel) => {
     try {
@@ -209,6 +213,75 @@ export const KernelsPage: React.FC = () => {
         ))}
       </div>
 
+      {/* Section 1.5: Kernel Fingerprint Health Check */}
+      <div
+        className="luma-surface-card"
+        data-testid="kernel-health-panel"
+        style={{
+          padding: '14px 16px',
+          marginBottom: 20,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ShieldCheck
+              size={16}
+              color={activeChromium?.isFingerprintPatched ? 'var(--luma-success)' : 'var(--luma-accent)'}
+            />
+            <span style={{ fontSize: 14.5, fontWeight: 650 }}>内核指纹健康体检</span>
+            <Tag
+              color={activeChromium?.isFingerprintPatched ? 'green' : 'blue'}
+              style={{ margin: 0 }}
+            >
+              {activeChromium?.isFingerprintPatched
+                ? `C++ 底层指纹核激活 · ${activeChromium.version}`
+                : `CDP + Stealth 回退模式 · ${activeChromium?.detectedName || 'Chromium'} ${activeChromium?.version || ''}`}
+            </Tag>
+          </div>
+          {activeFpKernel && (
+            <span className="tabular-nums" style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+              磁盘占用 {formatBytes(activeFpKernel.diskSizeBytes || 0)} · SHA-256{' '}
+              {activeFpKernel.sha256 ? `${activeFpKernel.sha256.slice(0, 12)}…` : '已校验'}
+            </span>
+          )}
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--luma-text-secondary)', lineHeight: 1.55 }}>
+          {activeChromium?.isFingerprintPatched
+            ? '当前已命中真 C++ 指纹内核：Canvas、WebGL、Audio、ClientRects、Fonts、HardwareConcurrency、Timezone 与 Accept-Language 全部由 Blink/Skia 底层原生直出，自动停用冲突 JS 原型链覆写以杜绝 CreepJS/Worker 穿帮。'
+            : '当前本机尚未安装 C++ 指纹版 Fingerprint-Chromium，系统正以持久 CDP + Stealth 注入模式运行本机浏览器。建议从下方目录一键下载安装 Fingerprint-Chromium 获得零 JS 谎言的底层防关联能力。'}
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {[
+            { label: '--fingerprint=<seed>', ok: Boolean(activeChromium?.isFingerprintPatched) },
+            { label: '--fingerprint-platform / brand=Chrome', ok: Boolean(activeChromium?.isFingerprintPatched) },
+            { label: '--fingerprint-hardware-concurrency', ok: Boolean(activeChromium?.isFingerprintPatched) },
+            { label: '--timezone / --lang / --accept-lang', ok: Boolean(activeChromium?.isFingerprintPatched) },
+            { label: '--disable-non-proxied-udp (WebRTC 防泄漏)', ok: true },
+            { label: '--disable-blink-features=AutomationControlled', ok: true },
+          ].map((item) => (
+            <Tag
+              key={item.label}
+              color={item.ok ? 'green' : 'default'}
+              style={{ margin: 0, fontSize: 11.5 }}
+            >
+              {item.ok ? '✓ ' : '○ '}
+              {item.label}
+            </Tag>
+          ))}
+        </div>
+      </div>
+
       {/* Section 2: Installed Managed Kernels */}
       {installed.length > 0 && (
         <div style={{ marginBottom: 20 }}>
@@ -217,7 +290,9 @@ export const KernelsPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {installed.map((k) => {
-              const isActive = activeMap[k.family] === k.id;
+              const isActive =
+                activeMap[k.family] === k.id ||
+                (!activeMap[k.family] && k.isFingerprintPatched && k.family === 'chromium');
               return (
                 <div
                   key={k.id}
@@ -232,7 +307,7 @@ export const KernelsPage: React.FC = () => {
                   }}
                 >
                   <div>
-                    <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span>
                         {k.name} · v{k.version}
                       </span>
@@ -240,8 +315,13 @@ export const KernelsPage: React.FC = () => {
                         {k.family}
                       </Tag>
                       {k.isFingerprintPatched && (
-                        <Tag color="green" style={{ margin: 0 }}>
+                        <Tag icon={<ShieldCheck size={11} />} color="green" style={{ margin: 0 }}>
                           C++ 指纹内核
+                        </Tag>
+                      )}
+                      {k.sha256 && (
+                        <Tag color="cyan" style={{ margin: 0 }}>
+                          SHA-256 已校验
                         </Tag>
                       )}
                       {isActive && (
@@ -250,8 +330,10 @@ export const KernelsPage: React.FC = () => {
                         </Tag>
                       )}
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-                      {k.executable} {k.sha256 ? `· SHA256 ${k.sha256.slice(0, 16)}…` : ''}
+                    <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+                      {k.executable}
+                      {k.diskSizeBytes ? ` · 占用 ${formatBytes(k.diskSizeBytes)}` : ''}
+                      {k.sha256 ? ` · SHA256 ${k.sha256.slice(0, 16)}…` : ''}
                     </div>
                   </div>
                   <Space size={6}>

@@ -21,7 +21,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     net::TcpListener,
     path::{Path, PathBuf},
-    process::Child,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -112,7 +111,7 @@ pub struct AppState {
 impl AppState {
     pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
         let storage = Storage::open(&data_dir)?;
-        let installed = engine_manager::list_installed(&data_dir);
+        let installed = engine_manager::list_installed_with_shared(&data_dir);
         let detected_major = engines::detect_engines(&exe_dir, &BTreeMap::new(), &installed)
             .into_iter()
             .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
@@ -187,7 +186,7 @@ impl AppState {
     }
 
     pub fn installed_kernels(&self) -> Vec<InstalledKernel> {
-        engine_manager::list_installed(&self.data_dir)
+        engine_manager::list_installed_with_shared(&self.data_dir)
     }
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {
@@ -320,6 +319,7 @@ impl AppState {
             profile_id,
             kind: resolved.kind,
             executable: resolved.executable.clone(),
+            engine_version: resolved.version.clone(),
             is_fingerprint_patched: resolved.is_fingerprint_patched,
             profile_dir,
             proxy_url: bridge.as_ref().map(|b| b.local_url()),
@@ -384,10 +384,17 @@ impl AppState {
         // Spawn process watcher + traffic stats emitter
         self.spawn_process_watcher(child, session.clone(), app.cloned());
 
-        // Spawn persistent CDP session for Chromium engines (Stealth + pending cookies + live tabs)
+        // Spawn persistent CDP session for Chromium engines (C++ native pass-through or fallback Stealth + pending cookies + live tabs)
         if let Some(port) = cdp_port {
             let pending = cookies::take_pending(&self.data_dir, profile_id);
-            self.spawn_cdp_worker(port, profile, session, pending, app.cloned());
+            self.spawn_cdp_worker(
+                port,
+                profile,
+                resolved.is_fingerprint_patched,
+                session,
+                pending,
+                app.cloned(),
+            );
         }
 
         Ok(view)
@@ -395,7 +402,7 @@ impl AppState {
 
     fn spawn_process_watcher(
         self: &Arc<Self>,
-        mut child: Child,
+        mut child: win32_layout::BrowserProcess,
         session: Arc<LiveBrowser>,
         app: Option<AppHandle>,
     ) {
@@ -453,15 +460,20 @@ impl AppState {
         self: &Arc<Self>,
         port: u16,
         profile: crate::core::model::Profile,
+        is_fingerprint_patched: bool,
         session: Arc<LiveBrowser>,
         pending_cookies: Vec<cookies::CookieItem>,
         app: Option<AppHandle>,
     ) {
-        let script = fingerprint_script::privacy_script(
-            &profile.config.fingerprint,
-            profile.config.restricted,
-        )
-        .unwrap_or_default();
+        let script = if is_fingerprint_patched {
+            String::new()
+        } else {
+            fingerprint_script::privacy_script(
+                &profile.config.fingerprint,
+                profile.config.restricted,
+            )
+            .unwrap_or_default()
+        };
         let state = self.clone();
         let _ = thread::Builder::new()
             .name(format!("cdp-{}", session.profile_id))
@@ -484,6 +496,7 @@ impl AppState {
                     port,
                     &profile,
                     &script,
+                    is_fingerprint_patched,
                     || alive_flag.load(Ordering::Acquire),
                     |targets| {
                         *session.tabs.lock().unwrap() = targets.clone();

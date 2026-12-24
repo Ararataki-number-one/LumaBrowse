@@ -31,6 +31,8 @@ pub struct InstalledKernel {
     pub sha256: String,
     pub is_fingerprint_patched: bool,
     pub installed_at: u64,
+    #[serde(default)]
+    pub disk_size_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,14 +53,14 @@ pub struct CatalogKernel {
 pub fn builtin_catalog() -> Vec<CatalogKernel> {
     vec![
         CatalogKernel {
-            id: "fp-chromium-150.0.7871.186".into(),
+            id: "fp-chromium-148.0.7778.215".into(),
             family: "chromium".into(),
-            name: "Fingerprint-Chromium (默认推荐 · C++ 指纹内核)".into(),
-            version: "150.0.7871.186".into(),
-            url: "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip".into(),
-            sha256: String::new(),
-            size_hint: "185 MiB".into(),
-            notes: "Windows x64 · Chromium C++ 底层指纹内核（自动透传 --fingerprint* 参数，优先启用）".into(),
+            name: "Fingerprint-Chromium (默认推荐 · C++ 稳定指纹内核)".into(),
+            version: "148.0.7778.215".into(),
+            url: "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip".into(),
+            sha256: "9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579".into(),
+            size_hint: "181 MiB".into(),
+            notes: "Windows x64 · Chromium 148 C++ 底层全量指纹核（Canvas/WebGL/Audio/Fonts/Rects 全稳零崩溃，自动跳过 150.0.7871.186 上游回归版）".into(),
             recommended: true,
             source: "builtin-fallback".into(),
         },
@@ -99,28 +101,151 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
+fn read_windows_system_proxy() -> Option<String> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::w;
+    let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut enabled: u32 = 0;
+    let mut enabled_len: u32 = size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            w!("ProxyEnable"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut enabled as *mut u32).cast()),
+            Some(&mut enabled_len),
+        )
+    };
+    if rc.is_err() || enabled == 0 {
+        return None;
+    }
+    let mut buf = [0u16; 512];
+    let mut buf_bytes: u32 = (buf.len() * 2) as u32;
+    let rc2 = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            w!("ProxyServer"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut buf_bytes),
+        )
+    };
+    if rc2.is_err() || buf_bytes < 2 {
+        return None;
+    }
+    let slice = &buf[..(buf_bytes as usize / 2).saturating_sub(1)];
+    let raw = String::from_utf16_lossy(slice).trim().to_owned();
+    if raw.is_empty() {
+        return None;
+    }
+    // Handle both "127.0.0.1:7897" and "http=127.0.0.1:7897;https=127.0.0.1:7897"
+    let chosen = if raw.contains('=') {
+        raw.split(';')
+            .find_map(|part| {
+                let (k, v) = part.split_once('=')?;
+                (k.eq_ignore_ascii_case("https") || k.eq_ignore_ascii_case("http"))
+                    .then(|| v.trim().to_owned())
+            })
+            .unwrap_or(raw)
+    } else {
+        raw
+    };
+    if chosen.contains("://") {
+        Some(chosen)
+    } else {
+        Some(format!("http://{chosen}"))
+    }
+}
+
+fn build_http_client(timeout_secs: u64, connect_secs: u64, local: bool) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .user_agent("LumaBrowse/2.1");
+    if timeout_secs > 0 {
+        builder = builder.timeout(Duration::from_secs(timeout_secs));
+    }
+    if local {
+        builder = builder.no_proxy();
+    } else if std::env::var_os("HTTPS_PROXY").is_none()
+        && std::env::var_os("HTTP_PROXY").is_none()
+        && let Some(sys_proxy) = read_windows_system_proxy()
+        && let Ok(proxy) = reqwest::Proxy::all(&sys_proxy)
+    {
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 async fn fetch_github_release(
     client: &reqwest::Client,
     repo: &str,
+    skip_tags: &[&str],
     asset_match: impl Fn(&str) -> bool,
-) -> Option<(String, String, u64)> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+) -> Option<(String, String, u64, String)> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=8");
     let resp = client.get(&url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let json: Value = resp.json().await.ok()?;
-    let tag = json["tag_name"]
-        .as_str()?
-        .trim_start_matches('v')
-        .to_owned();
-    let assets = json["assets"].as_array()?;
-    for asset in assets {
-        let name = asset["name"].as_str()?;
-        let dl = asset["browser_download_url"].as_str()?;
-        let size = asset["size"].as_u64().unwrap_or(0);
-        if asset_match(&name.to_ascii_lowercase()) && dl.starts_with("https://") {
-            return Some((tag, dl.to_owned(), size));
+    let releases: Vec<Value> = resp.json().await.ok()?;
+    for json in releases {
+        if json["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(tag_raw) = json["tag_name"].as_str() else {
+            continue;
+        };
+        let tag = tag_raw.trim_start_matches('v').to_owned();
+        if skip_tags.iter().any(|s| *s == tag) {
+            continue;
+        }
+        let Some(assets) = json["assets"].as_array() else {
+            continue;
+        };
+        for asset in assets {
+            let Some(name) = asset["name"].as_str() else {
+                continue;
+            };
+            let Some(dl) = asset["browser_download_url"].as_str() else {
+                continue;
+            };
+            let size = asset["size"].as_u64().unwrap_or(0);
+            let sha256 = asset["digest"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("sha256:"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if asset_match(&name.to_ascii_lowercase()) && dl.starts_with("https://") {
+                return Some((tag, dl.to_owned(), size, sha256));
+            }
         }
     }
     None
@@ -129,54 +254,59 @@ async fn fetch_github_release(
 /// Fetches live latest releases from upstream GitHub repos with graceful fallback to built-in verified entries.
 pub async fn fetch_catalog_live() -> Vec<CatalogKernel> {
     let mut items = builtin_catalog();
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .connect_timeout(Duration::from_secs(4))
-        .user_agent("LumaBrowse/2.0")
-        .build()
-    else {
+    let Ok(client) = build_http_client(12, 6, false) else {
         return items;
     };
 
+    // Skip upstream `150.0.7871.186` which has a known Canvas getImageData/readPixels renderer crash regression.
+    const FP_SKIP: &[&str] = &["150.0.7871.186"];
+
     let (fp_rel, camou_rel, ug_rel) = tokio::join!(
-        fetch_github_release(&client, "adryfish/fingerprint-chromium", |n| {
+        fetch_github_release(&client, "adryfish/fingerprint-chromium", FP_SKIP, |n| {
             n.ends_with(".zip") && n.contains("windows") && (n.contains("x64") || n.contains("64"))
         }),
-        fetch_github_release(&client, "daijro/camoucat", |n| {
+        fetch_github_release(&client, "daijro/camoucat", &[], |n| {
             n.ends_with(".zip") && n.contains("win") && n.contains("x86_64")
         }),
         fetch_github_release(
             &client,
             "ungoogled-software/ungoogled-chromium-windows",
+            &[],
             |n| n.ends_with(".zip") && n.contains("windows_x64")
         ),
     );
 
-    if let Some((ver, url, size)) = fp_rel {
+    if let Some((ver, url, size, sha)) = fp_rel {
         items[0].id = format!("fp-chromium-{ver}");
         items[0].version = ver;
         items[0].url = url;
-        items[0].sha256.clear();
+        if !sha.is_empty() {
+            items[0].sha256 = sha;
+        }
         if size > 0 {
             items[0].size_hint = format_size(size);
         }
         items[0].source = "github-live".into();
     }
-    if let Some((ver, url, size)) = camou_rel {
+    if let Some((ver, url, size, sha)) = camou_rel {
         items[1].id = format!("camoucat-{ver}");
         items[1].version = ver;
         items[1].url = url;
-        items[1].sha256.clear();
+        if !sha.is_empty() {
+            items[1].sha256 = sha;
+        }
         if size > 0 {
             items[1].size_hint = format_size(size);
         }
         items[1].source = "github-live".into();
     }
-    if let Some((ver, url, size)) = ug_rel {
+    if let Some((ver, url, size, sha)) = ug_rel {
         items[2].id = format!("ungoogled-chromium-{ver}");
         items[2].version = ver;
         items[2].url = url;
-        items[2].sha256.clear();
+        if !sha.is_empty() {
+            items[2].sha256 = sha;
+        }
         if size > 0 {
             items[2].size_hint = format_size(size);
         }
@@ -297,7 +427,37 @@ pub fn list_installed(root: &Path) -> Vec<InstalledKernel> {
         .unwrap_or_default()
         .into_iter()
         .filter(|item| verify_installed(&base, item).unwrap_or(false))
+        .map(|mut item| {
+            if item.disk_size_bytes == 0 {
+                item.disk_size_bytes = dir_size_bytes(&base.join(&item.id));
+            }
+            item
+        })
         .collect()
+}
+
+/// Lists kernels from `root` plus any shared managed pool (`LUMA_KERNELS_DIR` or `%LOCALAPPDATA%\LumaBrowse-v2`)
+/// so isolated test/profile workspaces can reuse the installed Fingerprint-Chromium without re-downloading 185 MiB.
+pub fn list_installed_with_shared(root: &Path) -> Vec<InstalledKernel> {
+    let mut items = list_installed(root);
+    let mut extra_roots = Vec::new();
+    if let Some(custom) = std::env::var_os("LUMA_KERNELS_DIR").filter(|v| !v.is_empty()) {
+        extra_roots.push(PathBuf::from(custom));
+    } else if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        extra_roots.push(PathBuf::from(local).join("LumaBrowse-v2"));
+    }
+    let root_canon = root.canonicalize().ok();
+    for extra in extra_roots {
+        if root_canon.is_some() && extra.canonicalize().ok() == root_canon {
+            continue;
+        }
+        for k in list_installed(&extra) {
+            if !items.iter().any(|existing| existing.id == k.id) {
+                items.push(k);
+            }
+        }
+    }
+    items
 }
 
 struct Staging(PathBuf);
@@ -356,6 +516,7 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
     extract_zip_safe(&zip_path, &stage.0)?;
     let found = find_exe(&stage.0, candidates)?;
     let path = dest.join(found.strip_prefix(&stage.0)?);
+    let disk_size_bytes = dir_size_bytes(&stage.0);
     let item = InstalledKernel {
         id: id.into(),
         is_fingerprint_patched: is_fingerprint_patched_id(id, &name, &family),
@@ -365,6 +526,7 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
         executable: path.to_str().ok_or("内核路径无效")?.into(),
         sha256,
         installed_at: now(),
+        disk_size_bytes,
     };
     on_progress(92, "写入内核清单");
     {
@@ -404,13 +566,7 @@ where
     }
 
     on_progress(2, "连接下载源", 0, None);
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .user_agent("LumaBrowse/2.0");
-    if local {
-        builder = builder.no_proxy();
-    }
-    let client = builder.build()?;
+    let client = build_http_client(0, 20, local)?;
     let resp = client.get(parsed).send().await?.error_for_status()?;
     let total = resp.content_length();
 

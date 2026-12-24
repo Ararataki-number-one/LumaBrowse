@@ -364,19 +364,33 @@ fn apply_session_overrides(
     session_id: &str,
     profile: &Profile,
     script: &str,
+    is_fingerprint_patched: bool,
 ) -> Result<()> {
     let sid = Some(session_id);
     client.send_command(sid, "Page.enable", json!({}))?;
+    let fp = &profile.config.fingerprint;
+    if !fp.enabled {
+        return Ok(());
+    }
+    // Track A: True C++ Fingerprint-Chromium handles Canvas/WebGL/Audio/Fonts/ClientRects/Navigator/Timezone/Lang
+    // natively in Blink/Skia. NEVER inject privacy.js prototype overwrites or conflicting Emulation overrides!
+    if is_fingerprint_patched {
+        if fp.emulates_location() && !profile.config.restricted {
+            client.send_command(
+                sid,
+                "Emulation.setGeolocationOverride",
+                fingerprint_script::coordinates(fp),
+            )?;
+        }
+        return Ok(());
+    }
+    // Track B: Non-patched fallback Chromium (Chrome/Edge/Brave) uses full Stealth + CDP Emulation overrides
     if !script.is_empty() {
         client.send_command(
             sid,
             "Page.addScriptToExecuteOnDocumentCreated",
             json!({"source":script}),
         )?;
-    }
-    let fp = &profile.config.fingerprint;
-    if !fp.enabled {
-        return Ok(());
     }
     client.send_command(
         sid,
@@ -421,6 +435,7 @@ pub fn run_fingerprint_session(
     port: u16,
     profile: &Profile,
     script: &str,
+    is_fingerprint_patched: bool,
     mut alive: impl FnMut() -> bool,
     mut on_tabs: impl FnMut(Vec<CdpTarget>),
 ) -> Result<()> {
@@ -457,7 +472,13 @@ pub fn run_fingerprint_session(
                 if msg["params"]["targetInfo"]["type"] == "page"
                     && let Some(sid) = msg["params"]["sessionId"].as_str()
                 {
-                    let _ = apply_session_overrides(&mut client, sid, profile, script);
+                    let _ = apply_session_overrides(
+                        &mut client,
+                        sid,
+                        profile,
+                        script,
+                        is_fingerprint_patched,
+                    );
                     if pages.insert(sid.to_owned()) && last_count != Some(pages.len()) {
                         last_count = Some(pages.len());
                         if let Ok(targets) = list_page_targets(port) {

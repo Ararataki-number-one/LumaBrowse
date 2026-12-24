@@ -171,6 +171,45 @@ export const ProfileDetailDrawer: React.FC = () => {
     bootstrap?.detectedEngines,
     fp.browserVersion
   );
+  const activeEngineMajor = (
+    bootstrap?.detectedEngines.find(
+      (e) => e.family === (profile.config.runtime === 'camoucat' ? 'camoucat' : 'chromium')
+    )?.version || ''
+  ).split('.')[0];
+  const hasVersionMismatch = Boolean(
+    activeEngineMajor &&
+      fp.browserVersion &&
+      fp.browserVersion !== activeEngineMajor &&
+      profile.config.runtime === 'chromium'
+  );
+
+  const handleAlignKernelVersion = async () => {
+    if (!activeEngineMajor) return;
+    try {
+      const alignedFp = await api.generateFingerprint(
+        fp.os,
+        fp,
+        'ua',
+        activeEngineMajor
+      );
+      await api.saveProfile(
+        profile.id,
+        {
+          ...profile.config,
+          fingerprint: {
+            ...(alignedFp || fp),
+            browserVersion: activeEngineMajor,
+            userAgentMode: 'auto',
+          },
+        },
+        1
+      );
+      await refreshState();
+      message.success(`已将窗口内核主版本与 UA 对齐至 v${activeEngineMajor}`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
 
   const handleOpenOrFocus = async () => {
     try {
@@ -450,6 +489,89 @@ export const ProfileDetailDrawer: React.FC = () => {
                     </Space>
                   </div>
 
+                  {/* Anti-detect consistency audit block */}
+                  <div
+                    className="luma-surface-card"
+                    data-testid="drawer-antidetect-audit"
+                    style={{
+                      padding: '10px 13px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 650,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        <ShieldCheck
+                          size={14}
+                          color={hasVersionMismatch ? 'var(--luma-warning)' : 'var(--luma-success)'}
+                        />
+                        防关联一致性体检
+                      </span>
+                      {hasVersionMismatch && !runningSession && (
+                        <Button
+                          size="small"
+                          type="primary"
+                          ghost
+                          onClick={() => void handleAlignKernelVersion()}
+                        >
+                          一键对齐 v{activeEngineMajor}
+                        </Button>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      <Tag
+                        color={kernelMeta.isFingerprintPatched ? 'green' : 'blue'}
+                        style={{ margin: 0, fontSize: 11.5 }}
+                      >
+                        {kernelMeta.isFingerprintPatched
+                          ? '✓ C++ 底层指纹核（零 JS 谎言）'
+                          : '○ CDP + Stealth 模式'}
+                      </Tag>
+                      <Tag
+                        color={hasVersionMismatch ? 'orange' : 'green'}
+                        style={{ margin: 0, fontSize: 11.5 }}
+                      >
+                        {hasVersionMismatch
+                          ? `⚠ 版本撕裂：配置 v${fp.browserVersion} ≠ 实机 v${activeEngineMajor}`
+                          : `✓ UA / Client Hints 对齐 v${fp.browserVersion}`}
+                      </Tag>
+                      <Tag
+                        color={fp.webrtc !== 'real' ? 'green' : 'orange'}
+                        style={{ margin: 0, fontSize: 11.5 }}
+                      >
+                        {fp.webrtc !== 'real' ? '✓ WebRTC 防泄漏已启用' : '⚠ WebRTC 真实直连'}
+                      </Tag>
+                      <Tag
+                        color={fp.timezoneMode !== 'system' ? 'green' : 'default'}
+                        style={{ margin: 0, fontSize: 11.5 }}
+                      >
+                        {fp.timezoneMode !== 'system' ? `✓ 时区隔离 ${fp.timezone}` : '○ 跟随本机时区'}
+                      </Tag>
+                      <Tag
+                        color={fp.portScanProtection ? 'green' : 'default'}
+                        style={{ margin: 0, fontSize: 11.5 }}
+                      >
+                        {fp.portScanProtection ? '✓ 端口扫描防护' : '○ 端口防护关闭'}
+                      </Tag>
+                    </div>
+                  </div>
+
                   <Descriptions
                     size="small"
                     column={2}
@@ -510,7 +632,11 @@ export const ProfileDetailDrawer: React.FC = () => {
                         span: 2,
                         children: (
                           <span style={{ fontSize: 12, wordBreak: 'break-word' }}>
-                            {fp.webglVendor} / {fp.webglRenderer}
+                            {kernelMeta.isFingerprintPatched
+                              ? fp.webglImage === 'real' && fp.webglMetadata === 'real'
+                                ? '宿主机真实 GPU 直通（C++ 未开启 WebGL 噪点）'
+                                : `C++ 底层真实硬件 GPU + 确定性噪点（seed ${fp.seed}，杜绝假显卡字符串与扩展参数矛盾）`
+                              : `${fp.webglVendor} / ${fp.webglRenderer}`}
                           </span>
                         ),
                       },

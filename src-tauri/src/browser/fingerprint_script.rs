@@ -23,8 +23,11 @@ fn metadata(fp: &FingerprintConfig) -> Value {
             .join("."),
     };
     let brands = |suffix: &str| {
-        ["Chromium", "Google Chrome"]
-            .map(|brand| json!({"brand":brand,"version":format!("{}{suffix}",fp.browser_version)}))
+        vec![
+            json!({"brand": "Not(A:Brand", "version": if suffix.is_empty() { "99".to_owned() } else { format!("99{suffix}") }}),
+            json!({"brand": "Chromium", "version": format!("{}{suffix}", fp.browser_version)}),
+            json!({"brand": "Google Chrome", "version": format!("{}{suffix}", fp.browser_version)}),
+        ]
     };
     json!({
         "brands": brands(""),

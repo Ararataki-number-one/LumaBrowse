@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "2.0.0"
+version = "2.1.0"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -41,12 +41,15 @@ sha2 = "0.10"
 futures-util = "0.3"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
 ] }

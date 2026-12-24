@@ -4,9 +4,11 @@
 //! - DPI-aware Win32 browser window focus, close, and Grid / Cascade / Split layout arrangement
 //! - Direct Win32 Unicode clipboard helper for secret copy without DOM exposure
 use crate::core::vault::Result;
+use std::path::Path;
+use std::process::Child;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, STILL_ACTIVE, WPARAM},
         Graphics::{
             Dwm::{
                 DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -14,9 +16,13 @@ use windows::{
             },
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
         },
+        System::Threading::{
+            CREATE_NEW_PROCESS_GROUP, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION,
+            STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+        },
         UI::WindowsAndMessaging::*,
     },
-    core::BOOL,
+    core::{BOOL, PWSTR},
 };
 
 pub const OFFSCREEN: i32 = -24000;
@@ -331,4 +337,205 @@ pub fn set_clipboard_text(text: &str) -> Result<()> {
         CloseClipboard();
     }
     Ok(())
+}
+
+/// Unified handle for both normal `std::process::Child` and non-activating Win32 `CreateProcessW` launches.
+pub enum BrowserProcess {
+    Std(Child),
+    Win32 { handle: isize, pid: u32 },
+}
+
+impl BrowserProcess {
+    pub fn id(&self) -> u32 {
+        match self {
+            Self::Std(c) => c.id(),
+            Self::Win32 { pid, .. } => *pid,
+        }
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<u32>> {
+        match self {
+            Self::Std(c) => c
+                .try_wait()
+                .map(|o| o.map(|s| s.code().unwrap_or(0) as u32)),
+            Self::Win32 { handle, .. } => {
+                let mut code = 0u32;
+                let ok = unsafe { GetExitCodeProcess(HANDLE(*handle as _), &mut code).is_ok() };
+                if !ok {
+                    return Ok(Some(0));
+                }
+                if code == STILL_ACTIVE.0 as u32 {
+                    Ok(None)
+                } else {
+                    Ok(Some(code))
+                }
+            }
+        }
+    }
+
+    pub fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Std(c) => c.kill(),
+            Self::Win32 { handle, .. } => {
+                unsafe {
+                    let _ = TerminateProcess(HANDLE(*handle as _), 1);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn wait(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Std(c) => c.wait().map(|_| ()),
+            Self::Win32 { handle, .. } => {
+                unsafe {
+                    let _ = WaitForSingleObject(HANDLE(*handle as _), 5000);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        if let Self::Win32 { handle, .. } = self
+            && *handle != 0
+        {
+            unsafe {
+                let _ = CloseHandle(HANDLE(*handle as _));
+            }
+            *handle = 0;
+        }
+    }
+}
+
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"'))
+    {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn ensure_background_desktop() -> Option<String> {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateDesktopW(
+            lpsz_desktop: *const u16,
+            lpsz_device: *const u16,
+            p_devmode: *const c_void,
+            dw_flags: u32,
+            dw_desired_access: u32,
+            lpsa: *const c_void,
+        ) -> *mut c_void;
+    }
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    static BG_DESK: OnceLock<Option<(isize, String)>> = OnceLock::new();
+    BG_DESK
+        .get_or_init(|| {
+            let name = "LumaBrowseBg";
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let h = unsafe {
+                CreateDesktopW(
+                    wide.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    GENERIC_ALL,
+                    std::ptr::null(),
+                )
+            };
+            if h.is_null() {
+                None
+            } else {
+                Some((h as isize, format!("WinSta0\\{name}")))
+            }
+        })
+        .as_ref()
+        .map(|(_, full)| full.clone())
+}
+
+/// Spawns an external headed Chromium/Fingerprint-Chromium process without foreground activation.
+/// Uses a dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`) combined with `SW_SHOWNOACTIVATE`,
+/// preserving the full headed Blink/Skia rendering pipeline with strictly 0 foreground activations on
+/// the user's interactive desktop.
+pub fn spawn_no_activate(
+    exe: &Path,
+    args: &[String],
+    inherit_handles: bool,
+) -> Result<BrowserProcess> {
+    let mut cmdline = quote_windows_arg(&exe.to_string_lossy());
+    for a in args {
+        cmdline.push(' ');
+        cmdline.push_str(&quote_windows_arg(a));
+    }
+    let mut cmd_wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+    let app_wide: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut desktop_wide: Option<Vec<u16>> =
+        ensure_background_desktop().map(|d| d.encode_utf16().chain(std::iter::once(0)).collect());
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: desktop_wide
+            .as_mut()
+            .map(|v| PWSTR(v.as_mut_ptr()))
+            .unwrap_or(PWSTR::null()),
+        dwFlags: STARTF_USESHOWWINDOW,
+        wShowWindow: SW_SHOWNOACTIVATE.0 as u16,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            windows::core::PCWSTR(app_wide.as_ptr()),
+            Some(PWSTR(cmd_wide.as_mut_ptr())),
+            None,
+            None,
+            inherit_handles,
+            CREATE_NEW_PROCESS_GROUP,
+            None,
+            None,
+            &si,
+            &mut pi,
+        )?;
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(BrowserProcess::Win32 {
+        handle: pi.hProcess.0 as isize,
+        pid: pi.dwProcessId,
+    })
 }

@@ -72,12 +72,12 @@ function defaultMockFingerprint(
     seed: 1024881123,
     os,
     osVersion: os === 'macos' ? '15.2' : '11',
-    browserVersion: '150',
+    browserVersion: '148',
     userAgentMode: 'auto',
     userAgent:
       os === 'macos'
-        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36'
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
     platform: os === 'macos' ? 'MacIntel' : 'Win32',
     languageMode: 'custom',
     languages: lang,
@@ -158,7 +158,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.0.0',
+  version: '2.1.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -343,14 +343,14 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case 'fetch_kernel_catalog':
       return [
         {
-          id: 'fp-chromium-150.0.7871.186',
+          id: 'fp-chromium-148.0.7778.215',
           family: 'chromium',
-          name: 'Fingerprint-Chromium (默认推荐 · C++ 指纹内核)',
-          version: '150.0.7871.186',
-          url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip',
-          sha256: '',
-          sizeHint: '185 MiB',
-          notes: 'Windows x64 · Chromium C++ 底层指纹补丁（自动透传 --fingerprint* 参数）',
+          name: 'Fingerprint-Chromium (默认推荐 · C++ 稳定指纹内核)',
+          version: '148.0.7778.215',
+          url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip',
+          sha256: '9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579',
+          sizeHint: '181 MiB',
+          notes: 'Windows x64 · Chromium 148 C++ 底层全量指纹核（Canvas/WebGL/Audio/Fonts/Rects 全稳零崩溃）',
           recommended: true,
           source: 'builtin-fallback',
         },
