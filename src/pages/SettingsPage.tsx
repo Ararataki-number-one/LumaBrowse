@@ -1,26 +1,135 @@
-import React from 'react';
-import { App as AntApp, Button, Divider, Input, Radio, Select, Space, Switch, Table, Tag } from 'antd';
-import { Keyboard, Palette, SlidersHorizontal, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  Divider,
+  Input,
+  Radio,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+} from 'antd';
+import {
+  HelpCircle,
+  Keyboard,
+  Palette,
+  RotateCcw,
+  ShieldAlert,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
 import { api } from '../api/client';
-import type { EngineFamily, ThemeMode } from '../api/types';
+import type { CloseBehavior, EngineFamily, ThemeMode } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { formatTimestamp } from '../theme/tokens';
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_DEFINITIONS,
+  recordShortcutFromEvent,
+  resolveShortcuts,
+  type ShortcutActionId,
+} from '../utils/shortcuts';
 
 export const SettingsPage: React.FC = () => {
   const { message } = AntApp.useApp();
-  const { bootstrap, setThemeMode, savePreferences, refreshState } = useAppStore();
+  const {
+    bootstrap,
+    setThemeMode,
+    savePreferences,
+    setShortcutsHelpOpen,
+    refreshState,
+  } = useAppStore();
+
+  const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [recorderError, setRecorderError] = useState<string>('');
 
   const prefs = bootstrap?.prefs;
   const activities = bootstrap?.activities ?? [];
 
+  const shortcuts = useMemo(
+    () => resolveShortcuts(prefs?.shortcuts),
+    [prefs?.shortcuts]
+  );
+
+  useEffect(() => {
+    if (!recordingId) {
+      delete document.body.dataset.lumaRecordingShortcut;
+      return;
+    }
+    document.body.dataset.lumaRecordingShortcut = '1';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        setRecordingId(null);
+        setRecorderError('');
+        return;
+      }
+
+      const result = recordShortcutFromEvent(e);
+      if (result.ignore) return;
+      if (result.error || !result.combo) {
+        const msg = result.error || '无效的快捷键组合';
+        setRecorderError(msg);
+        message.warning(msg);
+        return;
+      }
+
+      const nextCombo = result.combo;
+      const conflictDef = SHORTCUT_DEFINITIONS.find(
+        (d) =>
+          d.id !== recordingId &&
+          shortcuts[d.id].toLowerCase() === nextCombo.toLowerCase()
+      );
+      if (conflictDef) {
+        const msg = `快捷键冲突：${nextCombo} 已被「${conflictDef.label}」占用，请改用其他组合键`;
+        setRecorderError(msg);
+        message.error(msg);
+        return;
+      }
+
+      const nextMap = { ...shortcuts, [recordingId]: nextCombo };
+      const targetDef = SHORTCUT_DEFINITIONS.find((d) => d.id === recordingId);
+      setRecordingId(null);
+      setRecorderError('');
+      void savePreferences({ shortcuts: nextMap }).then(() => {
+        message.success(`已将「${targetDef?.label || recordingId}」快捷键更新为 ${nextCombo}`);
+      });
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      delete document.body.dataset.lumaRecordingShortcut;
+    };
+  }, [message, recordingId, savePreferences, shortcuts]);
+
   if (!prefs) return null;
+
+  const isDefaultShortcuts = SHORTCUT_DEFINITIONS.every(
+    (d) => shortcuts[d.id].toLowerCase() === DEFAULT_SHORTCUTS[d.id].toLowerCase()
+  );
 
   return (
     <div className="luma-page-scroll">
-      <div style={{ maxWidth: 860, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ maxWidth: 880, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* Appearance */}
         <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 650,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
             <Palette size={16} color="var(--luma-accent)" />
             <span>外观主题与工作区展示</span>
           </div>
@@ -96,9 +205,59 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        {/* System Tray & Close Guard Behavior */}
+        <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 650,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
+            <ShieldAlert size={16} color="var(--luma-accent)" />
+            <span>系统托盘与关闭主窗口护栏</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 500 }}>点击右上角 × 关闭主控台时</div>
+              <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+                保护正在运行的独立隔离浏览器窗口，防止误触主窗导致多开店铺会话中断
+              </div>
+            </div>
+            <Radio.Group
+              data-testid="close-behavior-group"
+              optionType="button"
+              buttonStyle="solid"
+              value={prefs.closeBehavior || 'ask'}
+              onChange={(e) => {
+                const next = e.target.value as CloseBehavior;
+                void savePreferences({ closeBehavior: next });
+                message.success('已更新主窗口关闭行为策略');
+              }}
+              options={[
+                { label: '有运行窗口时询问', value: 'ask' },
+                { label: '最小化到托盘', value: 'tray' },
+                { label: '直接退出', value: 'exit' },
+              ]}
+            />
+          </div>
+        </div>
+
         {/* Engine & Launch Behavior */}
         <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 650,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
             <SlidersHorizontal size={16} color="var(--luma-accent)" />
             <span>默认内核与启动策略</span>
           </div>
@@ -136,26 +295,104 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Shortcuts */}
-        <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-            <Keyboard size={16} color="var(--luma-accent)" />
-            <span>全局快捷键</span>
+        {/* Interactive Custom Shortcuts Recorder */}
+        <div
+          className="luma-surface-card"
+          data-testid="shortcuts-settings-card"
+          style={{ padding: '16px 18px' }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              marginBottom: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Keyboard size={16} color="var(--luma-accent)" />
+              <span style={{ fontSize: 15, fontWeight: 650 }}>自定义全局快捷键</span>
+            </div>
+            <Space size={8}>
+              <Button
+                size="small"
+                icon={<HelpCircle size={13} />}
+                onClick={() => setShortcutsHelpOpen(true)}
+              >
+                打开速查卡
+              </Button>
+              <Button
+                size="small"
+                icon={<RotateCcw size={13} />}
+                data-testid="reset-shortcuts-btn"
+                disabled={isDefaultShortcuts}
+                onClick={() => {
+                  setRecordingId(null);
+                  setRecorderError('');
+                  void savePreferences({ shortcuts: { ...DEFAULT_SHORTCUTS } });
+                  message.success('已恢复全部默认快捷键');
+                }}
+              >
+                恢复默认快捷键
+              </Button>
+            </Space>
           </div>
-          <Space size={16} wrap>
-            <div>
-              <Tag className="tabular-nums">Ctrl + K</Tag>
-              <span style={{ fontSize: 12.5 }}>打开全局快速搜索与命令面板</span>
-            </div>
-            <div>
-              <Tag className="tabular-nums">Ctrl + N</Tag>
-              <span style={{ fontSize: 12.5 }}>快速进入创建浏览器窗口页</span>
-            </div>
-            <div>
-              <Tag className="tabular-nums">Ctrl + Shift + D</Tag>
-              <span style={{ fontSize: 12.5 }}>一键切换浅色 / 深色主题</span>
-            </div>
-          </Space>
+
+          <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginBottom: 10 }}>
+            点击任意快捷键槽位后按下新组合键即可实时录制，内置冲突校验与防单键误触保护，持久化保存跨重启生效。
+          </div>
+
+          {recorderError && (
+            <Alert
+              type="warning"
+              showIcon
+              closable
+              data-testid="shortcut-recorder-error"
+              onClose={() => setRecorderError('')}
+              message={recorderError}
+              style={{ marginBottom: 10 }}
+            />
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {SHORTCUT_DEFINITIONS.map((def) => {
+              const isRec = recordingId === def.id;
+              return (
+                <div
+                  key={def.id}
+                  className="luma-subtle-box"
+                  style={{
+                    padding: '9px 12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 550, fontSize: 13 }}>{def.label}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
+                      {def.desc}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`shortcut-slot-${def.id}`}
+                    data-recording={isRec ? 'true' : 'false'}
+                    className={`luma-shortcut-recorder${isRec ? ' recording' : ''}`}
+                    onClick={() => {
+                      setRecorderError('');
+                      setRecordingId((cur) => (cur === def.id ? null : def.id));
+                    }}
+                  >
+                    {isRec ? '请按下新组合键 (Esc 取消)...' : shortcuts[def.id]}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Activity Log History */}
@@ -168,7 +405,9 @@ export const SettingsPage: React.FC = () => {
               marginBottom: 10,
             }}
           >
-            <span style={{ fontSize: 15, fontWeight: 650 }}>最近操作与系统日志 ({activities.length})</span>
+            <span style={{ fontSize: 15, fontWeight: 650 }}>
+              最近操作与系统日志 ({activities.length})
+            </span>
             <Button
               size="small"
               icon={<Trash2 size={13} />}
@@ -200,7 +439,15 @@ export const SettingsPage: React.FC = () => {
                 width: 80,
                 render: (lv: string) => (
                   <Tag
-                    color={lv === 'error' ? 'red' : lv === 'warn' ? 'orange' : lv === 'success' ? 'green' : 'blue'}
+                    color={
+                      lv === 'error'
+                        ? 'red'
+                        : lv === 'warn'
+                          ? 'orange'
+                          : lv === 'success'
+                            ? 'green'
+                            : 'blue'
+                    }
                     style={{ margin: 0 }}
                   >
                     {lv}

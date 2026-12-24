@@ -16,14 +16,20 @@ import {
 } from 'antd';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   BookmarkPlus,
+  CheckCircle2,
+  Copy,
   Cpu,
   Dices,
+  Download,
   Globe,
   Play,
   Save,
   ShieldCheck,
+  Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -33,6 +39,12 @@ import {
   KEEP_PROXY_SENTINEL,
   resolveActualKernelMeta,
 } from '../theme/tokens';
+import {
+  auditFingerprintConsistency,
+  autoAlignFingerprintConfig,
+  parseFingerprintPreset,
+  serializeFingerprintPreset,
+} from '../utils/fingerprintAudit';
 import { OsIcon } from '../components/BrandLogo';
 
 interface ScenePreset {
@@ -236,6 +248,9 @@ export const ProfileEditorPage: React.FC = () => {
   const [tplName, setTplName] = useState('');
   const [activeSceneId, setActiveSceneId] = useState<string>('');
   const [probingCustomProxy, setProbingCustomProxy] = useState(false);
+  const [auditExpanded, setAuditExpanded] = useState(true);
+  const [presetModalMode, setPresetModalMode] = useState<'export' | 'import' | null>(null);
+  const [presetJsonText, setPresetJsonText] = useState('');
 
   const handleProbeCustomProxy = async () => {
     const raw = customProxyInput.trim();
@@ -414,7 +429,21 @@ export const ProfileEditorPage: React.FC = () => {
 
   const fp = config.fingerprint;
   const routes = bootstrap?.routes ?? [];
-  const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? null;
+  const selectedRoute =
+    routes.find((r) => r.id === selectedRouteId) ??
+    (existingProfile && !customProxyInput.trim() && existingProfile.proxyDisplay
+      ? routes.find(
+          (r) =>
+            r.addressDisplay === existingProfile.proxyDisplay ||
+            (r.hostPort && existingProfile.proxyDisplay.includes(r.hostPort))
+        ) ?? null
+      : null);
+  const hasAnyProxyBound = Boolean(
+    selectedRoute ||
+      customProxyInput.trim() ||
+      (existingProfile && config.proxy === KEEP_PROXY_SENTINEL) ||
+      config.proxy.trim()
+  );
   const chromiumEngine = bootstrap?.detectedEngines.find((e) => e.family === 'chromium');
   const camoucatEngine = bootstrap?.detectedEngines.find((e) => e.family === 'camoucat');
   const kernelMeta = resolveActualKernelMeta(
@@ -423,6 +452,83 @@ export const ProfileEditorPage: React.FC = () => {
     fp.browserVersion
   );
   const allTagOptions = Object.keys(bootstrap?.prefs.tags ?? {});
+
+  const fpConflicts = useMemo(
+    () =>
+      auditFingerprintConsistency(
+        config,
+        selectedRoute,
+        bootstrap?.detectedEngines,
+        hasAnyProxyBound
+      ),
+    [bootstrap?.detectedEngines, config, hasAnyProxyBound, selectedRoute]
+  );
+
+  const noiseStrategy: 'balanced' | 'zero_noise' =
+    fp.canvas === 'real' &&
+    fp.webglImage === 'real' &&
+    fp.webglMetadata === 'real' &&
+    fp.audio === 'real' &&
+    fp.clientRects === 'real'
+      ? 'zero_noise'
+      : 'balanced';
+
+  const handleApplyNoiseStrategy = (mode: 'balanced' | 'zero_noise') => {
+    setConfig((prev) => ({
+      ...prev,
+      fingerprint: {
+        ...prev.fingerprint,
+        canvas: mode === 'zero_noise' ? 'real' : 'noise',
+        webglImage: mode === 'zero_noise' ? 'real' : 'noise',
+        webglMetadata: mode === 'zero_noise' ? 'real' : 'custom',
+        audio: mode === 'zero_noise' ? 'real' : 'noise',
+        clientRects: mode === 'zero_noise' ? 'real' : 'noise',
+        speechVoices: mode === 'zero_noise' ? 'real' : 'noise',
+      },
+    }));
+    message.success(
+      mode === 'zero_noise'
+        ? '已切换为「高兼容零噪点直通」策略（Pixelscan 零 Masking）'
+        : '已切换为「均衡防追踪」C++ 确定性噪点策略（BrowserScan / IPHey 推荐）'
+    );
+  };
+
+  const handleAutoAlignConflicts = () => {
+    const fixed = autoAlignFingerprintConfig(
+      config,
+      selectedRoute,
+      bootstrap?.detectedEngines,
+      hasAnyProxyBound
+    );
+    setConfig(fixed);
+    message.success('已一键自动对齐全部指纹冲突项');
+  };
+
+  const handleOpenExportPreset = () => {
+    setPresetJsonText(serializeFingerprintPreset(fp));
+    setPresetModalMode('export');
+  };
+
+  const handleOpenImportPreset = () => {
+    setPresetJsonText('');
+    setPresetModalMode('import');
+  };
+
+  const handleConfirmImportPreset = () => {
+    if (!presetJsonText.trim()) {
+      message.warning('请粘贴指纹预设 JSON 内容');
+      return;
+    }
+    try {
+      const importedFp = parseFingerprintPreset(presetJsonText, fp);
+      setConfig((prev) => ({ ...prev, fingerprint: importedFp }));
+      setPresetModalMode(null);
+      setPresetJsonText('');
+      message.success(`已导入指纹预设（${importedFp.os.toUpperCase()} · v${importedFp.browserVersion}）`);
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const proxyPreviewLabel = selectedRoute
     ? `${selectedRoute.name} (${selectedRoute.addressDisplay})`
@@ -455,7 +561,7 @@ export const ProfileEditorPage: React.FC = () => {
                     填写名称、选择真实独立内核与代理即可开箱使用；底层 46 项指纹默认自动对齐一致。
                   </div>
                 </div>
-                <Space size={8}>
+                <Space size={8} wrap>
                   {(bootstrap?.templates?.length ?? 0) > 0 && (
                     <Select
                       placeholder="套用已存模板"
@@ -473,6 +579,22 @@ export const ProfileEditorPage: React.FC = () => {
                       }))}
                     />
                   )}
+                  <Button
+                    size="small"
+                    icon={<Upload size={13} />}
+                    data-testid="fp-preset-import-btn"
+                    onClick={handleOpenImportPreset}
+                  >
+                    导入预设
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<Download size={13} />}
+                    data-testid="fp-preset-export-btn"
+                    onClick={handleOpenExportPreset}
+                  >
+                    导出预设
+                  </Button>
                   <Button
                     icon={<Dices size={14} />}
                     onClick={() => void handleRandomize(fp.os, 'all')}
@@ -746,6 +868,7 @@ export const ProfileEditorPage: React.FC = () => {
                   <Select
                     allowClear
                     showSearch
+                    data-testid="editor-route-select"
                     placeholder="从代理 IP 库选择线路（推荐）"
                     value={selectedRouteId || undefined}
                     onChange={(v) => {
@@ -759,6 +882,7 @@ export const ProfileEditorPage: React.FC = () => {
                   />
                   <Space.Compact style={{ width: '100%' }}>
                     <Input
+                      data-testid="editor-custom-proxy-input"
                       placeholder="或粘贴自定义代理（socks5://user:pass@ip:port / ip:port:user:pass）"
                       value={customProxyInput}
                       onChange={(e) => {
@@ -790,6 +914,39 @@ export const ProfileEditorPage: React.FC = () => {
                   <span>选择代理库线路后自动按出口地区对齐时区与语言指纹</span>
                   <Switch size="small" checked={syncGeo} onChange={setSyncGeo} />
                 </div>
+
+                <Divider style={{ margin: '12px 0' }} />
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>C++ 底层噪点策略快捷切换</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
+                      在多号防关联与 Pixelscan 零 Masking 兼容模式间一键切换
+                    </div>
+                  </div>
+                  <Radio.Group
+                    size="small"
+                    optionType="button"
+                    buttonStyle="solid"
+                    data-testid="noise-strategy-toggle"
+                    value={noiseStrategy}
+                    onChange={(e) =>
+                      handleApplyNoiseStrategy(e.target.value as 'balanced' | 'zero_noise')
+                    }
+                    options={[
+                      { label: '均衡防追踪（推荐）', value: 'balanced' },
+                      { label: '高兼容零噪点直通', value: 'zero_noise' },
+                    ]}
+                  />
+                </div>
               </div>
             </div>
 
@@ -800,7 +957,7 @@ export const ProfileEditorPage: React.FC = () => {
                 {
                   key: 'fp-46',
                   label: (
-                    <span style={{ fontWeight: 600 }}>
+                    <span data-testid="fp-advanced-collapse" style={{ fontWeight: 600 }}>
                       高级指纹配置（完整 46 项底层参数 · 当前 Seed {fp.seed}）
                     </span>
                   ),
@@ -871,6 +1028,7 @@ export const ProfileEditorPage: React.FC = () => {
                         <div>
                           <div style={{ fontSize: 12, marginBottom: 4 }}>浏览器主版本</div>
                           <Select
+                            data-testid="fp-browser-version-select"
                             style={{ width: '100%' }}
                             value={fp.browserVersion}
                             onChange={(v) => updateFp('browserVersion', v)}
@@ -907,6 +1065,7 @@ export const ProfileEditorPage: React.FC = () => {
                         <div>
                           <div style={{ fontSize: 12, marginBottom: 4 }}>User-Agent</div>
                           <Input
+                            data-testid="fp-ua-input"
                             value={fp.userAgent}
                             onChange={(e) => updateFp('userAgent', e.target.value)}
                           />
@@ -914,6 +1073,7 @@ export const ProfileEditorPage: React.FC = () => {
                         <div>
                           <div style={{ fontSize: 12, marginBottom: 4 }}>Platform</div>
                           <Input
+                            data-testid="fp-platform-input"
                             value={fp.platform}
                             onChange={(e) => updateFp('platform', e.target.value)}
                           />
@@ -981,6 +1141,7 @@ export const ProfileEditorPage: React.FC = () => {
                         <div>
                           <div style={{ fontSize: 12, marginBottom: 4 }}>WebRTC 策略</div>
                           <Select
+                            data-testid="fp-webrtc-select"
                             style={{ width: '100%' }}
                             value={fp.webrtc}
                             onChange={(v) => updateFp('webrtc', v)}
@@ -1452,6 +1613,122 @@ export const ProfileEditorPage: React.FC = () => {
 
           {/* Sticky Live Fingerprint Summary Card */}
           <aside className="luma-editor-sticky">
+            {/* 46-Item Live Consistency Audit Panel */}
+            {fp.enabled && (
+              <div
+                data-testid={fpConflicts.length > 0 ? 'fp-audit-banner' : 'fp-audit-ok'}
+                data-conflict-count={fpConflicts.length}
+                className={`luma-fp-audit-card ${
+                  fpConflicts.length === 0
+                    ? 'ok'
+                    : fpConflicts.some((c) => c.severity === 'error')
+                      ? 'error'
+                      : 'warn'
+                }`}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontWeight: 650,
+                      fontSize: 12.5,
+                      color:
+                        fpConflicts.length === 0
+                          ? '#15803d'
+                          : fpConflicts.some((c) => c.severity === 'error')
+                            ? '#e11d48'
+                            : '#b45309',
+                    }}
+                  >
+                    {fpConflicts.length === 0 ? (
+                      <>
+                        <CheckCircle2 size={14} />
+                        <span>指纹一致性体检通过（0 冲突）</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle size={14} />
+                        <span>发现 {fpConflicts.length} 项指纹冲突隐患</span>
+                      </>
+                    )}
+                  </span>
+                  {fpConflicts.length > 0 && (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                      onClick={() => setAuditExpanded((v) => !v)}
+                    >
+                      {auditExpanded ? '收起' : '展开'}
+                    </Button>
+                  )}
+                </div>
+
+                {fpConflicts.length > 0 && (
+                  <>
+                    {auditExpanded && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                          marginTop: 8,
+                          marginBottom: 8,
+                        }}
+                      >
+                        {fpConflicts.map((c) => (
+                          <div
+                            key={c.id}
+                            data-testid={`fp-conflict-${c.id}`}
+                            style={{
+                              fontSize: 11.5,
+                              lineHeight: 1.45,
+                              padding: '6px 8px',
+                              borderRadius: 6,
+                              background: 'var(--luma-bg-canvas)',
+                              border: '1px solid var(--luma-border)',
+                            }}
+                          >
+                            <div style={{ fontWeight: 600, color: 'var(--luma-text-primary)' }}>
+                              <Tag
+                                color={c.severity === 'error' ? 'red' : 'orange'}
+                                style={{ marginRight: 5, fontSize: 10.5, lineHeight: '16px' }}
+                              >
+                                {c.severity === 'error' ? '高危' : '警告'}
+                              </Tag>
+                              {c.title}
+                            </div>
+                            <div style={{ color: 'var(--luma-text-secondary)', marginTop: 2 }}>
+                              {c.detail}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <Button
+                      size="small"
+                      type="primary"
+                      block
+                      icon={<Sparkles size={13} />}
+                      data-testid="fp-auto-align-btn"
+                      onClick={handleAutoAlignConflicts}
+                    >
+                      一键全部自动对齐 ({fpConflicts.length} 项)
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="luma-subtle-box" style={{ padding: '16px' }}>
               <div
                 style={{
@@ -1608,6 +1885,75 @@ export const ProfileEditorPage: React.FC = () => {
           value={tplName}
           onChange={(e) => setTplName(e.target.value)}
         />
+      </Modal>
+
+      <Modal
+        title={presetModalMode === 'export' ? '导出脱敏指纹预设 JSON' : '导入指纹预设 JSON'}
+        open={presetModalMode !== null}
+        transitionName=""
+        width={560}
+        onCancel={() => setPresetModalMode(null)}
+        footer={
+          presetModalMode === 'export' ? (
+            <Space>
+              <Button
+                icon={<Copy size={13} />}
+                data-testid="fp-preset-copy-btn"
+                onClick={async () => {
+                  await api.copyToClipboard(presetJsonText);
+                  message.success('已复制脱敏指纹预设 JSON 到剪贴板');
+                }}
+              >
+                复制 JSON
+              </Button>
+              <Button
+                icon={<Download size={13} />}
+                onClick={() => {
+                  const blob = new Blob([presetJsonText], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `lumabrowse-fingerprint-${fp.os}-v${fp.browserVersion}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                下载 .json 文件
+              </Button>
+              <Button type="primary" onClick={() => setPresetModalMode(null)}>
+                关闭
+              </Button>
+            </Space>
+          ) : (
+            <Space>
+              <Button onClick={() => setPresetModalMode(null)}>取消</Button>
+              <Button
+                type="primary"
+                data-testid="fp-preset-apply-btn"
+                onClick={handleConfirmImportPreset}
+              >
+                应用指纹预设
+              </Button>
+            </Space>
+          )
+        }
+      >
+        <div data-testid="fp-preset-modal" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+            {presetModalMode === 'export'
+              ? '仅包含 46 项指纹参数，严格不含窗口名称、代理地址账密、Cookie 或任何敏感凭据。'
+              : '粘贴通过 LumaBrowse 导出的脱敏指纹预设 JSON，即可一键套用底层 46 项指纹参数。'}
+          </div>
+          <Input.TextArea
+            rows={12}
+            data-testid="fp-preset-textarea"
+            readOnly={presetModalMode === 'export'}
+            placeholder='{"format": "lumabrowse-fingerprint-preset-v1", "fingerprint": { ... }}'
+            style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 }}
+            value={presetJsonText}
+            onChange={(e) => setPresetJsonText(e.target.value)}
+          />
+        </div>
       </Modal>
     </div>
   );

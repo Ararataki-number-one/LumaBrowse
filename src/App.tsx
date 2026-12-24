@@ -41,6 +41,12 @@ const CommandPalette = lazy(() =>
 const ActivityDrawer = lazy(() =>
   import('./components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
 );
+const ShortcutsHelpModal = lazy(() =>
+  import('./components/ShortcutsHelpModal').then((m) => ({ default: m.ShortcutsHelpModal }))
+);
+const CloseGuardModal = lazy(() =>
+  import('./components/CloseGuardModal').then((m) => ({ default: m.CloseGuardModal }))
+);
 
 const RouteFallback: React.FC = () => (
   <div
@@ -108,12 +114,16 @@ const LazyOverlays: React.FC = () => {
   const inspectorOpen = useAppStore((s) => s.inspectorProfileId !== null);
   const commandOpen = useAppStore((s) => s.commandPaletteOpen);
   const activityOpen = useAppStore((s) => s.activityDrawerOpen);
+  const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
+  const closeGuardOpen = useAppStore((s) => s.closeGuardOpen);
 
   return (
     <Suspense fallback={null}>
       {inspectorOpen && <ProfileDetailDrawer />}
       {commandOpen && <CommandPalette />}
       {activityOpen && <ActivityDrawer />}
+      {shortcutsHelpOpen && <ShortcutsHelpModal />}
+      {closeGuardOpen && <CloseGuardModal />}
     </Suspense>
   );
 };
@@ -134,7 +144,7 @@ export const App: React.FC = () => {
 
   return (
     <ConfigProvider locale={zhCN} theme={getAntdTheme(resolvedDark)}>
-      <AntApp message={{ top: 58, maxCount: 3 }}>
+      <AntApp message={{ top: 52, maxCount: 2, duration: 2 }}>
         <AppShell>
           <PageRouter />
         </AppShell>

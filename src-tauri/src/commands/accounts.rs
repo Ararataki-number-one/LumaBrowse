@@ -72,6 +72,43 @@ pub fn save_account(
 }
 
 #[tauri::command]
+pub fn batch_save_accounts(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    inputs: Vec<PlatformAccountInput>,
+) -> Result<Vec<PlatformAccountView>, String> {
+    let raw_accounts: Vec<PlatformAccount> = inputs
+        .into_iter()
+        .map(|input| PlatformAccount {
+            id: input.id.unwrap_or_default(),
+            profile_id: input.profile_id,
+            platform: input.platform,
+            url: input.url,
+            username: input.username,
+            password: input.password.unwrap_or_default(),
+            totp_secret: input.totp_secret.unwrap_or_default(),
+            note: input.note,
+            updated: 0,
+        })
+        .collect();
+    let saved = state
+        .library
+        .write()
+        .unwrap()
+        .batch_save_accounts(raw_accounts)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "batch_save_accounts");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("单事务批量加密保存 {} 条平台账号", saved.len()),
+        "Windows DPAPI 硬件级加密",
+    );
+    Ok(saved.iter().map(|a| a.masked()).collect())
+}
+
+#[tauri::command]
 pub fn delete_account(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

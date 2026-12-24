@@ -2,6 +2,7 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 export type EngineFamily = 'chromium' | 'camoucat';
 export type LayoutMode = 'grid' | 'cascade' | 'split' | 'free';
 export type TagPatchMode = 'append' | 'remove' | 'replace';
+export type CloseBehavior = 'ask' | 'tray' | 'exit';
 
 export interface FingerprintConfig {
   enabled: boolean;
@@ -304,6 +305,7 @@ export interface Preferences {
   apiPort: number;
   theme: ThemeMode;
   workspace: string;
+  closeBehavior: CloseBehavior;
   shortcuts: Record<string, string>;
 }
 

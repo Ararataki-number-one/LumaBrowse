@@ -434,14 +434,28 @@ pub struct Preferences {
     pub api_token: String,
     pub theme: String,
     pub workspace: String,
+    #[serde(default = "default_close_behavior")]
+    pub close_behavior: String,
     pub shortcuts: BTreeMap<String, String>,
+}
+
+fn default_close_behavior() -> String {
+    "ask".into()
+}
+
+pub fn default_shortcuts() -> BTreeMap<String, String> {
+    let mut shortcuts = BTreeMap::new();
+    shortcuts.insert("commandPalette".into(), "Ctrl+K".into());
+    shortcuts.insert("newProfile".into(), "Ctrl+N".into());
+    shortcuts.insert("toggleTheme".into(), "Ctrl+Shift+D".into());
+    shortcuts.insert("focusSearch".into(), "/".into());
+    shortcuts.insert("arrangeGrid".into(), "Ctrl+Shift+G".into());
+    shortcuts.insert("shortcutsHelp".into(), "Shift+?".into());
+    shortcuts
 }
 
 impl Default for Preferences {
     fn default() -> Self {
-        let mut shortcuts = BTreeMap::new();
-        shortcuts.insert("commandPalette".into(), "Ctrl+K".into());
-        shortcuts.insert("quickCreate".into(), "Ctrl+N".into());
         Self {
             compact: false,
             hide_notes: false,
@@ -466,7 +480,8 @@ impl Default for Preferences {
             api_token: String::new(),
             theme: "light".into(),
             workspace: "本地工作区".into(),
-            shortcuts,
+            close_behavior: default_close_behavior(),
+            shortcuts: default_shortcuts(),
         }
     }
 }
@@ -493,6 +508,25 @@ impl Preferences {
         {
             return Err("显示设置无效".into());
         }
+        if self.close_behavior.is_empty() {
+            self.close_behavior = default_close_behavior();
+        }
+        if !matches!(self.close_behavior.as_str(), "ask" | "tray" | "exit") {
+            return Err("主窗口关闭策略无效（仅支持 ask / tray / exit）".into());
+        }
+        let mut clean_shortcuts = default_shortcuts();
+        for (k, v) in &self.shortcuts {
+            let key = if k == "quickCreate" {
+                "newProfile".to_owned()
+            } else {
+                label(k, 32, false)?
+            };
+            let combo = label(v, 32, false)?;
+            if !key.is_empty() && !combo.is_empty() && clean_shortcuts.contains_key(&key) {
+                clean_shortcuts.insert(key, combo);
+            }
+        }
+        self.shortcuts = clean_shortcuts;
         let mut normalized_active = BTreeMap::new();
         for (k, v) in &self.active_kernels {
             let fam = normalize_runtime(k);
@@ -1158,6 +1192,43 @@ impl Library {
         }
         self.accounts.push(acc.clone());
         Ok(acc)
+    }
+
+    /// Atomic single-pass batch insert/upsert of platform accounts (validated before committing).
+    pub fn batch_save_accounts(
+        &mut self,
+        inputs: Vec<PlatformAccount>,
+    ) -> Result<Vec<PlatformAccount>> {
+        if inputs.is_empty() {
+            return Err("批量导入账号列表为空".into());
+        }
+        if inputs.len() > 500 {
+            return Err("单次最多批量导入 500 条平台账号".into());
+        }
+        let ts = now();
+        let mut staged = Vec::with_capacity(inputs.len());
+        let mut new_count = 0usize;
+        for (idx, mut acc) in inputs.into_iter().enumerate() {
+            let is_existing = !acc.id.is_empty() && self.accounts.iter().any(|a| a.id == acc.id);
+            if !is_existing {
+                new_count += 1;
+            }
+            acc.normalize()
+                .map_err(|e| format!("第 {} 条账号格式无效：{}", idx + 1, e))?;
+            acc.updated = ts;
+            staged.push(acc);
+        }
+        if self.accounts.len() + new_count > MAX_ACCOUNTS {
+            return Err(format!("最多保存 {MAX_ACCOUNTS} 个平台账号").into());
+        }
+        for acc in &staged {
+            if let Some(existing) = self.accounts.iter_mut().find(|a| a.id == acc.id) {
+                *existing = acc.clone();
+            } else {
+                self.accounts.push(acc.clone());
+            }
+        }
+        Ok(staged)
     }
 
     pub fn delete_account(&mut self, id: &str) {

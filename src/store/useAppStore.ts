@@ -35,6 +35,8 @@ export interface AppStoreState {
   inspectorTab: string;
   commandPaletteOpen: boolean;
   activityDrawerOpen: boolean;
+  shortcutsHelpOpen: boolean;
+  closeGuardOpen: boolean;
   sidebarCollapsed: boolean;
   windowMaximized: boolean;
   resolvedDark: boolean;
@@ -52,6 +54,8 @@ export interface AppStoreState {
   setInspectorProfileId: (id: number | null, tab?: string) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setActivityDrawerOpen: (open: boolean) => void;
+  setShortcutsHelpOpen: (open: boolean) => void;
+  setCloseGuardOpen: (open: boolean) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setActiveProjectFilter: (project: string | null) => void;
   setThemeMode: (mode: ThemeMode) => Promise<void>;
@@ -77,6 +81,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   inspectorTab: 'overview',
   commandPaletteOpen: false,
   activityDrawerOpen: false,
+  shortcutsHelpOpen: false,
+  closeGuardOpen: false,
   sidebarCollapsed: typeof window !== 'undefined' ? window.innerWidth <= 1080 : false,
   windowMaximized: false,
   resolvedDark: false,
@@ -219,6 +225,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       })
     );
 
+    unlisteners.push(
+      await api.onCloseRequestedGuard(() => {
+        set({ closeGuardOpen: true });
+      })
+    );
+
     const mediaQuery =
       typeof window !== 'undefined' && window.matchMedia
         ? window.matchMedia('(prefers-color-scheme: dark)')
@@ -282,6 +294,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       void get().markActivitiesRead();
     }
   },
+
+  setShortcutsHelpOpen: (open) => set({ shortcutsHelpOpen: open }),
+
+  setCloseGuardOpen: (open) => set({ closeGuardOpen: open }),
 
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
 

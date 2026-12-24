@@ -13,7 +13,91 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tauri::{Emitter, WindowEvent};
+use tauri::{
+    Emitter, Manager, WindowEvent,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+
+fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "tray_show", "显示主控台", true, None::<&str>)?;
+    let arrange_item = MenuItem::with_id(
+        app,
+        "tray_arrange",
+        "平铺排列所有运行窗口",
+        true,
+        None::<&str>,
+    )?;
+    let close_all_item = MenuItem::with_id(
+        app,
+        "tray_close_all",
+        "安全关闭所有隔离窗口",
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "彻底退出", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show_item, &arrange_item, &close_all_item, &sep, &quit_item],
+    )?;
+
+    let mut tray_builder = TrayIconBuilder::with_id("luma-main-tray")
+        .tooltip("LumaBrowse — 本地多窗口指纹浏览器")
+        .menu(&menu)
+        .show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+
+    let state_menu = state.clone();
+    tray_builder
+        .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+            "tray_show" => {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+            "tray_arrange" => {
+                let ids = state_menu.running_ids();
+                let pids: Vec<u32> = state_menu
+                    .running_views()
+                    .into_iter()
+                    .filter(|s| ids.contains(&s.profile_id))
+                    .map(|s| s.pid)
+                    .collect();
+                if !pids.is_empty() {
+                    let _ = win32_layout::arrange_process_windows(&pids, "grid");
+                }
+            }
+            "tray_close_all" => {
+                let _ = state_menu.close_all_profiles(Some(app_handle));
+            }
+            "tray_quit" => {
+                state_menu.force_quit.store(true, Ordering::SeqCst);
+                state_menu.shutdown_all();
+                app_handle.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+                && let Some(win) = tray.app_handle().get_webview_window("main")
+            {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
 
 fn resolve_data_dir() -> PathBuf {
     if let Some(custom) = std::env::var_os("LUMA_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -92,6 +176,10 @@ pub fn run() {
                 let _ = win32_layout::show_manager_window(raw);
                 last_maximized_setup.store(win32_layout::is_maximized(raw), Ordering::SeqCst);
             }
+            // Strict gate: NEVER mount a visible system tray icon under LUMA_TEST_BACKGROUND=1
+            if !bg {
+                let _ = setup_system_tray(app, state_for_setup.clone());
+            }
             // Auto-start Control API only if explicitly enabled by user preferences
             let api_enabled = state_for_setup.library.read().unwrap().prefs.api_enabled;
             if api_enabled {
@@ -108,6 +196,30 @@ pub fn run() {
                 return;
             }
             match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if !win32_layout::background_test_mode()
+                        && !state_for_exit.force_quit.load(Ordering::SeqCst)
+                    {
+                        let close_behavior = state_for_exit
+                            .library
+                            .read()
+                            .unwrap()
+                            .prefs
+                            .close_behavior
+                            .clone();
+                        let running_count = state_for_exit.running_ids().len();
+                        if close_behavior == "tray" {
+                            api.prevent_close();
+                            let _ = win.hide();
+                        } else if close_behavior == "ask" && running_count > 0 {
+                            api.prevent_close();
+                            let _ = win.emit(
+                                "close-requested-guard",
+                                serde_json::json!({ "runningCount": running_count }),
+                            );
+                        }
+                    }
+                }
                 WindowEvent::Destroyed => {
                     state_for_exit.shutdown_all();
                 }
@@ -134,6 +246,7 @@ pub fn run() {
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,
             commands::system::window_close,
+            commands::system::window_hide_to_tray,
             commands::system::window_start_dragging,
             commands::system::window_is_maximized,
             commands::system::window_set_theme,
@@ -217,6 +330,7 @@ pub fn run() {
             // Platform Accounts & 2FA
             commands::accounts::list_accounts,
             commands::accounts::save_account,
+            commands::accounts::batch_save_accounts,
             commands::accounts::delete_account,
             commands::accounts::copy_account_password,
             commands::accounts::preview_account_totp,

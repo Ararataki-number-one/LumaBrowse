@@ -369,6 +369,7 @@ export interface VirtualProfileRowProps {
   startY: number;
   height: number;
   checked: boolean;
+  focused?: boolean;
   isTrash: boolean;
   resolvedDark: boolean;
   needsHorizontalScroll: boolean;
@@ -403,6 +404,7 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     startY,
     height,
     checked,
+    focused = false,
     isTrash,
     resolvedDark,
     needsHorizontalScroll,
@@ -444,7 +446,8 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
       <div
         data-row-profile-id={p.id}
         data-virtual-row-index={virtualIndex}
-        className={`luma-vtable-row${checked ? ' selected' : ''}`}
+        data-kbd-focused={focused ? 'true' : undefined}
+        className={`luma-vtable-row${checked ? ' selected' : ''}${focused ? ' kbd-focused' : ''}`}
         style={{
           height,
           transform: `translate3d(0, ${startY}px, 0)`,

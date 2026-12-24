@@ -994,6 +994,121 @@ code,
   background: #121825;
 }
 
+/* Full-keyboard row highlight (paginated AntD table + TanStack Virtual table) */
+.luma-row-kbd-focused > td {
+  background: rgba(22, 132, 255, 0.08) !important;
+  box-shadow: inset 0 2px 0 var(--luma-accent), inset 0 -2px 0 var(--luma-accent);
+}
+
+.luma-row-kbd-focused > td:first-child {
+  box-shadow: inset 3px 0 0 var(--luma-accent), inset 0 2px 0 var(--luma-accent), inset 0 -2px 0 var(--luma-accent);
+}
+
+.luma-row-kbd-focused > td:last-child {
+  box-shadow: inset -2px 0 0 var(--luma-accent), inset 0 2px 0 var(--luma-accent), inset 0 -2px 0 var(--luma-accent);
+}
+
+[data-theme='dark'] .luma-row-kbd-focused > td {
+  background: rgba(78, 161, 255, 0.14) !important;
+}
+
+.luma-vtable-row.kbd-focused {
+  background: rgba(22, 132, 255, 0.09) !important;
+  box-shadow: inset 3px 0 0 var(--luma-accent), inset 0 0 0 1.5px var(--luma-accent);
+  z-index: 2;
+}
+
+[data-theme='dark'] .luma-vtable-row.kbd-focused {
+  background: rgba(78, 161, 255, 0.16) !important;
+}
+
+/* Interactive shortcut recorder button */
+.luma-shortcut-recorder {
+  min-width: 132px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--luma-border-strong);
+  background: var(--luma-bg-canvas);
+  color: var(--luma-text-primary);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.luma-shortcut-recorder:hover {
+  border-color: var(--luma-accent);
+  color: var(--luma-accent);
+}
+
+.luma-shortcut-recorder.recording {
+  border-color: var(--luma-accent);
+  background: var(--luma-accent-soft);
+  color: var(--luma-accent);
+  box-shadow: 0 0 0 3px rgba(22, 132, 255, 0.22);
+}
+
+/* Accessible keyboard focus rings across light & dark themes */
+.luma-nav-item:focus-visible,
+.luma-top-pill:focus-visible,
+.luma-top-icon-btn:focus-visible,
+.luma-win-btn:focus-visible,
+.luma-vaction-btn:focus-visible,
+.luma-vicon-btn:focus-visible,
+.luma-preset-pill:focus-visible,
+.luma-shortcut-recorder:focus-visible,
+.luma-chain-node.clickable:focus-visible {
+  outline: 2px solid var(--luma-accent);
+  outline-offset: 2px;
+}
+
+[data-theme='dark'] .luma-nav-item:focus-visible,
+[data-theme='dark'] .luma-top-pill:focus-visible,
+[data-theme='dark'] .luma-top-icon-btn:focus-visible,
+[data-theme='dark'] .luma-vaction-btn:focus-visible,
+[data-theme='dark'] .luma-shortcut-recorder:focus-visible {
+  outline-color: #60a5fa;
+}
+
+/* Fingerprint conflict audit banner */
+.luma-fp-audit-card {
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--luma-border);
+  background: var(--luma-bg-canvas);
+}
+
+.luma-fp-audit-card.ok {
+  border-color: rgba(22, 163, 74, 0.32);
+  background: rgba(22, 163, 74, 0.06);
+}
+
+.luma-fp-audit-card.warn {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.luma-fp-audit-card.error {
+  border-color: rgba(225, 29, 72, 0.42);
+  background: rgba(244, 63, 94, 0.08);
+}
+
+[data-theme='dark'] .luma-fp-audit-card.ok {
+  background: rgba(34, 197, 94, 0.1);
+}
+
+[data-theme='dark'] .luma-fp-audit-card.warn {
+  background: rgba(245, 158, 11, 0.12);
+}
+
+[data-theme='dark'] .luma-fp-audit-card.error {
+  background: rgba(244, 63, 94, 0.14);
+}
+
 /* Commercial Row Context Menu */
 .luma-context-menu {
   position: fixed;

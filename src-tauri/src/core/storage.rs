@@ -690,9 +690,33 @@ mod tests {
             500,
         )?;
         assert_eq!(ids.len(), 500);
+        // Single-transaction 60-account batch save + DPAPI encryption & reload check
+        let batch_accs: Vec<PlatformAccount> = (0..60)
+            .map(|i| PlatformAccount {
+                id: String::new(),
+                profile_id: (i % 20) + 1,
+                platform: if i % 2 == 0 {
+                    "Amazon JP".into()
+                } else {
+                    "TikTok Shop".into()
+                },
+                url: "https://seller.example.test/login".into(),
+                username: format!("batch-ops-{i}@luma.test"),
+                password: format!("BatchSecretPass_{i}"),
+                totp_secret: "JBSWY3DPEHPK3PXP".into(),
+                note: format!("Batch note {i}"),
+                updated: 0,
+            })
+            .collect();
+        let saved_accs = bulk_lib.batch_save_accounts(batch_accs)?;
+        assert_eq!(saved_accs.len(), 60);
         store.save_library(&bulk_lib)?;
         let reloaded = store.load_library()?;
         assert_eq!(reloaded.profiles.len(), 500);
+        assert_eq!(reloaded.accounts.len(), 60);
+        assert_eq!(reloaded.accounts[59].password, "BatchSecretPass_59");
+        let pub_snap = fs::read_to_string(dir.join("public_snapshot.json"))?;
+        assert!(!pub_snap.contains("BatchSecretPass_"));
         let summaries = reloaded.project_summaries(&std::collections::HashSet::new());
         assert!(
             summaries

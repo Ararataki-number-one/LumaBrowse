@@ -136,11 +136,36 @@ pub fn window_toggle_maximize(app: AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn window_close(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.force_quit.store(true, Ordering::SeqCst);
     state.shutdown_all();
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.close();
+    if win32_layout::background_test_mode() {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.close();
+        }
+    } else {
+        app.exit(0);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn window_hide_to_tray(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    if !win32_layout::background_test_mode()
+        && let Some(win) = app.get_webview_window("main")
+    {
+        let _ = win.hide();
+    }
+    let running = state.running_ids().len();
+    state.log_activity(
+        Some(&app),
+        "info",
+        "主控台已最小化至系统托盘",
+        format!("当前 {running} 个隔离浏览器窗口继续在后台运行"),
+    );
+    Ok(true)
 }
 
 #[tauri::command]

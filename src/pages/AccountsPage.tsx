@@ -22,9 +22,10 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { PlatformAccountView, TotpPreview } from '../api/types';
+import type { PlatformAccountInput, PlatformAccountView, TotpPreview } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { formatProfileCode } from '../theme/tokens';
 
@@ -47,6 +48,11 @@ export const AccountsPage: React.FC = () => {
   const [profileId, setProfileId] = useState<number>(0);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Batch CSV/TSV import modal (zero plaintext password display in DOM)
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchText, setBatchText] = useState('');
+  const [batchImporting, setBatchImporting] = useState(false);
 
   const accounts = bootstrap?.accounts ?? [];
   const profiles = useMemo(
@@ -93,6 +99,74 @@ export const AccountsPage: React.FC = () => {
       return true;
     });
   }, [accounts, deferredSearch, profileFilter]);
+
+  const batchParsed = useMemo(() => {
+    const lines = batchText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const valid: PlatformAccountInput[] = [];
+    const invalid: Array<{ lineNo: number; reason: string }> = [];
+
+    lines.forEach((line, idx) => {
+      const sep = line.includes('\t') ? '\t' : ',';
+      const cols = line.split(sep).map((c) => c.trim());
+      if (
+        idx === 0 &&
+        cols.length >= 2 &&
+        (/^(平台|platform)$/i.test(cols[0]) || /^(账号|username|email)$/i.test(cols[2] || ''))
+      ) {
+        return;
+      }
+      const [plat = '', loginUrl = '', user = '', pw = '', totp = '', profRaw = '', memo = ''] =
+        cols;
+      if (!plat || !user) {
+        invalid.push({ lineNo: idx + 1, reason: '缺少平台名称或账号用户名' });
+        return;
+      }
+      if (loginUrl && !/^https?:\/\//i.test(loginUrl)) {
+        invalid.push({ lineNo: idx + 1, reason: '登录网址需以 http:// 或 https:// 开头' });
+        return;
+      }
+      const parsedProfId = profRaw ? Number(profRaw.replace(/^LB-0*/i, '')) : 0;
+      const safeProfId =
+        Number.isFinite(parsedProfId) && parsedProfId > 0 ? Math.floor(parsedProfId) : 0;
+      valid.push({
+        profileId: safeProfId,
+        platform: plat,
+        url: loginUrl,
+        username: user,
+        password: pw || undefined,
+        totpSecret: totp || undefined,
+        note: memo,
+      });
+    });
+
+    return { valid, invalid };
+  }, [batchText]);
+
+  const handleBatchImport = async () => {
+    if (batchParsed.valid.length === 0) {
+      message.warning('未识别到可导入的有效账号行');
+      return;
+    }
+    setBatchImporting(true);
+    const t0 = performance.now();
+    try {
+      const created = await api.batchSaveAccounts(batchParsed.valid);
+      const elapsed = Math.round(performance.now() - t0);
+      setBatchOpen(false);
+      setBatchText('');
+      await refreshState();
+      message.success(
+        `单事务批量 DPAPI 加密导入 ${created?.length ?? batchParsed.valid.length} 条账号（耗时 ${elapsed} ms）`
+      );
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setBatchImporting(false);
+    }
+  };
 
   const openModal = (acc?: PlatformAccountView) => {
     setEditing(acc ?? null);
@@ -317,6 +391,13 @@ export const AccountsPage: React.FC = () => {
           >
             新增平台账号
           </Button>
+          <Button
+            icon={<Upload size={14} />}
+            data-testid="account-batch-import-btn"
+            onClick={() => setBatchOpen(true)}
+          >
+            批量导入账号
+          </Button>
           <Input
             allowClear
             prefix={<Search size={14} color="var(--luma-text-muted)" />}
@@ -421,6 +502,127 @@ export const AccountsPage: React.FC = () => {
             onChange={(e) => setNote(e.target.value)}
           />
         </Space>
+      </Modal>
+
+      <Modal
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <Upload size={15} color="var(--luma-accent)" />
+            <span>批量导入平台账号（单事务 DPAPI 硬件加密）</span>
+          </span>
+        }
+        open={batchOpen}
+        transitionName=""
+        width={640}
+        onCancel={() => {
+          setBatchOpen(false);
+          setBatchText('');
+        }}
+        footer={
+          <Space>
+            <Button
+              onClick={() => {
+                setBatchOpen(false);
+                setBatchText('');
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="primary"
+              data-testid="account-batch-submit-btn"
+              loading={batchImporting}
+              disabled={batchParsed.valid.length === 0}
+              onClick={() => void handleBatchImport()}
+            >
+              安全导入 ({batchParsed.valid.length} 条)
+            </Button>
+          </Space>
+        }
+      >
+        <div
+          data-testid="account-batch-modal"
+          style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+        >
+          <div style={{ fontSize: 12, color: 'var(--luma-text-secondary)', lineHeight: 1.55 }}>
+            每行一条，支持英文逗号 (CSV) 或制表符 (TSV) 分隔：
+            <code style={{ marginLeft: 4 }}>平台,网址,账号,密码,2FA密钥,绑定窗口ID,备注</code>
+          </div>
+          <Input.TextArea
+            rows={7}
+            data-testid="account-batch-textarea"
+            placeholder={
+              'Amazon JP,https://sellercentral.amazon.co.jp/,shop01@example.com,Pass#2026,JBSWY3DPEHPK3PXP,1,主力店铺\nTikTok Shop,https://seller.tiktok.com/,ads02@example.com,Pass#2026,,2,美区投放'
+            }
+            value={batchText}
+            onChange={(e) => setBatchText(e.target.value)}
+          />
+          <div
+            data-testid="account-batch-preview"
+            className="luma-subtle-box"
+            style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+              <span style={{ fontWeight: 600 }}>实时解析预览（密码与 2FA 密钥严格脱敏不回显）</span>
+              <Space size={6}>
+                <Tag color="green" className="tabular-nums" style={{ margin: 0 }}>
+                  有效 {batchParsed.valid.length} 条
+                </Tag>
+                {batchParsed.invalid.length > 0 && (
+                  <Tag color="red" className="tabular-nums" style={{ margin: 0 }}>
+                    异常 {batchParsed.invalid.length} 行
+                  </Tag>
+                )}
+              </Space>
+            </div>
+            {batchParsed.valid.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 132, overflowY: 'auto' }}>
+                {batchParsed.valid.slice(0, 6).map((item, idx) => (
+                  <div
+                    key={`${item.platform}-${item.username}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 12,
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <strong>{item.platform}</strong> · {item.username}
+                      {item.profileId > 0 ? ` · ${formatProfileCode(item.profileId)}` : ''}
+                    </span>
+                    <Space size={4}>
+                      {item.password && (
+                        <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                          密码 ●●●●
+                        </Tag>
+                      )}
+                      {item.totpSecret && (
+                        <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+                          2FA 已识别
+                        </Tag>
+                      )}
+                    </Space>
+                  </div>
+                ))}
+                {batchParsed.valid.length > 6 && (
+                  <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
+                    …其余 {batchParsed.valid.length - 6} 条有效账号将在提交后通过单事务 DPAPI 加密落盘
+                  </div>
+                )}
+              </div>
+            )}
+            {batchParsed.invalid.length > 0 && (
+              <div style={{ fontSize: 11.5, color: '#e11d48' }}>
+                {batchParsed.invalid
+                  .slice(0, 3)
+                  .map((e) => `第 ${e.lineNo} 行：${e.reason}`)
+                  .join('；')}
+              </div>
+            )}
+          </div>
+        </div>
       </Modal>
     </div>
   );

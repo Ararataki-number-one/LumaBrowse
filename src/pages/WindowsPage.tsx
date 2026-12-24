@@ -23,6 +23,7 @@ import {
   type TableColumnsType,
 } from 'antd';
 import {
+  Activity,
   ArrowDownUp,
   Bookmark,
   Check,
@@ -76,6 +77,7 @@ import {
   VirtualProfileRow,
   getPerfCounters,
 } from '../components/WindowsCells';
+import { isEditableElement } from '../utils/shortcuts';
 
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
@@ -255,6 +257,8 @@ export const WindowsPage: React.FC = () => {
   const [colorPopoverId, setColorPopoverId] = useState<number | null>(null);
   const [draggingProfileId, setDraggingProfileId] = useState<number | null>(null);
   const [dragOverProfileId, setDragOverProfileId] = useState<number | null>(null);
+  const [focusedProfileId, setFocusedProfileId] = useState<number | null>(null);
+  const [bulkProbeBusy, setBulkProbeBusy] = useState(false);
 
   // Saved filters popover
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
@@ -480,6 +484,17 @@ export const WindowsPage: React.FC = () => {
   });
 
   const selectedIdSet = useMemo(() => new Set(selectedProfileIds), [selectedProfileIds]);
+
+  const selectedBoundRouteIds = useMemo(() => {
+    if (selectedProfileIds.length === 0) return [];
+    const ids = new Set<string>();
+    for (const p of profiles) {
+      if (!selectedIdSet.has(p.id)) continue;
+      const r = lookupRoute(p);
+      if (r) ids.add(r.id);
+    }
+    return Array.from(ids);
+  }, [lookupRoute, profiles, selectedIdSet, selectedProfileIds.length]);
 
   const hasActiveFilters = Boolean(
     search.trim() ||
@@ -1114,6 +1129,128 @@ export const WindowsPage: React.FC = () => {
       window.removeEventListener('scroll', onPointer, true);
     };
   }, [ctxActions, ctxActiveIdx, ctxMenu]);
+
+  // Full-keyboard table row navigation: Up/Down focus, Space toggle select, Enter open/focus, E edit, Delete trash
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.body.dataset.lumaRecordingShortcut === '1') return;
+      if (isEditableElement(e.target)) return;
+      if (
+        ctxMenu ||
+        proxyModalIds ||
+        batchModalOpen ||
+        editingNameId !== null ||
+        editingNoteId !== null ||
+        colorPopoverId !== null ||
+        quickProxyId !== null ||
+        tagPopoverId !== null ||
+        saveFilterOpen
+      ) {
+        return;
+      }
+      const st = useAppStore.getState();
+      if (
+        st.page !== 'windows' ||
+        st.commandPaletteOpen ||
+        st.shortcutsHelpOpen ||
+        st.closeGuardOpen ||
+        st.inspectorProfileId !== null ||
+        st.activityDrawerOpen
+      ) {
+        return;
+      }
+      if (filteredProfiles.length === 0) return;
+
+      const noMods = !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (!noMods) return;
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const curIdx =
+          focusedProfileId !== null
+            ? filteredProfiles.findIndex((p) => p.id === focusedProfileId)
+            : -1;
+        let nextIdx: number;
+        if (curIdx < 0) {
+          nextIdx = e.key === 'ArrowDown' ? 0 : filteredProfiles.length - 1;
+        } else if (e.key === 'ArrowDown') {
+          nextIdx = Math.min(filteredProfiles.length - 1, curIdx + 1);
+        } else {
+          nextIdx = Math.max(0, curIdx - 1);
+        }
+        const nextProfile = filteredProfiles[nextIdx];
+        if (!nextProfile) return;
+        setFocusedProfileId(nextProfile.id);
+        if (virtualAllMode) {
+          rowVirtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+        } else {
+          const rowEl = document.querySelector<HTMLElement>(
+            `tr[data-row-profile-id="${nextProfile.id}"]`
+          );
+          rowEl?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+
+      if (e.key === 'Escape' && focusedProfileId !== null) {
+        e.preventDefault();
+        setFocusedProfileId(null);
+        return;
+      }
+
+      if (focusedProfileId === null) return;
+      const target = filteredProfiles.find((p) => p.id === focusedProfileId);
+      if (!target) return;
+
+      if (e.key === ' ') {
+        e.preventDefault();
+        const exists = selectedProfileIds.includes(target.id);
+        setSelectedProfileIds(
+          exists
+            ? selectedProfileIds.filter((id) => id !== target.id)
+            : [...selectedProfileIds, target.id]
+        );
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (statusTab === 'trash') {
+          void handleRestoreSingleProfile(target);
+        } else {
+          void handleOpenOrFocus(target);
+        }
+      } else if ((e.key === 'e' || e.key === 'E') && !e.shiftKey) {
+        if (statusTab !== 'trash') {
+          e.preventDefault();
+          openEditProfile(target.id);
+        }
+      } else if (e.key === 'Delete') {
+        e.preventDefault();
+        handleDeleteProfiles([target.id], statusTab === 'trash');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    batchModalOpen,
+    colorPopoverId,
+    ctxMenu,
+    editingNameId,
+    editingNoteId,
+    filteredProfiles,
+    focusedProfileId,
+    handleDeleteProfiles,
+    handleOpenOrFocus,
+    handleRestoreSingleProfile,
+    openEditProfile,
+    proxyModalIds,
+    quickProxyId,
+    rowVirtualizer,
+    saveFilterOpen,
+    selectedProfileIds,
+    setSelectedProfileIds,
+    statusTab,
+    tagPopoverId,
+    virtualAllMode,
+  ]);
 
   const arrangeMenu: MenuProps['items'] = [
     { key: 'grid', label: '智能网格平铺', onClick: () => void handleArrange('grid') },
@@ -2339,6 +2476,7 @@ export const WindowsPage: React.FC = () => {
                         startY={vRow.start}
                         height={vRow.size}
                         checked={selectedIdSet.has(record.id)}
+                        focused={focusedProfileId === record.id}
                         isTrash={statusTab === 'trash'}
                         resolvedDark={resolvedDark}
                         needsHorizontalScroll={needsHorizontalScroll}
@@ -2389,7 +2527,9 @@ export const WindowsPage: React.FC = () => {
           components={{ header: { cell: ResizableHeaderCell } }}
           onRow={(record) => ({
             'data-row-profile-id': record.id,
+            'data-kbd-focused': focusedProfileId === record.id ? 'true' : undefined,
             className: [
+              focusedProfileId === record.id ? 'luma-row-kbd-focused' : '',
               draggingProfileId === record.id ? 'luma-row-dragging' : '',
               dragOverProfileId === record.id && draggingProfileId !== record.id
                 ? 'luma-row-drop-target'
@@ -2595,6 +2735,30 @@ export const WindowsPage: React.FC = () => {
                 }}
               >
                 分配代理
+              </Button>
+              <Button
+                size="small"
+                data-testid="bulk-probe-proxies-btn"
+                icon={<Activity size={13} />}
+                loading={bulkProbeBusy}
+                disabled={selectedBoundRouteIds.length === 0}
+                onClick={async () => {
+                  setBulkProbeBusy(true);
+                  try {
+                    const res = await api.probeProxies(selectedBoundRouteIds);
+                    const okCnt = (res || []).filter((x) => x.ok).length;
+                    await refreshState();
+                    message.success(
+                      `所选 ${selectedBoundRouteIds.length} 条代理测速完成：${okCnt} 条可用`
+                    );
+                  } catch (e) {
+                    message.error(String(e));
+                  } finally {
+                    setBulkProbeBusy(false);
+                  }
+                }}
+              >
+                测速所选代理{selectedBoundRouteIds.length > 0 ? ` (${selectedBoundRouteIds.length})` : ''}
               </Button>
               <Button
                 size="small"

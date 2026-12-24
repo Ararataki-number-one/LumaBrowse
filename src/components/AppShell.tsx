@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { Badge, Button, Tooltip } from 'antd';
+import React, { useEffect, useMemo } from 'react';
+import { App as AntApp, Badge, Button, Tooltip } from 'antd';
 import {
   Bell,
   Copy,
@@ -8,6 +8,7 @@ import {
   FolderKanban,
   Globe,
   KeyRound,
+  Keyboard,
   LayoutGrid,
   Minus,
   Moon,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore, type NavPage } from '../store/useAppStore';
+import { isEditableElement, matchesShortcut, resolveShortcuts } from '../utils/shortcuts';
 import { BrandLogo } from './BrandLogo';
 
 const PAGE_TITLES: Record<NavPage, string> = {
@@ -49,6 +51,7 @@ interface NavItemDef {
 }
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { message } = AntApp.useApp();
   const {
     bootstrap,
     page,
@@ -60,29 +63,92 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     openCreateProfile,
     setCommandPaletteOpen,
     setActivityDrawerOpen,
+    setShortcutsHelpOpen,
+    setCloseGuardOpen,
     setSidebarCollapsed,
     setThemeMode,
   } = useAppStore();
 
+  const shortcuts = useMemo(
+    () => resolveShortcuts(bootstrap?.prefs.shortcuts),
+    [bootstrap?.prefs.shortcuts]
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (document.body.dataset.lumaRecordingShortcut === '1') return;
+      const editable = isEditableElement(e.target);
+
+      if (matchesShortcut(e, shortcuts.commandPalette)) {
         e.preventDefault();
         setCommandPaletteOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.toggleTheme)) {
         e.preventDefault();
         void setThemeMode(resolvedDark ? 'light' : 'dark');
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-          e.preventDefault();
-          openCreateProfile();
-        }
+        return;
+      }
+      if (editable) return;
+
+      if (matchesShortcut(e, shortcuts.newProfile)) {
+        e.preventDefault();
+        openCreateProfile();
+      } else if (matchesShortcut(e, shortcuts.focusSearch)) {
+        e.preventDefault();
+        if (page !== 'windows') setPage('windows');
+        window.setTimeout(() => {
+          const el = document.querySelector<HTMLInputElement>('[data-testid="windows-search-input"]');
+          if (el) {
+            el.focus();
+            el.select();
+          }
+        }, 40);
+      } else if (matchesShortcut(e, shortcuts.arrangeGrid)) {
+        e.preventDefault();
+        void api
+          .arrangeWindows('grid')
+          .then((moved) => {
+            if (moved > 0) {
+              message.success(`已按网格排布 ${moved} 个运行中的独立窗口`);
+            } else {
+              message.info('当前暂无运行中的浏览器窗口');
+            }
+          })
+          .catch((err) => message.error(String(err)));
+      } else if (matchesShortcut(e, shortcuts.shortcutsHelp)) {
+        e.preventDefault();
+        setShortcutsHelpOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openCreateProfile, resolvedDark, setCommandPaletteOpen, setThemeMode]);
+  }, [
+    message,
+    openCreateProfile,
+    page,
+    resolvedDark,
+    setCommandPaletteOpen,
+    setPage,
+    setShortcutsHelpOpen,
+    setThemeMode,
+    shortcuts,
+  ]);
+
+  const handleCloseButtonClick = async () => {
+    const behavior = bootstrap?.prefs.closeBehavior || 'ask';
+    const runningNow = bootstrap?.running.length ?? 0;
+    if (behavior === 'tray') {
+      await api.windowHideToTray();
+      message.info('主控台已收起至系统托盘，隔离窗口继续运行');
+      return;
+    }
+    if (behavior === 'ask' && runningNow > 0) {
+      setCloseGuardOpen(true);
+      return;
+    }
+    await api.windowClose();
+  };
 
   const activeProfilesCount =
     bootstrap?.profiles.filter((p) => p.trashed === 0 && !p.archived).length ?? 0;
@@ -336,6 +402,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <span>快速搜索</span>
               <span
                 className="tabular-nums"
+                data-testid="topbar-cmd-k-badge"
                 style={{
                   fontSize: 11,
                   padding: '0 5px',
@@ -345,7 +412,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   color: 'var(--luma-text-muted)',
                 }}
               >
-                Ctrl+K
+                {shortcuts.commandPalette}
               </span>
             </button>
 
@@ -364,6 +431,18 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   }`}
                 />
                 <span>{readyKernelLabel}</span>
+              </button>
+            </Tooltip>
+
+            <Tooltip title={`键盘快捷键速查 (${shortcuts.shortcutsHelp})`}>
+              <button
+                type="button"
+                className="luma-top-icon-btn"
+                data-testid="topbar-shortcuts-btn"
+                onClick={() => setShortcutsHelpOpen(true)}
+                aria-label="键盘快捷键速查"
+              >
+                <Keyboard size={15} />
               </button>
             </Tooltip>
 
@@ -413,8 +492,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 className="luma-win-btn close"
+                data-testid="win-close-btn"
                 aria-label="关闭"
-                onClick={() => void api.windowClose()}
+                onClick={() => void handleCloseButtonClick()}
               >
                 <X size={15} />
               </button>

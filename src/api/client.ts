@@ -160,7 +160,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.5.0',
+  version: '2.6.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -299,7 +299,15 @@ const mockState: BootstrapState = {
     apiPort: 17890,
     theme: 'light',
     workspace: '本地工作区',
-    shortcuts: { commandPalette: 'Ctrl+K', quickCreate: 'Ctrl+N' },
+    closeBehavior: 'ask',
+    shortcuts: {
+      commandPalette: 'Ctrl+K',
+      newProfile: 'Ctrl+N',
+      toggleTheme: 'Ctrl+Shift+D',
+      focusSearch: '/',
+      arrangeGrid: 'Ctrl+Shift+G',
+      shortcutsHelp: 'Shift+?',
+    },
   },
   running: [],
   activities: [
@@ -382,6 +390,7 @@ export const api = {
   windowMinimize: () => tauriInvoke<void>('window_minimize'),
   windowToggleMaximize: () => tauriInvoke<boolean>('window_toggle_maximize'),
   windowClose: () => tauriInvoke<void>('window_close'),
+  windowHideToTray: () => tauriInvoke<boolean>('window_hide_to_tray'),
   windowStartDragging: () => tauriInvoke<void>('window_start_dragging'),
   windowIsMaximized: () => tauriInvoke<boolean>('window_is_maximized'),
   windowSetTheme: (theme: ThemeMode) => tauriInvoke<void>('window_set_theme', { theme }),
@@ -560,6 +569,8 @@ export const api = {
   listAccounts: () => tauriInvoke<PlatformAccountView[]>('list_accounts'),
   saveAccount: (input: PlatformAccountInput) =>
     tauriInvoke<PlatformAccountView>('save_account', { input }),
+  batchSaveAccounts: (inputs: PlatformAccountInput[]) =>
+    tauriInvoke<PlatformAccountView[]>('batch_save_accounts', { inputs }),
   deleteAccount: (id: string) => tauriInvoke<void>('delete_account', { id }),
   copyAccountPassword: (id: string) => tauriInvoke<void>('copy_account_password', { id }),
   previewAccountTotp: (id: string) => tauriInvoke<TotpPreview>('preview_account_totp', { id }),
@@ -607,4 +618,6 @@ export const api = {
     tauriListen<ActivityEntry>('activity-logged', cb),
   onWindowMaximizedChanged: (cb: (payload: { maximized: boolean }) => void) =>
     tauriListen<{ maximized: boolean }>('window-maximized-changed', cb),
+  onCloseRequestedGuard: (cb: (payload: { runningCount: number }) => void) =>
+    tauriListen<{ runningCount: number }>('close-requested-guard', cb),
 };

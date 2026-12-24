@@ -123,6 +123,7 @@ pub struct AppState {
     pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
     pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,
+    pub force_quit: AtomicBool,
 }
 
 impl AppState {
@@ -163,6 +164,7 @@ impl AppState {
             kernel_download_cancels: Mutex::new(BTreeMap::new()),
             installed_kernels_cache: Mutex::new(Some(installed)),
             detected_engines_cache: Mutex::new(Some(detected_final)),
+            force_quit: AtomicBool::new(false),
         });
         Ok(state)
     }
