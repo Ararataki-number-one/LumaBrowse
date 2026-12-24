@@ -1,0 +1,524 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  App as AntApp,
+  Button,
+  Empty,
+  Input,
+  Modal,
+  Popconfirm,
+  Progress,
+  Space,
+  Table,
+  Tag,
+  Tooltip,
+  type TableColumnsType,
+} from 'antd';
+import {
+  Activity,
+  Edit3,
+  Globe,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { api } from '../api/client';
+import type { ParsedProxyPreview, ProbeResult, RouteView } from '../api/types';
+import { useAppStore } from '../store/useAppStore';
+import { COUNTRY_NAMES } from '../theme/tokens';
+import { CountryFlagCircle } from '../components/BrandLogo';
+
+export const ProxiesPage: React.FC = () => {
+  const { message } = AntApp.useApp();
+  const { bootstrap, probeProgress, refreshState } = useAppStore();
+
+  const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [probing, setProbing] = useState(false);
+
+  // Local network probe
+  const [localNet, setLocalNet] = useState<ProbeResult | null>(null);
+  const [localProbing, setLocalProbing] = useState(false);
+
+  // Single route create/edit modal
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
+  const [editingRoute, setEditingRoute] = useState<RouteView | null>(null);
+  const [routeName, setRouteName] = useState('');
+  const [routeAddr, setRouteAddr] = useState('');
+  const [routeGroup, setRouteGroup] = useState('');
+  const [routeNote, setRouteNote] = useState('');
+
+  // Batch smart paste import modal
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchRaw, setBatchRaw] = useState('');
+  const [batchGroup, setBatchGroup] = useState('');
+  const [parsedPreview, setParsedPreview] = useState<ParsedProxyPreview[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const routes = bootstrap?.routes ?? [];
+  const profiles = bootstrap?.profiles ?? [];
+
+  useEffect(() => {
+    if (!batchOpen) return;
+    if (!batchRaw.trim()) {
+      setParsedPreview([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void api
+        .smartParseProxies(batchRaw)
+        .then((res) => setParsedPreview(res || []))
+        .catch(() => {});
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [batchOpen, batchRaw]);
+
+  const filteredRoutes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return routes;
+    return routes.filter((r) =>
+      [r.name, r.addressDisplay, r.group, r.country, r.countryCode, r.city, r.lastIp, r.note]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [routes, search]);
+
+  const boundCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of routes) {
+      const count = profiles.filter(
+        (p) =>
+          p.trashed === 0 &&
+          (p.proxyDisplay === r.addressDisplay || (r.hostPort && p.proxyDisplay.includes(r.hostPort)))
+      ).length;
+      map.set(r.id, count);
+    }
+    return map;
+  }, [profiles, routes]);
+
+  const handleProbe = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setProbing(true);
+    try {
+      const res = await api.probeProxies(ids);
+      const okCnt = (res || []).filter((x) => x.ok).length;
+      await refreshState();
+      message.success(`测速完成：${okCnt}/${ids.length} 条代理连通`);
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleProbeLocal = async () => {
+    setLocalProbing(true);
+    try {
+      const res = await api.probeLocalNetwork();
+      setLocalNet(res || null);
+      if (res?.ok) {
+        message.success(`本机出口 ${res.ip} (${res.country || res.countryCode})`);
+      } else if (res?.error) {
+        message.warning(res.error);
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setLocalProbing(false);
+    }
+  };
+
+  const openSingleModal = (route?: RouteView) => {
+    setEditingRoute(route ?? null);
+    setRouteName(route?.name ?? '');
+    setRouteAddr('');
+    setRouteGroup(route?.group ?? '');
+    setRouteNote(route?.note ?? '');
+    setRouteModalOpen(true);
+  };
+
+  const handleSaveSingle = async () => {
+    if (!routeName.trim()) {
+      message.warning('请输入代理名称');
+      return;
+    }
+    if (!editingRoute && !routeAddr.trim()) {
+      message.warning('请输入代理地址');
+      return;
+    }
+    try {
+      await api.saveRoute({
+        id: editingRoute?.id,
+        name: routeName.trim(),
+        address: routeAddr.trim() || '__LUMA_KEEP_PROXY__',
+        group: routeGroup.trim(),
+        note: routeNote.trim(),
+      });
+      setRouteModalOpen(false);
+      await refreshState();
+      message.success(editingRoute ? '已更新代理配置' : '已添加代理线路');
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handleBatchImport = async () => {
+    if (!batchRaw.trim()) {
+      message.warning('请粘贴至少一条代理记录');
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const count = await api.batchImportRoutes(batchRaw, batchGroup.trim());
+      setBatchOpen(false);
+      setBatchRaw('');
+      setBatchGroup('');
+      setParsedPreview([]);
+      await refreshState();
+      message.success(`已成功导入 ${count} 条代理 IP（凭据自动 DPAPI 加密）`);
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const columns: TableColumnsType<RouteView> = [
+    {
+      title: '代理名称 / 分组',
+      key: 'name',
+      width: 195,
+      render: (_, r) => (
+        <div>
+          <div style={{ fontWeight: 600 }}>{r.name}</div>
+          {r.group && (
+            <Tag style={{ marginTop: 3, marginBottom: 0, fontSize: 11 }}>{r.group}</Tag>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '代理协议与地址（脱敏展示）',
+      key: 'address',
+      width: 245,
+      render: (_, r) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <span className="tabular-nums" style={{ fontSize: 12.5, fontWeight: 500 }}>
+            {r.addressDisplay}
+          </span>
+          <Space size={4}>
+            <Tag color={r.scheme === 'socks5' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 11 }}>
+              {r.scheme.toUpperCase()}
+            </Tag>
+            {r.hasAuth && (
+              <Tag icon={<ShieldCheck size={10} />} color="green" style={{ margin: 0, fontSize: 11 }}>
+                DPAPI 凭据保护
+              </Tag>
+            )}
+          </Space>
+        </div>
+      ),
+    },
+    {
+      title: '地区 / 出口 IP / 时区',
+      key: 'geo',
+      width: 225,
+      render: (_, r) => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {r.countryCode ? (
+            <CountryFlagCircle code={r.countryCode} size={18} />
+          ) : (
+            <Globe size={16} color="var(--luma-text-muted)" />
+          )}
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 500 }}>
+              {r.countryCode
+                ? `${COUNTRY_NAMES[r.countryCode.toUpperCase()] || r.country || r.countryCode}${r.city ? ` · ${r.city}` : ''}`
+                : '尚未探测地区'}
+            </div>
+            <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
+              {r.lastIp ? `${r.lastIp}${r.timezone ? ` · ${r.timezone}` : ''}` : r.isp || '点击测速获取出口 IP'}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '连通延迟',
+      key: 'latency',
+      width: 120,
+      render: (_, r) => {
+        if (r.lastError) {
+          return (
+            <Tooltip title={r.lastError}>
+              <Tag color="red" style={{ margin: 0 }}>
+                异常
+              </Tag>
+            </Tooltip>
+          );
+        }
+        if (r.lastLatencyMs !== null) {
+          const color = r.lastLatencyMs < 200 ? 'green' : r.lastLatencyMs < 550 ? 'orange' : 'red';
+          return (
+            <Tag color={color} className="tabular-nums" style={{ margin: 0 }}>
+              {r.lastLatencyMs} ms
+            </Tag>
+          );
+        }
+        return <Tag style={{ margin: 0 }}>未检测</Tag>;
+      },
+    },
+    {
+      title: '已绑窗口',
+      key: 'bound',
+      width: 90,
+      render: (_, r) => (
+        <span className="tabular-nums" style={{ fontWeight: 600 }}>
+          {boundCountMap.get(r.id) ?? 0}
+        </span>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 145,
+      fixed: 'right',
+      render: (_, r) => (
+        <Space size={4}>
+          <Button size="small" onClick={() => void handleProbe([r.id])}>
+            测速
+          </Button>
+          <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openSingleModal(r)} />
+          <Popconfirm
+            title={`删除代理「${r.name}」？`}
+            onConfirm={async () => {
+              await api.deleteRoutes([r.id]);
+              await refreshState();
+              message.success('已删除代理线路');
+            }}
+          >
+            <Button size="small" type="text" danger icon={<Trash2 size={13} />} />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <div className="luma-page">
+      <div
+        className="luma-subtle-box"
+        style={{
+          padding: '10px 14px',
+          marginBottom: 10,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Activity size={16} color="var(--luma-accent)" />
+          <span style={{ fontWeight: 600, fontSize: 13 }}>本机网络出口检测</span>
+          {localNet?.ok ? (
+            <Space size={6}>
+              {localNet.countryCode && <CountryFlagCircle code={localNet.countryCode} size={15} />}
+              <span className="tabular-nums" style={{ fontSize: 12.5 }}>
+                {localNet.ip} · {localNet.country} {localNet.city} · {localNet.ms}ms
+              </span>
+            </Space>
+          ) : (
+            <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+              点击右侧按钮检查当前本机直连出口 IP 与归属地
+            </span>
+          )}
+        </div>
+        <Button size="small" loading={localProbing} onClick={() => void handleProbeLocal()}>
+          检测本机出口
+        </Button>
+      </div>
+
+      {probeProgress && (
+        <div style={{ marginBottom: 10, flexShrink: 0 }}>
+          <Progress
+            percent={Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100)}
+            size="small"
+            format={() => `测速中 ${probeProgress.done}/${probeProgress.total}`}
+          />
+        </div>
+      )}
+
+      <div className="luma-toolbar-row" style={{ paddingTop: 2 }}>
+        <div className="luma-toolbar-group">
+          <Button
+            type="primary"
+            icon={<Upload size={14} />}
+            data-testid="proxy-batch-import-btn"
+            onClick={() => setBatchOpen(true)}
+          >
+            智能批量导入
+          </Button>
+          <Button icon={<Plus size={14} />} onClick={() => openSingleModal()}>
+            添加单条
+          </Button>
+          <Input
+            allowClear
+            prefix={<Search size={14} color="var(--luma-text-muted)" />}
+            placeholder="搜索名称、地区、IP 或分组"
+            style={{ width: 220 }}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <div className="luma-toolbar-group">
+          {selectedIds.length > 0 && (
+            <Popconfirm
+              title={`确认删除已选 ${selectedIds.length} 条代理？`}
+              onConfirm={async () => {
+                await api.deleteRoutes(selectedIds);
+                setSelectedIds([]);
+                await refreshState();
+                message.success('已批量删除所选代理');
+              }}
+            >
+              <Button danger icon={<Trash2 size={14} />}>
+                删除已选 ({selectedIds.length})
+              </Button>
+            </Popconfirm>
+          )}
+          <Button
+            icon={<RefreshCw size={14} />}
+            loading={probing}
+            disabled={routes.length === 0}
+            onClick={() =>
+              void handleProbe(selectedIds.length > 0 ? selectedIds : routes.map((r) => r.id))
+            }
+          >
+            {selectedIds.length > 0 ? `测速已选 (${selectedIds.length})` : '并发测速全部'}
+          </Button>
+        </div>
+      </div>
+
+      <div className="luma-table-wrap">
+        <Table<RouteView>
+          rowKey="id"
+          dataSource={filteredRoutes}
+          columns={columns}
+          rowSelection={{
+            selectedRowKeys: selectedIds,
+            onChange: (keys) => setSelectedIds(keys.map(String)),
+          }}
+          scroll={{ x: 'max-content', y: 'calc(100vh - 280px)' }}
+          pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条代理 IP` }}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="代理库为空，支持多格式一键粘贴导入" />
+            ),
+          }}
+        />
+      </div>
+
+      <Modal
+        title={editingRoute ? `编辑代理「${editingRoute.name}」` : '添加代理 IP'}
+        open={routeModalOpen}
+        onCancel={() => setRouteModalOpen(false)}
+        onOk={() => void handleSaveSingle()}
+        okText="保存"
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Input
+            placeholder="线路名称，例如：东京住宅 01"
+            value={routeName}
+            onChange={(e) => setRouteName(e.target.value)}
+          />
+          <Input
+            placeholder={
+              editingRoute
+                ? '留空保留当前 DPAPI 加密地址，或输入新代理地址覆盖'
+                : '代理地址（http/socks5://user:pass@host:port 或 ip:port:user:pass）'
+            }
+            value={routeAddr}
+            onChange={(e) => setRouteAddr(e.target.value)}
+          />
+          <Input
+            placeholder="分组（可选，例如：日本线路）"
+            value={routeGroup}
+            onChange={(e) => setRouteGroup(e.target.value)}
+          />
+          <Input
+            placeholder="备注（可选）"
+            value={routeNote}
+            onChange={(e) => setRouteNote(e.target.value)}
+          />
+        </Space>
+      </Modal>
+
+      <Modal
+        title="智能多格式批量导入代理 IP"
+        open={batchOpen}
+        onCancel={() => setBatchOpen(false)}
+        onOk={() => void handleBatchImport()}
+        confirmLoading={batchBusy}
+        width={640}
+        okText={`导入有效代理 (${parsedPreview.filter((x) => x.valid).length})`}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Input
+            placeholder="统一导入分组（可选，例如：北美住宅组）"
+            value={batchGroup}
+            onChange={(e) => setBatchGroup(e.target.value)}
+          />
+          <Input.TextArea
+            rows={6}
+            data-testid="proxy-batch-textarea"
+            placeholder={`每行一条，自动识别以下常见格式：\nsocks5://user:pass@1.2.3.4:1080\nhttp://user:pass@host:8080\n1.2.3.4:1080:user:pass\nuser:pass@1.2.3.4:1080\n1.2.3.4:8080`}
+            value={batchRaw}
+            onChange={(e) => setBatchRaw(e.target.value)}
+          />
+          {parsedPreview.length > 0 && (
+            <div
+              className="luma-subtle-box"
+              style={{ maxHeight: 190, overflowY: 'auto', padding: '8px 10px' }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                实时解析预览（{parsedPreview.filter((x) => x.valid).length}/{parsedPreview.length} 有效）
+              </div>
+              {parsedPreview.map((item, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '4px 0',
+                    borderBottom: '1px solid var(--luma-border)',
+                    fontSize: 12,
+                  }}
+                >
+                  <span className="tabular-nums" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.valid ? item.display : item.raw}
+                  </span>
+                  {item.valid ? (
+                    <Tag color="green" style={{ margin: 0 }}>
+                      {item.scheme.toUpperCase()} {item.hasAuth ? '· 认证' : ''}
+                    </Tag>
+                  ) : (
+                    <Tag color="red" style={{ margin: 0 }}>
+                      {item.error || '格式无效'}
+                    </Tag>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </Space>
+      </Modal>
+    </div>
+  );
+};

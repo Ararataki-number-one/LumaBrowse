@@ -19,6 +19,10 @@ path = "src/main.rs"
 name = "lumactl"
 path = "src/bin/lumactl.rs"
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

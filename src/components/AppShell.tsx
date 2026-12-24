@@ -1,0 +1,426 @@
+import React, { useEffect } from 'react';
+import { Badge, Button, Tooltip } from 'antd';
+import {
+  Bell,
+  Copy,
+  Cpu,
+  Database,
+  FolderKanban,
+  Globe,
+  KeyRound,
+  LayoutGrid,
+  Minus,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Puzzle,
+  Search,
+  Settings,
+  ShieldCheck,
+  Square,
+  Sun,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { useAppStore, type NavPage } from '../store/useAppStore';
+import { BrandLogo } from './BrandLogo';
+
+const PAGE_TITLES: Record<NavPage, string> = {
+  windows: '浏览器窗口',
+  create: '创建 / 编辑窗口',
+  projects: '项目管理',
+  proxies: '代理 IP',
+  accounts: '平台账号',
+  extensions: '扩展库',
+  kernels: '内核中心',
+  api: 'API & AI MCP',
+  data: '数据管理',
+  settings: '软件设置',
+};
+
+interface NavItemDef {
+  key: NavPage;
+  label: string;
+  icon: React.ReactNode;
+  badge?: string | number;
+  badgeRunning?: boolean;
+}
+
+export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const {
+    bootstrap,
+    page,
+    editingProfileId,
+    sidebarCollapsed,
+    windowMaximized,
+    resolvedDark,
+    setPage,
+    openCreateProfile,
+    setCommandPaletteOpen,
+    setActivityDrawerOpen,
+    setSidebarCollapsed,
+    setThemeMode,
+  } = useAppStore();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          e.preventDefault();
+          openCreateProfile();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openCreateProfile, setCommandPaletteOpen]);
+
+  const activeProfilesCount =
+    bootstrap?.profiles.filter((p) => p.trashed === 0 && !p.archived).length ?? 0;
+  const runningCount = bootstrap?.running.length ?? 0;
+  const routesCount = bootstrap?.routes.length ?? 0;
+  const accountsCount = bootstrap?.accounts.length ?? 0;
+  const extensionsCount = bootstrap?.extensions.length ?? 0;
+  const unreadActivities = bootstrap?.unreadActivities ?? 0;
+
+  const detectedChromium = bootstrap?.detectedEngines.find((e) => e.family === 'chromium');
+  const detectedCamoucat = bootstrap?.detectedEngines.find((e) => e.family === 'camoucat');
+  const readyKernelLabel = detectedChromium?.available
+    ? detectedChromium.isFingerprintPatched
+      ? `FP-Chromium ${detectedChromium.version.split('.')[0] || ''}`.trim()
+      : `${detectedChromium.detectedName || 'Chromium'} ${detectedChromium.version.split('.')[0] || ''}`.trim()
+    : detectedCamoucat?.available
+      ? `Camoucat ${detectedCamoucat.version}`
+      : '未安装真实内核';
+
+  const navGroup1: NavItemDef[] = [
+    {
+      key: 'windows',
+      label: '浏览器窗口',
+      icon: <LayoutGrid size={16} strokeWidth={1.8} />,
+      badge: runningCount > 0 ? `${runningCount}/${activeProfilesCount}` : activeProfilesCount,
+      badgeRunning: runningCount > 0,
+    },
+    {
+      key: 'projects',
+      label: '项目管理',
+      icon: <FolderKanban size={16} strokeWidth={1.8} />,
+    },
+  ];
+
+  const navGroup2: NavItemDef[] = [
+    {
+      key: 'proxies',
+      label: '代理 IP',
+      icon: <Globe size={16} strokeWidth={1.8} />,
+      badge: routesCount > 0 ? routesCount : undefined,
+    },
+    {
+      key: 'accounts',
+      label: '平台账号',
+      icon: <KeyRound size={16} strokeWidth={1.8} />,
+      badge: accountsCount > 0 ? accountsCount : undefined,
+    },
+    {
+      key: 'extensions',
+      label: '扩展库',
+      icon: <Puzzle size={16} strokeWidth={1.8} />,
+      badge: extensionsCount > 0 ? extensionsCount : undefined,
+    },
+  ];
+
+  const navGroup3: NavItemDef[] = [
+    {
+      key: 'kernels',
+      label: '内核中心',
+      icon: <Cpu size={16} strokeWidth={1.8} />,
+    },
+    {
+      key: 'api',
+      label: 'API & AI MCP',
+      icon: <Terminal size={16} strokeWidth={1.8} />,
+      badge: bootstrap?.controlApi.running ? 'ON' : undefined,
+      badgeRunning: Boolean(bootstrap?.controlApi.running),
+    },
+    {
+      key: 'data',
+      label: '数据管理',
+      icon: <Database size={16} strokeWidth={1.8} />,
+    },
+    {
+      key: 'settings',
+      label: '软件设置',
+      icon: <Settings size={16} strokeWidth={1.8} />,
+    },
+  ];
+
+  const renderNavItem = (item: NavItemDef) => {
+    const active = page === item.key;
+    const btn = (
+      <button
+        key={item.key}
+        type="button"
+        data-nav={item.key}
+        className={`luma-nav-item${active ? ' active' : ''}`}
+        onClick={() => setPage(item.key)}
+      >
+        {item.icon}
+        {!sidebarCollapsed && (
+          <>
+            <span className="luma-nav-item-label">{item.label}</span>
+            {item.badge !== undefined && (
+              <span
+                className={`luma-nav-badge tabular-nums${item.badgeRunning ? ' running' : ''}`}
+              >
+                {item.badge}
+              </span>
+            )}
+          </>
+        )}
+      </button>
+    );
+    return sidebarCollapsed ? (
+      <Tooltip key={item.key} title={item.label} placement="right">
+        {btn}
+      </Tooltip>
+    ) : (
+      btn
+    );
+  };
+
+  const pageTitle =
+    page === 'create'
+      ? editingProfileId > 0
+        ? `编辑窗口 #${editingProfileId}`
+        : '创建浏览器窗口'
+      : PAGE_TITLES[page];
+
+  return (
+    <div className="luma-shell">
+      <aside className={`luma-sidebar${sidebarCollapsed ? ' collapsed' : ''}`}>
+        <div className="luma-sidebar-brand" data-tauri-drag-region>
+          <div className="luma-brand-mark" data-tauri-drag-region>
+            <BrandLogo size={26} />
+            {!sidebarCollapsed && <span className="luma-brand-title">Luma浏览器</span>}
+          </div>
+          {!sidebarCollapsed && (
+            <Tooltip title="收起侧栏">
+              <button
+                type="button"
+                className="luma-top-icon-btn"
+                onClick={() => setSidebarCollapsed(true)}
+                aria-label="收起侧栏"
+              >
+                <PanelLeftClose size={15} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
+
+        <div className="luma-sidebar-cta">
+          <Tooltip title={sidebarCollapsed ? '创建窗口 (Ctrl+N)' : ''} placement="right">
+            <Button
+              type="primary"
+              className="luma-cta-btn"
+              data-testid="sidebar-create-btn"
+              onClick={openCreateProfile}
+            >
+              <Plus size={16} strokeWidth={2.4} />
+              {!sidebarCollapsed && <span>创建窗口</span>}
+            </Button>
+          </Tooltip>
+        </div>
+
+        <nav className="luma-nav-scroll" aria-label="主导航">
+          {navGroup1.map(renderNavItem)}
+          <div className="luma-nav-divider" />
+          {!sidebarCollapsed && <div className="luma-nav-group-label">资产与隔离</div>}
+          {navGroup2.map(renderNavItem)}
+          <div className="luma-nav-divider" />
+          {!sidebarCollapsed && <div className="luma-nav-group-label">内核与自动化</div>}
+          {navGroup3.map(renderNavItem)}
+        </nav>
+
+        <div className="luma-sidebar-footer">
+          {sidebarCollapsed ? (
+            <Tooltip title="展开侧栏" placement="right">
+              <button
+                type="button"
+                className="luma-top-icon-btn"
+                style={{ width: '100%' }}
+                onClick={() => setSidebarCollapsed(false)}
+                aria-label="展开侧栏"
+              >
+                <PanelLeftOpen size={16} />
+              </button>
+            </Tooltip>
+          ) : (
+            <div className="luma-sidebar-foot-card">
+              <div className="luma-sidebar-foot-row">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <ShieldCheck size={13} color="var(--luma-success)" />
+                  <span>DPAPI 硬件级加密</span>
+                </span>
+                <span className="tabular-nums" style={{ color: 'var(--luma-text-muted)' }}>
+                  v{bootstrap?.version || '2.0.0'}
+                </span>
+              </div>
+              <div className="luma-sidebar-foot-row">
+                <span
+                  style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    color: 'var(--luma-text-muted)',
+                  }}
+                >
+                  {readyKernelLabel}
+                </span>
+                <span className="tabular-nums" style={{ fontWeight: 600 }}>
+                  {runningCount} 运行
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <div className="luma-main-col">
+        <header
+          className="luma-topbar"
+          data-tauri-drag-region
+          onDoubleClick={() => {
+            void api.windowToggleMaximize();
+          }}
+        >
+          <div className="luma-topbar-left" data-tauri-drag-region>
+            {sidebarCollapsed && (
+              <Tooltip title="展开侧栏">
+                <button
+                  type="button"
+                  className="luma-top-icon-btn"
+                  onClick={() => setSidebarCollapsed(false)}
+                  aria-label="展开侧栏"
+                >
+                  <PanelLeftOpen size={16} />
+                </button>
+              </Tooltip>
+            )}
+            <span className="luma-topbar-title" data-tauri-drag-region>
+              {pageTitle}
+            </span>
+            {page === 'windows' && (
+              <span className="luma-topbar-meta tabular-nums" data-tauri-drag-region>
+                共 {activeProfilesCount} 个环境 · {runningCount} 运行中
+              </span>
+            )}
+          </div>
+
+          <div className="luma-topbar-right">
+            <button
+              type="button"
+              className="luma-top-pill"
+              data-testid="topbar-cmd-k"
+              onClick={() => setCommandPaletteOpen(true)}
+            >
+              <Search size={13} />
+              <span>快速搜索</span>
+              <span
+                className="tabular-nums"
+                style={{
+                  fontSize: 11,
+                  padding: '0 5px',
+                  borderRadius: 4,
+                  background: 'var(--luma-bg-canvas)',
+                  border: '1px solid var(--luma-border)',
+                  color: 'var(--luma-text-muted)',
+                }}
+              >
+                Ctrl+K
+              </span>
+            </button>
+
+            <Tooltip title="点击前往内核中心管理 Fingerprint-Chromium 与 Camoucat 真实独立内核">
+              <button
+                type="button"
+                className="luma-top-pill"
+                data-testid="topbar-kernel-pill"
+                onClick={() => setPage('kernels')}
+              >
+                <span
+                  className={`luma-status-dot ${
+                    detectedChromium?.available || detectedCamoucat?.available
+                      ? 'online'
+                      : 'offline'
+                  }`}
+                />
+                <span>{readyKernelLabel}</span>
+              </button>
+            </Tooltip>
+
+            <Tooltip title={resolvedDark ? '切换到浅色模式' : '切换到深色模式'}>
+              <button
+                type="button"
+                className="luma-top-icon-btn"
+                data-testid="topbar-theme-toggle"
+                onClick={() => void setThemeMode(resolvedDark ? 'light' : 'dark')}
+                aria-label="切换明暗主题"
+              >
+                {resolvedDark ? <Sun size={15} /> : <Moon size={15} />}
+              </button>
+            </Tooltip>
+
+            <Tooltip title="操作日志与通知">
+              <button
+                type="button"
+                className="luma-top-icon-btn"
+                data-testid="topbar-activity-btn"
+                onClick={() => setActivityDrawerOpen(true)}
+                aria-label="打开操作日志"
+              >
+                <Badge count={unreadActivities} size="small" offset={[2, -2]}>
+                  <Bell size={15} style={{ color: 'var(--luma-text-secondary)' }} />
+                </Badge>
+              </button>
+            </Tooltip>
+
+            <div className="luma-win-controls">
+              <button
+                type="button"
+                className="luma-win-btn"
+                aria-label="最小化"
+                onClick={() => void api.windowMinimize()}
+              >
+                <Minus size={14} />
+              </button>
+              <button
+                type="button"
+                className="luma-win-btn"
+                aria-label={windowMaximized ? '还原窗口' : '最大化'}
+                onClick={() => void api.windowToggleMaximize()}
+              >
+                {windowMaximized ? <Copy size={12} /> : <Square size={12} />}
+              </button>
+              <button
+                type="button"
+                className="luma-win-btn close"
+                aria-label="关闭"
+                onClick={() => void api.windowClose()}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="luma-content">{children}</main>
+      </div>
+    </div>
+  );
+};

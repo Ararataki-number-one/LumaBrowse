@@ -1,0 +1,1388 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  App as AntApp,
+  Button,
+  Collapse,
+  Divider,
+  Input,
+  InputNumber,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Switch,
+  Tag,
+} from 'antd';
+import {
+  ArrowLeft,
+  BookmarkPlus,
+  Cpu,
+  Dices,
+  Globe,
+  Play,
+  Save,
+  ShieldCheck,
+} from 'lucide-react';
+import { api } from '../api/client';
+import type { EngineFamily, FingerprintConfig, ProfileConfig } from '../api/types';
+import { useAppStore } from '../store/useAppStore';
+import {
+  KEEP_PROXY_SENTINEL,
+  getEngineDisplayName,
+} from '../theme/tokens';
+import { OsIcon } from '../components/BrandLogo';
+
+const TIMEZONE_PRESETS = [
+  'Asia/Tokyo',
+  'America/New_York',
+  'America/Los_Angeles',
+  'America/Chicago',
+  'Europe/London',
+  'Europe/Berlin',
+  'Europe/Paris',
+  'Europe/Amsterdam',
+  'Asia/Singapore',
+  'Asia/Hong_Kong',
+  'Asia/Shanghai',
+  'Asia/Seoul',
+  'Australia/Sydney',
+  'America/Toronto',
+];
+
+const RESOLUTION_PRESETS = [
+  { label: '1920 × 1080 (FHD)', w: 1920, h: 1080 },
+  { label: '2560 × 1440 (2K)', w: 2560, h: 1440 },
+  { label: '1440 × 900 (Mac)', w: 1440, h: 900 },
+  { label: '1536 × 864 (Laptop)', w: 1536, h: 864 },
+  { label: '1366 × 768 (HD)', w: 1366, h: 768 },
+  { label: '3840 × 2160 (4K)', w: 3840, h: 2160 },
+];
+
+function cloneDefaultConfig(bootstrap: ReturnType<typeof useAppStore.getState>['bootstrap']): ProfileConfig {
+  const base = bootstrap?.prefs.quick;
+  if (base) {
+    return structuredClone({
+      ...base,
+      name: `浏览器窗口 ${String((bootstrap?.profiles.length ?? 0) + 1).padStart(2, '0')}`,
+      runtime: bootstrap?.prefs.defaultEngine || 'chromium',
+      proxy: '',
+    });
+  }
+  return {
+    fingerprint: {
+      enabled: true,
+      seed: Math.floor(Math.random() * 2_000_000_000) + 1,
+      os: 'windows',
+      osVersion: '11',
+      browserVersion: '150',
+      userAgentMode: 'auto',
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+      platform: 'Win32',
+      languageMode: 'custom',
+      languages: ['en-US', 'en'],
+      timezoneMode: 'custom',
+      timezone: 'America/New_York',
+      geolocationMode: 'prompt',
+      geoLatitude: 40.7128,
+      geoLongitude: -74.006,
+      geoAccuracy: 35,
+      webrtc: 'disabled',
+      webrtcPublicIp: '',
+      webrtcLocalIp: '',
+      screenMode: 'custom',
+      screenWidth: 1920,
+      screenHeight: 1080,
+      colorDepth: 24,
+      devicePixelRatio: 1,
+      cpuCores: 8,
+      deviceMemory: 16,
+      canvas: 'noise',
+      webglImage: 'noise',
+      webglMetadata: 'custom',
+      webglVendor: 'Google Inc. (NVIDIA)',
+      webglRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+      audio: 'noise',
+      clientRects: 'noise',
+      fontsMode: 'custom',
+      fonts: ['Arial', 'Segoe UI', 'Microsoft YaHei', 'Verdana'],
+      mediaDevices: 'noise',
+      mediaMicrophones: 1,
+      mediaCameras: 1,
+      mediaSpeakers: 1,
+      speechVoices: 'noise',
+      doNotTrack: 'default',
+      portScanProtection: true,
+      portScanAllowlist: [],
+      hardwareAcceleration: true,
+      deviceName: 'DESKTOP-LUMA01',
+      macAddress: '02:A1:4C:9E:12:08',
+    },
+    runtime: 'chromium',
+    runtimeVersion: '',
+    extensionIds: [],
+    extensions: [],
+    bridgeAlways: true,
+    name: '新浏览器窗口',
+    group: '',
+    note: '',
+    tags: [],
+    home: '',
+    pages: [],
+    proxy: '',
+    engine: 'google',
+    restore: false,
+    mute: false,
+    restricted: false,
+    blockImages: false,
+    blockMedia: false,
+    zoom: 100,
+    width: 1280,
+    height: 840,
+    theme: 'system',
+    placement: 'default',
+  };
+}
+
+export const ProfileEditorPage: React.FC = () => {
+  const { message } = AntApp.useApp();
+  const { bootstrap, editingProfileId, setPage, refreshState } = useAppStore();
+
+  const existingProfile = useMemo(
+    () =>
+      editingProfileId > 0
+        ? bootstrap?.profiles.find((p) => p.id === editingProfileId) ?? null
+        : null,
+    [bootstrap, editingProfileId]
+  );
+
+  const [config, setConfig] = useState<ProfileConfig>(() =>
+    existingProfile ? structuredClone(existingProfile.config) : cloneDefaultConfig(bootstrap)
+  );
+  const [batchCount, setBatchCount] = useState<number>(1);
+  const [selectedRouteId, setSelectedRouteId] = useState<string>('');
+  const [customProxyInput, setCustomProxyInput] = useState<string>('');
+  const [syncGeo, setSyncGeo] = useState<boolean>(true);
+  const [saving, setSaving] = useState(false);
+
+  const [tplModalOpen, setTplModalOpen] = useState(false);
+  const [tplName, setTplName] = useState('');
+
+  useEffect(() => {
+    if (existingProfile) {
+      setConfig(structuredClone(existingProfile.config));
+      setBatchCount(1);
+      setSelectedRouteId('');
+      setCustomProxyInput(
+        existingProfile.config.proxy === KEEP_PROXY_SENTINEL ? '' : existingProfile.config.proxy
+      );
+    } else {
+      const next = cloneDefaultConfig(bootstrap);
+      setConfig(next);
+      setBatchCount(1);
+      setSelectedRouteId('');
+      setCustomProxyInput('');
+      void api
+        .generateFingerprint('windows')
+        .then((fp) => {
+          if (fp) setConfig((prev) => ({ ...prev, fingerprint: fp }));
+        })
+        .catch(() => {});
+    }
+  }, [existingProfile, editingProfileId]);
+
+  const updateFp = <K extends keyof FingerprintConfig>(key: K, val: FingerprintConfig[K]) => {
+    setConfig((prev) => ({
+      ...prev,
+      fingerprint: { ...prev.fingerprint, [key]: val },
+    }));
+  };
+
+  const handleRandomize = async (os?: FingerprintConfig['os'], scope = 'all') => {
+    try {
+      const targetOs = os ?? config.fingerprint.os;
+      const fp = await api.generateFingerprint(targetOs, config.fingerprint, scope);
+      if (fp) {
+        setConfig((prev) => ({ ...prev, fingerprint: fp }));
+        message.success(`已生成全新 ${targetOs.toUpperCase()} 一致性指纹`);
+      }
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handleSave = async (openAfter = false) => {
+    if (!config.name.trim()) {
+      message.warning('请输入窗口名称');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload: ProfileConfig = structuredClone(config);
+      if (selectedRouteId) {
+        payload.proxy =
+          existingProfile && config.proxy === KEEP_PROXY_SENTINEL ? KEEP_PROXY_SENTINEL : '';
+      } else if (customProxyInput.trim()) {
+        payload.proxy = customProxyInput.trim();
+      } else if (existingProfile && config.proxy === KEEP_PROXY_SENTINEL) {
+        payload.proxy = KEEP_PROXY_SENTINEL;
+      } else {
+        payload.proxy = '';
+      }
+
+      const ids = await api.saveProfile(
+        editingProfileId,
+        payload,
+        editingProfileId > 0 ? 1 : batchCount
+      );
+      if (selectedRouteId && ids && ids.length > 0) {
+        await api.assignProxiesToProfiles(ids, [selectedRouteId], false, syncGeo);
+      }
+      await refreshState();
+      message.success(
+        editingProfileId > 0
+          ? `已保存窗口「${payload.name}」`
+          : `已创建 ${ids?.length || batchCount} 个浏览器窗口`
+      );
+      if (openAfter && ids && ids[0]) {
+        try {
+          await api.openProfile(ids[0]);
+        } catch (e) {
+          message.warning(`已保存配置，启动窗口提示：${String(e)}`);
+        }
+      }
+      setPage('windows');
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!tplName.trim()) {
+      message.warning('请输入模板名称');
+      return;
+    }
+    try {
+      await api.saveTemplate(tplName.trim(), config);
+      await refreshState();
+      setTplModalOpen(false);
+      setTplName('');
+      message.success(`已保存为环境模板「${tplName.trim()}」`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const fp = config.fingerprint;
+  const routes = bootstrap?.routes ?? [];
+  const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? null;
+  const chromiumEngine = bootstrap?.detectedEngines.find((e) => e.family === 'chromium');
+  const camoucatEngine = bootstrap?.detectedEngines.find((e) => e.family === 'camoucat');
+  const allTagOptions = Object.keys(bootstrap?.prefs.tags ?? {});
+
+  const proxyPreviewLabel = selectedRoute
+    ? `${selectedRoute.name} (${selectedRoute.addressDisplay})`
+    : customProxyInput.trim()
+      ? customProxyInput.trim()
+      : existingProfile && config.proxy === KEEP_PROXY_SENTINEL
+        ? `${existingProfile.proxyDisplay}（DPAPI 加密保持）`
+        : '直连网络';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+      <div className="luma-page-scroll">
+        <div className="luma-editor-layout">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+            {/* Quick Mode Card */}
+            <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 14,
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 650 }}>3 秒极速配置</div>
+                  <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginTop: 2 }}>
+                    填写名称、选择真实独立内核与代理即可开箱使用；底层 46 项指纹默认自动对齐一致。
+                  </div>
+                </div>
+                <Space size={8}>
+                  {(bootstrap?.templates?.length ?? 0) > 0 && (
+                    <Select
+                      placeholder="套用已存模板"
+                      style={{ width: 165 }}
+                      onChange={(name) => {
+                        const found = bootstrap?.templates.find((t) => t.name === name);
+                        if (found) {
+                          setConfig(structuredClone({ ...found, name: config.name }));
+                          message.success(`已套用模板「${name}」`);
+                        }
+                      }}
+                      options={(bootstrap?.templates ?? []).map((t) => ({
+                        value: t.name,
+                        label: t.name,
+                      }))}
+                    />
+                  )}
+                  <Button
+                    icon={<Dices size={14} />}
+                    onClick={() => void handleRandomize(fp.os, 'all')}
+                  >
+                    随机指纹
+                  </Button>
+                </Space>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: editingProfileId > 0 ? '1fr' : 'minmax(0, 1fr) 130px',
+                  gap: 12,
+                  marginBottom: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 500, marginBottom: 5 }}>窗口名称</div>
+                  <Input
+                    data-testid="editor-name-input"
+                    placeholder="例如：Amazon JP 旗舰店 01"
+                    value={config.name}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, name: e.target.value }))}
+                  />
+                </div>
+                {editingProfileId === 0 && (
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 500, marginBottom: 5 }}>批量创建数</div>
+                    <InputNumber
+                      min={1}
+                      max={100}
+                      style={{ width: '100%' }}
+                      value={batchCount}
+                      onChange={(v) => setBatchCount(Number(v) || 1)}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+                  gap: 12,
+                  marginBottom: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 500, marginBottom: 5 }}>所属项目</div>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={config.group}
+                    onChange={(v) => setConfig((prev) => ({ ...prev, group: v }))}
+                    options={(bootstrap?.projects ?? [{ name: '', label: '默认项目' }]).map((pr) => ({
+                      value: pr.name,
+                      label: pr.label,
+                    }))}
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 500, marginBottom: 5 }}>标签</div>
+                  <Select
+                    mode="tags"
+                    style={{ width: '100%' }}
+                    placeholder="输入或选择标签"
+                    value={config.tags}
+                    onChange={(tags) => setConfig((prev) => ({ ...prev, tags }))}
+                    options={allTagOptions.map((t) => ({ value: t, label: t }))}
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 500, marginBottom: 5 }}>备注</div>
+                  <Input
+                    placeholder="业务用途或店铺标识"
+                    value={config.note}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, note: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <Divider style={{ margin: '14px 0' }} />
+
+              <div style={{ marginBottom: 12 }}>
+                <div
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    marginBottom: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Cpu size={14} color="var(--luma-accent)" />
+                  <span>真实独立内核引擎（零 WebView2 假浏览壳）</span>
+                </div>
+                <Radio.Group
+                  value={config.runtime}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, runtime: e.target.value as EngineFamily }))
+                  }
+                  style={{ width: '100%' }}
+                >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                      gap: 10,
+                    }}
+                  >
+                    <label
+                      className="luma-subtle-box"
+                      style={{
+                        padding: '10px 12px',
+                        cursor: 'pointer',
+                        borderColor:
+                          config.runtime === 'chromium' ? 'var(--luma-accent)' : 'var(--luma-border)',
+                        background:
+                          config.runtime === 'chromium'
+                            ? 'var(--luma-accent-soft)'
+                            : 'var(--luma-bg-subtle)',
+                      }}
+                    >
+                      <Radio value="chromium">
+                        <span style={{ fontWeight: 600 }}>Fingerprint-Chromium / Chrome</span>
+                      </Radio>
+                      <div style={{ fontSize: 11.5, color: 'var(--luma-text-secondary)', marginTop: 4, paddingLeft: 24 }}>
+                        {chromiumEngine?.available
+                          ? `就绪 · ${chromiumEngine.detectedName || 'Chromium'} ${chromiumEngine.version}`
+                          : '未检测到本地 Chromium 内核，可前往内核中心一键下载'}
+                      </div>
+                    </label>
+                    <label
+                      className="luma-subtle-box"
+                      style={{
+                        padding: '10px 12px',
+                        cursor: 'pointer',
+                        borderColor:
+                          config.runtime === 'camoucat' ? 'var(--luma-accent)' : 'var(--luma-border)',
+                        background:
+                          config.runtime === 'camoucat'
+                            ? 'var(--luma-accent-soft)'
+                            : 'var(--luma-bg-subtle)',
+                      }}
+                    >
+                      <Radio value="camoucat">
+                        <span style={{ fontWeight: 600 }}>Camoucat (Gecko C++ 高风控)</span>
+                      </Radio>
+                      <div style={{ fontSize: 11.5, color: 'var(--luma-text-secondary)', marginTop: 4, paddingLeft: 24 }}>
+                        {camoucatEngine?.available
+                          ? `就绪 · Camoucat ${camoucatEngine.version}`
+                          : '可选 Gecko 底层指纹内核（内核中心支持在线安装）'}
+                      </div>
+                    </label>
+                  </div>
+                </Radio.Group>
+              </div>
+
+              <Divider style={{ margin: '14px 0' }} />
+
+              <div>
+                <div
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    marginBottom: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Globe size={14} color="var(--luma-accent)" />
+                    <span>独立代理出口（支持本地桥接认证与运行中热切）</span>
+                  </span>
+                  {existingProfile?.hasProxyAuth && config.proxy === KEEP_PROXY_SENTINEL && (
+                    <Space size={6}>
+                      <Tag icon={<ShieldCheck size={11} />} color="green" style={{ margin: 0 }}>
+                        已保留 DPAPI 加密代理
+                      </Tag>
+                      <Button
+                        size="small"
+                        type="link"
+                        danger
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={() => {
+                          setConfig((prev) => ({ ...prev, proxy: '' }));
+                          setCustomProxyInput('');
+                          setSelectedRouteId('');
+                        }}
+                      >
+                        清除代理
+                      </Button>
+                    </Space>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: 10,
+                  }}
+                >
+                  <Select
+                    allowClear
+                    showSearch
+                    placeholder="从代理 IP 库选择线路（推荐）"
+                    value={selectedRouteId || undefined}
+                    onChange={(v) => {
+                      setSelectedRouteId(v || '');
+                      if (v) setCustomProxyInput('');
+                    }}
+                    options={routes.map((r) => ({
+                      value: r.id,
+                      label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
+                    }))}
+                  />
+                  <Input
+                    placeholder="或粘贴自定义代理（socks5://user:pass@ip:port / ip:port:user:pass）"
+                    value={customProxyInput}
+                    onChange={(e) => {
+                      setCustomProxyInput(e.target.value);
+                      if (e.target.value.trim()) setSelectedRouteId('');
+                    }}
+                  />
+                </div>
+                <div
+                  style={{
+                    marginTop: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: 12,
+                    color: 'var(--luma-text-secondary)',
+                  }}
+                >
+                  <span>选择代理库线路后自动按出口地区对齐时区与语言指纹</span>
+                  <Switch size="small" checked={syncGeo} onChange={setSyncGeo} />
+                </div>
+              </div>
+            </div>
+
+            {/* Collapsible Advanced Sections */}
+            <Collapse
+              defaultActiveKey={[]}
+              items={[
+                {
+                  key: 'fp-46',
+                  label: (
+                    <span style={{ fontWeight: 600 }}>
+                      高级指纹配置（完整 46 项底层参数 · 当前 Seed {fp.seed}）
+                    </span>
+                  ),
+                  children: (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
+                        <Space>
+                          <Switch
+                            checked={fp.enabled}
+                            onChange={(v) => updateFp('enabled', v)}
+                          />
+                          <span style={{ fontWeight: 500 }}>启用底层抗关联指纹保护</span>
+                        </Space>
+                        <Space size={8}>
+                          <Button size="small" onClick={() => void handleRandomize(fp.os, 'hardware')}>
+                            仅随机硬件/显卡
+                          </Button>
+                          <Button
+                            size="small"
+                            type="primary"
+                            ghost
+                            icon={<Dices size={13} />}
+                            onClick={() => void handleRandomize(fp.os, 'all')}
+                          >
+                            重新随机全部 46 项
+                          </Button>
+                        </Space>
+                      </div>
+
+                      {/* Group 1: OS & UA */}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>操作系统</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.os}
+                            onChange={(v) => void handleRandomize(v, 'all')}
+                            options={[
+                              { value: 'windows', label: 'Windows' },
+                              { value: 'macos', label: 'macOS' },
+                              { value: 'linux', label: 'Linux' },
+                              { value: 'android', label: 'Android' },
+                              { value: 'ios', label: 'iOS' },
+                            ]}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>系统版本</div>
+                          <Input
+                            value={fp.osVersion}
+                            onChange={(e) => updateFp('osVersion', e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>浏览器主版本</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.browserVersion}
+                            onChange={(v) => updateFp('browserVersion', v)}
+                            options={['159', '150', '146', '144', '140', '134'].map((v) => ({
+                              value: v,
+                              label: `v${v}`,
+                            }))}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>指纹种子 (Seed)</div>
+                          <InputNumber
+                            style={{ width: '100%' }}
+                            min={1}
+                            value={fp.seed}
+                            onChange={(v) => updateFp('seed', Number(v) || 1)}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr 140px', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>UA 模式</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.userAgentMode}
+                            onChange={(v) => updateFp('userAgentMode', v)}
+                            options={[
+                              { value: 'auto', label: '自动对齐' },
+                              { value: 'custom', label: '自定义' },
+                            ]}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>User-Agent</div>
+                          <Input
+                            value={fp.userAgent}
+                            onChange={(e) => updateFp('userAgent', e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>Platform</div>
+                          <Input
+                            value={fp.platform}
+                            onChange={(e) => updateFp('platform', e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Group 2: Geo, Timezone, Language, WebRTC */}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>时区模式 / 时区</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '42%' }}
+                              value={fp.timezoneMode}
+                              onChange={(v) => updateFp('timezoneMode', v)}
+                              options={[
+                                { value: 'ip', label: '随 IP' },
+                                { value: 'custom', label: '自定义' },
+                                { value: 'system', label: '跟随本机' },
+                              ]}
+                            />
+                            <Select
+                              showSearch
+                              style={{ width: '58%' }}
+                              value={fp.timezone}
+                              onChange={(v) => updateFp('timezone', v)}
+                              options={TIMEZONE_PRESETS.map((tz) => ({ value: tz, label: tz }))}
+                            />
+                          </Space.Compact>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>语言模式 / Accept-Language</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '40%' }}
+                              value={fp.languageMode}
+                              onChange={(v) => updateFp('languageMode', v)}
+                              options={[
+                                { value: 'ip', label: '随 IP' },
+                                { value: 'custom', label: '自定义' },
+                                { value: 'system', label: '本机' },
+                              ]}
+                            />
+                            <Input
+                              style={{ width: '60%' }}
+                              value={fp.languages.join(', ')}
+                              onChange={(e) =>
+                                updateFp(
+                                  'languages',
+                                  e.target.value
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean)
+                                )
+                              }
+                            />
+                          </Space.Compact>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>WebRTC 策略</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.webrtc}
+                            onChange={(v) => updateFp('webrtc', v)}
+                            options={[
+                              { value: 'disabled', label: '禁用防泄漏（推荐）' },
+                              { value: 'proxy_only', label: '仅走代理 UDP' },
+                              { value: 'replace', label: '替换出口 IP' },
+                              { value: 'real', label: '真实本机' },
+                            ]}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>地理位置权限</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.geolocationMode}
+                            onChange={(v) => updateFp('geolocationMode', v)}
+                            options={[
+                              { value: 'prompt', label: '询问（匹配代理）' },
+                              { value: 'ip', label: '按 IP 自动填充' },
+                              { value: 'custom', label: '自定义经纬度' },
+                              { value: 'block', label: '拒绝访问' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+
+                      {fp.geolocationMode === 'custom' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                          <InputNumber
+                            addonBefore="纬度"
+                            style={{ width: '100%' }}
+                            value={fp.geoLatitude}
+                            onChange={(v) => updateFp('geoLatitude', Number(v) || 0)}
+                          />
+                          <InputNumber
+                            addonBefore="经度"
+                            style={{ width: '100%' }}
+                            value={fp.geoLongitude}
+                            onChange={(v) => updateFp('geoLongitude', Number(v) || 0)}
+                          />
+                          <InputNumber
+                            addonBefore="精度(m)"
+                            style={{ width: '100%' }}
+                            value={fp.geoAccuracy}
+                            onChange={(v) => updateFp('geoAccuracy', Number(v) || 35)}
+                          />
+                        </div>
+                      )}
+
+                      {fp.webrtc === 'replace' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                          <Input
+                            addonBefore="公网 IP"
+                            value={fp.webrtcPublicIp}
+                            onChange={(e) => updateFp('webrtcPublicIp', e.target.value)}
+                          />
+                          <Input
+                            addonBefore="内网 IP"
+                            value={fp.webrtcLocalIp}
+                            onChange={(e) => updateFp('webrtcLocalIp', e.target.value)}
+                          />
+                        </div>
+                      )}
+
+                      {/* Group 3: Screen & Hardware */}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>屏幕模式</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.screenMode}
+                            onChange={(v) => updateFp('screenMode', v)}
+                            options={[
+                              { value: 'custom', label: '自定义分辨率' },
+                              { value: 'real', label: '跟随显示器' },
+                            ]}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>分辨率预设</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={`${fp.screenWidth}x${fp.screenHeight}`}
+                            onChange={(val) => {
+                              const [w, h] = val.split('x').map(Number);
+                              if (w && h) {
+                                updateFp('screenWidth', w);
+                                updateFp('screenHeight', h);
+                              }
+                            }}
+                            options={RESOLUTION_PRESETS.map((r) => ({
+                              value: `${r.w}x${r.h}`,
+                              label: r.label,
+                            }))}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>CPU 核数 / 内存 GB</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.cpuCores}
+                              onChange={(v) => updateFp('cpuCores', v)}
+                              options={[2, 4, 6, 8, 12, 16, 24].map((n) => ({
+                                value: n,
+                                label: `${n} 核`,
+                              }))}
+                            />
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.deviceMemory}
+                              onChange={(v) => updateFp('deviceMemory', v)}
+                              options={[4, 8, 16, 32].map((n) => ({
+                                value: n,
+                                label: `${n} GB`,
+                              }))}
+                            />
+                          </Space.Compact>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>缩放 DPR / 色深</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.devicePixelRatio}
+                              onChange={(v) => updateFp('devicePixelRatio', v)}
+                              options={[1, 1.25, 1.5, 2].map((n) => ({ value: n, label: `${n}x` }))}
+                            />
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.colorDepth}
+                              onChange={(v) => updateFp('colorDepth', v)}
+                              options={[24, 30, 32].map((n) => ({ value: n, label: `${n}bit` }))}
+                            />
+                          </Space.Compact>
+                        </div>
+                      </div>
+
+                      {/* Group 4: Canvas, WebGL, Audio, Fonts, Media, PortScan */}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>Canvas 指纹</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.canvas}
+                            onChange={(v) => updateFp('canvas', v)}
+                            options={[
+                              { value: 'noise', label: '确定性噪点' },
+                              { value: 'real', label: '真实' },
+                              { value: 'block', label: '屏蔽读取' },
+                            ]}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>WebGL 图像 / 元数据</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.webglImage}
+                              onChange={(v) => updateFp('webglImage', v)}
+                              options={[
+                                { value: 'noise', label: '噪点' },
+                                { value: 'real', label: '真实' },
+                              ]}
+                            />
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.webglMetadata}
+                              onChange={(v) => updateFp('webglMetadata', v)}
+                              options={[
+                                { value: 'custom', label: '伪装' },
+                                { value: 'real', label: '真实' },
+                              ]}
+                            />
+                          </Space.Compact>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>Audio / ClientRects</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.audio}
+                              onChange={(v) => updateFp('audio', v)}
+                              options={[
+                                { value: 'noise', label: '噪点' },
+                                { value: 'real', label: '真实' },
+                              ]}
+                            />
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.clientRects}
+                              onChange={(v) => updateFp('clientRects', v)}
+                              options={[
+                                { value: 'noise', label: '噪点' },
+                                { value: 'real', label: '真实' },
+                              ]}
+                            />
+                          </Space.Compact>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>媒体设备 / 语音库</div>
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.mediaDevices}
+                              onChange={(v) => updateFp('mediaDevices', v)}
+                              options={[
+                                { value: 'noise', label: '噪点' },
+                                { value: 'real', label: '真实' },
+                                { value: 'block', label: '隐藏' },
+                              ]}
+                            />
+                            <Select
+                              style={{ width: '50%' }}
+                              value={fp.speechVoices}
+                              onChange={(v) => updateFp('speechVoices', v)}
+                              options={[
+                                { value: 'noise', label: '噪点' },
+                                { value: 'real', label: '真实' },
+                              ]}
+                            />
+                          </Space.Compact>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>WebGL Vendor</div>
+                          <Input
+                            value={fp.webglVendor}
+                            onChange={(e) => updateFp('webglVendor', e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>WebGL Renderer</div>
+                          <Input
+                            value={fp.webglRenderer}
+                            onChange={(e) => updateFp('webglRenderer', e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>设备名称 (Hostname)</div>
+                          <Input
+                            value={fp.deviceName}
+                            onChange={(e) => updateFp('deviceName', e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>MAC 地址标识</div>
+                          <Input
+                            value={fp.macAddress}
+                            onChange={(e) => updateFp('macAddress', e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>Do Not Track</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.doNotTrack}
+                            onChange={(v) => updateFp('doNotTrack', v)}
+                            options={[
+                              { value: 'default', label: '默认（不发送）' },
+                              { value: 'on', label: '开启 (1)' },
+                              { value: 'off', label: '关闭 (0)' },
+                            ]}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, marginBottom: 4 }}>字体伪装模式</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={fp.fontsMode}
+                            onChange={(v) => updateFp('fontsMode', v)}
+                            options={[
+                              { value: 'custom', label: '白名单字体集' },
+                              { value: 'real', label: '真实系统字体' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+                        <Space>
+                          <Switch
+                            size="small"
+                            checked={fp.portScanProtection}
+                            onChange={(v) => updateFp('portScanProtection', v)}
+                          />
+                          <span style={{ fontSize: 12.5 }}>本机端口扫描防护</span>
+                        </Space>
+                        <Space>
+                          <Switch
+                            size="small"
+                            checked={fp.hardwareAcceleration}
+                            onChange={(v) => updateFp('hardwareAcceleration', v)}
+                          />
+                          <span style={{ fontSize: 12.5 }}>启用 GPU 硬件加速</span>
+                        </Space>
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'ext-startup',
+                  label: <span style={{ fontWeight: 600 }}>扩展挂载与启动页</span>,
+                  children: (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                      <div>
+                        <div style={{ fontSize: 12.5, marginBottom: 5 }}>从扩展库挂载扩展</div>
+                        <Select
+                          mode="multiple"
+                          style={{ width: '100%' }}
+                          placeholder="选择需要随此窗口加载的扩展（Chromium 系支持）"
+                          value={config.extensionIds}
+                          onChange={(ids) => setConfig((prev) => ({ ...prev, extensionIds: ids }))}
+                          options={(bootstrap?.extensions ?? []).map((ext) => ({
+                            value: ext.id,
+                            label: `${ext.name} v${ext.version}${ext.group ? ` [${ext.group}]` : ''}`,
+                          }))}
+                        />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 12.5, marginBottom: 5 }}>启动主页 URL</div>
+                          <Input
+                            placeholder="留空则打开空白页，例如 https://sellercentral.amazon.com"
+                            value={config.home}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, home: e.target.value }))}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12.5, marginBottom: 5 }}>默认搜索引擎</div>
+                          <Select
+                            style={{ width: '100%' }}
+                            value={config.engine}
+                            onChange={(v) => setConfig((prev) => ({ ...prev, engine: v }))}
+                            options={[
+                              { value: 'google', label: 'Google' },
+                              { value: 'bing', label: 'Bing' },
+                              { value: 'duckduckgo', label: 'DuckDuckGo' },
+                              { value: 'baidu', label: 'Baidu' },
+                              { value: 'yahoo', label: 'Yahoo' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 12.5, marginBottom: 5 }}>额外启动标签页（每行一个 URL）</div>
+                        <Input.TextArea
+                          rows={3}
+                          placeholder="https://browserleaks.com/ip"
+                          value={config.pages.join('\n')}
+                          onChange={(e) =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              pages: e.target.value
+                                .split('\n')
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'prefs-window',
+                  label: <span style={{ fontWeight: 600 }}>窗口尺寸、媒体与桥接偏好</span>,
+                  children: (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        <InputNumber
+                          addonBefore="宽"
+                          min={640}
+                          max={3840}
+                          style={{ width: '100%' }}
+                          value={config.width}
+                          onChange={(v) => setConfig((prev) => ({ ...prev, width: Number(v) || 1280 }))}
+                        />
+                        <InputNumber
+                          addonBefore="高"
+                          min={480}
+                          max={2160}
+                          style={{ width: '100%' }}
+                          value={config.height}
+                          onChange={(v) => setConfig((prev) => ({ ...prev, height: Number(v) || 840 }))}
+                        />
+                        <Select
+                          value={config.placement}
+                          onChange={(v) => setConfig((prev) => ({ ...prev, placement: v }))}
+                          options={[
+                            { value: 'default', label: '默认位置' },
+                            { value: 'center', label: '屏幕居中' },
+                            { value: 'maximized', label: '启动最大化' },
+                            { value: 'left', label: '左侧半屏' },
+                            { value: 'right', label: '右侧半屏' },
+                          ]}
+                        />
+                      </div>
+                      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+                        <Space>
+                          <Switch
+                            size="small"
+                            checked={config.bridgeAlways}
+                            onChange={(v) => setConfig((prev) => ({ ...prev, bridgeAlways: v }))}
+                          />
+                          <span style={{ fontSize: 12.5 }}>始终启用本地代理桥接（支持热切代理）</span>
+                        </Space>
+                        <Space>
+                          <Switch
+                            size="small"
+                            checked={config.restore}
+                            onChange={(v) => setConfig((prev) => ({ ...prev, restore: v }))}
+                          />
+                          <span style={{ fontSize: 12.5 }}>启动恢复上次标签页</span>
+                        </Space>
+                        <Space>
+                          <Switch
+                            size="small"
+                            checked={config.mute}
+                            onChange={(v) => setConfig((prev) => ({ ...prev, mute: v }))}
+                          />
+                          <span style={{ fontSize: 12.5 }}>窗口静音</span>
+                        </Space>
+                        <Space>
+                          <Switch
+                            size="small"
+                            checked={config.blockImages}
+                            onChange={(v) => setConfig((prev) => ({ ...prev, blockImages: v }))}
+                          />
+                          <span style={{ fontSize: 12.5 }}>省流模式（屏蔽图片）</span>
+                        </Space>
+                      </div>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </div>
+
+          {/* Sticky Live Fingerprint Summary Card */}
+          <aside className="luma-editor-sticky">
+            <div className="luma-subtle-box" style={{ padding: '16px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 12,
+                }}
+              >
+                <span style={{ fontWeight: 650, fontSize: 14 }}>实时环境摘要</span>
+                <Tag color={fp.enabled ? 'green' : 'default'} style={{ margin: 0 }}>
+                  {fp.enabled ? '46 项指纹已防护' : '原生模式'}
+                </Tag>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>内核引擎</span>
+                  <span style={{ fontWeight: 600, textAlign: 'right' }}>
+                    {getEngineDisplayName(config.runtime, fp.browserVersion)}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>系统身份</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
+                    <OsIcon os={fp.os} size={13} />
+                    {fp.os.toUpperCase()} {fp.osVersion}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)', flexShrink: 0 }}>出口代理</span>
+                  <span
+                    style={{
+                      fontWeight: 500,
+                      textAlign: 'right',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {proxyPreviewLabel}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>时区 / 语言</span>
+                  <span style={{ textAlign: 'right' }}>
+                    {fp.timezone} · {fp.languages[0] || 'auto'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>屏幕 / 硬件</span>
+                  <span className="tabular-nums" style={{ textAlign: 'right' }}>
+                    {fp.screenWidth}×{fp.screenHeight} · {fp.cpuCores}C/{fp.deviceMemory}G
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>WebRTC / 端口防护</span>
+                  <span style={{ textAlign: 'right' }}>
+                    {fp.webrtc} · {fp.portScanProtection ? '已防护' : '关闭'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ color: 'var(--luma-text-muted)' }}>噪点矩阵</span>
+                  <span style={{ textAlign: 'right' }}>
+                    Canvas({fp.canvas}) / Audio({fp.audio})
+                  </span>
+                </div>
+                <Divider style={{ margin: '4px 0' }} />
+                <div>
+                  <div style={{ color: 'var(--luma-text-muted)', marginBottom: 4, fontSize: 11.5 }}>
+                    WebGL Renderer
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: 'var(--luma-text-secondary)',
+                      lineHeight: 1.45,
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {fp.webglRenderer}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: 'var(--luma-text-muted)', marginBottom: 4, fontSize: 11.5 }}>
+                    User-Agent
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: 'var(--luma-text-secondary)',
+                      lineHeight: 1.45,
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {fp.userAgent}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <footer className="luma-editor-footer">
+        <Space size={8}>
+          <Button icon={<ArrowLeft size={14} />} onClick={() => setPage('windows')}>
+            返回窗口列表
+          </Button>
+          <Button icon={<BookmarkPlus size={14} />} onClick={() => setTplModalOpen(true)}>
+            存为模板
+          </Button>
+        </Space>
+        <Space size={8}>
+          <Button onClick={() => setPage('windows')}>取消</Button>
+          <Button
+            type="primary"
+            icon={<Save size={14} />}
+            loading={saving}
+            data-testid="editor-save-btn"
+            onClick={() => void handleSave(false)}
+          >
+            {editingProfileId > 0 ? '保存修改' : batchCount > 1 ? `批量创建 (${batchCount})` : '保存窗口'}
+          </Button>
+          {batchCount === 1 && (
+            <Button
+              type="primary"
+              ghost
+              icon={<Play size={14} />}
+              loading={saving}
+              onClick={() => void handleSave(true)}
+            >
+              保存并打开
+            </Button>
+          )}
+        </Space>
+      </footer>
+
+      <Modal
+        title="保存为环境模板"
+        open={tplModalOpen}
+        onCancel={() => setTplModalOpen(false)}
+        onOk={() => void handleSaveTemplate()}
+        okText="保存模板"
+      >
+        <Input
+          placeholder="输入模板名称，例如：美西住宅 Win11 标准模板"
+          value={tplName}
+          onChange={(e) => setTplName(e.target.value)}
+        />
+      </Modal>
+    </div>
+  );
+};

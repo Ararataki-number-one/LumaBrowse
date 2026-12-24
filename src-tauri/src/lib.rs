@@ -9,7 +9,11 @@ pub mod network;
 use crate::browser::win32_layout;
 use crate::core::state::AppState;
 use std::path::PathBuf;
-use tauri::WindowEvent;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tauri::{Emitter, WindowEvent};
 
 fn resolve_data_dir() -> PathBuf {
     if let Some(custom) = std::env::var_os("LUMA_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -34,6 +38,9 @@ pub fn run() {
     let state = AppState::init(data_dir, exe_dir).expect("failed to initialize LumaBrowse state");
     let state_for_setup = state.clone();
     let state_for_exit = state.clone();
+    let last_maximized = Arc::new(AtomicBool::new(false));
+    let last_maximized_setup = last_maximized.clone();
+    let last_maximized_events = last_maximized.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -54,6 +61,14 @@ pub fn run() {
             .data_directory(state_for_setup.data_dir.join("manager_webview"));
 
             if bg {
+                if let Some(port) = std::env::var("LUMA_TEST_CDP_PORT")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                    .filter(|&p| p > 0)
+                {
+                    builder =
+                        builder.additional_browser_args(&format!("--remote-debugging-port={port}"));
+                }
                 builder = builder
                     .focused(false)
                     .focusable(false)
@@ -72,6 +87,7 @@ pub fn run() {
                 let raw = hwnd.0 as isize;
                 win32_layout::apply_win11_style(raw, dark);
                 let _ = win32_layout::show_manager_window(raw);
+                last_maximized_setup.store(win32_layout::is_maximized(raw), Ordering::SeqCst);
             }
             // Auto-start Control API only if explicitly enabled by user preferences
             let api_enabled = state_for_setup.library.read().unwrap().prefs.api_enabled;
@@ -85,8 +101,26 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |win, event| {
-            if win.label() == "main" && matches!(event, WindowEvent::Destroyed) {
-                state_for_exit.shutdown_all();
+            if win.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Destroyed => {
+                    state_for_exit.shutdown_all();
+                }
+                WindowEvent::Resized(_) => {
+                    if let Ok(hwnd) = win.hwnd() {
+                        let now_max = win32_layout::is_maximized(hwnd.0 as isize);
+                        let prev = last_maximized_events.swap(now_max, Ordering::SeqCst);
+                        if prev != now_max {
+                            let _ = win.emit(
+                                "window-maximized-changed",
+                                serde_json::json!({ "maximized": now_max }),
+                            );
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

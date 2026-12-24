@@ -1,0 +1,377 @@
+import React, { useState } from 'react';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+} from 'antd';
+import {
+  ArrowRightLeft,
+  Database,
+  Download,
+  FolderOpen,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
+import { api, isTauriRuntime } from '../api/client';
+import type { BackupPreview, MigrationReport, ProfileConfig } from '../api/types';
+import { useAppStore } from '../store/useAppStore';
+import { formatProfileCode } from '../theme/tokens';
+
+export const DataPage: React.FC = () => {
+  const { message } = AntApp.useApp();
+  const { bootstrap, refreshState } = useAppStore();
+
+  const [migrating, setMigrating] = useState(false);
+  const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
+
+  // Batch settings import
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importPreview, setImportPreview] = useState<ProfileConfig[]>([]);
+
+  // Per-profile backup/restore
+  const [backupProfileId, setBackupProfileId] = useState<number | undefined>(
+    bootstrap?.profiles[0]?.id
+  );
+  const [encryptBackup, setEncryptBackup] = useState(true);
+  const [restorePreview, setRestorePreview] = useState<{
+    profileId: number;
+    path: string;
+    preview: BackupPreview;
+  } | null>(null);
+
+  const profiles = bootstrap?.profiles.filter((p) => p.trashed === 0) ?? [];
+
+  const handleMigrateV12 = async (customPick = false) => {
+    setMigrating(true);
+    try {
+      let sourcePath: string | undefined;
+      if (customPick && isTauriRuntime()) {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const sel = await open({
+          title: '选择 LumaBrowse v1.2 profiles.json',
+          filters: [{ name: 'JSON', extensions: ['json'] }],
+        });
+        if (!sel || Array.isArray(sel)) {
+          setMigrating(false);
+          return;
+        }
+        sourcePath = sel;
+      }
+      const report = await api.importV12Data(sourcePath);
+      setMigrationReport(report || null);
+      await refreshState();
+      message.success('已完成 v1.2 数据无损迁移');
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const handleExportSettings = async () => {
+    try {
+      if (!isTauriRuntime()) {
+        message.info('桌面运行态下将弹出保存对话框导出脱敏配置文件');
+        return;
+      }
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const dest = await save({
+        title: '导出 LumaBrowse v2 配置（不含敏感凭据明文）',
+        defaultPath: 'lumabrowse-v2-settings.json',
+      });
+      if (!dest) return;
+      const n = await api.exportSettingsJson(dest);
+      message.success(`已安全导出 ${n} 个窗口配置`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handlePreviewSettingsImport = async () => {
+    if (!importText.trim()) {
+      message.warning('请粘贴 JSON / CSV / TSV 文本');
+      return;
+    }
+    try {
+      const parsed = await api.importSettingsPreview(importText.trim());
+      setImportPreview(parsed || []);
+      message.success(`已解析 ${parsed?.length ?? 0} 条待导入窗口配置`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handleCommitSettingsImport = async () => {
+    try {
+      const ids = await api.importSettingsCommit(importText.trim());
+      setImportModalOpen(false);
+      setImportText('');
+      setImportPreview([]);
+      await refreshState();
+      message.success(`已导入 ${ids?.length ?? 0} 个浏览器窗口`);
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handleExportProfileBackup = async () => {
+    if (!backupProfileId) {
+      message.warning('请先选择目标窗口');
+      return;
+    }
+    if (!isTauriRuntime()) {
+      message.info('桌面运行态下将弹出保存对话框导出单窗口备份');
+      return;
+    }
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const dest = await save({
+        title: '导出单窗口备份文件',
+        defaultPath: `profile-${backupProfileId}.lumabak.json`,
+      });
+      if (!dest) return;
+      await api.exportProfileBackup(backupProfileId, dest, encryptBackup);
+      message.success(encryptBackup ? '已导出 DPAPI 加密单窗口备份' : '已导出单窗口配置备份');
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const handlePreviewProfileRestore = async () => {
+    if (!backupProfileId) {
+      message.warning('请先选择目标窗口');
+      return;
+    }
+    if (!isTauriRuntime()) {
+      message.info('桌面运行态下将弹出文件选择框进行备份差异预览');
+      return;
+    }
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const sel = await open({
+        title: '选择窗口备份文件预览差异',
+        filters: [{ name: 'Backup JSON', extensions: ['json'] }],
+      });
+      if (!sel || Array.isArray(sel)) return;
+      const preview = await api.previewProfileBackup(backupProfileId, sel);
+      setRestorePreview({ profileId: backupProfileId, path: sel, preview });
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  return (
+    <div className="luma-page-scroll">
+      <div className="luma-kpi-strip">
+        <div className="luma-kpi-item">
+          <span className="luma-kpi-label">持久化引擎</span>
+          <span className="luma-kpi-value" style={{ fontSize: 16 }}>
+            redb ACID + DPAPI
+          </span>
+        </div>
+        <div className="luma-kpi-item">
+          <span className="luma-kpi-label">DPAPI 保护代理</span>
+          <span className="luma-kpi-value tabular-nums">{bootstrap?.dpapi.encryptedProxies ?? 0}</span>
+        </div>
+        <div className="luma-kpi-item">
+          <span className="luma-kpi-label">DPAPI 保护账号</span>
+          <span className="luma-kpi-value tabular-nums">{bootstrap?.dpapi.encryptedAccounts ?? 0}</span>
+        </div>
+        <div className="luma-kpi-item">
+          <span className="luma-kpi-label">数据目录</span>
+          <Button
+            size="small"
+            icon={<FolderOpen size={13} />}
+            style={{ width: 'fit-content', marginTop: 2 }}
+            onClick={() => void api.openDataDir()}
+          >
+            打开本地目录
+          </Button>
+        </div>
+      </div>
+
+      {/* Card 1: v1.2 Migration */}
+      <div className="luma-surface-card" style={{ padding: '16px 18px', marginBottom: 14 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ArrowRightLeft size={16} color="var(--luma-accent)" />
+              <span>LumaBrowse v1.2 无损一键迁移</span>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+              自动迁移旧版窗口、46 项指纹、代理库、账号与扩展，并将旧版 WebView2 运行时无缝升级为真实独立 Chromium 内核。
+            </div>
+          </div>
+          <Space size={8}>
+            <Button type="primary" loading={migrating} onClick={() => void handleMigrateV12(false)}>
+              自动检测并迁移
+            </Button>
+            <Button loading={migrating} onClick={() => void handleMigrateV12(true)}>
+              手动选择 v1.2 文件
+            </Button>
+          </Space>
+        </div>
+
+        {migrationReport && (
+          <Alert
+            type="success"
+            showIcon
+            style={{ marginTop: 12, borderRadius: 8 }}
+            message={`迁移完成：导入 ${migrationReport.importedProfiles} 个窗口、${migrationReport.importedRoutes} 条代理、${migrationReport.importedAccounts} 条账号、${migrationReport.importedExtensions} 个扩展`}
+            description={`来源：${migrationReport.sourcePath}；其中 ${migrationReport.migratedWebview2Count} 个旧版 WebView2 窗口已自动升级为真实 Chromium 独立内核。`}
+          />
+        )}
+      </div>
+
+      {/* Card 2: Global JSON / CSV / TSV Export & Import */}
+      <div className="luma-surface-card" style={{ padding: '16px 18px', marginBottom: 14 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Database size={16} color="var(--luma-accent)" />
+              <span>全局配置导出与批量表格导入（JSON / CSV / TSV）</span>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+              所有导出自动过滤代理与账号明文密钥；导入前提供字段解析预览，确保数据安全可控。
+            </div>
+          </div>
+          <Space size={8}>
+            <Button icon={<Download size={14} />} onClick={() => void handleExportSettings()}>
+              导出脱敏 JSON
+            </Button>
+            <Button icon={<Upload size={14} />} onClick={() => setImportModalOpen(true)}>
+              批量导入 (JSON / CSV / TSV)
+            </Button>
+          </Space>
+        </div>
+      </div>
+
+      {/* Card 3: Per-Profile Encrypted Backup & Diff Restore */}
+      <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
+        <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+          <ShieldCheck size={16} color="var(--luma-success)" />
+          <span>单窗口 DPAPI 加密备份与差异对比恢复</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <Select
+            style={{ width: 240 }}
+            placeholder="选择目标窗口"
+            value={backupProfileId}
+            onChange={setBackupProfileId}
+            options={profiles.map((p) => ({
+              value: p.id,
+              label: `${formatProfileCode(p.id)} · ${p.config.name}`,
+            }))}
+          />
+          <Space size={6}>
+            <Switch size="small" checked={encryptBackup} onChange={setEncryptBackup} />
+            <span style={{ fontSize: 12.5 }}>DPAPI 加密导出</span>
+          </Space>
+          <Button icon={<Download size={14} />} onClick={() => void handleExportProfileBackup()}>
+            导出窗口备份
+          </Button>
+          <Button icon={<Upload size={14} />} onClick={() => void handlePreviewProfileRestore()}>
+            预览并恢复备份
+          </Button>
+        </div>
+      </div>
+
+      <Modal
+        title="批量导入窗口配置（JSON / CSV / TSV）"
+        open={importModalOpen}
+        onCancel={() => setImportModalOpen(false)}
+        width={620}
+        footer={[
+          <Button key="cancel" onClick={() => setImportModalOpen(false)}>
+            取消
+          </Button>,
+          <Button key="preview" onClick={() => void handlePreviewSettingsImport()}>
+            解析预览
+          </Button>,
+          <Button
+            key="commit"
+            type="primary"
+            disabled={importPreview.length === 0}
+            onClick={() => void handleCommitSettingsImport()}
+          >
+            确认导入 ({importPreview.length})
+          </Button>,
+        ]}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Input.TextArea
+            rows={7}
+            placeholder="粘贴 LumaBrowse JSON 配置，或带表头的 CSV/TSV（如 name,group,proxy,note,tags）"
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+          />
+          {importPreview.length > 0 && (
+            <div className="luma-subtle-box" style={{ padding: 10, maxHeight: 170, overflowY: 'auto' }}>
+              {importPreview.map((item, idx) => (
+                <div key={idx} style={{ fontSize: 12.5, padding: '3px 0' }}>
+                  <Tag color="blue" style={{ marginRight: 6 }}>
+                    {item.runtime}
+                  </Tag>
+                  <strong>{item.name}</strong> · {item.group || '默认项目'} · {item.note || '无备注'}
+                </div>
+              ))}
+            </div>
+          )}
+        </Space>
+      </Modal>
+
+      <Modal
+        title={`备份差异对比：${restorePreview?.preview.profileName || ''}`}
+        open={Boolean(restorePreview)}
+        onCancel={() => setRestorePreview(null)}
+        onOk={async () => {
+          if (!restorePreview) return;
+          await api.restoreProfileBackup(restorePreview.profileId, restorePreview.path);
+          setRestorePreview(null);
+          await refreshState();
+          message.success('已按备份文件恢复窗口配置');
+        }}
+        okText="确认覆盖恢复"
+        width={620}
+      >
+        {restorePreview && (
+          <Table
+            rowKey="field"
+            size="small"
+            pagination={false}
+            dataSource={restorePreview.preview.changes}
+            columns={[
+              { title: '字段', dataIndex: 'label', width: 130 },
+              { title: '当前值', dataIndex: 'before' },
+              { title: '备份值', dataIndex: 'after' },
+            ]}
+          />
+        )}
+      </Modal>
+    </div>
+  );
+};

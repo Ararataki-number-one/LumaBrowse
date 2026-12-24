@@ -41,7 +41,7 @@ try {
         }
 
         Write-Host '==> Building release binaries (lumabrowse + lumactl)...'
-        cargo build --release --bins
+        cargo build --release --bins --features custom-protocol
         if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 
         $raw = (cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu) -join "`n"

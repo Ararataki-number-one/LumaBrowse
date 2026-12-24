@@ -1,80 +1,98 @@
-import { useEffect, useState } from 'react';
-import { ConfigProvider, Descriptions, Space, Tag, Typography, Button, Card } from 'antd';
+import React, { useEffect } from 'react';
+import { App as AntApp, ConfigProvider, Result, Spin } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { api, isTauriRuntime } from './api/client';
-import type { BootstrapState } from './api/types';
+import { useAppStore } from './store/useAppStore';
+import { getAntdTheme } from './theme/tokens';
+import { AppShell } from './components/AppShell';
+import { CommandPalette } from './components/CommandPalette';
+import { ActivityDrawer } from './components/ActivityDrawer';
+import { ProfileDetailDrawer } from './components/ProfileDetailDrawer';
+import { WindowsPage } from './pages/WindowsPage';
+import { ProfileEditorPage } from './pages/ProfileEditorPage';
+import { ProjectsPage } from './pages/ProjectsPage';
+import { ProxiesPage } from './pages/ProxiesPage';
+import { AccountsPage } from './pages/AccountsPage';
+import { ExtensionsPage } from './pages/ExtensionsPage';
+import { KernelsPage } from './pages/KernelsPage';
+import { ApiMcpPage } from './pages/ApiMcpPage';
+import { DataPage } from './pages/DataPage';
+import { SettingsPage } from './pages/SettingsPage';
 
-export function App() {
-  const [state, setState] = useState<BootstrapState | null>(null);
-  const [error, setError] = useState<string>('');
+const PageRouter: React.FC = () => {
+  const { page, loading, error, bootstrap } = useAppStore();
 
-  const load = async () => {
-    try {
-      setError('');
-      const data = await api.getBootstrapState();
-      setState(data);
-    } catch (e) {
-      setError(String(e));
-    }
-  };
+  if (loading && !bootstrap) {
+    return (
+      <div
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Spin size="large" tip="正在初始化 LumaBrowse v2 隔离工作台..." />
+      </div>
+    );
+  }
+
+  if (error && !bootstrap) {
+    return (
+      <div style={{ padding: 32 }}>
+        <Result status="error" title="状态初始化失败" subTitle={error} />
+      </div>
+    );
+  }
+
+  switch (page) {
+    case 'create':
+      return <ProfileEditorPage />;
+    case 'projects':
+      return <ProjectsPage />;
+    case 'proxies':
+      return <ProxiesPage />;
+    case 'accounts':
+      return <AccountsPage />;
+    case 'extensions':
+      return <ExtensionsPage />;
+    case 'kernels':
+      return <KernelsPage />;
+    case 'api':
+      return <ApiMcpPage />;
+    case 'data':
+      return <DataPage />;
+    case 'settings':
+      return <SettingsPage />;
+    case 'windows':
+    default:
+      return <WindowsPage />;
+  }
+};
+
+export const App: React.FC = () => {
+  const resolvedDark = useAppStore((s) => s.resolvedDark);
+  const init = useAppStore((s) => s.init);
 
   useEffect(() => {
-    void load();
-  }, []);
+    let cleanup: (() => void) | undefined;
+    void init().then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, [init]);
 
   return (
-    <ConfigProvider
-      locale={zhCN}
-      theme={{
-        token: {
-          colorPrimary: '#1684ff',
-          borderRadius: 8,
-        },
-      }}
-    >
-      <div style={{ padding: 24, minHeight: '100vh', background: '#f6f9ff' }}>
-        <Card
-          title={
-            <Space>
-              <Typography.Title level={4} style={{ margin: 0 }}>
-                LumaBrowse v{state?.version ?? '2.0.0'}
-              </Typography.Title>
-              <Tag color={isTauriRuntime() ? 'blue' : 'gold'}>
-                {isTauriRuntime() ? 'Tauri v2 Native' : 'Browser Preview Mock'}
-              </Tag>
-            </Space>
-          }
-          extra={
-            <Button type="primary" size="small" onClick={() => void load()}>
-              刷新状态
-            </Button>
-          }
-        >
-          {error ? (
-            <Typography.Text type="danger">{error}</Typography.Text>
-          ) : state ? (
-            <Descriptions column={2} size="small" bordered>
-              <Descriptions.Item label="数据目录">{state.dataDir}</Descriptions.Item>
-              <Descriptions.Item label="静默后台模式">
-                {state.backgroundTestMode ? '已启用 (0 前台抢占)' : '标准桌面模式'}
-              </Descriptions.Item>
-              <Descriptions.Item label="隔离窗口">{state.profiles.length} 个</Descriptions.Item>
-              <Descriptions.Item label="代理 IP">{state.routes.length} 条</Descriptions.Item>
-              <Descriptions.Item label="DPAPI 本机加密">
-                已启用（代理 {state.dpapi.encryptedProxies} · 账号 {state.dpapi.encryptedAccounts}）
-              </Descriptions.Item>
-              <Descriptions.Item label="已探测真内核">
-                {state.detectedEngines
-                  .filter((e) => e.available)
-                  .map((e) => `${e.detectedName || e.name} ${e.version}`)
-                  .join(' / ') || '尚未安装'}
-              </Descriptions.Item>
-            </Descriptions>
-          ) : (
-            <Typography.Text type="secondary">正在连接 Rust 后端...</Typography.Text>
-          )}
-        </Card>
-      </div>
+    <ConfigProvider locale={zhCN} theme={getAntdTheme(resolvedDark)}>
+      <AntApp message={{ top: 58, maxCount: 3 }}>
+        <AppShell>
+          <PageRouter />
+        </AppShell>
+        <ProfileDetailDrawer />
+        <CommandPalette />
+        <ActivityDrawer />
+      </AntApp>
     </ConfigProvider>
   );
-}
+};
