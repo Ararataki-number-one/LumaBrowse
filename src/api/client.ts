@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type {
   ActivityEntry,
   BackupPreview,
@@ -32,9 +34,11 @@ import type {
   ProfileView,
   ProxyProbeProgressEvent,
   ProxyTrafficEvent,
+  PruneCachesReport,
   PurgeTrashReport,
   RouteInput,
   RouteView,
+  StorageUsageReport,
   ThemeMode,
   TotpPreview,
   WindowRectView,
@@ -50,7 +54,6 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   if (!isTauriRuntime()) {
     return mockInvoke<T>(cmd, args);
   }
-  const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(cmd, args);
 }
 
@@ -61,7 +64,6 @@ async function tauriListen<T>(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  const { listen } = await import('@tauri-apps/api/event');
   return listen<T>(event, (ev) => handler(ev.payload));
 }
 
@@ -164,7 +166,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.8.0',
+  version: '2.9.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -366,6 +368,40 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       return { removed: 0, kept: mockState.routes.length, remappedProfiles: 0 } as T;
     case 'purge_trashed_profiles':
       return { purgedCount: 0, freedBytes: 0 } as T;
+    case 'analyze_storage_usage':
+      return {
+        dataDir: mockState.dataDir,
+        totalBytes: 245 * 1024 * 1024,
+        databaseBytes: 180 * 1024,
+        kernelsBytes: 189 * 1024 * 1024,
+        extensionsBytes: 12 * 1024 * 1024,
+        profilesStateBytes: 14 * 1024 * 1024,
+        prunableCacheBytes: 30 * 1024 * 1024,
+        runningCacheBytes: 0,
+        profileCount: 2,
+        topProfiles: [
+          {
+            profileId: 1,
+            profileName: '日本旗舰店 · 01',
+            running: false,
+            trashed: false,
+            totalBytes: 28 * 1024 * 1024,
+            cacheBytes: 20 * 1024 * 1024,
+            stateBytes: 8 * 1024 * 1024,
+          },
+          {
+            profileId: 2,
+            profileName: '美西投放 · 02',
+            running: false,
+            trashed: false,
+            totalBytes: 16 * 1024 * 1024,
+            cacheBytes: 10 * 1024 * 1024,
+            stateBytes: 6 * 1024 * 1024,
+          },
+        ],
+      } as T;
+    case 'prune_profile_caches':
+      return { cleanedProfiles: 2, skippedRunning: 0, freedBytes: 30 * 1024 * 1024 } as T;
     case 'window_is_maximized':
       return false as T;
     case 'fetch_kernel_catalog':
@@ -435,6 +471,9 @@ export const api = {
     tauriInvoke<ProfileView>('restore_profile_backup', { profileId, sourcePath }),
   clearProfileData: (profileId: number, clearAll: boolean) =>
     tauriInvoke<void>('clear_profile_data', { profileId, clearAll }),
+  analyzeStorageUsage: () => tauriInvoke<StorageUsageReport>('analyze_storage_usage'),
+  pruneProfileCaches: (ids?: number[]) =>
+    tauriInvoke<PruneCachesReport>('prune_profile_caches', { ids: ids ?? null }),
 
   // Profiles, Projects, Templates, Tags, Live Tabs
   listProfiles: () => tauriInvoke<ProfileView[]>('list_profiles'),

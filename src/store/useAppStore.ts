@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, type UnlistenFn } from '../api/client';
+import { api, isTauriRuntime, type UnlistenFn } from '../api/client';
 import type {
   ActivityEntry,
   BootstrapState,
@@ -11,6 +11,12 @@ import type {
 } from '../api/types';
 import { resolveThemeDark } from '../theme/tokens';
 import { useTelemetryStore } from './useTelemetryStore';
+
+// Overlap Rust bootstrap IPC + maximized query with React initial mount for faster cold start
+let earlyBootPromise: Promise<[BootstrapState, boolean]> | null =
+  isTauriRuntime()
+    ? Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)])
+    : null;
 
 export type NavPage =
   | 'windows'
@@ -104,11 +110,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       set({ loading: true, error: null });
-      const data = await api.getBootstrapState();
+      const bootTask =
+        earlyBootPromise ??
+        Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)]);
+      earlyBootPromise = null;
+      const [data, maximized] = await bootTask;
       const dark = resolveThemeDark(data.prefs.theme);
       applyThemeAttr(dark);
       useTelemetryStore.getState().syncFromRunning(data.running);
-      const maximized = await api.windowIsMaximized().catch(() => false);
       set({
         bootstrap: data,
         loading: false,
@@ -119,14 +128,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ loading: false, error: String(e) });
     }
 
-    unlisteners.push(
-      await api.onStateChanged(() => {
+    const registered = await Promise.all([
+      api.onStateChanged(() => {
         scheduleRefresh();
-      })
-    );
-
-    unlisteners.push(
-      await api.onProfileStatusChanged((ev) => {
+      }),
+      api.onProfileStatusChanged((ev) => {
         if (!ev.running) {
           useTelemetryStore.getState().clearProfile(ev.profileId);
         } else if (ev.tabsCount !== undefined) {
@@ -160,32 +166,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           };
         });
         scheduleRefresh();
-      })
-    );
-
-    // High-frequency 1 Hz telemetry updates go exclusively to useTelemetryStore (zero main store / table re-renders!)
-    unlisteners.push(
-      await api.onProxyTraffic((ev) => {
+      }),
+      // High-frequency 1 Hz telemetry updates go exclusively to useTelemetryStore (zero main store / table re-renders!)
+      api.onProxyTraffic((ev) => {
         useTelemetryStore.getState().setTraffic(ev.profileId, ev.snapshot);
-      })
-    );
-
-    unlisteners.push(
-      await api.onProfileTabsUpdated((ev) => {
+      }),
+      api.onProfileTabsUpdated((ev) => {
         useTelemetryStore.getState().setTabs(ev.profileId, ev.tabs);
-      })
-    );
-
-    unlisteners.push(
-      await api.onProxyProbeProgress((ev) => {
+      }),
+      api.onProxyProbeProgress((ev) => {
         set({
           probeProgress: ev.done >= ev.total ? null : ev,
         });
-      })
-    );
-
-    unlisteners.push(
-      await api.onKernelDownloadProgress((ev) => {
+      }),
+      api.onKernelDownloadProgress((ev) => {
         set((state) => {
           const next = { ...state.kernelDownloads };
           if (ev.done && !ev.error) {
@@ -198,11 +192,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (ev.done) {
           scheduleRefresh();
         }
-      })
-    );
-
-    unlisteners.push(
-      await api.onActivityLogged((entry: ActivityEntry) => {
+      }),
+      api.onActivityLogged((entry: ActivityEntry) => {
         set((state) => {
           if (!state.bootstrap) return state;
           const activities = [entry, ...state.bootstrap.activities].slice(0, 120);
@@ -216,20 +207,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             },
           };
         });
-      })
-    );
-
-    unlisteners.push(
-      await api.onWindowMaximizedChanged((ev) => {
+      }),
+      api.onWindowMaximizedChanged((ev) => {
         set({ windowMaximized: ev.maximized });
-      })
-    );
-
-    unlisteners.push(
-      await api.onCloseRequestedGuard(() => {
+      }),
+      api.onCloseRequestedGuard(() => {
         set({ closeGuardOpen: true });
-      })
-    );
+      }),
+    ]);
+    unlisteners.push(...registered);
 
     const mediaQuery =
       typeof window !== 'undefined' && window.matchMedia

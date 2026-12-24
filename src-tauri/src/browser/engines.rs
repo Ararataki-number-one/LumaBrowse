@@ -1415,6 +1415,43 @@ mod tests {
             serde_json::from_slice(&fs::read(bm_dir.join("Default").join("Preferences"))?)?;
         assert_eq!(cr_prefs["bookmark_bar"]["show_on_all_tabs"], true);
 
+        // Verify zero-noise passthrough emits all 5 --disable-spoofing tokens while preserving --fingerprint & --timezone
+        let mut zero_noise_profile = profile.clone();
+        zero_noise_profile.config.fingerprint.enabled = true;
+        zero_noise_profile.config.fingerprint.os = "windows".into();
+        zero_noise_profile.config.fingerprint.os_version = "11".into();
+        zero_noise_profile.config.fingerprint.timezone_mode = "custom".into();
+        zero_noise_profile.config.fingerprint.timezone = "Asia/Tokyo".into();
+        zero_noise_profile.config.fingerprint.fonts_mode = "real".into();
+        zero_noise_profile.config.fingerprint.audio = "real".into();
+        zero_noise_profile.config.fingerprint.canvas = "real".into();
+        zero_noise_profile.config.fingerprint.client_rects = "real".into();
+        zero_noise_profile.config.fingerprint.webgl_image = "real".into();
+        zero_noise_profile.config.fingerprint.webgl_metadata = "real".into();
+        let zero_spec = LaunchSpec {
+            profile_id: 9,
+            kind: EngineKind::Chromium,
+            executable: dir.join("fp-chromium").join("chrome.exe"),
+            engine_version: "148.0.7778.215".into(),
+            is_fingerprint_patched: true,
+            profile_dir: dir.join("zero_noise_prof"),
+            proxy_url: None,
+            cdp_port: Some(19222),
+            extensions: vec![],
+            urls: vec![],
+            background: true,
+            dark: false,
+        };
+        let zero_flags = build_chromium_flags(&zero_noise_profile, &zero_spec)?;
+        assert!(
+            zero_flags
+                .iter()
+                .any(|f| f == "--disable-spoofing=font,audio,canvas,clientrects,gpu"),
+            "expected all 5 disable-spoofing tokens, got: {zero_flags:?}"
+        );
+        assert!(zero_flags.iter().any(|f| f.starts_with("--fingerprint=")));
+        assert!(zero_flags.iter().any(|f| f == "--timezone=Asia/Tokyo"));
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

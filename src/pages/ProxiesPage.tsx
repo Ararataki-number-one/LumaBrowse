@@ -685,39 +685,13 @@ export const ProxiesPage: React.FC = () => {
               重试失败 ({failedRouteIds.length})
             </Button>
           )}
-          {selectedIds.length > 0 && (
-            <>
-              <Button
-                icon={<FolderKanban size={13} />}
-                data-testid="proxy-batch-group-btn"
-                onClick={() => setBatchGroupOpen(true)}
-              >
-                批量分组 ({selectedIds.length})
-              </Button>
-              <Popconfirm
-                title={`确认删除已选 ${selectedIds.length} 条代理？`}
-                onConfirm={async () => {
-                  await api.deleteRoutes(selectedIds);
-                  setSelectedIds([]);
-                  await refreshState();
-                  message.success('已批量删除所选代理');
-                }}
-              >
-                <Button danger icon={<Trash2 size={14} />}>
-                  删除已选 ({selectedIds.length})
-                </Button>
-              </Popconfirm>
-            </>
-          )}
           <Button
             icon={<RefreshCw size={14} />}
             loading={probing}
             disabled={routes.length === 0}
-            onClick={() =>
-              void handleProbe(selectedIds.length > 0 ? selectedIds : routes.map((r) => r.id))
-            }
+            onClick={() => void handleProbe(routes.map((r) => r.id))}
           >
-            {selectedIds.length > 0 ? `测速已选 (${selectedIds.length})` : '并发测速全部'}
+            并发测速全部
           </Button>
         </div>
       </div>
@@ -876,20 +850,91 @@ export const ProxiesPage: React.FC = () => {
         </Space>
       </Modal>
 
+      {selectedIds.length > 0 && (
+        <div className="luma-bulk-bar" data-testid="proxy-bulk-bar">
+          <span className="tabular-nums" style={{ fontWeight: 600, fontSize: 13 }}>
+            已选 {selectedIds.length} 条代理
+          </span>
+          <Button
+            size="small"
+            type="primary"
+            icon={<FolderKanban size={13} />}
+            data-testid="proxy-batch-group-btn"
+            onClick={() => setBatchGroupOpen(true)}
+          >
+            批量改分组
+          </Button>
+          <Button
+            size="small"
+            icon={<RefreshCw size={13} />}
+            loading={probing}
+            data-testid="proxy-bulk-probe-btn"
+            onClick={() => void handleProbe(selectedIds)}
+          >
+            批量测速
+          </Button>
+          <Popconfirm
+            title={`确认删除已选 ${selectedIds.length} 条代理？`}
+            onConfirm={async () => {
+              await api.deleteRoutes(selectedIds);
+              setSelectedIds([]);
+              await refreshState();
+              message.success('已批量删除所选代理');
+            }}
+          >
+            <Button size="small" danger icon={<Trash2 size={13} />} data-testid="proxy-bulk-del-btn">
+              批量删除
+            </Button>
+          </Popconfirm>
+          <Button size="small" type="text" onClick={() => setSelectedIds([])}>
+            取消
+          </Button>
+        </div>
+      )}
+
       <Modal
         title={`为已选 ${selectedIds.length} 条代理统一设置分组`}
         open={batchGroupOpen}
         transitionName=""
         onCancel={() => setBatchGroupOpen(false)}
-        onOk={() => void handleBatchGroupSave()}
-        okText="应用分组"
+        footer={
+          <Space>
+            <Button onClick={() => setBatchGroupOpen(false)}>取消</Button>
+            <Button
+              type="primary"
+              data-testid="proxy-batch-group-confirm-btn"
+              onClick={() => void handleBatchGroupSave()}
+            >
+              应用分组
+            </Button>
+          </Space>
+        }
       >
-        <Input
-          placeholder="输入目标分组名（留空则移入未分组）"
-          value={batchGroupValue}
-          onChange={(e) => setBatchGroupValue(e.target.value)}
-          onPressEnter={() => void handleBatchGroupSave()}
-        />
+        <div data-testid="proxy-batch-group-modal" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Input
+            autoFocus
+            data-testid="proxy-batch-group-input"
+            placeholder="输入目标分组名（留空则移入未分组）"
+            value={batchGroupValue}
+            onChange={(e) => setBatchGroupValue(e.target.value)}
+            onPressEnter={() => void handleBatchGroupSave()}
+          />
+          {groupCounts.named.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>已有分组：</span>
+              {groupCounts.named.map(([grp]) => (
+                <button
+                  key={grp}
+                  type="button"
+                  className={`luma-preset-pill${batchGroupValue === grp ? ' active' : ''}`}
+                  onClick={() => setBatchGroupValue(grp)}
+                >
+                  {grp}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

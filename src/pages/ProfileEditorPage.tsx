@@ -492,7 +492,8 @@ export const ProfileEditorPage: React.FC = () => {
     fp.webglImage === 'real' &&
     fp.webglMetadata === 'real' &&
     fp.audio === 'real' &&
-    fp.clientRects === 'real'
+    fp.clientRects === 'real' &&
+    fp.fontsMode === 'real'
       ? 'zero_noise'
       : 'balanced';
 
@@ -506,12 +507,13 @@ export const ProfileEditorPage: React.FC = () => {
         webglMetadata: mode === 'zero_noise' ? 'real' : 'custom',
         audio: mode === 'zero_noise' ? 'real' : 'noise',
         clientRects: mode === 'zero_noise' ? 'real' : 'noise',
+        fontsMode: mode === 'zero_noise' ? 'real' : 'custom',
         speechVoices: mode === 'zero_noise' ? 'real' : 'noise',
       },
     }));
     message.success(
       mode === 'zero_noise'
-        ? '已切换为「高兼容零噪点直通」策略（Pixelscan 零 Masking）'
+        ? '已切换为「高兼容零噪点直通」策略（自动关闭全部 5 项噪点，Pixelscan 零 Masking）'
         : '已切换为「均衡防追踪」C++ 确定性噪点策略（BrowserScan / IPHey 推荐）'
     );
   };

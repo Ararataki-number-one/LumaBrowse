@@ -516,3 +516,32 @@ export interface PurgeTrashReport {
   purgedCount: number;
   freedBytes: number;
 }
+
+export interface ProfileStorageItem {
+  profileId: number;
+  profileName: string;
+  running: boolean;
+  trashed: boolean;
+  totalBytes: number;
+  cacheBytes: number;
+  stateBytes: number;
+}
+
+export interface StorageUsageReport {
+  dataDir: string;
+  totalBytes: number;
+  databaseBytes: number;
+  kernelsBytes: number;
+  extensionsBytes: number;
+  profilesStateBytes: number;
+  prunableCacheBytes: number;
+  runningCacheBytes: number;
+  profileCount: number;
+  topProfiles: ProfileStorageItem[];
+}
+
+export interface PruneCachesReport {
+  cleanedProfiles: number;
+  skippedRunning: number;
+  freedBytes: number;
+}

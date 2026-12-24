@@ -263,6 +263,8 @@ pub fn run() {
             commands::system::preview_profile_backup,
             commands::system::restore_profile_backup,
             commands::system::clear_profile_data,
+            commands::system::analyze_storage_usage,
+            commands::system::prune_profile_caches,
             // Profiles, Projects, Templates, Tags, Live Tabs
             commands::profiles::list_profiles,
             commands::profiles::save_profile,

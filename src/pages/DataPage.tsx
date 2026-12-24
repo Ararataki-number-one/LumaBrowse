@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   App as AntApp,
@@ -11,19 +11,29 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
 } from 'antd';
 import {
   ArrowRightLeft,
   Database,
   Download,
   FolderOpen,
+  HardDrive,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
-import type { BackupPreview, MigrationReport, ProfileConfig } from '../api/types';
+import type {
+  BackupPreview,
+  MigrationReport,
+  ProfileConfig,
+  ProfileStorageItem,
+  StorageUsageReport,
+} from '../api/types';
 import { useAppStore } from '../store/useAppStore';
-import { formatProfileCode } from '../theme/tokens';
+import { formatBytes, formatProfileCode } from '../theme/tokens';
 
 export const DataPage: React.FC = () => {
   const { message } = AntApp.useApp();
@@ -51,6 +61,55 @@ export const DataPage: React.FC = () => {
     path: string;
     preview: BackupPreview;
   } | null>(null);
+
+  // Local storage usage analysis & non-destructive cache pruner
+  const [storageReport, setStorageReport] = useState<StorageUsageReport | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [pruningAll, setPruningAll] = useState(false);
+  const [pruningId, setPruningId] = useState<number | null>(null);
+
+  const loadStorageUsage = useCallback(async () => {
+    setStorageLoading(true);
+    try {
+      const rep = await api.analyzeStorageUsage();
+      setStorageReport(rep || null);
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setStorageLoading(false);
+    }
+  }, [message]);
+
+  useEffect(() => {
+    void loadStorageUsage();
+  }, [loadStorageUsage]);
+
+  const handlePruneCaches = async (profileIds?: number[]) => {
+    if (profileIds && profileIds.length === 1) {
+      setPruningId(profileIds[0]);
+    } else {
+      setPruningAll(true);
+    }
+    try {
+      const res = await api.pruneProfileCaches(profileIds);
+      await loadStorageUsage();
+      await refreshState();
+      if (res && res.freedBytes > 0) {
+        message.success(
+          `安全缓存瘦身完成：清理 ${res.cleanedProfiles} 个窗口，释放 ${formatBytes(res.freedBytes)}（Cookie 与登录态 100% 保留）`
+        );
+      } else if (res && res.skippedRunning > 0) {
+        message.info(`跳过 ${res.skippedRunning} 个正在运行的窗口，无闲置缓存可清理`);
+      } else {
+        message.info('当前所有闲置窗口缓存均已处于精简状态');
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setPruningAll(false);
+      setPruningId(null);
+    }
+  };
 
   const profiles = bootstrap?.profiles.filter((p) => p.trashed === 0) ?? [];
 
@@ -208,6 +267,241 @@ export const DataPage: React.FC = () => {
             打开本地目录
           </Button>
         </div>
+      </div>
+
+      {/* Card 0: Local Storage Breakdown & Non-Destructive Cache Pruner */}
+      <div
+        className="luma-surface-card"
+        data-testid="storage-usage-card"
+        style={{ padding: '16px 18px', marginBottom: 14 }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginBottom: 12,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <HardDrive size={16} color="var(--luma-accent)" />
+              <span>本地磁盘占用透视与一键安全缓存瘦身</span>
+              {storageReport && (
+                <Tag className="tabular-nums" style={{ margin: 0, fontWeight: 600 }}>
+                  总计 {formatBytes(storageReport.totalBytes)}
+                </Tag>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+              仅清除已关闭窗口的 Cache / Code Cache / GPUCache / ShaderCache / Crashpad，100% 保留 Cookies、LocalStorage、书签与登录态。
+            </div>
+          </div>
+          <Space size={8} wrap>
+            <Button
+              icon={<RefreshCw size={13} />}
+              data-testid="storage-refresh-btn"
+              loading={storageLoading}
+              onClick={() => void loadStorageUsage()}
+            >
+              刷新统计
+            </Button>
+            <Button
+              type="primary"
+              icon={<Sparkles size={13} />}
+              data-testid="storage-prune-btn"
+              loading={pruningAll}
+              disabled={!storageReport || storageReport.prunableCacheBytes === 0}
+              onClick={() => void handlePruneCaches()}
+            >
+              一键安全清理闲置缓存
+              {storageReport && storageReport.prunableCacheBytes > 0
+                ? ` (${formatBytes(storageReport.prunableCacheBytes)})`
+                : ''}
+            </Button>
+          </Space>
+        </div>
+
+        {storageReport && (() => {
+          const total = Math.max(1, storageReport.totalBytes);
+          const segments = [
+            {
+              key: 'kernels',
+              label: '托管内核',
+              bytes: storageReport.kernelsBytes,
+              color: '#3b82f6',
+            },
+            {
+              key: 'state',
+              label: '登录态与配置',
+              bytes: storageReport.profilesStateBytes,
+              color: '#10b981',
+            },
+            {
+              key: 'cache',
+              label: '可安全清理缓存',
+              bytes: storageReport.prunableCacheBytes,
+              color: '#f59e0b',
+            },
+            {
+              key: 'runningCache',
+              label: '运行中缓存',
+              bytes: storageReport.runningCacheBytes,
+              color: '#8b5cf6',
+            },
+            {
+              key: 'db',
+              label: '数据库与扩展',
+              bytes: storageReport.databaseBytes + storageReport.extensionsBytes,
+              color: '#64748b',
+            },
+          ];
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  height: 10,
+                  borderRadius: 999,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  background: 'var(--luma-bg-subtle)',
+                  border: '1px solid var(--luma-border)',
+                }}
+              >
+                {segments.map((seg) => {
+                  const pct = (seg.bytes / total) * 100;
+                  if (pct <= 0) return null;
+                  return (
+                    <Tooltip key={seg.key} title={`${seg.label}：${formatBytes(seg.bytes)}`}>
+                      <div
+                        style={{
+                          width: `${Math.max(pct, 1.2)}%`,
+                          background: seg.color,
+                          transition: 'width 240ms ease',
+                        }}
+                      />
+                    </Tooltip>
+                  );
+                })}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 14,
+                  flexWrap: 'wrap',
+                  fontSize: 12,
+                }}
+              >
+                {segments.map((seg) => (
+                  <span
+                    key={seg.key}
+                    data-testid={`storage-stat-${seg.key}`}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: seg.color,
+                        display: 'inline-block',
+                      }}
+                    />
+                    <span style={{ color: 'var(--luma-text-secondary)' }}>{seg.label}</span>
+                    <strong className="tabular-nums">{formatBytes(seg.bytes)}</strong>
+                  </span>
+                ))}
+              </div>
+
+              {storageReport.topProfiles.length > 0 && (
+                <Table<ProfileStorageItem>
+                  size="small"
+                  rowKey="profileId"
+                  pagination={false}
+                  scroll={{ x: 'max-content' }}
+                  dataSource={storageReport.topProfiles}
+                  columns={[
+                    {
+                      title: '窗口',
+                      key: 'name',
+                      render: (_, item) => (
+                        <Space size={6}>
+                          <Tag className="tabular-nums" style={{ margin: 0, fontSize: 11 }}>
+                            {formatProfileCode(item.profileId)}
+                          </Tag>
+                          <span style={{ fontWeight: 550 }}>{item.profileName}</span>
+                          {item.running && (
+                            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                              运行中（自动跳过）
+                            </Tag>
+                          )}
+                          {item.trashed && (
+                            <Tag style={{ margin: 0, fontSize: 11 }}>已移入回收站</Tag>
+                          )}
+                        </Space>
+                      ),
+                    },
+                    {
+                      title: '登录态与配置',
+                      dataIndex: 'stateBytes',
+                      width: 120,
+                      render: (v: number) => (
+                        <span className="tabular-nums" style={{ color: 'var(--luma-text-secondary)' }}>
+                          {formatBytes(v)}
+                        </span>
+                      ),
+                    },
+                    {
+                      title: '可清理缓存',
+                      dataIndex: 'cacheBytes',
+                      width: 120,
+                      render: (v: number) => (
+                        <span
+                          className="tabular-nums"
+                          style={{
+                            fontWeight: v > 0 ? 600 : 400,
+                            color: v > 0 ? '#d97706' : 'var(--luma-text-muted)',
+                          }}
+                        >
+                          {formatBytes(v)}
+                        </span>
+                      ),
+                    },
+                    {
+                      title: '总占用',
+                      dataIndex: 'totalBytes',
+                      width: 108,
+                      render: (v: number) => <span className="tabular-nums">{formatBytes(v)}</span>,
+                    },
+                    {
+                      title: '操作',
+                      key: 'op',
+                      width: 88,
+                      render: (_, item) => (
+                        <Button
+                          size="small"
+                          type="link"
+                          style={{ padding: 0 }}
+                          data-testid={`prune-single-profile-btn-${item.profileId}`}
+                          disabled={item.running || item.cacheBytes === 0}
+                          loading={pruningId === item.profileId}
+                          onClick={() => void handlePruneCaches([item.profileId])}
+                        >
+                          安全瘦身
+                        </Button>
+                      ),
+                    },
+                  ]}
+                />
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Card 1: v1.2 Migration */}

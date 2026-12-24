@@ -11,10 +11,99 @@ use crate::core::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+pub const SAFE_CACHE_REL_DIRS: &[&str] = &[
+    "Default/Cache",
+    "Default/Code Cache",
+    "Default/GPUCache",
+    "Default/DawnGraphiteCache",
+    "Default/DawnWebGPUCache",
+    "Default/Service Worker/CacheStorage",
+    "Default/Service Worker/ScriptCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "ShaderCache",
+    "DawnCache",
+    "Crashpad",
+    "BrowserMetrics",
+    "cache2",
+];
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if let Ok(m) = entry.metadata() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStorageItem {
+    pub profile_id: u32,
+    pub profile_name: String,
+    pub running: bool,
+    pub trashed: bool,
+    pub total_bytes: u64,
+    pub cache_bytes: u64,
+    pub state_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsageReport {
+    pub data_dir: String,
+    pub total_bytes: u64,
+    pub database_bytes: u64,
+    pub kernels_bytes: u64,
+    pub extensions_bytes: u64,
+    pub profiles_state_bytes: u64,
+    pub prunable_cache_bytes: u64,
+    pub running_cache_bytes: u64,
+    pub profile_count: usize,
+    pub top_profiles: Vec<ProfileStorageItem>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneCachesReport {
+    pub cleaned_profiles: usize,
+    pub skipped_running: usize,
+    pub freed_bytes: u64,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -404,12 +493,7 @@ pub fn clear_profile_data(
     if clear_all {
         fs::remove_dir_all(&dir).map_err(err)?;
     } else {
-        for cache_sub in [
-            "Default/Cache",
-            "Default/Code Cache",
-            "Default/GPUCache",
-            "cache2",
-        ] {
+        for cache_sub in SAFE_CACHE_REL_DIRS {
             let p = dir.join(cache_sub);
             if p.exists() {
                 let _ = fs::remove_dir_all(p);
@@ -417,4 +501,308 @@ pub fn clear_profile_data(
         }
     }
     Ok(())
+}
+
+pub fn analyze_storage_at(
+    data_dir: &Path,
+    profile_meta: &HashMap<u32, (String, bool)>,
+    running_ids: &HashSet<u32>,
+) -> StorageUsageReport {
+    let mut database_bytes = 0u64;
+    if let Ok(entries) = fs::read_dir(data_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                database_bytes = database_bytes.saturating_add(dir_size_bytes(&p));
+            }
+        }
+    }
+    database_bytes = database_bytes.saturating_add(dir_size_bytes(&data_dir.join("cookies")));
+    let kernels_bytes = dir_size_bytes(&data_dir.join("engines"))
+        .saturating_add(dir_size_bytes(&data_dir.join("kernel-cache")));
+    let extensions_bytes = dir_size_bytes(&data_dir.join("extensions"));
+
+    let mut profiles_state_bytes = 0u64;
+    let mut prunable_cache_bytes = 0u64;
+    let mut running_cache_bytes = 0u64;
+    let mut items = Vec::new();
+
+    let sessions_root = data_dir.join("sessions");
+    if let Ok(entries) = fs::read_dir(&sessions_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let total_bytes = dir_size_bytes(&path);
+            let mut cache_bytes = 0u64;
+            for rel in SAFE_CACHE_REL_DIRS {
+                let sub = path.join(rel);
+                if sub.exists() {
+                    cache_bytes = cache_bytes.saturating_add(dir_size_bytes(&sub));
+                }
+            }
+            let cache_bytes = cache_bytes.min(total_bytes);
+            let state_bytes = total_bytes.saturating_sub(cache_bytes);
+            let is_running = running_ids.contains(&pid);
+            profiles_state_bytes = profiles_state_bytes.saturating_add(state_bytes);
+            if is_running {
+                running_cache_bytes = running_cache_bytes.saturating_add(cache_bytes);
+            } else {
+                prunable_cache_bytes = prunable_cache_bytes.saturating_add(cache_bytes);
+            }
+            let (profile_name, trashed) = profile_meta
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| (format!("历史会话目录 #{pid}"), true));
+            if total_bytes > 0 {
+                items.push(ProfileStorageItem {
+                    profile_id: pid,
+                    profile_name,
+                    running: is_running,
+                    trashed,
+                    total_bytes,
+                    cache_bytes,
+                    state_bytes,
+                });
+            }
+        }
+    }
+
+    items.sort_by(|a, b| {
+        b.cache_bytes
+            .cmp(&a.cache_bytes)
+            .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+            .then_with(|| a.profile_id.cmp(&b.profile_id))
+    });
+    let profile_count = items.len();
+    items.truncate(10);
+
+    let total_bytes = database_bytes
+        .saturating_add(kernels_bytes)
+        .saturating_add(extensions_bytes)
+        .saturating_add(profiles_state_bytes)
+        .saturating_add(prunable_cache_bytes)
+        .saturating_add(running_cache_bytes);
+
+    StorageUsageReport {
+        data_dir: data_dir.display().to_string(),
+        total_bytes,
+        database_bytes,
+        kernels_bytes,
+        extensions_bytes,
+        profiles_state_bytes,
+        prunable_cache_bytes,
+        running_cache_bytes,
+        profile_count,
+        top_profiles: items,
+    }
+}
+
+pub fn prune_caches_at(
+    data_dir: &Path,
+    ids: Option<&[u32]>,
+    running_ids: &HashSet<u32>,
+) -> PruneCachesReport {
+    let sessions_root = data_dir.join("sessions");
+    let targets: Vec<u32> = match ids.filter(|v| !v.is_empty()) {
+        Some(list) => list.to_vec(),
+        None => fs::read_dir(&sessions_root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                if !e.path().is_dir() {
+                    return None;
+                }
+                e.file_name().to_str().and_then(|s| s.parse::<u32>().ok())
+            })
+            .collect(),
+    };
+
+    let mut cleaned_profiles = 0usize;
+    let mut skipped_running = 0usize;
+    let mut freed_bytes = 0u64;
+
+    for pid in targets {
+        if running_ids.contains(&pid) {
+            skipped_running += 1;
+            continue;
+        }
+        let session_dir = sessions_root.join(pid.to_string());
+        if !session_dir.is_dir() {
+            continue;
+        }
+        let mut freed_this = 0u64;
+        for rel in SAFE_CACHE_REL_DIRS {
+            let sub = session_dir.join(rel);
+            if sub.exists() {
+                let sz = dir_size_bytes(&sub);
+                if fs::remove_dir_all(&sub).is_ok() {
+                    freed_this = freed_this.saturating_add(sz);
+                }
+            }
+        }
+        if freed_this > 0 {
+            cleaned_profiles += 1;
+            freed_bytes = freed_bytes.saturating_add(freed_this);
+        }
+    }
+
+    PruneCachesReport {
+        cleaned_profiles,
+        skipped_running,
+        freed_bytes,
+    }
+}
+
+#[tauri::command]
+pub async fn analyze_storage_usage(
+    state: State<'_, Arc<AppState>>,
+) -> Result<StorageUsageReport, String> {
+    let data_dir = state.data_dir.clone();
+    let running_ids = state.running_ids();
+    let profile_meta: HashMap<u32, (String, bool)> = {
+        let lib = state.library.read().unwrap();
+        lib.profiles
+            .iter()
+            .map(|p| (p.id, (p.config.name.clone(), p.trashed > 0 || p.archived)))
+            .collect()
+    };
+    tokio::task::spawn_blocking(move || analyze_storage_at(&data_dir, &profile_meta, &running_ids))
+        .await
+        .map_err(|e| format!("磁盘占用统计失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn prune_profile_caches(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Option<Vec<u32>>,
+) -> Result<PruneCachesReport, String> {
+    let data_dir = state.data_dir.clone();
+    let running_ids = state.running_ids();
+    let report = tokio::task::spawn_blocking(move || {
+        prune_caches_at(&data_dir, ids.as_deref(), &running_ids)
+    })
+    .await
+    .map_err(|e| format!("清理浏览器缓存失败：{e}"))?;
+
+    if report.freed_bytes > 0 || report.cleaned_profiles > 0 {
+        let mb = (report.freed_bytes as f64) / (1024.0 * 1024.0);
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("已安全瘦身 {} 个窗口的浏览器缓存", report.cleaned_profiles),
+            format!(
+                "释放 {:.2} MB（100% 保留 Cookie 与登录态，跳过 {} 个运行中窗口）",
+                mb, report.skipped_running
+            ),
+        );
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_caches_preserves_cookies_and_local_storage() {
+        let dir = std::env::temp_dir().join(format!("luma-v29-cache-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Profile 1 (stopped): has login state + large cache
+        let p1 = dir.join("sessions").join("1");
+        fs::create_dir_all(p1.join("Default").join("Cache")).unwrap();
+        fs::create_dir_all(p1.join("Default").join("Code Cache")).unwrap();
+        fs::create_dir_all(p1.join("Default").join("Local Storage").join("leveldb")).unwrap();
+        fs::create_dir_all(p1.join("GrShaderCache")).unwrap();
+        fs::write(
+            p1.join("Default").join("Cookies"),
+            b"SQLiteCookieSessionToken",
+        )
+        .unwrap();
+        fs::write(
+            p1.join("Default")
+                .join("Local Storage")
+                .join("leveldb")
+                .join("000003.log"),
+            b"auth_token=KEEP_ME",
+        )
+        .unwrap();
+        fs::write(p1.join("Default").join("Bookmarks"), b"{\"roots\":{}}").unwrap();
+        fs::write(p1.join("Default").join("Preferences"), b"{\"ok\":true}").unwrap();
+        fs::write(
+            p1.join("Default").join("Cache").join("f_001"),
+            vec![0xAA; 128 * 1024],
+        )
+        .unwrap();
+        fs::write(
+            p1.join("Default").join("Code Cache").join("js_1"),
+            vec![0xBB; 64 * 1024],
+        )
+        .unwrap();
+        fs::write(
+            p1.join("GrShaderCache").join("shader.bin"),
+            vec![0xCC; 32 * 1024],
+        )
+        .unwrap();
+
+        // Profile 2 (running): must be skipped completely
+        let p2 = dir.join("sessions").join("2");
+        fs::create_dir_all(p2.join("Default").join("Cache")).unwrap();
+        fs::write(
+            p2.join("Default").join("Cache").join("live.bin"),
+            vec![0xDD; 50 * 1024],
+        )
+        .unwrap();
+
+        let mut meta = HashMap::new();
+        meta.insert(1, ("亚马逊主店".to_owned(), false));
+        meta.insert(2, ("运行中广告户".to_owned(), false));
+        let mut running = HashSet::new();
+        running.insert(2);
+
+        let before = analyze_storage_at(&dir, &meta, &running);
+        assert_eq!(before.prunable_cache_bytes, 224 * 1024);
+        assert_eq!(before.running_cache_bytes, 50 * 1024);
+        assert_eq!(before.top_profiles.len(), 2);
+        assert_eq!(before.top_profiles[0].profile_id, 1);
+
+        let pruned = prune_caches_at(&dir, None, &running);
+        assert_eq!(pruned.cleaned_profiles, 1);
+        assert_eq!(pruned.skipped_running, 1);
+        assert_eq!(pruned.freed_bytes, 224 * 1024);
+
+        // Login state 100% preserved, caches removed, running profile untouched
+        assert!(p1.join("Default").join("Cookies").is_file());
+        assert!(
+            p1.join("Default")
+                .join("Local Storage")
+                .join("leveldb")
+                .join("000003.log")
+                .is_file()
+        );
+        assert!(p1.join("Default").join("Bookmarks").is_file());
+        assert!(p1.join("Default").join("Preferences").is_file());
+        assert!(!p1.join("Default").join("Cache").exists());
+        assert!(!p1.join("Default").join("Code Cache").exists());
+        assert!(!p1.join("GrShaderCache").exists());
+        assert!(p2.join("Default").join("Cache").join("live.bin").is_file());
+
+        let after = analyze_storage_at(&dir, &meta, &running);
+        assert_eq!(after.prunable_cache_bytes, 0);
+        assert_eq!(after.running_cache_bytes, 50 * 1024);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
