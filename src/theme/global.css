@@ -528,7 +528,7 @@ code,
 }
 
 .luma-chain-link {
-  width: 16px;
+  width: 12px;
   height: 16px;
   display: inline-flex;
   align-items: center;
@@ -647,6 +647,102 @@ code,
   pointer-events: none;
   z-index: 25;
   opacity: 0.78;
+}
+
+/* Subtle Row Drag Handle & Color Dots */
+.luma-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 22px;
+  color: var(--luma-text-muted);
+  opacity: 0.28;
+  cursor: grab;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+.ant-table-row:hover .luma-drag-handle,
+.luma-drag-handle:hover {
+  opacity: 0.95;
+  color: var(--luma-accent);
+}
+
+.luma-drag-handle:active {
+  cursor: grabbing;
+}
+
+.luma-row-dragging td {
+  opacity: 0.45 !important;
+}
+
+.luma-row-drop-target td {
+  box-shadow: inset 0 2px 0 0 var(--luma-accent) !important;
+  background: var(--luma-accent-soft) !important;
+}
+
+.luma-color-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.luma-color-dot-trigger {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.35;
+  transition: opacity 140ms ease, transform 140ms ease, background 140ms ease;
+}
+
+.luma-color-dot-trigger.has-color,
+.ant-table-row:hover .luma-color-dot-trigger,
+.luma-color-dot-trigger:hover {
+  opacity: 1;
+}
+
+.luma-color-dot-trigger:hover {
+  background: var(--luma-bg-subtle);
+  transform: scale(1.1);
+}
+
+.luma-color-pick-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  background: transparent;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+}
+
+.luma-color-pick-btn:hover {
+  background: var(--luma-bg-subtle);
+  transform: scale(1.12);
+}
+
+.luma-color-pick-btn.active {
+  border-color: var(--luma-accent);
+  background: var(--luma-accent-soft);
+}
+
+.luma-activity-card {
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
 /* Commercial Row Context Menu */

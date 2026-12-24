@@ -16,9 +16,22 @@ use std::{
     fs::{self, File},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
+
+#[derive(Clone, Debug)]
+pub struct DownloadProgress {
+    pub percent: u8,
+    pub stage: &'static str,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bytes_per_sec: u64,
+    pub eta_seconds: Option<u64>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -547,14 +560,15 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
     Ok(item)
 }
 
-/// Async streaming download via pure-Rust `reqwest` with byte-level progress callbacks.
+/// Async streaming download via pure-Rust `reqwest` with real-time speed/ETA and instant cancellation.
 pub async fn install_from_url_async<F>(
     root: &Path,
     item: &CatalogKernel,
+    cancel: Arc<AtomicBool>,
     mut on_progress: F,
 ) -> Result<InstalledKernel>
 where
-    F: FnMut(u8, &str, u64, Option<u64>) + Send,
+    F: FnMut(DownloadProgress) + Send,
 {
     check_id(&item.id)?;
     let family = normalize_runtime(&item.family);
@@ -564,40 +578,96 @@ where
     if parsed.scheme() != "https" && !(parsed.scheme() == "http" && local) {
         return Err("内核下载需要 HTTPS 地址".into());
     }
+    if cancel.load(Ordering::Acquire) {
+        return Err("下载已取消".into());
+    }
 
-    on_progress(2, "连接下载源", 0, None);
+    on_progress(DownloadProgress {
+        percent: 2,
+        stage: "连接下载源",
+        downloaded_bytes: 0,
+        total_bytes: None,
+        speed_bytes_per_sec: 0,
+        eta_seconds: None,
+    });
     let client = build_http_client(0, 20, local)?;
-    let resp = client.get(parsed).send().await?.error_for_status()?;
+    let resp = tokio::select! {
+        r = client.get(parsed).send() => r?.error_for_status()?,
+        _ = wait_cancelled(&cancel) => return Err("下载已取消".into()),
+    };
     let total = resp.content_length();
 
     let base = managed_base(root, "engines")?;
     let temp = Staging::new(&base)?;
+    let part_path = temp.0.join("package.zip.part");
     let zip_path = temp.0.join("package.zip");
-    let mut out = File::create_new(&zip_path)?;
+    let mut out = File::create_new(&part_path)?;
     let mut stream = resp.bytes_stream();
     let mut downloaded = 0u64;
     let mut last_pct = 2u8;
+    let started = Instant::now();
+    let mut last_emit = Instant::now();
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next_chunk = tokio::select! {
+            c = stream.next() => c,
+            _ = wait_cancelled(&cancel) => {
+                drop(out);
+                let _ = fs::remove_file(&part_path);
+                return Err("下载已取消".into());
+            }
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+        if cancel.load(Ordering::Acquire) {
+            drop(out);
+            let _ = fs::remove_file(&part_path);
+            return Err("下载已取消".into());
+        }
         let bytes = chunk?;
         out.write_all(&bytes)?;
         downloaded += bytes.len() as u64;
+
         let pct = match total {
             Some(t) if t > 0 => (5 + ((downloaded.saturating_mul(48)) / t).min(48)) as u8,
             _ => 25,
         };
-        if pct > last_pct {
-            last_pct = pct;
-            on_progress(pct, "正在下载内核", downloaded, total);
+        if pct > last_pct || last_emit.elapsed() >= Duration::from_millis(220) {
+            last_pct = last_pct.max(pct);
+            last_emit = Instant::now();
+            let elapsed_secs = started.elapsed().as_secs_f64().max(0.05);
+            let speed = (downloaded as f64 / elapsed_secs) as u64;
+            let eta = total.and_then(|t| t.saturating_sub(downloaded).checked_div(speed));
+            on_progress(DownloadProgress {
+                percent: last_pct,
+                stage: "正在下载内核",
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                speed_bytes_per_sec: speed,
+                eta_seconds: eta,
+            });
         }
     }
     out.flush()?;
     drop(out);
+    if cancel.load(Ordering::Acquire) {
+        let _ = fs::remove_file(&part_path);
+        return Err("下载已取消".into());
+    }
+    fs::rename(&part_path, &zip_path)?;
 
     let root_owned = root.to_path_buf();
     let item_owned = item.clone();
     let zip_owned = zip_path.clone();
-    on_progress(55, "校验与解压", downloaded, total);
+    on_progress(DownloadProgress {
+        percent: 55,
+        stage: "校验与解压",
+        downloaded_bytes: downloaded,
+        total_bytes: total,
+        speed_bytes_per_sec: 0,
+        eta_seconds: None,
+    });
 
     // Run CPU-bound SHA-256 + unzip on blocking pool
     let installed = tokio::task::spawn_blocking(move || {
@@ -615,8 +685,22 @@ where
     .await
     .map_err(|_| "内核安装任务中断")??;
 
-    on_progress(100, "安装完成", downloaded, total);
+    // `temp` Staging drops here, removing package.zip immediately
+    on_progress(DownloadProgress {
+        percent: 100,
+        stage: "安装完成",
+        downloaded_bytes: downloaded,
+        total_bytes: total,
+        speed_bytes_per_sec: 0,
+        eta_seconds: Some(0),
+    });
     Ok(installed)
+}
+
+async fn wait_cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
 }
 
 pub fn remove_installed(root: &Path, id: &str) -> Result<()> {
@@ -707,6 +791,74 @@ mod tests {
         remove_installed(&root, &k1.id)?;
         remove_installed(&root, &k2.id)?;
         assert!(list_installed(&root).is_empty());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancels_streaming_download_and_cleans_part_files() -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let root = std::env::temp_dir().join(unique_id("luma-v2-dl-cancel"));
+        fs::create_dir_all(&root)?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 512];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    10 * 1024 * 1024
+                );
+                let _ = sock.write_all(header.as_bytes()).await;
+                let chunk = vec![0x42u8; 32 * 1024];
+                for _ in 0..40 {
+                    if sock.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+            }
+        });
+
+        let item = CatalogKernel {
+            id: "fp-chromium-cancel-test".into(),
+            family: "chromium".into(),
+            name: "Cancel Test".into(),
+            version: "148.0".into(),
+            url: format!("http://127.0.0.1:{port}/slow.zip"),
+            sha256: String::new(),
+            size_hint: "10 MiB".into(),
+            notes: String::new(),
+            recommended: false,
+            source: "test".into(),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = cancel.clone();
+        let saw_progress = Arc::new(AtomicBool::new(false));
+        let saw_progress_cb = saw_progress.clone();
+        let res = install_from_url_async(&root, &item, cancel, move |prog| {
+            if prog.downloaded_bytes > 0 {
+                saw_progress_cb.store(true, Ordering::Release);
+                cancel_trigger.store(true, Ordering::Release);
+            }
+        })
+        .await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err().to_string().contains("取消"));
+        assert!(saw_progress.load(Ordering::Acquire));
+
+        // Verify zero staging/.part remnants left inside engines/
+        let engines_dir = root.join("engines");
+        let leftovers: Vec<_> = fs::read_dir(&engines_dir)?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".staging"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover staging dirs: {leftovers:?}");
+        srv.abort();
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }

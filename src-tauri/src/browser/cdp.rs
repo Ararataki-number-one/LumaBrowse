@@ -446,9 +446,28 @@ pub fn run_fingerprint_session(
         "Target.setAutoAttach",
         json!({"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}),
     )?;
+    client.send_command(None, "Target.setDiscoverTargets", json!({"discover": true}))?;
     let mut pages = HashSet::<String>::new();
-    let mut last_count = None;
+    let mut last_sig: Vec<(String, String)> = Vec::new();
+    let mut last_poll = Instant::now();
+    let mut emit_if_changed = |force: bool| {
+        if let Ok(targets) = list_page_targets(port) {
+            let mut sig: Vec<(String, String)> = targets
+                .iter()
+                .map(|t| (t.id.clone(), t.url.clone()))
+                .collect();
+            sig.sort();
+            if force || sig != last_sig {
+                last_sig = sig;
+                on_tabs(targets);
+            }
+        }
+    };
     while alive() {
+        if last_poll.elapsed() >= Duration::from_millis(1000) {
+            last_poll = Instant::now();
+            emit_if_changed(false);
+        }
         client
             .socket
             .get_ref()
@@ -479,24 +498,20 @@ pub fn run_fingerprint_session(
                         script,
                         is_fingerprint_patched,
                     );
-                    if pages.insert(sid.to_owned()) && last_count != Some(pages.len()) {
-                        last_count = Some(pages.len());
-                        if let Ok(targets) = list_page_targets(port) {
-                            on_tabs(targets);
-                        }
+                    if pages.insert(sid.to_owned()) {
+                        emit_if_changed(false);
                     }
                 }
             }
             Some("Target.detachedFromTarget") => {
                 if let Some(sid) = msg["params"]["sessionId"].as_str()
                     && pages.remove(sid)
-                    && last_count != Some(pages.len())
                 {
-                    last_count = Some(pages.len());
-                    if let Ok(targets) = list_page_targets(port) {
-                        on_tabs(targets);
-                    }
+                    emit_if_changed(false);
                 }
+            }
+            Some("Target.targetInfoChanged") if msg["params"]["targetInfo"]["type"] == "page" => {
+                emit_if_changed(false);
             }
             _ => {}
         }

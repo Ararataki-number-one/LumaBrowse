@@ -9,7 +9,10 @@ use crate::core::{
 };
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
@@ -44,40 +47,70 @@ pub async fn install_kernel_from_catalog(
     state: State<'_, Arc<AppState>>,
     kernel: CatalogKernel,
 ) -> Result<InstalledKernel, String> {
+    let cancel_token = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = state.kernel_download_cancels.lock().unwrap();
+        if let Some(prev) = map.insert(kernel.id.clone(), cancel_token.clone()) {
+            prev.store(true, Ordering::Release);
+        }
+    }
     let app_clone = app.clone();
     let kid = kernel.id.clone();
-    let installed = engine_manager::install_from_url_async(
+    let result = engine_manager::install_from_url_async(
         &state.data_dir,
         &kernel,
-        move |pct, stage, downloaded, total| {
+        cancel_token.clone(),
+        move |prog| {
             let _ = app_clone.emit(
                 "kernel-download-progress",
                 json!({
                     "kernelId": kid,
-                    "percent": pct,
-                    "stage": stage,
-                    "downloadedBytes": downloaded,
-                    "totalBytes": total,
-                    "done": pct >= 100,
+                    "percent": prog.percent,
+                    "stage": prog.stage,
+                    "downloadedBytes": prog.downloaded_bytes,
+                    "totalBytes": prog.total_bytes,
+                    "speedBytesPerSec": prog.speed_bytes_per_sec,
+                    "etaSeconds": prog.eta_seconds,
+                    "cancelled": false,
+                    "done": prog.percent >= 100,
                 }),
             );
         },
     )
-    .await
-    .map_err(|e| {
+    .await;
+
+    state
+        .kernel_download_cancels
+        .lock()
+        .unwrap()
+        .remove(&kernel.id);
+
+    let installed = result.map_err(|e| {
         let msg = e.to_string();
+        let was_cancelled = cancel_token.load(Ordering::Acquire) || msg.contains("取消");
         let _ = app.emit(
             "kernel-download-progress",
             json!({
                 "kernelId": kernel.id,
                 "percent": 0,
-                "stage": "安装失败",
+                "stage": if was_cancelled { "已取消下载" } else { "安装失败" },
                 "downloadedBytes": 0,
                 "totalBytes": null,
+                "speedBytesPerSec": 0,
+                "etaSeconds": null,
+                "cancelled": was_cancelled,
                 "done": true,
-                "error": msg,
+                "error": if was_cancelled { serde_json::Value::Null } else { json!(msg) },
             }),
         );
+        if was_cancelled {
+            state.log_activity(
+                Some(&app),
+                "warn",
+                format!("已取消下载内核 {}", kernel.name),
+                "临时分片文件已自动清理",
+            );
+        }
         msg
     })?;
 
@@ -101,6 +134,23 @@ pub async fn install_kernel_from_catalog(
         &installed.version,
     );
     Ok(installed)
+}
+
+#[tauri::command]
+pub fn cancel_kernel_download(
+    state: State<'_, Arc<AppState>>,
+    kernel_id: String,
+) -> Result<bool, String> {
+    if let Some(flag) = state
+        .kernel_download_cancels
+        .lock()
+        .unwrap()
+        .get(&kernel_id)
+    {
+        flag.store(true, Ordering::Release);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[tauri::command]

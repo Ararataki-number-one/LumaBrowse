@@ -17,10 +17,10 @@ use windows::{
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
         },
         System::Threading::{
-            CREATE_NEW_PROCESS_GROUP, CreateProcessW, GetExitCodeProcess, OpenProcess,
-            PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            PROCESS_TERMINATE, STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
-            WaitForSingleObject,
+            CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
         },
         UI::WindowsAndMessaging::*,
     },
@@ -144,9 +144,15 @@ fn belongs_to(hwnd: HWND, pid: u32) -> bool {
 }
 
 pub fn find_process_windows(pid: u32) -> Vec<isize> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumDesktopWindows(hdesktop: *mut c_void, lpfn: WNDENUMPROC, lparam: LPARAM) -> BOOL;
+    }
     struct Search {
         pid: u32,
-        handles: Vec<isize>,
+        primary: Vec<isize>,
+        fallback: Vec<isize>,
     }
     unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
         unsafe {
@@ -155,19 +161,90 @@ pub fn find_process_windows(pid: u32) -> Vec<isize> {
                 && IsWindowVisible(hwnd).as_bool()
                 && GetWindow(hwnd, GW_OWNER).is_err()
             {
-                search.handles.push(hwnd.0 as isize);
+                let mut rect = RECT::default();
+                let sized = GetWindowRect(hwnd, &mut rect).is_ok()
+                    && (rect.right - rect.left) >= 120
+                    && (rect.bottom - rect.top) >= 80;
+                if sized {
+                    search.primary.push(hwnd.0 as isize);
+                } else {
+                    search.fallback.push(hwnd.0 as isize);
+                }
             }
         }
         BOOL(1)
     }
     let mut search = Search {
         pid,
-        handles: Vec::new(),
+        primary: Vec::new(),
+        fallback: Vec::new(),
     };
     unsafe {
-        let _ = EnumWindows(Some(collect), LPARAM(&mut search as *mut Search as isize));
+        if background_test_mode()
+            && let Some((hdesk, _)) = ensure_background_desktop_info()
+        {
+            let _ = EnumDesktopWindows(
+                hdesk as *mut c_void,
+                Some(collect),
+                LPARAM(&mut search as *mut Search as isize),
+            );
+        } else {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut search as *mut Search as isize));
+        }
     }
-    search.handles
+    if !search.primary.is_empty() {
+        search.primary
+    } else {
+        search.fallback
+    }
+}
+
+pub fn get_window_rect(raw: isize) -> Option<(i32, i32, i32, i32)> {
+    if raw == 0 {
+        return None;
+    }
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(HWND(raw as _), &mut rect)
+            .ok()
+            .map(|()| (rect.left, rect.top, rect.right, rect.bottom))
+    }
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+/// Polls every 150ms (up to `timeout_ms`) until every live PID has a visible top-level HWND.
+pub fn wait_for_process_windows(pids: &[u32], timeout_ms: u64) -> usize {
+    let start = std::time::Instant::now();
+    let timeout = std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let mut ready = 0usize;
+        let mut pending = 0usize;
+        for &pid in pids {
+            if !find_process_windows(pid).is_empty() {
+                ready += 1;
+            } else if process_is_alive(pid) {
+                pending += 1;
+            }
+        }
+        if pending == 0 || start.elapsed() >= timeout {
+            return ready;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
 }
 
 pub fn focus_process_window(pid: u32) -> bool {
@@ -249,9 +326,20 @@ pub fn arrange_process_windows(pids: &[u32], mode: &str) -> usize {
         return 0;
     }
     let bg = background_test_mode();
+    let on_hidden_desktop = bg && ensure_background_desktop_info().is_some();
     let work = primary_work_area();
-    let origin_x = if bg { OFFSCREEN } else { work.left };
-    let origin_y = if bg { OFFSCREEN } else { work.top };
+    // On dedicated hidden desktop `WinSta0\LumaBrowseBg`, primary work-area coords are already isolated
+    // from the user's interactive desktop with 0 foreground activations and avoid OS offscreen clamping.
+    let origin_x = if bg && !on_hidden_desktop {
+        OFFSCREEN
+    } else {
+        work.left
+    };
+    let origin_y = if bg && !on_hidden_desktop {
+        OFFSCREEN
+    } else {
+        work.top
+    };
     let area_w = (work.right - work.left).max(800);
     let area_h = (work.bottom - work.top).max(600);
     let n = pids.len();
@@ -263,7 +351,9 @@ pub fn arrange_process_windows(pids: &[u32], mode: &str) -> usize {
         };
         let (x, y, w, h) = match mode {
             "split" => {
-                let cols = n.min(2) as i32;
+                // Side-by-side vertical split columns (up to 4 columns if wide enough)
+                let max_cols = (area_w / 460).clamp(2, 4) as usize;
+                let cols = n.min(max_cols).max(1) as i32;
                 let rows = ((n as i32) + cols - 1) / cols;
                 let col = (idx as i32) % cols;
                 let row = (idx as i32) / cols;
@@ -473,7 +563,7 @@ fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
-fn ensure_background_desktop() -> Option<String> {
+fn ensure_background_desktop_info() -> Option<(isize, String)> {
     use std::ffi::c_void;
     use std::sync::OnceLock;
     #[link(name = "user32")]
@@ -509,18 +599,44 @@ fn ensure_background_desktop() -> Option<String> {
                 Some((h as isize, format!("WinSta0\\{name}")))
             }
         })
-        .as_ref()
-        .map(|(_, full)| full.clone())
+        .clone()
 }
 
-/// Spawns an external headed Chromium/Fingerprint-Chromium process without foreground activation.
-/// Uses a dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`) combined with `SW_SHOWNOACTIVATE`,
-/// preserving the full headed Blink/Skia rendering pipeline with strictly 0 foreground activations on
-/// the user's interactive desktop.
-pub fn spawn_no_activate(
+fn ensure_background_desktop() -> Option<String> {
+    ensure_background_desktop_info().map(|(_, full)| full)
+}
+
+fn build_unicode_env_block(overrides: &[(String, String)]) -> Vec<u16> {
+    let mut entries: Vec<(String, String)> = std::env::vars().collect();
+    for (k, v) in overrides {
+        if let Some(pos) = entries
+            .iter()
+            .position(|(ek, _)| ek.eq_ignore_ascii_case(k))
+        {
+            entries[pos] = (k.clone(), v.clone());
+        } else {
+            entries.push((k.clone(), v.clone()));
+        }
+    }
+    entries.sort_by_key(|a| a.0.to_ascii_uppercase());
+    let mut block = Vec::new();
+    for (k, v) in entries {
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// Spawns an external headed browser process on the dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`)
+/// with optional custom environment variables and strictly 0 foreground activations on the interactive desktop.
+pub fn spawn_no_activate_with_env(
     exe: &Path,
     args: &[String],
     inherit_handles: bool,
+    env_overrides: &[(String, String)],
 ) -> Result<BrowserProcess> {
     let mut cmdline = quote_windows_arg(&exe.to_string_lossy());
     for a in args {
@@ -535,6 +651,16 @@ pub fn spawn_no_activate(
         .collect();
     let mut desktop_wide: Option<Vec<u16>> =
         ensure_background_desktop().map(|d| d.encode_utf16().chain(std::iter::once(0)).collect());
+    let env_block = if env_overrides.is_empty() {
+        None
+    } else {
+        Some(build_unicode_env_block(env_overrides))
+    };
+    let flags = if env_block.is_some() {
+        CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT
+    } else {
+        CREATE_NEW_PROCESS_GROUP
+    };
     let si = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         lpDesktop: desktop_wide
@@ -553,8 +679,8 @@ pub fn spawn_no_activate(
             None,
             None,
             inherit_handles,
-            CREATE_NEW_PROCESS_GROUP,
-            None,
+            flags,
+            env_block.as_ref().map(|b| b.as_ptr().cast()),
             None,
             &si,
             &mut pi,
@@ -565,4 +691,13 @@ pub fn spawn_no_activate(
         handle: pi.hProcess.0 as isize,
         pid: pi.dwProcessId,
     })
+}
+
+/// Spawns an external headed Chromium/Fingerprint-Chromium process without foreground activation.
+pub fn spawn_no_activate(
+    exe: &Path,
+    args: &[String],
+    inherit_handles: bool,
+) -> Result<BrowserProcess> {
+    spawn_no_activate_with_env(exe, args, inherit_handles, &[])
 }

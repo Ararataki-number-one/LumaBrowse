@@ -2,6 +2,28 @@ import { theme, type ThemeConfig } from 'antd';
 import type { DetectedEngine, ProfileView, RouteView, ThemeMode } from '../api/types';
 
 export const KEEP_PROXY_SENTINEL = '__LUMA_KEEP_PROXY__';
+export const SYSTEM_KERNEL_ID = '__system__';
+
+export interface ProfileColorDot {
+  id: number;
+  label: string;
+  hex: string;
+  soft: string;
+}
+
+export const PROFILE_COLOR_DOTS: ProfileColorDot[] = [
+  { id: 0, label: '无色', hex: 'transparent', soft: 'transparent' },
+  { id: 1, label: '蓝 · 主力', hex: '#2563eb', soft: 'rgba(37, 99, 235, 0.16)' },
+  { id: 2, label: '绿 · 稳定', hex: '#16a34a', soft: 'rgba(22, 163, 74, 0.16)' },
+  { id: 3, label: '琥珀 · 测品', hex: '#d97706', soft: 'rgba(217, 119, 6, 0.18)' },
+  { id: 4, label: '红 · 观察', hex: '#e11d48', soft: 'rgba(225, 29, 72, 0.16)' },
+  { id: 5, label: '紫 · 广告', hex: '#7c3aed', soft: 'rgba(124, 58, 237, 0.16)' },
+  { id: 6, label: '青 · 备用', hex: '#0891b2', soft: 'rgba(8, 145, 178, 0.16)' },
+];
+
+export function getProfileColorDot(colorId: number | undefined): ProfileColorDot {
+  return PROFILE_COLOR_DOTS.find((c) => c.id === colorId) || PROFILE_COLOR_DOTS[0];
+}
 
 export const TAG_PALETTE: Record<
   number,
@@ -207,6 +229,17 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatEta(seconds?: number | null): string {
+  if (seconds === undefined || seconds === null || !Number.isFinite(seconds) || seconds < 0) {
+    return '';
+  }
+  const s = Math.round(seconds);
+  if (s < 60) return `剩余 ${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `剩余 ${m}m${rem > 0 ? `${rem}s` : ''}`;
 }
 
 export function formatTimestamp(unixSec: number): string {

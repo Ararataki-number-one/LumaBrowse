@@ -39,6 +39,8 @@ impl EngineKind {
     }
 }
 
+pub const SYSTEM_KERNEL_ID: &str = "__system__";
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedEngine {
@@ -51,6 +53,14 @@ pub struct DetectedEngine {
     pub detected_name: String,
     pub is_fingerprint_patched: bool,
     pub capabilities: Vec<&'static str>,
+    #[serde(default)]
+    pub active_kernel_id: String,
+    #[serde(default)]
+    pub system_path: String,
+    #[serde(default)]
+    pub system_name: String,
+    #[serde(default)]
+    pub system_version: String,
 }
 
 type Candidate = (&'static str, &'static str, &'static str);
@@ -174,9 +184,10 @@ pub fn probe_version(path: &Path, kind: EngineKind) -> Option<String> {
 pub fn detect_engines(
     exe_dir: &Path,
     custom_paths: &BTreeMap<String, String>,
+    active_kernels: &BTreeMap<String, String>,
     installed: &[InstalledKernel],
 ) -> Vec<DetectedEngine> {
-    detect_with(exe_dir, custom_paths, installed, |key| {
+    detect_with(exe_dir, custom_paths, active_kernels, installed, |key| {
         std::env::var_os(key).map(PathBuf::from)
     })
 }
@@ -184,64 +195,109 @@ pub fn detect_engines(
 fn detect_with(
     exe_dir: &Path,
     custom_paths: &BTreeMap<String, String>,
+    active_kernels: &BTreeMap<String, String>,
     installed: &[InstalledKernel],
     env_dir: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<DetectedEngine> {
     let mut engines = Vec::with_capacity(2);
 
-    // 1. Chromium family: prefer installed Fingerprint-Chromium > other installed > custom > bundled > system Chrome/Edge
+    // 1. Chromium family: detect system browser separately so user can always switch between managed & system kernels
     let custom_cr = custom_paths
         .get("chromium")
         .map(|s| s.trim())
         .unwrap_or_default();
-    let managed_cr = installed
-        .iter()
-        .find(|k| {
-            k.family == "chromium" && k.is_fingerprint_patched && Path::new(&k.executable).is_file()
+    let system_cr = [
+        PathBuf::from(custom_cr),
+        exe_dir.join(r"engines\fp-chromium\chrome.exe"),
+        exe_dir.join(r"engines\chromium\chrome.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .map(|p| {
+        let patched = is_fingerprint_chromium_path(&p, "");
+        let ver = probe_version(&p, EngineKind::Chromium).unwrap_or_default();
+        (p.clone(), chromium_label(&p).to_owned(), ver, patched)
+    })
+    .or_else(|| {
+        CHROMIUM_CANDIDATES.iter().find_map(|&(key, rel, label)| {
+            let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
+            let p = base.join(rel);
+            if p.is_file() {
+                let ver = probe_version(&p, EngineKind::Chromium).unwrap_or_default();
+                Some((p, label.to_owned(), ver, false))
+            } else {
+                None
+            }
+        })
+    });
+
+    let active_cr_pref = active_kernels
+        .get("chromium")
+        .map(|s| s.trim())
+        .unwrap_or_default();
+    let cr_selected = if active_cr_pref == SYSTEM_KERNEL_ID {
+        system_cr
+            .clone()
+            .map(|(p, lbl, ver, patched)| (p, lbl, ver, patched, SYSTEM_KERNEL_ID.to_owned()))
+    } else {
+        let chosen_managed = if !active_cr_pref.is_empty() {
+            installed.iter().find(|k| {
+                k.family == "chromium"
+                    && k.id == active_cr_pref
+                    && Path::new(&k.executable).is_file()
+            })
+        } else {
+            None
+        }
+        .or_else(|| {
+            installed.iter().find(|k| {
+                k.family == "chromium"
+                    && k.is_fingerprint_patched
+                    && Path::new(&k.executable).is_file()
+            })
         })
         .or_else(|| {
             installed
                 .iter()
                 .find(|k| k.family == "chromium" && Path::new(&k.executable).is_file())
         });
-    let cr_found = managed_cr
-        .map(|k| {
-            (
-                PathBuf::from(&k.executable),
-                k.name.clone(),
-                k.version.clone(),
-                k.is_fingerprint_patched,
-            )
-        })
-        .or_else(|| {
-            [
-                PathBuf::from(custom_cr),
-                exe_dir.join(r"engines\fp-chromium\chrome.exe"),
-                exe_dir.join(r"engines\chromium\chrome.exe"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-            .map(|p| {
-                let patched = is_fingerprint_chromium_path(&p, "");
-                let ver = probe_version(&p, EngineKind::Chromium).unwrap_or_default();
-                (p.clone(), chromium_label(&p).to_owned(), ver, patched)
+        chosen_managed
+            .map(|k| {
+                (
+                    PathBuf::from(&k.executable),
+                    k.name.clone(),
+                    k.version.clone(),
+                    k.is_fingerprint_patched,
+                    k.id.clone(),
+                )
             })
-        })
-        .or_else(|| {
-            CHROMIUM_CANDIDATES.iter().find_map(|&(key, rel, label)| {
-                let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
-                let p = base.join(rel);
-                if p.is_file() {
-                    let ver = probe_version(&p, EngineKind::Chromium).unwrap_or_default();
-                    Some((p, label.to_owned(), ver, false))
-                } else {
-                    None
-                }
+            .or_else(|| {
+                system_cr.clone().map(|(p, lbl, ver, patched)| {
+                    (p, lbl, ver, patched, SYSTEM_KERNEL_ID.to_owned())
+                })
             })
-        });
-    let (cr_avail, cr_path, cr_label, cr_ver, cr_patched) = match cr_found {
-        Some((p, lbl, ver, patched)) => (true, p.to_string_lossy().into_owned(), lbl, ver, patched),
-        None => (false, String::new(), String::new(), String::new(), false),
+    };
+    let (cr_avail, cr_path, cr_label, cr_ver, cr_patched, cr_active_id) = match cr_selected {
+        Some((p, lbl, ver, patched, aid)) => (
+            true,
+            p.to_string_lossy().into_owned(),
+            lbl,
+            ver,
+            patched,
+            aid,
+        ),
+        None => (
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            false,
+            String::new(),
+        ),
+    };
+    let (sys_cr_path, sys_cr_name, sys_cr_ver) = match system_cr {
+        Some((p, lbl, ver, _)) => (p.to_string_lossy().into_owned(), lbl, ver),
+        None => (String::new(), String::new(), String::new()),
     };
     engines.push(DetectedEngine {
         family: "chromium".into(),
@@ -259,6 +315,10 @@ fn detect_with(
             "SOCKS5 认证",
             "热切代理",
         ],
+        active_kernel_id: cr_active_id,
+        system_path: sys_cr_path,
+        system_name: sys_cr_name,
+        system_version: sys_cr_ver,
     });
 
     // 2. Camoucat / Camoufox (Gecko C++ fingerprint family)
@@ -267,53 +327,88 @@ fn detect_with(
         .or_else(|| custom_paths.get("camoufox"))
         .map(|s| s.trim())
         .unwrap_or_default();
-    let managed_cc = installed
-        .iter()
-        .find(|k| k.family == "camoucat" && Path::new(&k.executable).is_file());
-    let cc_found = managed_cc
-        .map(|k| {
-            (
-                PathBuf::from(&k.executable),
-                k.name.clone(),
-                k.version.clone(),
-            )
-        })
-        .or_else(|| {
-            [
-                PathBuf::from(custom_cc),
-                exe_dir.join(r"engines\camoucat\camoucat.exe"),
-                exe_dir.join(r"engines\camoufox\camoufox.exe"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-            .map(|p| {
-                let lbl = if p
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("camoufox.exe"))
-                {
-                    "Camoufox (Gecko)"
-                } else {
-                    "Camoucat (Gecko)"
-                };
+    let system_cc = [
+        PathBuf::from(custom_cc),
+        exe_dir.join(r"engines\camoucat\camoucat.exe"),
+        exe_dir.join(r"engines\camoufox\camoufox.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .map(|p| {
+        let lbl = if p
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("camoufox.exe"))
+        {
+            "Camoufox (Gecko)"
+        } else {
+            "Camoucat (Gecko)"
+        };
+        let ver = probe_version(&p, EngineKind::Camoucat).unwrap_or_default();
+        (p, lbl.to_owned(), ver)
+    })
+    .or_else(|| {
+        CAMOUCAT_CANDIDATES.iter().find_map(|&(key, rel, label)| {
+            let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
+            let p = base.join(rel);
+            if p.is_file() {
                 let ver = probe_version(&p, EngineKind::Camoucat).unwrap_or_default();
-                (p, lbl.to_owned(), ver)
-            })
+                Some((p, label.to_owned(), ver))
+            } else {
+                None
+            }
         })
-        .or_else(|| {
-            CAMOUCAT_CANDIDATES.iter().find_map(|&(key, rel, label)| {
-                let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
-                let p = base.join(rel);
-                if p.is_file() {
-                    let ver = probe_version(&p, EngineKind::Camoucat).unwrap_or_default();
-                    Some((p, label.to_owned(), ver))
-                } else {
-                    None
-                }
+    });
+    let active_cc_pref = active_kernels
+        .get("camoucat")
+        .map(|s| s.trim())
+        .unwrap_or_default();
+    let cc_selected = if active_cc_pref == SYSTEM_KERNEL_ID {
+        system_cc
+            .clone()
+            .map(|(p, lbl, ver)| (p, lbl, ver, SYSTEM_KERNEL_ID.to_owned()))
+    } else {
+        let chosen_managed = if !active_cc_pref.is_empty() {
+            installed.iter().find(|k| {
+                k.family == "camoucat"
+                    && k.id == active_cc_pref
+                    && Path::new(&k.executable).is_file()
             })
+        } else {
+            None
+        }
+        .or_else(|| {
+            installed
+                .iter()
+                .find(|k| k.family == "camoucat" && Path::new(&k.executable).is_file())
         });
-    let (cc_avail, cc_path, cc_label, cc_ver) = match cc_found {
-        Some((p, lbl, ver)) => (true, p.to_string_lossy().into_owned(), lbl, ver),
-        None => (false, String::new(), String::new(), String::new()),
+        chosen_managed
+            .map(|k| {
+                (
+                    PathBuf::from(&k.executable),
+                    k.name.clone(),
+                    k.version.clone(),
+                    k.id.clone(),
+                )
+            })
+            .or_else(|| {
+                system_cc
+                    .clone()
+                    .map(|(p, lbl, ver)| (p, lbl, ver, SYSTEM_KERNEL_ID.to_owned()))
+            })
+    };
+    let (cc_avail, cc_path, cc_label, cc_ver, cc_active_id) = match cc_selected {
+        Some((p, lbl, ver, aid)) => (true, p.to_string_lossy().into_owned(), lbl, ver, aid),
+        None => (
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
+    };
+    let (sys_cc_path, sys_cc_name, sys_cc_ver) = match system_cc {
+        Some((p, lbl, ver)) => (p.to_string_lossy().into_owned(), lbl, ver),
+        None => (String::new(), String::new(), String::new()),
     };
     engines.push(DetectedEngine {
         family: "camoucat".into(),
@@ -330,6 +425,10 @@ fn detect_with(
             "SOCKS5 认证",
             "热切代理",
         ],
+        active_kernel_id: cc_active_id,
+        system_path: sys_cc_path,
+        system_name: sys_cc_name,
+        system_version: sys_cc_ver,
     });
 
     engines
@@ -376,17 +475,40 @@ pub fn resolve_executable(
         .get(family)
         .map(String::as_str)
         .filter(|s| !s.is_empty())
-        && let Some(k) = installed
+    {
+        if active_id == SYSTEM_KERNEL_ID {
+            if let Some(d) = detected.iter().find(|e| {
+                e.family == family
+                    && !e.system_path.is_empty()
+                    && Path::new(&e.system_path).is_file()
+            }) {
+                let p = PathBuf::from(&d.system_path);
+                let patched =
+                    requested == EngineKind::Camoucat || is_fingerprint_chromium_path(&p, "");
+                return Ok(ResolvedEngine {
+                    kind: requested,
+                    executable: p,
+                    label: if d.system_name.is_empty() {
+                        d.name.clone()
+                    } else {
+                        d.system_name.clone()
+                    },
+                    version: d.system_version.clone(),
+                    is_fingerprint_patched: patched,
+                });
+            }
+        } else if let Some(k) = installed
             .iter()
             .find(|k| k.id == active_id && k.family == family && Path::new(&k.executable).is_file())
-    {
-        return Ok(ResolvedEngine {
-            kind: requested,
-            executable: PathBuf::from(&k.executable),
-            label: k.name.clone(),
-            version: k.version.clone(),
-            is_fingerprint_patched: k.is_fingerprint_patched,
-        });
+        {
+            return Ok(ResolvedEngine {
+                kind: requested,
+                executable: PathBuf::from(&k.executable),
+                label: k.name.clone(),
+                version: k.version.clone(),
+                is_fingerprint_patched: k.is_fingerprint_patched,
+            });
+        }
     }
     if requested == EngineKind::Chromium
         && let Some(fp_k) = installed.iter().find(|k| {
@@ -871,11 +993,14 @@ pub fn spawn_engine(
             Ok((BrowserProcess::Std(command.spawn()?), None))
         }
         EngineKind::Camoucat => {
-            let mut command = Command::new(&spec.executable);
-            if spec.background {
-                command.env("MOZ_HEADLESS", "1");
-            }
             let (args, env) = prepare_camoucat_profile(profile, spec)?;
+            if spec.background {
+                return Ok((
+                    win32_layout::spawn_no_activate_with_env(&spec.executable, &args, false, &env)?,
+                    None,
+                ));
+            }
+            let mut command = Command::new(&spec.executable);
             command.args(args);
             for (k, v) in env {
                 command.env(k, v);
@@ -966,6 +1091,10 @@ mod tests {
             detected_name: "Google Chrome".into(),
             is_fingerprint_patched: false,
             capabilities: vec![],
+            active_kernel_id: SYSTEM_KERNEL_ID.into(),
+            system_path: sys_exe.display().to_string(),
+            system_name: "Google Chrome".into(),
+            system_version: "159.0.0.0".into(),
         }];
         let resolved = resolve_executable(
             EngineKind::Chromium,
@@ -977,11 +1106,22 @@ mod tests {
         assert_eq!(resolved.executable, fp_exe);
         assert!(resolved.is_fingerprint_patched);
 
+        // Switching active kernel explicitly to SYSTEM_KERNEL_ID selects system Google Chrome
+        let mut active_sys = BTreeMap::new();
+        active_sys.insert("chromium".into(), SYSTEM_KERNEL_ID.into());
+        let resolved_sys =
+            resolve_executable(EngineKind::Chromium, "", &active_sys, &installed, &detected)?;
+        assert_eq!(resolved_sys.executable, sys_exe);
+        assert!(!resolved_sys.is_fingerprint_patched);
+
         let mut profile = Profile {
             id: 2,
             ..Default::default()
         };
         profile.config.fingerprint.timezone = "Asia/Tokyo".into();
+        profile.config.fingerprint.webrtc = "replace".into();
+        profile.config.fingerprint.webrtc_public_ip = "203.0.113.42".into();
+        profile.config.fingerprint.do_not_track = "on".into();
         let spec = LaunchSpec {
             profile_id: 2,
             kind: EngineKind::Camoucat,
@@ -998,11 +1138,23 @@ mod tests {
         };
         let (args, env) = prepare_camoucat_profile(&profile, &spec)?;
         assert!(args.contains(&"-no-remote".into()));
-        assert!(env.iter().any(|(k, _)| k == "CAMOU_CONFIG"));
+        assert!(args.contains(&"https://example.com/".into()));
+        let camou_cfg_str = env
+            .iter()
+            .find(|(k, _)| k == "CAMOU_CONFIG")
+            .map(|(_, v)| v.as_str())
+            .expect("CAMOU_CONFIG missing");
+        let camou_cfg: Value = serde_json::from_str(camou_cfg_str)?;
+        assert_eq!(camou_cfg["timezone"], "Asia/Tokyo");
+        assert_eq!(camou_cfg["webrtc:ipv4"], "203.0.113.42");
+        assert!(camou_cfg["navigator.userAgent"].as_str().is_some());
+        assert!(camou_cfg["webGl:renderer"].as_str().is_some());
         assert!(env.iter().any(|(k, _)| k == "CAMOUFOX_CONFIG"));
         assert!(env.iter().any(|(k, v)| k == "TZ" && v == "Asia/Tokyo"));
         let user_js = fs::read_to_string(spec.profile_dir.join("user.js"))?;
         assert!(user_js.contains("network.proxy.http_port\", 19010"));
+        assert!(user_js.contains("privacy.donottrackheader.enabled\", true"));
+        assert!(user_js.contains("layout.css.prefers-color-scheme.content-override\", 0"));
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

@@ -82,6 +82,7 @@ impl Storage {
     }
 
     pub fn save_live_session(&self, session: &LiveSession) -> Result<()> {
+        let json_path = self.dir.join("live_session.json");
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(STATE_TABLE)?;
@@ -93,14 +94,30 @@ impl Storage {
             }
         }
         write_txn.commit()?;
+        if session.windows.is_empty() {
+            let _ = fs::remove_file(&json_path);
+        } else {
+            let pretty = serde_json::to_vec_pretty(session)?;
+            let _ = atomic_write(&json_path, &pretty);
+        }
         Ok(())
     }
 
     pub fn load_live_session(&self) -> Option<LiveSession> {
-        let read_txn = self.db.begin_read().ok()?;
-        let table = read_txn.open_table(STATE_TABLE).ok()?;
-        let guard = table.get(KEY_LIVE_SESSION).ok()??;
-        serde_json::from_slice::<LiveSession>(guard.value()).ok()
+        let from_redb = (|| {
+            let read_txn = self.db.begin_read().ok()?;
+            let table = read_txn.open_table(STATE_TABLE).ok()?;
+            let guard = table.get(KEY_LIVE_SESSION).ok()??;
+            serde_json::from_slice::<LiveSession>(guard.value()).ok()
+        })();
+        if let Some(sess) = from_redb.filter(|s| !s.windows.is_empty()) {
+            return Some(sess);
+        }
+        let json_path = self.dir.join("live_session.json");
+        let raw = fs::read(&json_path).ok()?;
+        serde_json::from_slice::<LiveSession>(&raw)
+            .ok()
+            .filter(|s| !s.windows.is_empty())
     }
 
     pub fn clear_live_session(&self) -> Result<()> {
@@ -110,6 +127,7 @@ impl Storage {
             let _ = table.remove(KEY_LIVE_SESSION)?;
         }
         write_txn.commit()?;
+        let _ = fs::remove_file(self.dir.join("live_session.json"));
         Ok(())
     }
 }
@@ -637,6 +655,29 @@ mod tests {
         assert_eq!(loaded.profiles[3].config.runtime, "camoucat");
         assert_eq!(loaded.accounts[1].profile_id, loaded.profiles[2].id);
         assert_eq!(loaded.accounts[1].password, "v12AccPass");
+
+        // Test atomic live_session.json + redb persistence & cleanup
+        let live = LiveSession {
+            at: now(),
+            windows: vec![crate::core::model::LiveWindow {
+                id: 1,
+                name: "Recovery Test".into(),
+                tabs: vec!["http://127.0.0.1:5555/recover-a".into()],
+                active: 0,
+            }],
+        };
+        store.save_live_session(&live)?;
+        assert!(dir.join("live_session.json").is_file());
+        let loaded_live = store.load_live_session().expect("live session missing");
+        assert_eq!(loaded_live.windows.len(), 1);
+        assert_eq!(
+            loaded_live.windows[0].tabs[0],
+            "http://127.0.0.1:5555/recover-a"
+        );
+        store.clear_live_session()?;
+        assert!(!dir.join("live_session.json").exists());
+        assert!(store.load_live_session().is_none());
+
         drop(store);
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -6,7 +6,7 @@ use crate::browser::{
 use crate::commands::err;
 use crate::core::{
     model::{ProfileConfig, ProfileView, label, normalize_runtime, now},
-    state::AppState,
+    state::{AppState, WindowRectView},
 };
 use crate::network::address::valid;
 use serde::Deserialize;
@@ -378,6 +378,14 @@ pub fn focus_profile(state: State<'_, Arc<AppState>>, id: u32) -> bool {
 }
 
 #[tauri::command]
+pub fn list_running_window_rects(
+    state: State<'_, Arc<AppState>>,
+    ids: Option<Vec<u32>>,
+) -> Vec<WindowRectView> {
+    state.running_window_rects(ids.as_deref())
+}
+
+#[tauri::command]
 pub fn arrange_windows(
     state: State<'_, Arc<AppState>>,
     mode: String,
@@ -592,7 +600,7 @@ pub fn set_project_layout(
 }
 
 #[tauri::command]
-pub fn open_project_profiles(
+pub async fn open_project_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
@@ -620,13 +628,19 @@ pub fn open_project_profiles(
         }
     }
     if layout != "free" && !opened.is_empty() {
-        let sessions = state.sessions.lock().unwrap();
-        let pids: Vec<u32> = opened
-            .iter()
-            .filter_map(|id| sessions.get(id).map(|s| s.pid))
-            .collect();
-        drop(sessions);
-        let _ = win32_layout::arrange_process_windows(&pids, &layout);
+        let pids: Vec<u32> = {
+            let sessions = state.sessions.lock().unwrap();
+            opened
+                .iter()
+                .filter_map(|id| sessions.get(id).map(|s| s.pid))
+                .collect()
+        };
+        let layout_owned = layout.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            win32_layout::wait_for_process_windows(&pids, 5000);
+            win32_layout::arrange_process_windows(&pids, &layout_owned)
+        })
+        .await;
     }
     Ok(opened)
 }
@@ -714,7 +728,15 @@ pub fn restore_recovery_session(
     let mut opened = Vec::new();
     if let Some(session) = rec {
         for win in session.windows {
-            if state.open_profile(Some(&app), win.id).is_ok() {
+            let urls = if win.tabs.is_empty() {
+                None
+            } else {
+                Some(win.tabs)
+            };
+            if state
+                .open_profile_with_urls(Some(&app), win.id, urls)
+                .is_ok()
+            {
                 opened.push(win.id);
             }
         }

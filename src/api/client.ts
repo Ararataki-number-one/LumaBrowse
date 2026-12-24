@@ -33,6 +33,7 @@ import type {
   RouteView,
   ThemeMode,
   TotpPreview,
+  WindowRectView,
 } from './types';
 
 export type UnlistenFn = () => void;
@@ -159,7 +160,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.3.0',
+  version: '2.4.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -438,6 +439,8 @@ export const api = {
   closeProfile: (id: number) => tauriInvoke<void>('close_profile', { id }),
   closeAllProfiles: () => tauriInvoke<number>('close_all_profiles'),
   focusProfile: (id: number) => tauriInvoke<boolean>('focus_profile', { id }),
+  listRunningWindowRects: (ids?: number[]) =>
+    tauriInvoke<WindowRectView[]>('list_running_window_rects', { ids: ids ?? null }),
   arrangeWindows: (mode: LayoutMode, ids?: number[], project?: string) =>
     tauriInvoke<number>('arrange_windows', {
       mode,
@@ -518,6 +521,8 @@ export const api = {
     tauriInvoke<CatalogKernel[]>('fetch_kernel_catalog', { forceRefresh }),
   installKernelFromCatalog: (kernel: CatalogKernel) =>
     tauriInvoke<InstalledKernel>('install_kernel_from_catalog', { kernel }),
+  cancelKernelDownload: (kernelId: string) =>
+    tauriInvoke<boolean>('cancel_kernel_download', { kernelId }),
   installKernelFromZip: (
     family: EngineFamily,
     name: string,

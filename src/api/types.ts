@@ -231,6 +231,22 @@ export interface DetectedEngine {
   detectedName: string;
   isFingerprintPatched: boolean;
   capabilities: string[];
+  activeKernelId?: string;
+  systemPath?: string;
+  systemName?: string;
+  systemVersion?: string;
+}
+
+export interface WindowRectView {
+  profileId: number;
+  pid: number;
+  hwnd: number;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
 }
 
 export interface BridgeSnapshot {
@@ -424,6 +440,9 @@ export interface KernelDownloadProgressEvent {
   stage: string;
   downloadedBytes: number;
   totalBytes: number | null;
+  speedBytesPerSec?: number;
+  etaSeconds?: number | null;
+  cancelled?: boolean;
   done: boolean;
   error?: string;
 }

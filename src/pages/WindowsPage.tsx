@@ -30,6 +30,7 @@ import {
   Download,
   Edit3,
   Globe,
+  GripVertical,
   Info,
   Layers,
   LayoutGrid,
@@ -59,12 +60,14 @@ import type {
 } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import {
+  PROFILE_COLOR_DOTS,
   TAG_PALETTE,
   findRouteForProfile,
   formatBytes,
   formatProfileCode,
   formatShortTime,
   formatTimestamp,
+  getProfileColorDot,
   inferCountryCode,
   resolveActualKernelMeta,
 } from '../theme/tokens';
@@ -74,13 +77,13 @@ type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
 type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 146,
-  name: 152,
+  code: 166,
+  name: 156,
   action: 108,
-  kernel: 150,
-  note: 98,
+  kernel: 148,
+  note: 94,
   tags: 118,
-  project: 78,
+  project: 86,
   lastUsed: 84,
   other: 92,
 };
@@ -226,6 +229,12 @@ export const WindowsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<string>('');
   const [kernelFilter, setKernelFilter] = useState<string>('');
+  const [colorFilter, setColorFilter] = useState<number | null>(null);
+
+  // Color dot inline popover & row drag-and-drop reordering
+  const [colorPopoverId, setColorPopoverId] = useState<number | null>(null);
+  const [draggingProfileId, setDraggingProfileId] = useState<number | null>(null);
+  const [dragOverProfileId, setDragOverProfileId] = useState<number | null>(null);
 
   // Saved filters popover
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
@@ -362,6 +371,7 @@ export const WindowsPage: React.FC = () => {
       }
       if (tagFilter && !p.config.tags.includes(tagFilter)) return false;
       if (kernelFilter && p.config.runtime !== kernelFilter) return false;
+      if (colorFilter !== null && p.color !== colorFilter) return false;
       if (q) {
         const hay = [
           formatProfileCode(p.id),
@@ -377,13 +387,14 @@ export const WindowsPage: React.FC = () => {
       }
       return true;
     });
-  }, [activeProjectFilter, kernelFilter, profiles, runningMap, search, statusTab, tagFilter]);
+  }, [activeProjectFilter, colorFilter, kernelFilter, profiles, runningMap, search, statusTab, tagFilter]);
 
   const hasActiveFilters = Boolean(
     search.trim() ||
       activeProjectFilter !== null ||
       tagFilter ||
       kernelFilter ||
+      colorFilter !== null ||
       statusTab !== 'all'
   );
 
@@ -407,6 +418,7 @@ export const WindowsPage: React.FC = () => {
     if (activeProjectFilter !== null) fields.project = activeProjectFilter;
     if (tagFilter) fields.tag = tagFilter;
     if (kernelFilter) fields.kernel = kernelFilter;
+    if (colorFilter !== null) fields.color = String(colorFilter);
     const next: SavedFilter[] = [
       ...savedFilters.filter((f) => f.name !== name),
       { name, fields },
@@ -423,6 +435,7 @@ export const WindowsPage: React.FC = () => {
     setActiveProjectFilter(f.fields.project !== undefined ? f.fields.project : null);
     setTagFilter(f.fields.tag || '');
     setKernelFilter(f.fields.kernel || '');
+    setColorFilter(f.fields.color !== undefined ? Number(f.fields.color) : null);
     message.info(`已切换至筛选视图「${f.name}」`);
   };
 
@@ -438,7 +451,9 @@ export const WindowsPage: React.FC = () => {
       (f.fields.project !== undefined ? f.fields.project : null) === activeProjectFilter;
     const tagMatch = (f.fields.tag || '') === tagFilter;
     const kernelMatch = (f.fields.kernel || '') === kernelFilter;
-    return statusMatch && searchMatch && projMatch && tagMatch && kernelMatch;
+    const colorMatch =
+      (f.fields.color !== undefined ? Number(f.fields.color) : null) === colorFilter;
+    return statusMatch && searchMatch && projMatch && tagMatch && kernelMatch && colorMatch;
   };
 
   const handleQuickCreate = async () => {
@@ -541,6 +556,42 @@ export const WindowsPage: React.FC = () => {
       message.error(String(e));
     }
   };
+
+  const handleSetProfileColor = useCallback(
+    async (p: ProfileView, colorId: number) => {
+      try {
+        setColorPopoverId(null);
+        await api.inlineUpdateProfile({ id: p.id, color: colorId });
+        await refreshState();
+      } catch (e) {
+        message.error(String(e));
+      }
+    },
+    [message, refreshState]
+  );
+
+  const handleReorderDrop = useCallback(
+    async (sourceId: number, targetId: number) => {
+      setDraggingProfileId(null);
+      setDragOverProfileId(null);
+      if (sourceId === targetId) return;
+      const allIds = profiles.map((p) => p.id);
+      const fromIdx = allIds.indexOf(sourceId);
+      const toIdx = allIds.indexOf(targetId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const next = [...allIds];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      try {
+        await api.reorderProfiles(next);
+        await refreshState();
+        message.success('已保存窗口自定义排序');
+      } catch (e) {
+        message.error(String(e));
+      }
+    },
+    [message, profiles, refreshState]
+  );
 
   const handleQuickProxyApply = async (p: ProfileView, directMode = false) => {
     const isRunning = runningMap.has(p.id);
@@ -1052,14 +1103,36 @@ export const WindowsPage: React.FC = () => {
           );
 
           return (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 3, overflow: 'hidden' }}>
+              {statusTab !== 'trash' && (
+                <Tooltip title="拖拽调整窗口顺序">
+                  <span
+                    className="luma-drag-handle"
+                    data-testid={`drag-handle-${p.id}`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      setDraggingProfileId(p.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(p.id));
+                    }}
+                    onDragEnd={() => {
+                      setDraggingProfileId(null);
+                      setDragOverProfileId(null);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <GripVertical size={12} />
+                  </span>
+                </Tooltip>
+              )}
               <span
                 className="tabular-nums"
                 style={{
                   fontSize: 12,
                   fontWeight: 600,
                   color: running ? 'var(--luma-accent)' : 'var(--luma-text-secondary)',
-                  minWidth: 40,
+                  minWidth: 38,
                   flexShrink: 0,
                 }}
               >
@@ -1088,8 +1161,9 @@ export const WindowsPage: React.FC = () => {
         onHeaderCell: () => headerProps('name'),
         render: (_, p) => {
           const isEditing = editingNameId === p.id;
+          const dotMeta = getProfileColorDot(p.color);
           return (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
               <button
                 type="button"
                 aria-label={p.favorite ? '取消收藏' : '收藏窗口'}
@@ -1109,6 +1183,68 @@ export const WindowsPage: React.FC = () => {
               >
                 <Star size={14} fill={p.favorite ? '#f59e0b' : 'none'} />
               </button>
+              <Popover
+                open={colorPopoverId === p.id}
+                onOpenChange={(open) => setColorPopoverId(open ? p.id : null)}
+                trigger="click"
+                placement="bottomLeft"
+                destroyOnHidden
+                content={
+                  <div
+                    data-testid="color-dot-popover"
+                    style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 0' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {PROFILE_COLOR_DOTS.map((c) => {
+                      const active = (p.color || 0) === c.id;
+                      return (
+                        <Tooltip key={c.id} title={c.label}>
+                          <button
+                            type="button"
+                            data-testid={`color-dot-opt-${c.id}`}
+                            aria-label={c.label}
+                            className={`luma-color-pick-btn${active ? ' active' : ''}`}
+                            onClick={() => void handleSetProfileColor(p, c.id)}
+                          >
+                            <span
+                              className="luma-color-dot"
+                              style={{
+                                background: c.id === 0 ? 'transparent' : c.hex,
+                                border:
+                                  c.id === 0
+                                    ? '1.5px dashed var(--luma-text-muted)'
+                                    : '1.5px solid rgba(255,255,255,0.45)',
+                              }}
+                            />
+                          </button>
+                        </Tooltip>
+                      );
+                    })}
+                  </div>
+                }
+              >
+                <Tooltip title={`色彩标记：${dotMeta.label}（点击切换）`}>
+                  <button
+                    type="button"
+                    data-testid={`color-dot-btn-${p.id}`}
+                    data-color-id={p.color || 0}
+                    aria-label="色彩标记"
+                    className={`luma-color-dot-trigger${p.color > 0 ? ' has-color' : ''}`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span
+                      className="luma-color-dot"
+                      style={{
+                        background: p.color > 0 ? dotMeta.hex : 'transparent',
+                        border:
+                          p.color > 0
+                            ? `2px solid ${dotMeta.soft}`
+                            : '1.5px dashed var(--luma-text-muted)',
+                      }}
+                    />
+                  </button>
+                </Tooltip>
+              </Popover>
               {isEditing ? (
                 <Input
                   size="small"
@@ -1532,18 +1668,26 @@ export const WindowsPage: React.FC = () => {
         title: '项目',
         key: 'project',
         width: colWidths.project,
+        ellipsis: true,
         onHeaderCell: () => headerProps('project'),
         render: (_, p) => (
-          <Tag
-            style={{
-              margin: 0,
-              background: 'var(--luma-bg-subtle)',
-              borderColor: 'var(--luma-border)',
-              color: 'var(--luma-text-secondary)',
-            }}
-          >
-            {p.config.group || '默认项目'}
-          </Tag>
+          <Tooltip title={p.config.group || '默认项目'}>
+            <Tag
+              style={{
+                margin: 0,
+                maxWidth: '100%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                verticalAlign: 'middle',
+                background: 'var(--luma-bg-subtle)',
+                borderColor: 'var(--luma-border)',
+                color: 'var(--luma-text-secondary)',
+              }}
+            >
+              {p.config.group || '默认项目'}
+            </Tag>
+          </Tooltip>
         ),
       });
     }
@@ -1683,6 +1827,7 @@ export const WindowsPage: React.FC = () => {
     allTagOptions,
     bootstrap?.detectedEngines,
     colWidths,
+    colorPopoverId,
     editingNameId,
     editingNameVal,
     editingNoteId,
@@ -1693,6 +1838,7 @@ export const WindowsPage: React.FC = () => {
     handleExportProfileBackup,
     handleGuideChange,
     handleOpenOrFocus,
+    handleSetProfileColor,
     hiddenCols,
     message,
     newTagInput,
@@ -1715,7 +1861,7 @@ export const WindowsPage: React.FC = () => {
 
   const totalTableScrollX = useMemo(() => {
     const colsSum = columns.reduce((acc, c) => acc + (typeof c.width === 'number' ? c.width : 100), 38);
-    return Math.max(1060, colsSum);
+    return Math.max(980, colsSum);
   }, [columns]);
 
   return (
@@ -1724,26 +1870,33 @@ export const WindowsPage: React.FC = () => {
         <Alert
           type="info"
           showIcon
+          data-testid="recovery-banner"
           style={{ marginBottom: 10, borderRadius: 9 }}
-          message={`检测到上次退出前有 ${bootstrap.recovery.windows.length} 个未关闭窗口`}
+          message={`检测到上次异常退出 · ${bootstrap.recovery.windows.length} 个窗口待恢复`}
+          description={bootstrap.recovery.windows
+            .map((w) => `${w.name}${w.tabs.length > 0 ? ` (${w.tabs.length} 标签)` : ''}`)
+            .join('、')}
           action={
             <Space size={6}>
               <Button
                 size="small"
                 type="primary"
+                data-testid="recovery-restore-btn"
                 onClick={async () => {
                   const ids = await api.restoreRecoverySession();
                   await refreshState();
-                  message.success(`已恢复 ${ids.length} 个窗口会话`);
+                  message.success(`已恢复 ${ids.length} 个窗口会话及标签页`);
                 }}
               >
-                一键恢复
+                一键恢复会话
               </Button>
               <Button
                 size="small"
+                data-testid="recovery-dismiss-btn"
                 onClick={async () => {
                   await api.dismissRecovery();
                   await refreshState();
+                  message.info('已清理上次恢复快照');
                 }}
               >
                 忽略
@@ -1868,13 +2021,30 @@ export const WindowsPage: React.FC = () => {
           <Select
             allowClear
             placeholder="内核筛选"
-            style={{ width: 120 }}
+            style={{ width: 112 }}
             value={kernelFilter || undefined}
             onChange={(v) => setKernelFilter(v || '')}
             options={[
               { value: 'chromium', label: 'Chromium' },
               { value: 'camoucat', label: 'Camoucat' },
             ]}
+          />
+          <Select
+            allowClear
+            data-testid="color-filter-select"
+            placeholder="色标筛选"
+            style={{ width: 110 }}
+            value={colorFilter ?? undefined}
+            onChange={(v) => setColorFilter(v === undefined ? null : v)}
+            options={PROFILE_COLOR_DOTS.filter((c) => c.id > 0).map((c) => ({
+              value: c.id,
+              label: (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span className="luma-color-dot" style={{ background: c.hex }} />
+                  <span>{c.label}</span>
+                </span>
+              ),
+            }))}
           />
           {hasActiveFilters && (
             <Popover
@@ -1981,6 +2151,7 @@ export const WindowsPage: React.FC = () => {
                 setActiveProjectFilter(null);
                 setTagFilter('');
                 setKernelFilter('');
+                setColorFilter(null);
               }}
             >
               重置筛选
@@ -2002,10 +2173,39 @@ export const WindowsPage: React.FC = () => {
           components={{ header: { cell: ResizableHeaderCell } }}
           onRow={(record) => ({
             'data-row-profile-id': record.id,
+            className: [
+              draggingProfileId === record.id ? 'luma-row-dragging' : '',
+              dragOverProfileId === record.id && draggingProfileId !== record.id
+                ? 'luma-row-drop-target'
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+            onDragOver: (e: React.DragEvent) => {
+              if (draggingProfileId === null || draggingProfileId === record.id) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverProfileId !== record.id) {
+                setDragOverProfileId(record.id);
+              }
+            },
+            onDragLeave: () => {
+              if (dragOverProfileId === record.id) {
+                setDragOverProfileId(null);
+              }
+            },
+            onDrop: (e: React.DragEvent) => {
+              e.preventDefault();
+              const raw = e.dataTransfer.getData('text/plain');
+              const srcId = draggingProfileId ?? (raw ? Number(raw) : NaN);
+              if (Number.isFinite(srcId)) {
+                void handleReorderDrop(srcId, record.id);
+              }
+            },
             onContextMenu: (e: React.MouseEvent) => {
               e.preventDefault();
-              const menuW = 218;
-              const menuH = statusTab === 'trash' ? 96 : runningMap.has(record.id) ? 350 : 316;
+              const menuW = 224;
+              const menuH = statusTab === 'trash' ? 96 : runningMap.has(record.id) ? 386 : 352;
               const x = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
               const y = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
               setCtxActiveIdx(0);
@@ -2062,6 +2262,47 @@ export const WindowsPage: React.FC = () => {
               {ctxMenu.profile.config.name}
             </span>
           </div>
+          {statusTab !== 'trash' && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '4px 8px 6px',
+                borderBottom: '1px solid var(--luma-border)',
+                marginBottom: 2,
+              }}
+            >
+              {PROFILE_COLOR_DOTS.map((c) => {
+                const active = (ctxMenu.profile.color || 0) === c.id;
+                return (
+                  <Tooltip key={c.id} title={c.label}>
+                    <button
+                      type="button"
+                      data-testid={`ctx-color-dot-${c.id}`}
+                      className={`luma-color-pick-btn${active ? ' active' : ''}`}
+                      onClick={() => {
+                        const prof = ctxMenu.profile;
+                        setCtxMenu(null);
+                        void handleSetProfileColor(prof, c.id);
+                      }}
+                    >
+                      <span
+                        className="luma-color-dot"
+                        style={{
+                          background: c.id === 0 ? 'transparent' : c.hex,
+                          border:
+                            c.id === 0
+                              ? '1.5px dashed var(--luma-text-muted)'
+                              : '1.5px solid rgba(255,255,255,0.45)',
+                        }}
+                      />
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+          )}
           {ctxActions.map((act, idx) => (
             <React.Fragment key={act.key}>
               {act.dividerBefore && <div className="luma-context-menu-divider" />}

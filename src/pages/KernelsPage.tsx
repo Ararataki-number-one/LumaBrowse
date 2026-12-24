@@ -21,11 +21,12 @@ import {
   Settings2,
   ShieldCheck,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
 import type { CatalogKernel, EngineFamily } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
-import { formatBytes } from '../theme/tokens';
+import { SYSTEM_KERNEL_ID, formatBytes, formatEta } from '../theme/tokens';
 
 export const KernelsPage: React.FC = () => {
   const { message } = AntApp.useApp();
@@ -80,7 +81,21 @@ export const KernelsPage: React.FC = () => {
       await refreshState();
       message.success(`内核「${kernel.name}」安装完成并已就绪`);
     } catch (e) {
-      message.error(`安装内核失败：${String(e)}`);
+      const msg = String(e);
+      if (msg.includes('取消')) {
+        message.warning('已取消内核下载并清理临时文件');
+      } else {
+        message.error(`安装内核失败：${msg}`);
+      }
+    }
+  };
+
+  const handleCancelDownload = async (kernelId: string) => {
+    try {
+      await api.cancelKernelDownload(kernelId);
+      message.info('正在中断下载并清理分片...');
+    } catch (e) {
+      message.error(String(e));
     }
   };
 
@@ -260,7 +275,9 @@ export const KernelsPage: React.FC = () => {
         <div style={{ fontSize: 12.5, color: 'var(--luma-text-secondary)', lineHeight: 1.55 }}>
           {activeChromium?.isFingerprintPatched
             ? '当前已命中真 C++ 指纹内核：Canvas、WebGL、Audio、ClientRects、Fonts、HardwareConcurrency、Timezone 与 Accept-Language 全部由 Blink/Skia 底层原生直出，自动停用冲突 JS 原型链覆写以杜绝 CreepJS/Worker 穿帮。'
-            : '当前本机尚未安装 C++ 指纹版 Fingerprint-Chromium，系统正以持久 CDP + Stealth 注入模式运行本机浏览器。建议从下方目录一键下载安装 Fingerprint-Chromium 获得零 JS 谎言的底层防关联能力。'}
+            : activeFpKernel
+              ? '当前已手动切换为本机浏览器（CDP + Stealth 注入模式）；本机已安装 C++ 指纹版 Fingerprint-Chromium，可在下方「多版本内核快速切换」中一键切回零 JS 谎言底层指纹核。'
+              : '当前本机尚未安装 C++ 指纹版 Fingerprint-Chromium，系统正以持久 CDP + Stealth 注入模式运行本机浏览器。建议从下方目录一键下载安装 Fingerprint-Chromium 获得零 JS 谎言的底层防关联能力。'}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {[
@@ -283,20 +300,22 @@ export const KernelsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Section 2: Installed Managed Kernels */}
-      {installed.length > 0 && (
-        <div style={{ marginBottom: 20 }}>
+      {/* Section 2: Installed Managed & Switchable Local Kernels */}
+      {(installed.length > 0 || activeChromium?.systemPath) && (
+        <div style={{ marginBottom: 20 }} data-testid="switchable-kernels-section">
           <div style={{ fontSize: 15, fontWeight: 650, marginBottom: 10 }}>
-            已下载托管内核 ({installed.length})
+            多版本内核快速切换 ({installed.length + (activeChromium?.systemPath ? 1 : 0)})
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {installed.map((k) => {
               const isActive =
                 activeMap[k.family] === k.id ||
-                (!activeMap[k.family] && k.isFingerprintPatched && k.family === 'chromium');
+                (!activeMap[k.family] &&
+                  detected.find((d) => d.family === k.family)?.activeKernelId === k.id);
               return (
                 <div
                   key={k.id}
+                  data-testid={`kernel-row-${k.id}`}
                   className="luma-subtle-box"
                   style={{
                     padding: '11px 14px',
@@ -304,10 +323,9 @@ export const KernelsPage: React.FC = () => {
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 12,
-                    flexWrap: 'wrap',
                   }}
                 >
-                  <div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span>
                         {k.name} · v{k.version}
@@ -326,23 +344,40 @@ export const KernelsPage: React.FC = () => {
                         </Tag>
                       )}
                       {isActive && (
-                        <Tag icon={<CheckCircle2 size={11} />} color="processing" style={{ margin: 0 }}>
+                        <Tag
+                          data-testid={`kernel-active-tag-${k.id}`}
+                          icon={<CheckCircle2 size={11} />}
+                          color="processing"
+                          style={{ margin: 0 }}
+                        >
                           当前默认激活
                         </Tag>
                       )}
                     </div>
-                    <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+                    <div
+                      className="tabular-nums"
+                      title={k.executable}
+                      style={{
+                        fontSize: 11.5,
+                        color: 'var(--luma-text-muted)',
+                        marginTop: 3,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
                       {k.executable}
                       {k.diskSizeBytes ? ` · 占用 ${formatBytes(k.diskSizeBytes)}` : ''}
                       {k.sha256 ? ` · SHA256 ${k.sha256.slice(0, 16)}…` : ''}
                     </div>
                   </div>
-                  <Space size={6}>
+                  <Space size={6} style={{ flexShrink: 0 }}>
                     {!isActive && (
                       <Button
                         size="small"
                         type="primary"
                         ghost
+                        data-testid={`activate-kernel-${k.id}`}
                         onClick={async () => {
                           await api.setActiveKernel(k.family, k.id);
                           await refreshState();
@@ -366,6 +401,62 @@ export const KernelsPage: React.FC = () => {
                 </div>
               );
             })}
+            {activeChromium?.systemPath && (
+              <div
+                data-testid="kernel-row-system-chromium"
+                className="luma-subtle-box"
+                style={{
+                  padding: '11px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span>
+                      本机系统内核 · {activeChromium.systemName || 'Chromium'}{' '}
+                      {activeChromium.systemVersion ? `v${activeChromium.systemVersion}` : ''}
+                    </span>
+                    <Tag color="default" style={{ margin: 0 }}>
+                      chromium · CDP + Stealth
+                    </Tag>
+                    {(activeMap.chromium === SYSTEM_KERNEL_ID ||
+                      activeChromium.activeKernelId === SYSTEM_KERNEL_ID) && (
+                      <Tag
+                        data-testid="kernel-active-tag-system"
+                        icon={<CheckCircle2 size={11} />}
+                        color="processing"
+                        style={{ margin: 0 }}
+                      >
+                        当前默认激活
+                      </Tag>
+                    )}
+                  </div>
+                  <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+                    {activeChromium.systemPath}
+                  </div>
+                </div>
+                {activeMap.chromium !== SYSTEM_KERNEL_ID &&
+                  activeChromium.activeKernelId !== SYSTEM_KERNEL_ID && (
+                    <Button
+                      size="small"
+                      data-testid="activate-kernel-system"
+                      onClick={async () => {
+                        await api.setActiveKernel('chromium', SYSTEM_KERNEL_ID);
+                        await refreshState();
+                        message.success(
+                          `已切换默认 Chromium 为本机 ${activeChromium.systemName || 'Chrome'}`
+                        );
+                      }}
+                    >
+                      切换为默认
+                    </Button>
+                  )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -438,25 +529,45 @@ export const KernelsPage: React.FC = () => {
                     {item.notes}
                   </div>
                 </div>
-                <Button
-                  type={item.recommended ? 'primary' : 'default'}
-                  icon={<Download size={14} />}
-                  disabled={Boolean(dl && !dl.done) || isInstalled}
-                  onClick={() => void handleInstallCatalog(item)}
-                >
-                  {isInstalled ? '已安装' : dl && !dl.done ? `${dl.stage} ${dl.percent}%` : '下载并安装'}
-                </Button>
+                <Space size={6}>
+                  {dl && !dl.done && (
+                    <Button
+                      size="small"
+                      danger
+                      data-testid={`cancel-dl-btn-${item.id}`}
+                      icon={<XCircle size={13} />}
+                      onClick={() => void handleCancelDownload(item.id)}
+                    >
+                      取消下载
+                    </Button>
+                  )}
+                  <Button
+                    type={item.recommended ? 'primary' : 'default'}
+                    icon={<Download size={14} />}
+                    data-testid={`install-catalog-btn-${item.id}`}
+                    disabled={Boolean(dl && !dl.done) || isInstalled}
+                    onClick={() => void handleInstallCatalog(item)}
+                  >
+                    {isInstalled ? '已安装' : dl && !dl.done ? `${dl.stage} ${dl.percent}%` : '下载并安装'}
+                  </Button>
+                </Space>
               </div>
               {dl && !dl.done && (
-                <div>
+                <div data-testid={`kernel-dl-progress-${item.id}`}>
                   <Progress
                     percent={dl.percent}
                     size="small"
-                    format={() =>
-                      `${dl.stage} · ${formatBytes(dl.downloadedBytes)}${
+                    status="active"
+                    format={() => {
+                      const speed =
+                        dl.speedBytesPerSec && dl.speedBytesPerSec > 0
+                          ? ` · ${formatBytes(dl.speedBytesPerSec)}/s`
+                          : '';
+                      const eta = formatEta(dl.etaSeconds);
+                      return `${dl.stage} · ${formatBytes(dl.downloadedBytes)}${
                         dl.totalBytes ? ` / ${formatBytes(dl.totalBytes)}` : ''
-                      }`
-                    }
+                      }${speed}${eta ? ` · ${eta}` : ''}`;
+                    }}
                   />
                 </div>
               )}

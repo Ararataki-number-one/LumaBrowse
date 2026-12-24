@@ -1,21 +1,39 @@
-import React from 'react';
-import { App as AntApp, Button, Drawer, Empty, Tag } from 'antd';
-import { Trash2 } from 'lucide-react';
-import { api } from '../api/client';
+import React, { useMemo, useState } from 'react';
+import { App as AntApp, Button, Drawer, Empty, Tag, Tooltip } from 'antd';
+import { Copy, Trash2 } from 'lucide-react';
+import { api, isTauriRuntime } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { formatTimestamp } from '../theme/tokens';
 
-const LEVEL_MAP: Record<string, { color: string; label: string }> = {
-  info: { color: 'blue', label: '信息' },
-  success: { color: 'green', label: '成功' },
-  warn: { color: 'orange', label: '提示' },
-  error: { color: 'red', label: '错误' },
+type LevelFilter = 'all' | 'success' | 'warn' | 'error';
+
+const LEVEL_MAP: Record<string, { color: string; accent: string; label: string }> = {
+  info: { color: 'blue', accent: '#1684ff', label: '信息' },
+  success: { color: 'green', accent: '#16a34a', label: '成功' },
+  warn: { color: 'orange', accent: '#d97706', label: '警告' },
+  error: { color: 'red', accent: '#e11d48', label: '错误' },
 };
 
 export const ActivityDrawer: React.FC = () => {
   const { message } = AntApp.useApp();
   const { bootstrap, activityDrawerOpen, setActivityDrawerOpen, refreshState } = useAppStore();
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const activities = bootstrap?.activities ?? [];
+
+  const counts = useMemo(
+    () => ({
+      all: activities.length,
+      success: activities.filter((a) => a.level === 'success').length,
+      warn: activities.filter((a) => a.level === 'warn').length,
+      error: activities.filter((a) => a.level === 'error').length,
+    }),
+    [activities]
+  );
+
+  const filtered = useMemo(() => {
+    if (levelFilter === 'all') return activities;
+    return activities.filter((a) => a.level === levelFilter);
+  }, [activities, levelFilter]);
 
   const handleClear = async () => {
     try {
@@ -27,15 +45,36 @@ export const ActivityDrawer: React.FC = () => {
     }
   };
 
+  const handleCopyDetail = async (text: string) => {
+    try {
+      if (isTauriRuntime()) {
+        await api.copyToClipboard(text);
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      }
+      message.success('已复制日志详情');
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
+  const filterPills: Array<{ key: LevelFilter; label: string; count: number }> = [
+    { key: 'all', label: '全部', count: counts.all },
+    { key: 'success', label: '成功', count: counts.success },
+    { key: 'warn', label: '警告', count: counts.warn },
+    { key: 'error', label: '错误', count: counts.error },
+  ];
+
   return (
     <Drawer
       title="操作日志与运行通知"
       open={activityDrawerOpen}
       onClose={() => setActivityDrawerOpen(false)}
-      width={420}
+      width={440}
       extra={
         <Button
           size="small"
+          data-testid="activity-clear-btn"
           icon={<Trash2 size={13} />}
           disabled={activities.length === 0}
           onClick={() => void handleClear()}
@@ -43,19 +82,62 @@ export const ActivityDrawer: React.FC = () => {
           清空
         </Button>
       }
-      styles={{ body: { padding: '12px 16px' } }}
+      styles={{ body: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 } }}
     >
-      {activities.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无运行记录" />
+      <div
+        data-testid="activity-filter-bar"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          flexWrap: 'wrap',
+          paddingBottom: 8,
+          borderBottom: '1px solid var(--luma-border)',
+          flexShrink: 0,
+        }}
+      >
+        {filterPills.map((p) => {
+          const active = levelFilter === p.key;
+          return (
+            <button
+              key={p.key}
+              type="button"
+              data-testid={`activity-filter-${p.key}`}
+              className={`luma-preset-pill tabular-nums${active ? ' active' : ''}`}
+              onClick={() => setLevelFilter(p.key)}
+            >
+              <span>{p.label}</span>
+              <span style={{ opacity: 0.78 }}>({p.count})</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {filtered.length === 0 ? (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={activities.length === 0 ? '暂无运行记录' : '当前筛选级别下暂无日志'}
+        />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {activities.map((item) => {
+        <div
+          data-testid="activity-log-list"
+          style={{ display: 'flex', flexDirection: 'column', gap: 9, overflowY: 'auto' }}
+        >
+          {filtered.map((item) => {
             const meta = LEVEL_MAP[item.level] || LEVEL_MAP.info;
+            const copyPayload = item.detail ? `${item.message}\n${item.detail}` : item.message;
             return (
               <div
                 key={item.id}
-                className="luma-subtle-box"
-                style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}
+                data-testid={`activity-item-${item.level}`}
+                className="luma-subtle-box luma-activity-card"
+                style={{
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  borderLeft: `3px solid ${meta.accent}`,
+                }}
               >
                 <div
                   style={{
@@ -65,15 +147,27 @@ export const ActivityDrawer: React.FC = () => {
                     gap: 8,
                   }}
                 >
-                  <Tag color={meta.color} style={{ margin: 0 }}>
+                  <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>
                     {meta.label}
                   </Tag>
-                  <span
-                    className="tabular-nums"
-                    style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}
-                  >
-                    {formatTimestamp(item.at)}
-                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      className="tabular-nums"
+                      style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}
+                    >
+                      {formatTimestamp(item.at)}
+                    </span>
+                    <Tooltip title="复制详情">
+                      <Button
+                        type="text"
+                        size="small"
+                        data-testid={`activity-copy-${item.id}`}
+                        icon={<Copy size={12} />}
+                        style={{ width: 22, height: 22, padding: 0 }}
+                        onClick={() => void handleCopyDetail(copyPayload)}
+                      />
+                    </Tooltip>
+                  </div>
                 </div>
                 <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--luma-text-primary)' }}>
                   {item.message}

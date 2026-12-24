@@ -46,6 +46,20 @@ pub struct RunningSessionView {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindowRectView {
+    pub profile_id: u32,
+    pub pid: u32,
+    pub hwnd: isize,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ControlApiStatus {
     pub enabled: bool,
     pub running: bool,
@@ -106,16 +120,18 @@ pub struct AppState {
     pub recovery: Mutex<Option<LiveSession>>,
     pub control_server: Mutex<Option<ControlServer>>,
     pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
+    pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
 }
 
 impl AppState {
     pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
         let storage = Storage::open(&data_dir)?;
         let installed = engine_manager::list_installed_with_shared(&data_dir);
-        let detected_major = engines::detect_engines(&exe_dir, &BTreeMap::new(), &installed)
-            .into_iter()
-            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
-            .map(|e| e.version);
+        let detected_major =
+            engines::detect_engines(&exe_dir, &BTreeMap::new(), &BTreeMap::new(), &installed)
+                .into_iter()
+                .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+                .map(|e| e.version);
         let library = storage.load_library_aligned(detected_major.as_deref())?;
         let recovery = storage.load_live_session();
         let state = Arc::new(Self {
@@ -130,6 +146,7 @@ impl AppState {
             recovery: Mutex::new(recovery),
             control_server: Mutex::new(None),
             catalog_cache: Mutex::new(None),
+            kernel_download_cancels: Mutex::new(BTreeMap::new()),
         });
         Ok(state)
     }
@@ -190,9 +207,46 @@ impl AppState {
     }
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {
-        let paths = self.library.read().unwrap().prefs.engine_paths.clone();
+        let (paths, active) = {
+            let lib = self.library.read().unwrap();
+            (
+                lib.prefs.engine_paths.clone(),
+                lib.prefs.active_kernels.clone(),
+            )
+        };
         let installed = self.installed_kernels();
-        engines::detect_engines(&self.exe_dir, &paths, &installed)
+        engines::detect_engines(&self.exe_dir, &paths, &active, &installed)
+    }
+
+    pub fn running_window_rects(&self, ids: Option<&[u32]>) -> Vec<WindowRectView> {
+        let targets: Vec<(u32, u32)> = {
+            let sessions = self.sessions.lock().unwrap();
+            if let Some(list) = ids {
+                list.iter()
+                    .filter_map(|id| sessions.get(id).map(|s| (*id, s.pid)))
+                    .collect()
+            } else {
+                sessions.iter().map(|(&id, s)| (id, s.pid)).collect()
+            }
+        };
+        targets
+            .into_iter()
+            .filter_map(|(profile_id, pid)| {
+                let hwnd = win32_layout::find_process_windows(pid).into_iter().next()?;
+                let (left, top, right, bottom) = win32_layout::get_window_rect(hwnd)?;
+                Some(WindowRectView {
+                    profile_id,
+                    pid,
+                    hwnd,
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    width: right - left,
+                    height: bottom - top,
+                })
+            })
+            .collect()
     }
 
     pub fn dpapi_status(&self) -> DpapiStatus {
@@ -253,6 +307,15 @@ impl AppState {
         self: &Arc<Self>,
         app: Option<&AppHandle>,
         profile_id: u32,
+    ) -> Result<RunningSessionView> {
+        self.open_profile_with_urls(app, profile_id, None)
+    }
+
+    pub fn open_profile_with_urls(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        override_urls: Option<Vec<String>>,
     ) -> Result<RunningSessionView> {
         if let Some(existing) = self.sessions.lock().unwrap().get(&profile_id).cloned() {
             win32_layout::focus_process_window(existing.pid);
@@ -315,6 +378,10 @@ impl AppState {
         let profile_dir = self.data_dir.join("sessions").join(profile_id.to_string());
         std::fs::create_dir_all(&profile_dir)?;
 
+        let startup_urls = match override_urls {
+            Some(urls) if !urls.is_empty() => urls,
+            _ => profile.startup_urls(),
+        };
         let spec = LaunchSpec {
             profile_id,
             kind: resolved.kind,
@@ -325,7 +392,7 @@ impl AppState {
             proxy_url: bridge.as_ref().map(|b| b.local_url()),
             cdp_port,
             extensions: ext_paths,
-            urls: profile.startup_urls(),
+            urls: startup_urls,
             background: win32_layout::background_test_mode(),
             dark,
         };
