@@ -1,0 +1,897 @@
+//! Real browser engine discovery, priority resolution (Fingerprint-Chromium > local Chrome/Edge > Camoucat),
+//! C++ fingerprint launch flag generation, and isolated process spawning.
+//! WebView2 browsing shell is permanently removed in v2.0.
+use crate::browser::engine_manager::InstalledKernel;
+use crate::browser::fingerprint::FingerprintConfig;
+use crate::core::model::{Profile, normalize_runtime};
+use crate::core::vault::Result;
+use crate::network::address::valid;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineKind {
+    Chromium,
+    Camoucat,
+}
+
+impl EngineKind {
+    pub fn parse(s: &str) -> Self {
+        match normalize_runtime(s).as_str() {
+            "camoucat" => Self::Camoucat,
+            _ => Self::Chromium,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chromium => "chromium",
+            Self::Camoucat => "camoucat",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedEngine {
+    pub family: String,
+    pub name: String,
+    pub available: bool,
+    pub version: String,
+    pub path: String,
+    pub custom_path: String,
+    pub detected_name: String,
+    pub is_fingerprint_patched: bool,
+    pub capabilities: Vec<&'static str>,
+}
+
+type Candidate = (&'static str, &'static str, &'static str);
+
+const CHROMIUM_CANDIDATES: &[Candidate] = &[
+    (
+        "ProgramFiles",
+        r"Google\Chrome\Application\chrome.exe",
+        "Google Chrome",
+    ),
+    (
+        "ProgramFiles(x86)",
+        r"Google\Chrome\Application\chrome.exe",
+        "Google Chrome",
+    ),
+    (
+        "LOCALAPPDATA",
+        r"Google\Chrome\Application\chrome.exe",
+        "Google Chrome",
+    ),
+    (
+        "LOCALAPPDATA",
+        r"Chromium\Application\chrome.exe",
+        "Chromium",
+    ),
+    (
+        "ProgramFiles",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        "Brave",
+    ),
+    (
+        "ProgramFiles(x86)",
+        r"Microsoft\Edge\Application\msedge.exe",
+        "Microsoft Edge",
+    ),
+    (
+        "ProgramFiles",
+        r"Microsoft\Edge\Application\msedge.exe",
+        "Microsoft Edge",
+    ),
+];
+
+const CAMOUCAT_CANDIDATES: &[Candidate] = &[
+    (
+        "LOCALAPPDATA",
+        r"camoucat\camoucat\Cache\camoucat.exe",
+        "Camoucat",
+    ),
+    ("APPDATA", r"camoucat\camoucat.exe", "Camoucat"),
+    ("ProgramFiles", r"Camoucat\camoucat.exe", "Camoucat"),
+    (
+        "LOCALAPPDATA",
+        r"camoufox\camoufox\Cache\camoufox.exe",
+        "Camoufox (Gecko)",
+    ),
+    ("APPDATA", r"camoufox\camoufox.exe", "Camoufox (Gecko)"),
+    ("ProgramFiles", r"Camoufox\camoufox.exe", "Camoufox (Gecko)"),
+];
+
+pub fn is_fingerprint_chromium_path(path: &Path, runtime_version: &str) -> bool {
+    let lv = runtime_version.to_ascii_lowercase();
+    let lp = path.to_string_lossy().to_ascii_lowercase();
+    lv.starts_with("fp-chromium")
+        || lp.contains("fp-chromium")
+        || lp.contains("fingerprint-chromium")
+}
+
+fn chromium_label(path: &Path) -> &'static str {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if lower.contains("fp-chromium") || lower.contains("fingerprint-chromium") {
+        "Fingerprint-Chromium"
+    } else if lower.ends_with("msedge.exe") {
+        "Microsoft Edge"
+    } else if lower.ends_with("brave.exe") {
+        "Brave"
+    } else if lower.contains("ungoogled") {
+        "Ungoogled-Chromium"
+    } else if lower.contains(r"google\chrome\") {
+        "Google Chrome"
+    } else {
+        "Chromium"
+    }
+}
+
+pub fn probe_version(path: &Path, kind: EngineKind) -> Option<String> {
+    let dir = path.parent()?;
+    if kind == EngineKind::Camoucat {
+        let mut ini = String::new();
+        fs::File::open(dir.join("application.ini"))
+            .ok()?
+            .take(64 * 1024)
+            .read_to_string(&mut ini)
+            .ok()?;
+        return ini.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            let value = value.trim();
+            (key.trim() == "Version" && !value.is_empty() && value.len() <= 64)
+                .then(|| value.to_owned())
+        });
+    }
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let mut parts = name.split('.');
+            let mut numbers = [0u32; 4];
+            for n in &mut numbers {
+                let part = parts.next()?;
+                if !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                *n = part.parse().ok()?;
+            }
+            (parts.next().is_none() && entry.file_type().ok()?.is_dir()).then_some((numbers, name))
+        })
+        .max()
+        .map(|(_, name)| name)
+}
+
+pub fn detect_engines(
+    exe_dir: &Path,
+    custom_paths: &BTreeMap<String, String>,
+    installed: &[InstalledKernel],
+) -> Vec<DetectedEngine> {
+    detect_with(exe_dir, custom_paths, installed, |key| {
+        std::env::var_os(key).map(PathBuf::from)
+    })
+}
+
+fn detect_with(
+    exe_dir: &Path,
+    custom_paths: &BTreeMap<String, String>,
+    installed: &[InstalledKernel],
+    env_dir: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<DetectedEngine> {
+    let mut engines = Vec::with_capacity(2);
+
+    // 1. Chromium family: prefer installed Fingerprint-Chromium > other installed > custom > bundled > system Chrome/Edge
+    let custom_cr = custom_paths
+        .get("chromium")
+        .map(|s| s.trim())
+        .unwrap_or_default();
+    let managed_cr = installed
+        .iter()
+        .find(|k| {
+            k.family == "chromium" && k.is_fingerprint_patched && Path::new(&k.executable).is_file()
+        })
+        .or_else(|| {
+            installed
+                .iter()
+                .find(|k| k.family == "chromium" && Path::new(&k.executable).is_file())
+        });
+    let cr_found = managed_cr
+        .map(|k| {
+            (
+                PathBuf::from(&k.executable),
+                k.name.clone(),
+                k.version.clone(),
+                k.is_fingerprint_patched,
+            )
+        })
+        .or_else(|| {
+            [
+                PathBuf::from(custom_cr),
+                exe_dir.join(r"engines\fp-chromium\chrome.exe"),
+                exe_dir.join(r"engines\chromium\chrome.exe"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| {
+                let patched = is_fingerprint_chromium_path(&p, "");
+                let ver = probe_version(&p, EngineKind::Chromium).unwrap_or_default();
+                (p.clone(), chromium_label(&p).to_owned(), ver, patched)
+            })
+        })
+        .or_else(|| {
+            CHROMIUM_CANDIDATES.iter().find_map(|&(key, rel, label)| {
+                let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
+                let p = base.join(rel);
+                if p.is_file() {
+                    let ver = probe_version(&p, EngineKind::Chromium).unwrap_or_default();
+                    Some((p, label.to_owned(), ver, false))
+                } else {
+                    None
+                }
+            })
+        });
+    let (cr_avail, cr_path, cr_label, cr_ver, cr_patched) = match cr_found {
+        Some((p, lbl, ver, patched)) => (true, p.to_string_lossy().into_owned(), lbl, ver, patched),
+        None => (false, String::new(), String::new(), String::new(), false),
+    };
+    engines.push(DetectedEngine {
+        family: "chromium".into(),
+        name: "Fingerprint-Chromium / Chrome".into(),
+        available: cr_avail,
+        version: cr_ver,
+        path: cr_path,
+        custom_path: custom_cr.into(),
+        detected_name: cr_label,
+        is_fingerprint_patched: cr_patched,
+        capabilities: vec![
+            "C++ 指纹内核优先",
+            "持久 CDP 标签与 Cookie",
+            "原生扩展加载",
+            "SOCKS5 认证",
+            "热切代理",
+        ],
+    });
+
+    // 2. Camoucat / Camoufox (Gecko C++ fingerprint family)
+    let custom_cc = custom_paths
+        .get("camoucat")
+        .or_else(|| custom_paths.get("camoufox"))
+        .map(|s| s.trim())
+        .unwrap_or_default();
+    let managed_cc = installed
+        .iter()
+        .find(|k| k.family == "camoucat" && Path::new(&k.executable).is_file());
+    let cc_found = managed_cc
+        .map(|k| {
+            (
+                PathBuf::from(&k.executable),
+                k.name.clone(),
+                k.version.clone(),
+            )
+        })
+        .or_else(|| {
+            [
+                PathBuf::from(custom_cc),
+                exe_dir.join(r"engines\camoucat\camoucat.exe"),
+                exe_dir.join(r"engines\camoufox\camoufox.exe"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| {
+                let lbl = if p
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("camoufox.exe"))
+                {
+                    "Camoufox (Gecko)"
+                } else {
+                    "Camoucat (Gecko)"
+                };
+                let ver = probe_version(&p, EngineKind::Camoucat).unwrap_or_default();
+                (p, lbl.to_owned(), ver)
+            })
+        })
+        .or_else(|| {
+            CAMOUCAT_CANDIDATES.iter().find_map(|&(key, rel, label)| {
+                let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
+                let p = base.join(rel);
+                if p.is_file() {
+                    let ver = probe_version(&p, EngineKind::Camoucat).unwrap_or_default();
+                    Some((p, label.to_owned(), ver))
+                } else {
+                    None
+                }
+            })
+        });
+    let (cc_avail, cc_path, cc_label, cc_ver) = match cc_found {
+        Some((p, lbl, ver)) => (true, p.to_string_lossy().into_owned(), lbl, ver),
+        None => (false, String::new(), String::new(), String::new()),
+    };
+    engines.push(DetectedEngine {
+        family: "camoucat".into(),
+        name: "Camoucat (Gecko C++ 指纹)".into(),
+        available: cc_avail,
+        version: cc_ver,
+        path: cc_path,
+        custom_path: custom_cc.into(),
+        detected_name: cc_label,
+        is_fingerprint_patched: true,
+        capabilities: vec![
+            "Gecko C++ 底层指纹",
+            "高风控站点推荐",
+            "SOCKS5 认证",
+            "热切代理",
+        ],
+    });
+
+    engines
+}
+
+pub struct ResolvedEngine {
+    pub kind: EngineKind,
+    pub executable: PathBuf,
+    pub label: String,
+    pub version: String,
+    pub is_fingerprint_patched: bool,
+}
+
+/// Priority resolution:
+/// 1) Pinned `runtime_version`
+/// 2) `active_kernels[family]`
+/// 3) Installed `Fingerprint-Chromium` (for chromium) / installed `Camoucat` (for camoucat)
+/// 4) Local detected Chrome/Edge/Brave (or fallback to Camoucat if Chromium unavailable)
+pub fn resolve_executable(
+    requested: EngineKind,
+    runtime_version: &str,
+    active_kernels: &BTreeMap<String, String>,
+    installed: &[InstalledKernel],
+    detected: &[DetectedEngine],
+) -> Result<ResolvedEngine> {
+    let family = requested.as_str();
+    let pinned = runtime_version.trim();
+    if !pinned.is_empty() {
+        return installed
+            .iter()
+            .find(|k| k.id == pinned && k.family == family && Path::new(&k.executable).is_file())
+            .map(|k| ResolvedEngine {
+                kind: requested,
+                executable: PathBuf::from(&k.executable),
+                label: k.name.clone(),
+                version: k.version.clone(),
+                is_fingerprint_patched: k.is_fingerprint_patched,
+            })
+            .ok_or_else(|| {
+                "窗口绑定的内核版本未安装或文件缺失，请在「内核中心」重新安装或切换".into()
+            });
+    }
+    if let Some(active_id) = active_kernels
+        .get(family)
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        && let Some(k) = installed
+            .iter()
+            .find(|k| k.id == active_id && k.family == family && Path::new(&k.executable).is_file())
+    {
+        return Ok(ResolvedEngine {
+            kind: requested,
+            executable: PathBuf::from(&k.executable),
+            label: k.name.clone(),
+            version: k.version.clone(),
+            is_fingerprint_patched: k.is_fingerprint_patched,
+        });
+    }
+    if requested == EngineKind::Chromium
+        && let Some(fp_k) = installed.iter().find(|k| {
+            k.family == "chromium" && k.is_fingerprint_patched && Path::new(&k.executable).is_file()
+        })
+    {
+        return Ok(ResolvedEngine {
+            kind: EngineKind::Chromium,
+            executable: PathBuf::from(&fp_k.executable),
+            label: fp_k.name.clone(),
+            version: fp_k.version.clone(),
+            is_fingerprint_patched: true,
+        });
+    }
+    if let Some(d) = detected
+        .iter()
+        .find(|e| e.family == family && e.available && Path::new(&e.path).is_file())
+    {
+        return Ok(ResolvedEngine {
+            kind: requested,
+            executable: PathBuf::from(&d.path),
+            label: if d.detected_name.is_empty() {
+                d.name.clone()
+            } else {
+                d.detected_name.clone()
+            },
+            version: d.version.clone(),
+            is_fingerprint_patched: d.is_fingerprint_patched,
+        });
+    }
+    // Smooth fallback if Chromium was requested but only Camoucat is available (or vice versa)
+    if let Some(other) = detected
+        .iter()
+        .find(|e| e.available && Path::new(&e.path).is_file())
+    {
+        return Ok(ResolvedEngine {
+            kind: EngineKind::parse(&other.family),
+            executable: PathBuf::from(&other.path),
+            label: other.detected_name.clone(),
+            version: other.version.clone(),
+            is_fingerprint_patched: other.is_fingerprint_patched,
+        });
+    }
+    Err("未检测到可用浏览器内核，请在「内核中心」一键下载 Fingerprint-Chromium 或 Camoucat".into())
+}
+
+pub struct LaunchSpec {
+    pub profile_id: u32,
+    pub kind: EngineKind,
+    pub executable: PathBuf,
+    pub is_fingerprint_patched: bool,
+    pub profile_dir: PathBuf,
+    pub proxy_url: Option<String>,
+    pub cdp_port: Option<u16>,
+    pub extensions: Vec<String>,
+    pub urls: Vec<String>,
+    pub background: bool,
+    pub dark: bool,
+}
+
+impl LaunchSpec {
+    fn directory(&self) -> Result<&str> {
+        self.profile_dir
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "环境目录无效".into())
+    }
+
+    fn bridge_port(&self) -> Result<Option<u16>> {
+        self.proxy_url
+            .as_deref()
+            .map(|url| {
+                url.strip_prefix("http://127.0.0.1:")
+                    .filter(|port| port.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|port| port.parse().ok())
+                    .filter(|&port| port != 0)
+                    .ok_or_else(|| "本地代理桥地址无效".into())
+            })
+            .transpose()
+    }
+
+    fn append_urls(&self, args: &mut Vec<String>) -> Result<()> {
+        if self.urls.is_empty() {
+            args.push("about:blank".into());
+        } else {
+            for url in &self.urls {
+                if url != "about:blank" && !valid(url) {
+                    return Err("启动页网址无效".into());
+                }
+                args.push(url.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<String>> {
+    let config = &profile.config;
+    let fp = &config.fingerprint;
+    let mut args = vec![
+        format!("--user-data-dir={}", spec.directory()?),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-sync".into(),
+        "--disable-background-networking".into(),
+        format!("--window-size={},{}", config.width, config.height),
+    ];
+    if let Some(language) = fp.languages.first() {
+        args.push(format!("--lang={language}"));
+    }
+    if fp.enabled && !fp.user_agent.is_empty() {
+        args.push(format!("--user-agent={}", fp.effective_user_agent()));
+    }
+    if fp.enabled && !fp.hardware_acceleration {
+        args.push("--disable-gpu".into());
+    }
+    if fp.enabled && matches!(fp.webrtc.as_str(), "disabled" | "proxy_only" | "replace") {
+        args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+    }
+    if fp.enabled
+        && (spec.is_fingerprint_patched
+            || is_fingerprint_chromium_path(&spec.executable, &config.runtime_version))
+    {
+        let seed32 = ((fp.seed ^ (fp.seed >> 32)) as u32).max(1);
+        let plat = match fp.os.as_str() {
+            "macos" => "macos",
+            "linux" => "linux",
+            _ => "windows",
+        };
+        args.push(format!("--fingerprint={seed32}"));
+        args.push(format!("--fingerprint-platform={plat}"));
+        if !fp.os_version.is_empty() {
+            args.push(format!("--fingerprint-platform-version={}", fp.os_version));
+        }
+        args.push("--fingerprint-brand=Chrome".into());
+        if !fp.browser_version.is_empty() {
+            args.push(format!(
+                "--fingerprint-brand-version={}.0.0.0",
+                fp.browser_version
+            ));
+        }
+        if fp.cpu_cores > 0 {
+            args.push(format!(
+                "--fingerprint-hardware-concurrency={}",
+                fp.cpu_cores
+            ));
+        }
+        if fp.timezone_mode != "system" && !fp.timezone.is_empty() {
+            args.push(format!("--timezone={}", fp.timezone));
+        }
+    }
+    if spec.dark {
+        args.push("--force-dark-mode".into());
+    }
+    if config.mute {
+        args.push("--mute-audio".into());
+    }
+    if let Some(port) = spec.bridge_port()? {
+        args.push(format!("--proxy-server=http://127.0.0.1:{port}"));
+        args.push("--proxy-bypass-list=<-loopback>".into());
+    }
+    if let Some(port) = spec.cdp_port {
+        args.push(format!("--remote-debugging-port={port}"));
+    }
+    if spec.background {
+        args.push("--window-position=-24000,-24000".into());
+        args.push("--headless=new".into());
+    }
+    Ok(args)
+}
+
+fn camoucat_config(fp: &FingerprintConfig) -> Value {
+    if !fp.enabled {
+        return json!({});
+    }
+    let mut config = json!({
+        "os": fp.os,
+        "navigator.userAgent": fp.effective_user_agent(),
+        "navigator.platform": fp.platform,
+        "navigator.hardwareConcurrency": fp.cpu_cores,
+        "navigator.deviceMemory": fp.device_memory,
+        "webrtc": fp.webrtc,
+    });
+    if fp.language_mode != "system" {
+        config["navigator.languages"] = json!(fp.languages);
+        config["navigator.language"] = json!(fp.languages.first());
+    }
+    if fp.timezone_mode != "system" {
+        config["timezone"] = json!(fp.timezone);
+    }
+    if fp.screen_mode != "real" {
+        config["screen.width"] = json!(fp.screen_width);
+        config["screen.height"] = json!(fp.screen_height);
+    }
+    if fp.webgl_metadata != "real" {
+        config["webGl:vendor"] = json!(fp.webgl_vendor);
+        config["webGl:renderer"] = json!(fp.webgl_renderer);
+    }
+    if fp.webrtc == "replace" && !fp.webrtc_public_ip.is_empty() {
+        let key = if fp.webrtc_public_ip.contains(':') {
+            "webrtc:ipv6"
+        } else {
+            "webrtc:ipv4"
+        };
+        config[key] = json!(fp.webrtc_public_ip);
+    }
+    config
+}
+
+pub type LaunchOptions = (Vec<String>, Vec<(String, String)>);
+
+pub fn prepare_camoucat_profile(profile: &Profile, spec: &LaunchSpec) -> Result<LaunchOptions> {
+    let mut args = vec![
+        "-no-remote".into(),
+        "-profile".into(),
+        spec.directory()?.into(),
+    ];
+    spec.append_urls(&mut args)?;
+    let fp = &profile.config.fingerprint;
+    let mut prefs = if let Some(port) = spec.bridge_port()? {
+        format!(
+            r#"user_pref("network.proxy.type", 1);
+user_pref("network.proxy.http", "127.0.0.1");
+user_pref("network.proxy.http_port", {port});
+user_pref("network.proxy.ssl", "127.0.0.1");
+user_pref("network.proxy.ssl_port", {port});
+user_pref("network.proxy.no_proxies_on", "");
+user_pref("network.proxy.allow_hijacking_localhost", true);
+"#
+        )
+    } else {
+        "user_pref(\"network.proxy.type\", 0);\n".into()
+    };
+    let rtc = !fp.enabled || !matches!(fp.webrtc.as_str(), "disable" | "disabled");
+    let proxy_only = fp.enabled && fp.webrtc == "proxy_only";
+    let dnt = fp.enabled && fp.do_not_track == "on";
+    let theme = i32::from(!spec.dark);
+    prefs.push_str(&format!(
+        r#"user_pref("media.peerconnection.enabled", {rtc});
+user_pref("media.peerconnection.ice.proxy_only", {proxy_only});
+user_pref("privacy.donottrackheader.enabled", {dnt});
+user_pref("layout.css.prefers-color-scheme.content-override", {theme});
+"#
+    ));
+    fs::create_dir_all(&spec.profile_dir)?;
+    fs::write(spec.profile_dir.join("user.js"), prefs)?;
+    let config = camoucat_config(fp);
+    let config_str = serde_json::to_string(&config)?;
+    let mut env = vec![
+        ("CAMOU_CONFIG".into(), config_str.clone()),
+        ("CAMOUFOX_CONFIG".into(), config_str),
+    ];
+    if let Some(tz) = config["timezone"].as_str() {
+        env.push(("TZ".into(), tz.into()));
+    }
+    Ok((args, env))
+}
+
+pub struct ChromeControl(std::io::PipeWriter);
+impl ChromeControl {
+    pub fn close(&mut self) {
+        use std::io::Write;
+        let _ = self
+            .0
+            .write_all(b"{\"id\":100,\"method\":\"Browser.close\"}\0");
+    }
+}
+
+fn configure_chrome(
+    mut input: std::io::PipeWriter,
+    output: std::io::PipeReader,
+    extensions: Vec<String>,
+    urls: Vec<String>,
+) -> Result<ChromeControl> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut replies = BufReader::new(output);
+    let mut id = 0;
+    let mut call = |method: &str, params: Value| -> Result<Value> {
+        id += 1;
+        let msg = json!({"method":method,"params":params,"id":id});
+        write!(input, "{msg}\0")?;
+        loop {
+            let mut buf = Vec::new();
+            (&mut replies)
+                .take(4 * 1024 * 1024)
+                .read_until(0, &mut buf)?;
+            if buf.pop() != Some(0) {
+                return Err("内核调试管道已断开".into());
+            }
+            let reply: Value = serde_json::from_slice(&buf)?;
+            if reply["id"] == id {
+                if reply.get("error").is_some() {
+                    return Err(format!("内核启动失败 · {method}").into());
+                }
+                return Ok(reply["result"].clone());
+            }
+        }
+    };
+    for path in extensions {
+        call("Extensions.loadUnpacked", json!({"path":path}))?;
+    }
+    if !urls.is_empty() {
+        let targets = call("Target.getTargets", json!({}))?;
+        for (i, url) in urls.iter().enumerate() {
+            call("Target.createTarget", json!({"url":url,"background":i>0}))?;
+        }
+        if let Some(blank) = targets["targetInfos"].as_array().and_then(|items| {
+            items
+                .iter()
+                .find(|t| t["type"] == "page" && t["url"] == "about:blank")
+        }) {
+            call("Target.closeTarget", json!({"targetId":blank["targetId"]}))?;
+        }
+    }
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut replies, &mut std::io::sink());
+    });
+    Ok(ChromeControl(input))
+}
+
+fn chrome_with_pipe(
+    mut command: Command,
+    extensions: Vec<String>,
+    urls: Vec<String>,
+) -> Result<(Child, Option<ChromeControl>)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    let (read, input) = std::io::pipe()?;
+    let (output, write) = std::io::pipe()?;
+    let handles = [read.as_raw_handle(), write.as_raw_handle()];
+    for h in handles {
+        // SAFETY: owned child ends of freshly created pipes, closed immediately after spawn.
+        unsafe {
+            SetHandleInformation(HANDLE(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
+        }
+    }
+    command.arg("--remote-debugging-pipe").arg(format!(
+        "--remote-debugging-io-pipes={},{}",
+        handles[0] as usize, handles[1] as usize
+    ));
+    if !extensions.is_empty() {
+        command.arg("--enable-unsafe-extension-debugging");
+    }
+    let mut child = command.arg("about:blank").spawn()?;
+    drop((read, write));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ =
+            tx.send(configure_chrome(input, output, extensions, urls).map_err(|e| e.to_string()));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(12)) {
+        Ok(Ok(control)) => Ok((child, Some(control))),
+        result => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(match result {
+                Ok(Err(msg)) => msg,
+                _ => "内核启动超时".to_owned(),
+            }
+            .into())
+        }
+    }
+}
+
+pub fn spawn_engine(
+    profile: &Profile,
+    spec: &LaunchSpec,
+) -> Result<(Child, Option<ChromeControl>)> {
+    if !spec
+        .executable
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("请选择浏览器的 .exe 程序".into());
+    }
+    let mut command = Command::new(&spec.executable);
+    match spec.kind {
+        EngineKind::Chromium => {
+            let mut flags = build_chromium_flags(profile, spec)?;
+            if spec.background || !spec.extensions.is_empty() {
+                if spec.urls.iter().any(|u| u != "about:blank" && !valid(u)) {
+                    return Err("启动页网址无效".into());
+                }
+                command.args(flags);
+                return chrome_with_pipe(command, spec.extensions.clone(), spec.urls.clone());
+            }
+            spec.append_urls(&mut flags)?;
+            command.args(flags);
+        }
+        EngineKind::Camoucat => {
+            if spec.background {
+                command.env("MOZ_HEADLESS", "1");
+            }
+            let (args, env) = prepare_camoucat_profile(profile, spec)?;
+            command.args(args);
+            for (k, v) in env {
+                command.env(k, v);
+            }
+        }
+    }
+    Ok((command.spawn()?, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
+        let mut profile = Profile {
+            id: 1,
+            ..Default::default()
+        };
+        profile.config.fingerprint.seed = 424242;
+        profile.config.fingerprint.os = "macos".into();
+        profile.config.fingerprint.os_version = "15.2".into();
+        profile.config.fingerprint.browser_version = "150".into();
+        profile.config.fingerprint.timezone = "Asia/Tokyo".into();
+        let spec = LaunchSpec {
+            profile_id: 1,
+            kind: EngineKind::Chromium,
+            executable: PathBuf::from(r"C:\engines\fp-chromium-150\chrome.exe"),
+            is_fingerprint_patched: true,
+            profile_dir: PathBuf::from(r"C:\data\sessions\1"),
+            proxy_url: Some("http://127.0.0.1:19001".into()),
+            cdp_port: Some(19002),
+            extensions: vec![],
+            urls: vec!["https://example.com/".into()],
+            background: false,
+            dark: false,
+        };
+        let flags = build_chromium_flags(&profile, &spec).unwrap();
+        assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
+        assert!(flags.contains(&"--fingerprint-platform=macos".into()));
+        assert!(flags.contains(&"--fingerprint-brand-version=150.0.0.0".into()));
+        assert!(flags.contains(&"--timezone=Asia/Tokyo".into()));
+        assert!(flags.contains(&"--proxy-server=http://127.0.0.1:19001".into()));
+    }
+
+    #[test]
+    fn resolves_fingerprint_chromium_over_system_chrome_and_prepares_camoucat() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("luma-v2-eng-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let fp_exe = dir.join("fp_chrome.exe");
+        let sys_exe = dir.join("sys_chrome.exe");
+        fs::write(&fp_exe, b"fp")?;
+        fs::write(&sys_exe, b"sys")?;
+
+        let installed = vec![InstalledKernel {
+            id: "fp-chromium-150.0.7871.186".into(),
+            family: "chromium".into(),
+            name: "Fingerprint-Chromium".into(),
+            version: "150.0.7871.186".into(),
+            executable: fp_exe.display().to_string(),
+            sha256: String::new(),
+            is_fingerprint_patched: true,
+            installed_at: 1,
+        }];
+        let detected = vec![DetectedEngine {
+            family: "chromium".into(),
+            name: "Chrome".into(),
+            available: true,
+            version: "159.0.0.0".into(),
+            path: sys_exe.display().to_string(),
+            custom_path: String::new(),
+            detected_name: "Google Chrome".into(),
+            is_fingerprint_patched: false,
+            capabilities: vec![],
+        }];
+        let resolved = resolve_executable(
+            EngineKind::Chromium,
+            "",
+            &BTreeMap::new(),
+            &installed,
+            &detected,
+        )?;
+        assert_eq!(resolved.executable, fp_exe);
+        assert!(resolved.is_fingerprint_patched);
+
+        let mut profile = Profile {
+            id: 2,
+            ..Default::default()
+        };
+        profile.config.fingerprint.timezone = "Asia/Tokyo".into();
+        let spec = LaunchSpec {
+            profile_id: 2,
+            kind: EngineKind::Camoucat,
+            executable: dir.join("camoucat.exe"),
+            is_fingerprint_patched: true,
+            profile_dir: dir.join("camou_prof"),
+            proxy_url: Some("http://127.0.0.1:19010".into()),
+            cdp_port: None,
+            extensions: vec![],
+            urls: vec!["https://example.com/".into()],
+            background: true,
+            dark: true,
+        };
+        let (args, env) = prepare_camoucat_profile(&profile, &spec)?;
+        assert!(args.contains(&"-no-remote".into()));
+        assert!(env.iter().any(|(k, _)| k == "CAMOU_CONFIG"));
+        assert!(env.iter().any(|(k, _)| k == "CAMOUFOX_CONFIG"));
+        assert!(env.iter().any(|(k, v)| k == "TZ" && v == "Asia/Tokyo"));
+        let user_js = fs::read_to_string(spec.profile_dir.join("user.js"))?;
+        assert!(user_js.contains("network.proxy.http_port\", 19010"));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

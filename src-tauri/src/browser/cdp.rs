@@ -1,0 +1,596 @@
+//! Pure-Rust loopback RFC 6455 Chrome DevTools Protocol client:
+//! - Persistent browser session with auto-attached Stealth script + Emulation overrides
+//! - Live page tab discovery, remote tab create / activate / close
+//! - Live cookie inspection, import, and clearing
+use crate::automation::control_api::random_bytes;
+use crate::browser::{cookies::CookieItem, fingerprint_script};
+use crate::core::model::Profile;
+use crate::core::vault::Result;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    time::{Duration, Instant},
+};
+
+const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CdpTarget {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub ws_url: String,
+}
+
+fn connect(port: u16) -> Result<BufReader<TcpStream>> {
+    let s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT)?;
+    s.set_read_timeout(Some(TIMEOUT))?;
+    s.set_write_timeout(Some(TIMEOUT))?;
+    s.set_nodelay(true)?;
+    Ok(BufReader::new(s))
+}
+
+fn headers(reader: &mut impl BufRead, status: &str) -> Result<Vec<(String, String)>> {
+    let mut limited = reader.take(16 * 1024);
+    let mut line = String::new();
+    limited.read_line(&mut line)?;
+    if line.split_whitespace().nth(1) != Some(status) {
+        return Err("CDP HTTP 响应状态异常".into());
+    }
+    let mut fields = Vec::new();
+    loop {
+        line.clear();
+        limited.read_line(&mut line)?;
+        if line == "\r\n" {
+            break;
+        }
+        let (name, value) = line
+            .strip_suffix("\r\n")
+            .and_then(|s| s.split_once(':'))
+            .ok_or("CDP 响应头无效")?;
+        fields.push((name.to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    Ok(fields)
+}
+
+fn discover(port: u16, path: &str) -> Result<Value> {
+    let mut s = connect(port)?;
+    write!(
+        s.get_mut(),
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )?;
+    let fields = headers(&mut s, "200")?;
+    let mut data = Vec::new();
+    if let Some((_, length)) = fields.iter().find(|(name, _)| name == "content-length") {
+        let n = length.parse::<usize>()?;
+        if n > MAX_MESSAGE {
+            return Err("CDP 响应过大".into());
+        }
+        data.resize(n, 0);
+        s.read_exact(&mut data)?;
+    } else {
+        s.take(MAX_MESSAGE as u64 + 1).read_to_end(&mut data)?;
+        if data.len() > MAX_MESSAGE {
+            return Err("CDP 响应过大".into());
+        }
+    }
+    Ok(serde_json::from_slice(&data)?)
+}
+
+fn endpoint(url: &str) -> Result<(u16, &str)> {
+    let err = "CDP 仅允许本机 WebSocket 地址";
+    let (authority, path) = url
+        .strip_prefix("ws://")
+        .and_then(|s| s.split_once('/'))
+        .ok_or(err)?;
+    let (host, port) = authority.split_once(':').ok_or(err)?;
+    if !matches!(host, "127.0.0.1" | "localhost")
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+        || path.contains(['#', '\\'])
+    {
+        return Err(err.into());
+    }
+    let port = port.parse::<u16>()?;
+    if port == 0 {
+        return Err(err.into());
+    }
+    Ok((port, path))
+}
+
+pub fn list_page_targets(port: u16) -> Result<Vec<CdpTarget>> {
+    let data = discover(port, "/json/list")?;
+    Ok(data
+        .as_array()
+        .ok_or("无效的 CDP 页面列表")?
+        .iter()
+        .filter(|v| v["type"] == "page")
+        .filter_map(|v| {
+            let ws_url = v["webSocketDebuggerUrl"].as_str()?;
+            endpoint(ws_url).ok()?;
+            Some(CdpTarget {
+                id: v["id"].as_str()?.into(),
+                title: v["title"].as_str().unwrap_or_default().into(),
+                url: v["url"].as_str().unwrap_or_default().into(),
+                ws_url: ws_url.into(),
+            })
+        })
+        .collect())
+}
+
+pub fn browser_ws_url(port: u16) -> Result<String> {
+    let data = discover(port, "/json/version")?;
+    let url = data["webSocketDebuggerUrl"]
+        .as_str()
+        .ok_or("缺少 CDP 调试地址")?;
+    endpoint(url)?;
+    Ok(url.into())
+}
+
+fn accept_key(key: &str) -> String {
+    let mut bytes = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").into_bytes();
+    let bits = (bytes.len() as u64) * 8;
+    bytes.push(0x80);
+    while bytes.len() % 64 != 56 {
+        bytes.push(0);
+    }
+    bytes.extend(bits.to_be_bytes());
+    let mut h = [
+        0x67452301u32,
+        0xefcdab89,
+        0x98badcfe,
+        0x10325476,
+        0xc3d2e1f0,
+    ];
+    for chunk in bytes.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for (dst, word) in w.iter_mut().zip(chunk.as_chunks::<4>().0) {
+            *dst = u32::from_be_bytes(*word);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, word) in w.into_iter().enumerate() {
+            let (f, k) = match i {
+                0..20 => ((b & c) | (!b & d), 0x5a827999),
+                20..40 => (b ^ c ^ d, 0x6ed9eba1),
+                40..60 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let next = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(word);
+            [a, b, c, d, e] = [next, a, b.rotate_left(30), c, d];
+        }
+        for (state, v) in h.iter_mut().zip([a, b, c, d, e]) {
+            *state = state.wrapping_add(v);
+        }
+    }
+    STANDARD.encode(h.map(u32::to_be_bytes).as_flattened())
+}
+
+fn frame(op: u8, data: &[u8], mask: Option<[u8; 4]>) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(data.len() + 14);
+    buf.push(0x80 | op);
+    let flag = if mask.is_some() { 128 } else { 0 };
+    match data.len() {
+        n @ 0..=125 => buf.push(flag | n as u8),
+        n @ 126..=65535 => {
+            buf.push(flag | 126);
+            buf.extend((n as u16).to_be_bytes());
+        }
+        n => {
+            buf.push(flag | 127);
+            buf.extend((n as u64).to_be_bytes());
+        }
+    }
+    if let Some(key) = mask {
+        buf.extend(key);
+        buf.extend(data.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+    } else {
+        buf.extend(data);
+    }
+    buf
+}
+
+fn read_frame(reader: &mut impl Read, masked: bool) -> Result<(bool, u8, Vec<u8>)> {
+    let mut head = [0; 2];
+    reader.read_exact(&mut head)?;
+    let fin = head[0] & 128 != 0;
+    let op = head[0] & 15;
+    let err = "无效 WebSocket 帧";
+    if head[0] & 0x70 != 0 || (head[1] & 128 != 0) != masked {
+        return Err(err.into());
+    }
+    let len = match head[1] & 127 {
+        126 => {
+            reader.read_exact(&mut head)?;
+            let n = u16::from_be_bytes(head);
+            if n < 126 {
+                return Err(err.into());
+            }
+            u64::from(n)
+        }
+        127 => {
+            let mut size = [0; 8];
+            reader.read_exact(&mut size)?;
+            let n = u64::from_be_bytes(size);
+            if n <= 65535 {
+                return Err(err.into());
+            }
+            n
+        }
+        n => u64::from(n),
+    };
+    if len > MAX_MESSAGE as u64 || (op >= 8 && (!fin || len > 125)) || (op == 8 && len == 1) {
+        return Err(err.into());
+    }
+    let mut key = [0; 4];
+    if masked {
+        reader.read_exact(&mut key)?;
+    }
+    let mut data = vec![0; len as usize];
+    reader.read_exact(&mut data)?;
+    if masked {
+        for (i, b) in data.iter_mut().enumerate() {
+            *b ^= key[i % 4];
+        }
+    }
+    Ok((fin, op, data))
+}
+
+struct Client {
+    socket: BufReader<TcpStream>,
+    id: u32,
+}
+
+impl Client {
+    fn open(url: &str) -> Result<Self> {
+        let (port, path) = endpoint(url)?;
+        let mut socket = connect(port)?;
+        let key = STANDARD.encode(random_bytes::<16>());
+        write!(
+            socket.get_mut(),
+            "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )?;
+        let fields = headers(&mut socket, "101")?;
+        let has = |name: &str, want: &str| {
+            fields.iter().any(|(k, v)| {
+                k == name && v.split(',').any(|s| s.trim().eq_ignore_ascii_case(want))
+            })
+        };
+        let mut accepts = fields.iter().filter(|(k, _)| k == "sec-websocket-accept");
+        if !has("upgrade", "websocket")
+            || !has("connection", "upgrade")
+            || !accepts.next().is_some_and(|(_, v)| *v == accept_key(&key))
+            || accepts.next().is_some()
+        {
+            return Err("WebSocket 握手失败".into());
+        }
+        Ok(Self { socket, id: 0 })
+    }
+
+    fn send(&mut self, op: u8, data: &[u8]) -> Result<()> {
+        if data.len() > MAX_MESSAGE {
+            return Err("CDP 请求过大".into());
+        }
+        self.socket
+            .get_mut()
+            .write_all(&frame(op, data, Some(random_bytes())))?;
+        Ok(())
+    }
+
+    fn message(&mut self, deadline: Instant) -> Result<Value> {
+        let mut data = Vec::new();
+        let mut fragmented = false;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or("CDP 超时")?;
+            self.socket.get_ref().set_read_timeout(Some(remaining))?;
+            let (fin, op, part) = read_frame(&mut self.socket, false)?;
+            match op {
+                1 if !fragmented => {}
+                0 if fragmented => {}
+                8 => {
+                    self.send(8, &part)?;
+                    return Err("CDP 已关闭".into());
+                }
+                9 => {
+                    self.send(10, &part)?;
+                    continue;
+                }
+                10 => continue,
+                _ => return Err("WebSocket 消息类型无效".into()),
+            }
+            if data.len() + part.len() > MAX_MESSAGE {
+                return Err("CDP 消息过大".into());
+            }
+            data.extend(part);
+            if fin {
+                return Ok(serde_json::from_slice(&data)?);
+            }
+            fragmented = true;
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.id += 1;
+        self.send(
+            1,
+            &serde_json::to_vec(&json!({"id":self.id,"method":method,"params":params}))?,
+        )?;
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let mut reply = self.message(deadline)?;
+            if reply["id"] != self.id {
+                continue;
+            }
+            if reply.get("error").is_some() || !reply["result"].is_object() {
+                return Err(format!("CDP {method} 执行失败").into());
+            }
+            return Ok(reply["result"].take());
+        }
+    }
+
+    fn send_command(
+        &mut self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<()> {
+        self.id += 1;
+        let payload = if let Some(sid) = session_id {
+            json!({"id":self.id,"sessionId":sid,"method":method,"params":params})
+        } else {
+            json!({"id":self.id,"method":method,"params":params})
+        };
+        self.send(1, &serde_json::to_vec(&payload)?)
+    }
+}
+
+fn apply_session_overrides(
+    client: &mut Client,
+    session_id: &str,
+    profile: &Profile,
+    script: &str,
+) -> Result<()> {
+    let sid = Some(session_id);
+    client.send_command(sid, "Page.enable", json!({}))?;
+    if !script.is_empty() {
+        client.send_command(
+            sid,
+            "Page.addScriptToExecuteOnDocumentCreated",
+            json!({"source":script}),
+        )?;
+    }
+    let fp = &profile.config.fingerprint;
+    if !fp.enabled {
+        return Ok(());
+    }
+    client.send_command(
+        sid,
+        "Emulation.setUserAgentOverride",
+        fingerprint_script::user_agent_override(fp),
+    )?;
+    if fp.timezone_mode != "system" && !fp.timezone.is_empty() {
+        client.send_command(
+            sid,
+            "Emulation.setTimezoneOverride",
+            json!({"timezoneId":fp.timezone}),
+        )?;
+    }
+    if fp.language_mode != "system"
+        && let Some(lang) = fp.languages.first()
+    {
+        client.send_command(sid, "Emulation.setLocaleOverride", json!({"locale":lang}))?;
+    }
+    if fp.emulates_location() && !profile.config.restricted {
+        client.send_command(
+            sid,
+            "Emulation.setGeolocationOverride",
+            fingerprint_script::coordinates(fp),
+        )?;
+    }
+    if fp.screen_mode == "custom" {
+        client.send_command(
+            sid,
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width":0,"height":0,
+                "screenWidth":fp.screen_width,"screenHeight":fp.screen_height,
+                "deviceScaleFactor":0,
+                "mobile":matches!(fp.os.as_str(),"ios"|"android")
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn run_fingerprint_session(
+    port: u16,
+    profile: &Profile,
+    script: &str,
+    mut alive: impl FnMut() -> bool,
+    mut on_tabs: impl FnMut(Vec<CdpTarget>),
+) -> Result<()> {
+    let ws = browser_ws_url(port)?;
+    let mut client = Client::open(&ws)?;
+    client.send_command(
+        None,
+        "Target.setAutoAttach",
+        json!({"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}),
+    )?;
+    let mut pages = HashSet::<String>::new();
+    let mut last_count = None;
+    while alive() {
+        client
+            .socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(250)))?;
+        match client.socket.fill_buf() {
+            Ok([]) => break,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let msg = client.message(Instant::now() + TIMEOUT)?;
+        match msg["method"].as_str() {
+            Some("Target.attachedToTarget") => {
+                if msg["params"]["targetInfo"]["type"] == "page"
+                    && let Some(sid) = msg["params"]["sessionId"].as_str()
+                {
+                    let _ = apply_session_overrides(&mut client, sid, profile, script);
+                    if pages.insert(sid.to_owned()) && last_count != Some(pages.len()) {
+                        last_count = Some(pages.len());
+                        if let Ok(targets) = list_page_targets(port) {
+                            on_tabs(targets);
+                        }
+                    }
+                }
+            }
+            Some("Target.detachedFromTarget") => {
+                if let Some(sid) = msg["params"]["sessionId"].as_str()
+                    && pages.remove(sid)
+                    && last_count != Some(pages.len())
+                {
+                    last_count = Some(pages.len());
+                    if let Ok(targets) = list_page_targets(port) {
+                        on_tabs(targets);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn page_client(port: u16) -> Result<Client> {
+    let pages = list_page_targets(port)?;
+    Client::open(&pages.first().ok_or("没有可用的 CDP 页面")?.ws_url)
+}
+
+fn browser_client(port: u16) -> Result<Client> {
+    browser_ws_url(port)
+        .and_then(|url| Client::open(&url))
+        .or_else(|_| page_client(port))
+}
+
+pub fn create_tab(port: u16, url: &str) -> Result<CdpTarget> {
+    let mut c = browser_client(port)?;
+    let reply = c.call("Target.createTarget", json!({"url": url}))?;
+    let id = reply["targetId"].as_str().unwrap_or_default().to_owned();
+    let targets = list_page_targets(port)?;
+    targets
+        .into_iter()
+        .find(|t| t.id == id)
+        .or_else(|| {
+            Some(CdpTarget {
+                id,
+                title: String::new(),
+                url: url.into(),
+                ws_url: String::new(),
+            })
+        })
+        .ok_or_else(|| "创建标签页失败".into())
+}
+
+pub fn activate_tab(port: u16, target_id: &str) -> Result<()> {
+    browser_client(port)?.call("Target.activateTarget", json!({"targetId": target_id}))?;
+    Ok(())
+}
+
+pub fn close_tab(port: u16, target_id: &str) -> Result<()> {
+    browser_client(port)?.call("Target.closeTarget", json!({"targetId": target_id}))?;
+    Ok(())
+}
+
+pub fn get_cookies(port: u16) -> Result<Vec<CookieItem>> {
+    let mut client = browser_client(port)?;
+    let mut reply = client
+        .call("Storage.getCookies", json!({}))
+        .or_else(|_| client.call("Network.getAllCookies", json!({})))
+        .or_else(|_| page_client(port)?.call("Network.getAllCookies", json!({})))?;
+    let mut items: Vec<CookieItem> = serde_json::from_value(reply["cookies"].take())?;
+    for item in &mut items {
+        item.expires = item.expires.filter(|v| *v > 0.);
+        item.same_site = match item.same_site.as_str() {
+            "Strict" => "strict",
+            "None" => "none",
+            _ => "lax",
+        }
+        .into();
+    }
+    Ok(items)
+}
+
+pub fn set_cookies(port: u16, items: &[CookieItem]) -> Result<usize> {
+    let mut cookies = Vec::with_capacity(items.len());
+    for mut item in items.iter().cloned() {
+        item.normalize()?;
+        let same_site = match item.same_site.as_str() {
+            "none" => "None",
+            "strict" => "Strict",
+            _ => "Lax",
+        };
+        let mut param = json!({
+            "name": item.name,
+            "value": item.value,
+            "path": item.path,
+            "httpOnly": item.http_only,
+            "secure": item.secure,
+            "sameSite": same_site
+        });
+        if item.domain.starts_with('.') {
+            param["domain"] = json!(item.domain);
+        } else {
+            let scheme = if item.secure { "https" } else { "http" };
+            param["url"] = json!(format!("{scheme}://{}/", item.domain));
+        }
+        if let Some(expires) = item.expires {
+            param["expires"] = json!(expires);
+        }
+        cookies.push(param);
+    }
+    browser_client(port)?.call("Storage.setCookies", json!({"cookies": cookies}))?;
+    Ok(items.len())
+}
+
+pub fn clear_cookies(port: u16) -> Result<()> {
+    browser_client(port)?.call("Storage.clearCookies", json!({}))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc6455_handshake_and_endpoint_guard() {
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+        assert!(endpoint("ws://127.0.0.1:9222/devtools/browser/abc").is_ok());
+        assert!(endpoint("ws://192.168.1.5:9222/x").is_err());
+        assert!(endpoint("wss://127.0.0.1:9222/x").is_err());
+    }
+}

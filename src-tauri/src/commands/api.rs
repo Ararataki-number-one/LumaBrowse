@@ -1,0 +1,58 @@
+use crate::browser::win32_layout;
+use crate::commands::err;
+use crate::core::state::{AppState, ControlApiStatus};
+use serde_json::json;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+pub fn get_control_api_status(state: State<'_, Arc<AppState>>) -> ControlApiStatus {
+    state.control_api_status()
+}
+
+#[tauri::command]
+pub fn set_control_api_enabled(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<ControlApiStatus, String> {
+    let res = state
+        .start_or_stop_control_api(Some(app.clone()), enabled, port)
+        .map_err(err)?;
+    state.emit_state_changed(Some(&app), "control_api");
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn rotate_control_api_token(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ControlApiStatus, String> {
+    let res = state.rotate_control_api_token(Some(&app)).map_err(err)?;
+    state.emit_state_changed(Some(&app), "rotate_token");
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn copy_control_api_token(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let token = state.library.read().unwrap().prefs.api_token.clone();
+    if token.is_empty() {
+        return Err("尚未生成本地 API Token，请先启用本地控制 API".into());
+    }
+    win32_layout::set_clipboard_text(&token).map_err(err)
+}
+
+#[tauri::command]
+pub fn get_mcp_config_snippet(state: State<'_, Arc<AppState>>) -> String {
+    let lumactl = state.exe_dir.join("lumactl.exe");
+    let snippet = json!({
+        "mcpServers": {
+            "lumabrowse": {
+                "command": lumactl.display().to_string(),
+                "args": ["mcp"]
+            }
+        }
+    });
+    serde_json::to_string_pretty(&snippet).unwrap_or_default()
+}

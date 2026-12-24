@@ -1,0 +1,462 @@
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type EngineFamily = 'chromium' | 'camoucat';
+export type LayoutMode = 'grid' | 'cascade' | 'split' | 'free';
+export type TagPatchMode = 'append' | 'remove' | 'replace';
+
+export interface FingerprintConfig {
+  enabled: boolean;
+  seed: number;
+  os: 'windows' | 'macos' | 'linux' | 'android' | 'ios';
+  osVersion: string;
+  browserVersion: string;
+  userAgentMode: 'auto' | 'custom';
+  userAgent: string;
+  platform: string;
+  languageMode: 'ip' | 'custom' | 'system';
+  languages: string[];
+  timezoneMode: 'ip' | 'custom' | 'system';
+  timezone: string;
+  geolocationMode: 'ip' | 'custom' | 'block' | 'prompt';
+  geoLatitude: number;
+  geoLongitude: number;
+  geoAccuracy: number;
+  webrtc: 'disabled' | 'replace' | 'proxy_only' | 'real';
+  webrtcPublicIp: string;
+  webrtcLocalIp: string;
+  screenMode: 'custom' | 'real';
+  screenWidth: number;
+  screenHeight: number;
+  colorDepth: number;
+  devicePixelRatio: number;
+  cpuCores: number;
+  deviceMemory: number;
+  canvas: 'noise' | 'real' | 'block';
+  webglImage: 'noise' | 'real';
+  webglMetadata: 'custom' | 'real';
+  webglVendor: string;
+  webglRenderer: string;
+  audio: 'noise' | 'real';
+  clientRects: 'noise' | 'real';
+  fontsMode: 'custom' | 'real';
+  fonts: string[];
+  mediaDevices: 'noise' | 'real' | 'block';
+  mediaMicrophones: number;
+  mediaCameras: number;
+  mediaSpeakers: number;
+  speechVoices: 'noise' | 'real';
+  doNotTrack: 'default' | 'on' | 'off';
+  portScanProtection: boolean;
+  portScanAllowlist: number[];
+  hardwareAcceleration: boolean;
+  deviceName: string;
+  macAddress: string;
+}
+
+export interface ProfileConfig {
+  fingerprint: FingerprintConfig;
+  runtime: EngineFamily;
+  runtimeVersion: string;
+  extensionIds: string[];
+  extensions: string[];
+  bridgeAlways: boolean;
+  name: string;
+  group: string;
+  note: string;
+  tags: string[];
+  home: string;
+  pages: string[];
+  proxy: string;
+  engine: 'bing' | 'baidu' | 'duckduckgo' | 'google' | 'yahoo' | 'yandex';
+  restore: boolean;
+  mute: boolean;
+  restricted: boolean;
+  blockImages: boolean;
+  blockMedia: boolean;
+  zoom: number;
+  width: number;
+  height: number;
+  theme: ThemeMode;
+  placement: 'default' | 'center' | 'maximized' | 'left' | 'right';
+}
+
+export interface ProfileView {
+  id: number;
+  config: ProfileConfig;
+  proxyDisplay: string;
+  hasProxyAuth: boolean;
+  archived: boolean;
+  pinned: boolean;
+  favorite: boolean;
+  color: number;
+  lastUsed: number;
+  created: number;
+  modified: number;
+  trashed: number;
+  bookmarksCount: number;
+}
+
+export interface RouteView {
+  id: string;
+  name: string;
+  addressDisplay: string;
+  scheme: 'http' | 'socks5';
+  hostPort: string;
+  hasAuth: boolean;
+  note: string;
+  group: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  timezone: string;
+  asn: string;
+  isp: string;
+  lastIp: string;
+  lastLatencyMs: number | null;
+  lastError: string;
+  lastCheckedAt: number;
+  created: number;
+}
+
+export interface RouteInput {
+  id?: string;
+  name: string;
+  address: string;
+  note?: string;
+  group?: string;
+}
+
+export interface ParsedProxyPreview {
+  raw: string;
+  valid: boolean;
+  name: string;
+  normalized: string;
+  display: string;
+  scheme: string;
+  hasAuth: boolean;
+  error?: string;
+}
+
+export interface ProbeResult {
+  addressKey: string;
+  ok: boolean;
+  ip: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  timezone: string;
+  isp: string;
+  asn: string;
+  latitude: number | null;
+  longitude: number | null;
+  languages: string[];
+  ms: number;
+  at: number;
+  error: string;
+}
+
+export interface PlatformAccountView {
+  id: string;
+  profileId: number;
+  platform: string;
+  url: string;
+  username: string;
+  hasPassword: boolean;
+  hasTotp: boolean;
+  note: string;
+  updated: number;
+}
+
+export interface PlatformAccountInput {
+  id?: string;
+  profileId: number;
+  platform: string;
+  url: string;
+  username: string;
+  password?: string;
+  totpSecret?: string;
+  keepPassword?: boolean;
+  keepTotp?: boolean;
+  note: string;
+}
+
+export interface TotpPreview {
+  code: string;
+  remaining: number;
+  period: number;
+}
+
+export interface ExtensionEntry {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  path: string;
+  group: string;
+  source: 'folder' | 'crx' | string;
+  added: number;
+}
+
+export interface InstalledKernel {
+  id: string;
+  family: EngineFamily;
+  name: string;
+  version: string;
+  executable: string;
+  sha256: string;
+  isFingerprintPatched: boolean;
+  installedAt: number;
+}
+
+export interface CatalogKernel {
+  id: string;
+  family: EngineFamily;
+  name: string;
+  version: string;
+  url: string;
+  sha256: string;
+  sizeHint: string;
+  notes: string;
+  recommended: boolean;
+  source: 'github-live' | 'builtin-fallback';
+}
+
+export interface DetectedEngine {
+  family: EngineFamily;
+  name: string;
+  available: boolean;
+  version: string;
+  path: string;
+  customPath: string;
+  detectedName: string;
+  isFingerprintPatched: boolean;
+  capabilities: string[];
+}
+
+export interface BridgeSnapshot {
+  port: number;
+  mode: 'direct' | 'http' | 'socks5';
+  target: string;
+  connections: number;
+  active: number;
+  bytesUp: number;
+  bytesDown: number;
+  lastError: string;
+}
+
+export interface CdpTarget {
+  id: string;
+  title: string;
+  url: string;
+  wsUrl: string;
+}
+
+export interface RunningSessionView {
+  profileId: number;
+  engineFamily: EngineFamily;
+  engineLabel: string;
+  pid: number;
+  cdpPort: number | null;
+  bridgePort: number | null;
+  bridge: BridgeSnapshot | null;
+  tabsCount: number;
+  startedAt: number;
+}
+
+export interface SavedFilter {
+  name: string;
+  fields: Record<string, string>;
+}
+
+export interface Preferences {
+  compact: boolean;
+  hideNotes: boolean;
+  hiddenColumns: string[];
+  columnWidths: Record<string, number>;
+  perPage: number;
+  quick: ProfileConfig;
+  tags: Record<string, number>;
+  projects: string[];
+  projectLayouts: Record<string, LayoutMode>;
+  favoriteProjects: string[];
+  checkProxyBeforeOpen: boolean;
+  defaultEngine: EngineFamily;
+  enginePaths: Record<string, string>;
+  activeKernels: Record<string, string>;
+  filters: SavedFilter[];
+  apiEnabled: boolean;
+  apiPort: number;
+  theme: ThemeMode;
+  workspace: string;
+  shortcuts: Record<string, string>;
+}
+
+export interface ProjectSummary {
+  name: string;
+  label: string;
+  count: number;
+  running: number;
+  favorite: boolean;
+  layout: LayoutMode;
+}
+
+export interface ActivityEntry {
+  id: number;
+  at: number;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+  detail: string;
+}
+
+export interface CookieSummaryItem {
+  name: string;
+  maskedValue: string;
+  domain: string;
+  path: string;
+  expires: number | null;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: string;
+}
+
+export interface ProfileCookiesView {
+  profileId: number;
+  live: boolean;
+  count: number;
+  domains: Array<[string, number]>;
+  items: CookieSummaryItem[];
+}
+
+export interface BackupDiffItem {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface BackupPreview {
+  encrypted: boolean;
+  exportedAt: number;
+  profileName: string;
+  changes: BackupDiffItem[];
+}
+
+export interface ControlApiStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  endpoint: string;
+  hasToken: boolean;
+}
+
+export interface DpapiStatus {
+  enabled: boolean;
+  encryptedProxies: number;
+  encryptedAccounts: number;
+  encryptedApiToken: boolean;
+}
+
+export interface LiveRecoveryWindow {
+  id: number;
+  name: string;
+  tabs: string[];
+  active: number;
+}
+
+export interface LiveRecoverySession {
+  at: number;
+  windows: LiveRecoveryWindow[];
+}
+
+export interface MigrationReport {
+  sourcePath: string;
+  importedProfiles: number;
+  importedRoutes: number;
+  importedAccounts: number;
+  importedExtensions: number;
+  importedProjects: number;
+  migratedWebview2Count: number;
+}
+
+export interface BootstrapState {
+  version: string;
+  dataDir: string;
+  backgroundTestMode: boolean;
+  profiles: ProfileView[];
+  projects: ProjectSummary[];
+  routes: RouteView[];
+  accounts: PlatformAccountView[];
+  extensions: ExtensionEntry[];
+  templates: ProfileConfig[];
+  installedKernels: InstalledKernel[];
+  detectedEngines: DetectedEngine[];
+  prefs: Preferences;
+  running: RunningSessionView[];
+  activities: ActivityEntry[];
+  unreadActivities: number;
+  controlApi: ControlApiStatus;
+  dpapi: DpapiStatus;
+  recovery: LiveRecoverySession | null;
+  fingerprintPresets: Record<string, unknown>;
+}
+
+export interface ProfileStatusEvent {
+  profileId: number;
+  running: boolean;
+  cdpPort?: number | null;
+  bridgePort?: number | null;
+  pid?: number;
+  tabsCount?: number;
+  engineLabel?: string;
+  error?: string;
+}
+
+export interface KernelDownloadProgressEvent {
+  kernelId: string;
+  percent: number;
+  stage: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  done: boolean;
+  error?: string;
+}
+
+export interface ProxyProbeProgressEvent {
+  addressKey: string;
+  done: number;
+  total: number;
+  result: ProbeResult;
+}
+
+export interface ProxyTrafficEvent {
+  profileId: number;
+  snapshot: BridgeSnapshot;
+}
+
+export interface ProfileTabsEvent {
+  profileId: number;
+  tabs: CdpTarget[];
+}
+
+export interface BatchProfileEditPayload {
+  ids: number[];
+  group?: string | null;
+  tags?: string[] | null;
+  tagMode?: TagPatchMode;
+  proxy?: string | null;
+  runtime?: EngineFamily | null;
+  runtimeVersion?: string | null;
+  rerollFingerprint?: boolean;
+  os?: FingerprintConfig['os'] | null;
+  browserVersion?: string | null;
+}
+
+export interface InlineProfileUpdatePayload {
+  id: number;
+  name?: string;
+  note?: string;
+  group?: string;
+  tags?: string[];
+  favorite?: boolean;
+  pinned?: boolean;
+  color?: number;
+}

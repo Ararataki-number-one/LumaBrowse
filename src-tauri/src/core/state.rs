@@ -1,0 +1,743 @@
+//! Central thread-safe `AppState` shared across Tauri commands, background watchers, and local Control API.
+use crate::automation::control_api::{
+    ApiAction, ApiRequest, ControlServer, generate_token, remove_runtime_file, write_runtime_file,
+};
+use crate::browser::{
+    cdp::{self, CdpTarget},
+    cookies,
+    engine_manager::{self, CatalogKernel, InstalledKernel},
+    engines::{self, ChromeControl, DetectedEngine, EngineKind, LaunchSpec},
+    fingerprint_script, win32_layout,
+};
+use crate::core::{
+    model::{ActivityEntry, Library, LiveSession, LiveWindow, ProfileConfig, now},
+    storage::Storage,
+    vault::Result,
+};
+use crate::network::proxy_bridge::{BridgeSnapshot, ProxyBridge};
+use serde::Serialize;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, HashSet},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::Child,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningSessionView {
+    pub profile_id: u32,
+    pub engine_family: String,
+    pub engine_label: String,
+    pub pid: u32,
+    pub cdp_port: Option<u16>,
+    pub bridge_port: Option<u16>,
+    pub bridge: Option<BridgeSnapshot>,
+    pub tabs_count: usize,
+    pub started_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlApiStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub port: u16,
+    pub endpoint: String,
+    pub has_token: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpapiStatus {
+    pub enabled: bool,
+    pub encrypted_proxies: usize,
+    pub encrypted_accounts: usize,
+    pub encrypted_api_token: bool,
+}
+
+pub struct LiveBrowser {
+    pub profile_id: u32,
+    pub engine_family: String,
+    pub engine_label: String,
+    pub pid: u32,
+    pub cdp_port: Option<u16>,
+    pub bridge: Option<Arc<ProxyBridge>>,
+    pub alive: Arc<AtomicBool>,
+    pub control: Mutex<Option<ChromeControl>>,
+    pub tabs: Mutex<Vec<CdpTarget>>,
+    pub started_at: u64,
+}
+
+impl LiveBrowser {
+    pub fn view(&self) -> RunningSessionView {
+        let bridge_snap = self.bridge.as_ref().map(|b| b.snapshot());
+        let tabs_count = self.tabs.lock().unwrap().len();
+        RunningSessionView {
+            profile_id: self.profile_id,
+            engine_family: self.engine_family.clone(),
+            engine_label: self.engine_label.clone(),
+            pid: self.pid,
+            cdp_port: self.cdp_port,
+            bridge_port: self.bridge.as_ref().map(|b| b.port()),
+            bridge: bridge_snap,
+            tabs_count,
+            started_at: self.started_at,
+        }
+    }
+}
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub exe_dir: PathBuf,
+    pub storage: Mutex<Storage>,
+    pub library: RwLock<Library>,
+    pub sessions: Mutex<BTreeMap<u32, Arc<LiveBrowser>>>,
+    pub activities: Mutex<Vec<ActivityEntry>>,
+    pub unread_activities: AtomicU64,
+    pub next_activity_id: AtomicU64,
+    pub recovery: Mutex<Option<LiveSession>>,
+    pub control_server: Mutex<Option<ControlServer>>,
+    pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
+}
+
+impl AppState {
+    pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
+        let storage = Storage::open(&data_dir)?;
+        let library = storage.load_library()?;
+        let recovery = storage.load_live_session();
+        let state = Arc::new(Self {
+            data_dir,
+            exe_dir,
+            storage: Mutex::new(storage),
+            library: RwLock::new(library),
+            sessions: Mutex::new(BTreeMap::new()),
+            activities: Mutex::new(Vec::new()),
+            unread_activities: AtomicU64::new(0),
+            next_activity_id: AtomicU64::new(1),
+            recovery: Mutex::new(recovery),
+            control_server: Mutex::new(None),
+            catalog_cache: Mutex::new(None),
+        });
+        Ok(state)
+    }
+
+    pub fn persist(&self) -> Result<()> {
+        let lib = self.library.read().unwrap().clone();
+        self.storage.lock().unwrap().save_library(&lib)
+    }
+
+    pub fn log_activity(
+        &self,
+        app: Option<&AppHandle>,
+        level: &str,
+        message: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
+        let entry = ActivityEntry {
+            id: self.next_activity_id.fetch_add(1, Ordering::Relaxed),
+            at: now(),
+            level: level.into(),
+            message: message.into(),
+            detail: detail.into(),
+        };
+        {
+            let mut list = self.activities.lock().unwrap();
+            list.insert(0, entry.clone());
+            if list.len() > 200 {
+                list.truncate(200);
+            }
+        }
+        self.unread_activities.fetch_add(1, Ordering::Relaxed);
+        if let Some(handle) = app {
+            let _ = handle.emit("activity-logged", &entry);
+        }
+    }
+
+    pub fn emit_state_changed(&self, app: Option<&AppHandle>, reason: &str) {
+        if let Some(handle) = app {
+            let _ = handle.emit("state-changed", json!({ "reason": reason }));
+        }
+    }
+
+    pub fn running_ids(&self) -> HashSet<u32> {
+        self.sessions.lock().unwrap().keys().copied().collect()
+    }
+
+    pub fn running_views(&self) -> Vec<RunningSessionView> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .map(|s| s.view())
+            .collect()
+    }
+
+    pub fn installed_kernels(&self) -> Vec<InstalledKernel> {
+        engine_manager::list_installed(&self.data_dir)
+    }
+
+    pub fn detected_engines(&self) -> Vec<DetectedEngine> {
+        let paths = self.library.read().unwrap().prefs.engine_paths.clone();
+        let installed = self.installed_kernels();
+        engines::detect_engines(&self.exe_dir, &paths, &installed)
+    }
+
+    pub fn dpapi_status(&self) -> DpapiStatus {
+        let lib = self.library.read().unwrap();
+        DpapiStatus {
+            enabled: true,
+            encrypted_proxies: lib.encrypted_proxy_count(),
+            encrypted_accounts: lib.encrypted_account_count(),
+            encrypted_api_token: !lib.prefs.api_token.is_empty(),
+        }
+    }
+
+    pub fn control_api_status(&self) -> ControlApiStatus {
+        let lib = self.library.read().unwrap();
+        let srv = self.control_server.lock().unwrap();
+        let running = srv.is_some();
+        let port = srv.as_ref().map(|s| s.port()).unwrap_or(lib.prefs.api_port);
+        ControlApiStatus {
+            enabled: lib.prefs.api_enabled,
+            running,
+            port,
+            endpoint: format!("http://127.0.0.1:{port}/api/v1"),
+            has_token: !lib.prefs.api_token.is_empty(),
+        }
+    }
+
+    fn save_live_recovery_snapshot(&self) {
+        let lib = self.library.read().unwrap();
+        let sessions = self.sessions.lock().unwrap();
+        let windows: Vec<LiveWindow> = sessions
+            .values()
+            .filter_map(|s| {
+                let name = lib.get(s.profile_id).ok()?.config.name.clone();
+                let tabs: Vec<String> = s
+                    .tabs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.url.clone())
+                    .filter(|u| !u.is_empty() && u != "about:blank")
+                    .collect();
+                Some(LiveWindow {
+                    id: s.profile_id,
+                    name,
+                    tabs,
+                    active: 0,
+                })
+            })
+            .collect();
+        let _ = self
+            .storage
+            .lock()
+            .unwrap()
+            .save_live_session(&LiveSession { at: now(), windows });
+    }
+
+    pub fn open_profile(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+    ) -> Result<RunningSessionView> {
+        if let Some(existing) = self.sessions.lock().unwrap().get(&profile_id).cloned() {
+            win32_layout::focus_process_window(existing.pid);
+            return Ok(existing.view());
+        }
+
+        let (mut profile, active_kernels, ext_paths, dark) = {
+            let lib = self.library.read().unwrap();
+            let p = lib.get(profile_id)?.clone();
+            if p.archived {
+                return Err("回收站中的窗口无法打开，请先恢复".into());
+            }
+            let mut ext_paths: Vec<String> = p.config.extensions.clone();
+            for eid in &p.config.extension_ids {
+                if let Some(ext) = lib.extensions.iter().find(|e| &e.id == eid)
+                    && Path::new(&ext.path).is_dir()
+                    && !ext_paths.contains(&ext.path)
+                {
+                    ext_paths.push(ext.path.clone());
+                }
+            }
+            let dark = p.config.theme == "dark"
+                || (p.config.theme == "system" && lib.prefs.theme == "dark");
+            (p, lib.prefs.active_kernels.clone(), ext_paths, dark)
+        };
+
+        let installed = self.installed_kernels();
+        let detected = self.detected_engines();
+        let requested = EngineKind::parse(&profile.config.runtime);
+        let resolved = engines::resolve_executable(
+            requested,
+            &profile.config.runtime_version,
+            &active_kernels,
+            &installed,
+            &detected,
+        )?;
+
+        // Auto-align browser major version to the real engine major version when userAgentMode == "auto"
+        if profile.config.fingerprint.user_agent_mode == "auto" && !resolved.version.is_empty() {
+            profile
+                .config
+                .fingerprint
+                .align_to_kernel_major(&resolved.version);
+        }
+
+        // Start per-profile local loopback ProxyBridge (supports Direct / HTTP Auth / SOCKS5 Auth + hot swap)
+        let bridge = if profile.config.bridge_always || !profile.config.proxy.is_empty() {
+            Some(Arc::new(ProxyBridge::start(&profile.config.proxy)?))
+        } else {
+            None
+        };
+
+        let cdp_port = if resolved.kind == EngineKind::Chromium {
+            let listener = TcpListener::bind(("127.0.0.1", 0))?;
+            Some(listener.local_addr()?.port())
+        } else {
+            None
+        };
+
+        let profile_dir = self.data_dir.join("sessions").join(profile_id.to_string());
+        std::fs::create_dir_all(&profile_dir)?;
+
+        let spec = LaunchSpec {
+            profile_id,
+            kind: resolved.kind,
+            executable: resolved.executable.clone(),
+            is_fingerprint_patched: resolved.is_fingerprint_patched,
+            profile_dir,
+            proxy_url: bridge.as_ref().map(|b| b.local_url()),
+            cdp_port,
+            extensions: ext_paths,
+            urls: profile.startup_urls(),
+            background: win32_layout::background_test_mode(),
+            dark,
+        };
+
+        let (child, control) = engines::spawn_engine(&profile, &spec)?;
+        let pid = child.id();
+        let alive = Arc::new(AtomicBool::new(true));
+        let session = Arc::new(LiveBrowser {
+            profile_id,
+            engine_family: resolved.kind.as_str().into(),
+            engine_label: resolved.label.clone(),
+            pid,
+            cdp_port,
+            bridge: bridge.clone(),
+            alive: alive.clone(),
+            control: Mutex::new(control),
+            tabs: Mutex::new(Vec::new()),
+            started_at: now(),
+        });
+
+        {
+            self.sessions
+                .lock()
+                .unwrap()
+                .insert(profile_id, session.clone());
+            let mut lib = self.library.write().unwrap();
+            if let Ok(p) = lib.get_mut(profile_id) {
+                p.last_used = now();
+            }
+        }
+        let _ = self.persist();
+        self.save_live_recovery_snapshot();
+
+        let view = session.view();
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "profile-status-changed",
+                json!({
+                    "profileId": profile_id,
+                    "running": true,
+                    "cdpPort": cdp_port,
+                    "bridgePort": view.bridge_port,
+                    "pid": pid,
+                    "tabsCount": 0,
+                    "engineLabel": resolved.label,
+                }),
+            );
+        }
+        self.log_activity(
+            app,
+            "success",
+            format!("已打开窗口「{}」", profile.config.name),
+            format!("{} · PID {}", resolved.label, pid),
+        );
+
+        // Spawn process watcher + traffic stats emitter
+        self.spawn_process_watcher(child, session.clone(), app.cloned());
+
+        // Spawn persistent CDP session for Chromium engines (Stealth + pending cookies + live tabs)
+        if let Some(port) = cdp_port {
+            let pending = cookies::take_pending(&self.data_dir, profile_id);
+            self.spawn_cdp_worker(port, profile, session, pending, app.cloned());
+        }
+
+        Ok(view)
+    }
+
+    fn spawn_process_watcher(
+        self: &Arc<Self>,
+        mut child: Child,
+        session: Arc<LiveBrowser>,
+        app: Option<AppHandle>,
+    ) {
+        let state = self.clone();
+        let _ = thread::Builder::new()
+            .name(format!("watch-{}", session.profile_id))
+            .spawn(move || {
+                let mut tick = 0u64;
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) | Err(_) => break,
+                        Ok(None) => {}
+                    }
+                    tick += 1;
+                    if tick.is_multiple_of(8)
+                        && let Some(ref b) = session.bridge
+                        && let Some(ref handle) = app
+                    {
+                        let _ = handle.emit(
+                            "proxy-traffic",
+                            json!({
+                                "profileId": session.profile_id,
+                                "snapshot": b.snapshot(),
+                            }),
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+                session.alive.store(false, Ordering::Release);
+                if let Some(ref b) = session.bridge {
+                    b.shutdown();
+                }
+                let removed = state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .remove(&session.profile_id)
+                    .is_some();
+                if removed {
+                    state.save_live_recovery_snapshot();
+                    if let Some(ref handle) = app {
+                        let _ = handle.emit(
+                            "profile-status-changed",
+                            json!({
+                                "profileId": session.profile_id,
+                                "running": false,
+                            }),
+                        );
+                    }
+                }
+            });
+    }
+
+    fn spawn_cdp_worker(
+        self: &Arc<Self>,
+        port: u16,
+        profile: crate::core::model::Profile,
+        session: Arc<LiveBrowser>,
+        pending_cookies: Vec<cookies::CookieItem>,
+        app: Option<AppHandle>,
+    ) {
+        let script = fingerprint_script::privacy_script(
+            &profile.config.fingerprint,
+            profile.config.restricted,
+        )
+        .unwrap_or_default();
+        let state = self.clone();
+        let _ = thread::Builder::new()
+            .name(format!("cdp-{}", session.profile_id))
+            .spawn(move || {
+                // Wait up to 8s for loopback CDP endpoint to become ready
+                for _ in 0..40 {
+                    if !session.alive.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if cdp::browser_ws_url(port).is_ok() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                if !pending_cookies.is_empty() {
+                    let _ = cdp::set_cookies(port, &pending_cookies);
+                }
+                let alive_flag = session.alive.clone();
+                let _ = cdp::run_fingerprint_session(
+                    port,
+                    &profile,
+                    &script,
+                    || alive_flag.load(Ordering::Acquire),
+                    |targets| {
+                        *session.tabs.lock().unwrap() = targets.clone();
+                        state.save_live_recovery_snapshot();
+                        if let Some(ref handle) = app {
+                            let _ = handle.emit(
+                                "profile-tabs-updated",
+                                json!({
+                                    "profileId": session.profile_id,
+                                    "tabs": targets,
+                                }),
+                            );
+                        }
+                    },
+                );
+            });
+    }
+
+    pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
+        let session = self.sessions.lock().unwrap().remove(&profile_id);
+        let Some(session) = session else {
+            return Ok(());
+        };
+        session.alive.store(false, Ordering::Release);
+        if let Some(ref mut ctrl) = *session.control.lock().unwrap() {
+            ctrl.close();
+        }
+        win32_layout::close_process_windows(session.pid);
+        if let Some(ref b) = session.bridge {
+            b.shutdown();
+        }
+        self.save_live_recovery_snapshot();
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "profile-status-changed",
+                json!({
+                    "profileId": profile_id,
+                    "running": false,
+                }),
+            );
+        }
+        self.log_activity(app, "info", format!("已关闭窗口 #{profile_id}"), "");
+        Ok(())
+    }
+
+    pub fn close_all_profiles(&self, app: Option<&AppHandle>) -> usize {
+        let ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
+        let count = ids.len();
+        for id in ids {
+            let _ = self.close_profile(app, id);
+        }
+        let _ = self.storage.lock().unwrap().clear_live_session();
+        count
+    }
+
+    pub fn hot_swap_proxy(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        proxy_str: &str,
+    ) -> Result<BridgeSnapshot> {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&profile_id)
+            .cloned()
+            .ok_or("窗口当前未运行，无法热切代理")?;
+        let bridge = session
+            .bridge
+            .as_ref()
+            .ok_or("该窗口未启用本地代理桥，无法运行中热切")?;
+        bridge.set_upstream(proxy_str)?;
+        {
+            let mut lib = self.library.write().unwrap();
+            if let Ok(p) = lib.get_mut(profile_id) {
+                p.config.proxy = proxy_str.to_owned();
+                p.modified = now();
+            }
+        }
+        let _ = self.persist();
+        let snap = bridge.snapshot();
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "proxy-traffic",
+                json!({ "profileId": profile_id, "snapshot": &snap }),
+            );
+        }
+        self.emit_state_changed(app, "hot_swap_proxy");
+        self.log_activity(
+            app,
+            "success",
+            format!("窗口 #{profile_id} 已热切代理"),
+            if snap.target.is_empty() {
+                "直连模式".into()
+            } else {
+                snap.target.clone()
+            },
+        );
+        Ok(snap)
+    }
+
+    pub fn start_or_stop_control_api(
+        self: &Arc<Self>,
+        app: Option<AppHandle>,
+        enabled: bool,
+        port_override: Option<u16>,
+    ) -> Result<ControlApiStatus> {
+        let (port, token) = {
+            let mut lib = self.library.write().unwrap();
+            lib.prefs.api_enabled = enabled;
+            if let Some(p) = port_override {
+                if p < 1024 {
+                    return Err("API 端口范围为 1024～65535".into());
+                }
+                lib.prefs.api_port = p;
+            }
+            if enabled && lib.prefs.api_token.is_empty() {
+                lib.prefs.api_token = generate_token();
+            }
+            (lib.prefs.api_port, lib.prefs.api_token.clone())
+        };
+        self.persist()?;
+
+        // Stop existing server first
+        if let Some(old) = self.control_server.lock().unwrap().take() {
+            old.shutdown();
+            remove_runtime_file(&self.data_dir);
+        }
+
+        if enabled {
+            let state = self.clone();
+            let app_clone = app.clone();
+            let server = ControlServer::start(port, token.clone(), move |req| {
+                state.dispatch_api_request(app_clone.as_ref(), req);
+            })?;
+            let actual_port = server.port();
+            write_runtime_file(&self.data_dir, actual_port, &token)?;
+            *self.control_server.lock().unwrap() = Some(server);
+            self.log_activity(
+                app.as_ref(),
+                "success",
+                "本地控制 API 已启动",
+                format!("http://127.0.0.1:{actual_port}/api/v1"),
+            );
+        } else {
+            self.log_activity(app.as_ref(), "info", "本地控制 API 已关闭", "");
+        }
+        Ok(self.control_api_status())
+    }
+
+    pub fn rotate_control_api_token(&self, app: Option<&AppHandle>) -> Result<ControlApiStatus> {
+        let new_token = generate_token();
+        {
+            let mut lib = self.library.write().unwrap();
+            lib.prefs.api_token = new_token.clone();
+        }
+        self.persist()?;
+        if let Some(ref srv) = *self.control_server.lock().unwrap() {
+            srv.set_token(new_token.clone());
+            write_runtime_file(&self.data_dir, srv.port(), &new_token)?;
+        }
+        self.log_activity(app, "info", "已轮换本地 API Token", "");
+        Ok(self.control_api_status())
+    }
+
+    fn dispatch_api_request(self: &Arc<Self>, app: Option<&AppHandle>, req: ApiRequest) {
+        let resp = match req.action {
+            ApiAction::Health => Ok(json!({
+                "ok": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "running": self.running_ids().len(),
+            })),
+            ApiAction::ListProfiles => {
+                let lib = self.library.read().unwrap();
+                Ok(lib.public_snapshot())
+            }
+            ApiAction::CreateProfile {
+                name,
+                runtime,
+                group,
+                proxy,
+            } => {
+                let cfg = ProfileConfig {
+                    name,
+                    runtime,
+                    group,
+                    proxy,
+                    ..Default::default()
+                };
+                let res = self.library.write().unwrap().save_profile(0, cfg, 1);
+                match res {
+                    Ok(ids) => {
+                        let _ = self.persist();
+                        self.emit_state_changed(app, "api_create_profile");
+                        Ok(json!({ "id": ids[0] }))
+                    }
+                    Err(e) => Err((400, e.to_string())),
+                }
+            }
+            ApiAction::OpenProfile { id } => match self.open_profile(app, id) {
+                Ok(view) => Ok(json!({
+                    "opened": true,
+                    "profileId": id,
+                    "cdpPort": view.cdp_port,
+                    "bridgePort": view.bridge_port,
+                    "pid": view.pid,
+                })),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::CloseProfile { id } => match self.close_profile(app, id) {
+                Ok(()) => Ok(json!({ "closed": true, "profileId": id })),
+                Err(e) => Err((400, e.to_string())),
+            },
+            ApiAction::HotSwapProxy { id, proxy } => match self.hot_swap_proxy(app, id, &proxy) {
+                Ok(snap) => Ok(json!({ "swapped": true, "snapshot": snap })),
+                Err(e) => Err((400, e.to_string())),
+            },
+            ApiAction::CloneProfile { id } => {
+                let res = self.library.write().unwrap().clone_profile(id);
+                match res {
+                    Ok(p) => {
+                        let _ = self.persist();
+                        self.emit_state_changed(app, "api_clone_profile");
+                        Ok(json!({ "id": p.id, "name": p.config.name }))
+                    }
+                    Err(e) => Err((400, e.to_string())),
+                }
+            }
+            ApiAction::GetCdp { id } => {
+                let port = self
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .and_then(|s| s.cdp_port);
+                match port {
+                    Some(p) => {
+                        let ws = cdp::browser_ws_url(p).unwrap_or_default();
+                        let pages = cdp::list_page_targets(p).map(|v| v.len()).unwrap_or(0);
+                        Ok(json!({
+                            "profileId": id,
+                            "port": p,
+                            "wsUrl": ws,
+                            "pages": pages,
+                        }))
+                    }
+                    None => Err((404, "该窗口未运行或不支持 CDP".into())),
+                }
+            }
+        };
+        let _ = req.reply.send(resp);
+    }
+
+    pub fn shutdown_all(&self) {
+        self.close_all_profiles(None);
+        if let Some(srv) = self.control_server.lock().unwrap().take() {
+            srv.shutdown();
+            remove_runtime_file(&self.data_dir);
+        }
+    }
+}

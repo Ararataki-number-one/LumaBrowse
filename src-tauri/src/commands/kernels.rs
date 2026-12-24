@@ -1,0 +1,217 @@
+use crate::browser::{
+    engine_manager::{self, CatalogKernel, InstalledKernel},
+    engines::DetectedEngine,
+};
+use crate::commands::err;
+use crate::core::{
+    model::{local_path, normalize_runtime, now},
+    state::AppState,
+};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+
+#[tauri::command]
+pub fn list_detected_engines(state: State<'_, Arc<AppState>>) -> Vec<DetectedEngine> {
+    state.detected_engines()
+}
+
+#[tauri::command]
+pub fn list_installed_kernels(state: State<'_, Arc<AppState>>) -> Vec<InstalledKernel> {
+    state.installed_kernels()
+}
+
+#[tauri::command]
+pub async fn fetch_kernel_catalog(
+    state: State<'_, Arc<AppState>>,
+    force_refresh: bool,
+) -> Result<Vec<CatalogKernel>, String> {
+    if !force_refresh
+        && let Some((ts, cached)) = state.catalog_cache.lock().unwrap().clone()
+        && now().saturating_sub(ts) < 600
+    {
+        return Ok(cached);
+    }
+    let list = engine_manager::fetch_catalog_live().await;
+    *state.catalog_cache.lock().unwrap() = Some((now(), list.clone()));
+    Ok(list)
+}
+
+#[tauri::command]
+pub async fn install_kernel_from_catalog(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    kernel: CatalogKernel,
+) -> Result<InstalledKernel, String> {
+    let app_clone = app.clone();
+    let kid = kernel.id.clone();
+    let installed = engine_manager::install_from_url_async(
+        &state.data_dir,
+        &kernel,
+        move |pct, stage, downloaded, total| {
+            let _ = app_clone.emit(
+                "kernel-download-progress",
+                json!({
+                    "kernelId": kid,
+                    "percent": pct,
+                    "stage": stage,
+                    "downloadedBytes": downloaded,
+                    "totalBytes": total,
+                    "done": pct >= 100,
+                }),
+            );
+        },
+    )
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        let _ = app.emit(
+            "kernel-download-progress",
+            json!({
+                "kernelId": kernel.id,
+                "percent": 0,
+                "stage": "安装失败",
+                "downloadedBytes": 0,
+                "totalBytes": null,
+                "done": true,
+                "error": msg,
+            }),
+        );
+        msg
+    })?;
+
+    // Auto-set newly installed Fingerprint-Chromium or Camoucat as active if family has no active selection yet
+    {
+        let mut lib = state.library.write().unwrap();
+        if installed.is_fingerprint_patched
+            || !lib.prefs.active_kernels.contains_key(&installed.family)
+        {
+            lib.prefs
+                .active_kernels
+                .insert(installed.family.clone(), installed.id.clone());
+        }
+    }
+    let _ = state.persist();
+    state.emit_state_changed(Some(&app), "install_kernel");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已安装内核 {}", installed.name),
+        &installed.version,
+    );
+    Ok(installed)
+}
+
+#[tauri::command]
+pub async fn install_kernel_from_zip(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    family: String,
+    name: String,
+    version: String,
+    zip_path: String,
+    expected_sha256: String,
+) -> Result<InstalledKernel, String> {
+    let fam = normalize_runtime(&family);
+    let id = format!(
+        "{}-{}",
+        if name.to_ascii_lowercase().contains("fingerprint") {
+            "fp-chromium"
+        } else {
+            &fam
+        },
+        version
+            .chars()
+            .map(
+                |c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '-'
+                }
+            )
+            .collect::<String>()
+    );
+    let data_dir = state.data_dir.clone();
+    let zip = PathBuf::from(zip_path);
+    let installed = tokio::task::spawn_blocking(move || {
+        engine_manager::install_from_zip(
+            &data_dir,
+            &fam,
+            &id,
+            &name,
+            &version,
+            &zip,
+            &expected_sha256,
+            |_, _| {},
+        )
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+
+    state.emit_state_changed(Some(&app), "install_kernel_zip");
+    Ok(installed)
+}
+
+#[tauri::command]
+pub fn remove_installed_kernel(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    kernel_id: String,
+) -> Result<(), String> {
+    engine_manager::remove_installed(&state.data_dir, &kernel_id).map_err(err)?;
+    {
+        let mut lib = state.library.write().unwrap();
+        lib.prefs.active_kernels.retain(|_, v| v != &kernel_id);
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "remove_kernel");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_active_kernel(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    family: String,
+    kernel_id: String,
+) -> Result<(), String> {
+    let fam = normalize_runtime(&family);
+    {
+        let mut lib = state.library.write().unwrap();
+        if kernel_id.trim().is_empty() {
+            lib.prefs.active_kernels.remove(&fam);
+        } else {
+            lib.prefs.active_kernels.insert(fam, kernel_id);
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "set_active_kernel");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_custom_engine_path(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    family: String,
+    path: String,
+) -> Result<Vec<DetectedEngine>, String> {
+    let fam = normalize_runtime(&family);
+    let clean = local_path(&path).map_err(err)?;
+    if !clean.is_empty() && !std::path::Path::new(&clean).is_file() {
+        return Err("指定的浏览器程序文件不存在".into());
+    }
+    {
+        let mut lib = state.library.write().unwrap();
+        if clean.is_empty() {
+            lib.prefs.engine_paths.remove(&fam);
+        } else {
+            lib.prefs.engine_paths.insert(fam, clean);
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "set_engine_path");
+    Ok(state.detected_engines())
+}

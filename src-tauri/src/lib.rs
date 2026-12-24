@@ -1,0 +1,196 @@
+pub mod accounts;
+pub mod automation;
+pub mod browser;
+pub mod commands;
+pub mod core;
+pub mod extensions;
+pub mod network;
+
+use crate::browser::win32_layout;
+use crate::core::state::AppState;
+use std::path::PathBuf;
+use tauri::WindowEvent;
+
+fn resolve_data_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("LUMA_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("LumaBrowse-v2")
+}
+
+fn resolve_exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn run() {
+    let data_dir = resolve_data_dir();
+    let exe_dir = resolve_exe_dir();
+    let state = AppState::init(data_dir, exe_dir).expect("failed to initialize LumaBrowse state");
+    let state_for_setup = state.clone();
+    let state_for_exit = state.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .setup(move |app| {
+            let bg = win32_layout::background_test_mode();
+            let mut builder = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("LumaBrowse")
+            .inner_size(1380.0, 860.0)
+            .min_inner_size(860.0, 620.0)
+            .decorations(false)
+            .resizable(true)
+            .visible(false)
+            .data_directory(state_for_setup.data_dir.join("manager_webview"));
+
+            if bg {
+                builder = builder
+                    .focused(false)
+                    .focusable(false)
+                    .skip_taskbar(true)
+                    .position(
+                        win32_layout::OFFSCREEN as f64,
+                        win32_layout::OFFSCREEN as f64,
+                    );
+            } else {
+                builder = builder.center();
+            }
+
+            let win = builder.build()?;
+            let dark = state_for_setup.library.read().unwrap().prefs.theme == "dark";
+            if let Ok(hwnd) = win.hwnd() {
+                let raw = hwnd.0 as isize;
+                win32_layout::apply_win11_style(raw, dark);
+                let _ = win32_layout::show_manager_window(raw);
+            }
+            // Auto-start Control API only if explicitly enabled by user preferences
+            let api_enabled = state_for_setup.library.read().unwrap().prefs.api_enabled;
+            if api_enabled {
+                let _ = state_for_setup.start_or_stop_control_api(
+                    Some(app.handle().clone()),
+                    true,
+                    None,
+                );
+            }
+            Ok(())
+        })
+        .on_window_event(move |win, event| {
+            if win.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                state_for_exit.shutdown_all();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            // System & Window
+            commands::system::get_bootstrap_state,
+            commands::system::get_prefs,
+            commands::system::save_prefs,
+            commands::system::window_minimize,
+            commands::system::window_toggle_maximize,
+            commands::system::window_close,
+            commands::system::window_start_dragging,
+            commands::system::window_is_maximized,
+            commands::system::window_set_theme,
+            commands::system::copy_to_clipboard,
+            commands::system::list_activities,
+            commands::system::clear_activities,
+            commands::system::mark_activities_read,
+            commands::system::open_data_dir,
+            commands::system::export_settings_json,
+            commands::system::import_settings_preview,
+            commands::system::import_settings_commit,
+            commands::system::import_v12_data,
+            commands::system::export_profile_backup,
+            commands::system::preview_profile_backup,
+            commands::system::restore_profile_backup,
+            commands::system::clear_profile_data,
+            // Profiles, Projects, Templates, Tags, Live Tabs
+            commands::profiles::list_profiles,
+            commands::profiles::save_profile,
+            commands::profiles::inline_update_profile,
+            commands::profiles::clone_profile,
+            commands::profiles::delete_profiles,
+            commands::profiles::restore_profiles,
+            commands::profiles::reorder_profiles,
+            commands::profiles::batch_edit_profiles,
+            commands::profiles::generate_fingerprint,
+            commands::profiles::open_profile,
+            commands::profiles::close_profile,
+            commands::profiles::close_all_profiles,
+            commands::profiles::focus_profile,
+            commands::profiles::arrange_windows,
+            commands::profiles::list_profile_tabs,
+            commands::profiles::create_profile_tab,
+            commands::profiles::activate_profile_tab,
+            commands::profiles::close_profile_tab,
+            commands::profiles::save_template,
+            commands::profiles::delete_template,
+            commands::profiles::save_project,
+            commands::profiles::rename_project,
+            commands::profiles::delete_project,
+            commands::profiles::toggle_favorite_project,
+            commands::profiles::set_project_layout,
+            commands::profiles::open_project_profiles,
+            commands::profiles::save_tag,
+            commands::profiles::delete_tag,
+            commands::profiles::dismiss_recovery,
+            commands::profiles::restore_recovery_session,
+            // Proxies & Live Bridge
+            commands::proxies::list_routes,
+            commands::proxies::save_route,
+            commands::proxies::delete_routes,
+            commands::proxies::smart_parse_proxies,
+            commands::proxies::batch_import_routes,
+            commands::proxies::assign_proxies_to_profiles,
+            commands::proxies::probe_proxies,
+            commands::proxies::probe_local_network,
+            commands::proxies::hot_swap_proxy,
+            commands::proxies::sync_profile_geo_from_proxy,
+            commands::proxies::get_bridge_snapshot,
+            // Kernels
+            commands::kernels::list_detected_engines,
+            commands::kernels::list_installed_kernels,
+            commands::kernels::fetch_kernel_catalog,
+            commands::kernels::install_kernel_from_catalog,
+            commands::kernels::install_kernel_from_zip,
+            commands::kernels::remove_installed_kernel,
+            commands::kernels::set_active_kernel,
+            commands::kernels::set_custom_engine_path,
+            // Extensions
+            commands::extensions::list_extensions,
+            commands::extensions::import_extension_folder,
+            commands::extensions::import_extension_crx,
+            commands::extensions::update_extension_group,
+            commands::extensions::remove_extension,
+            // Platform Accounts & 2FA
+            commands::accounts::list_accounts,
+            commands::accounts::save_account,
+            commands::accounts::delete_account,
+            commands::accounts::copy_account_password,
+            commands::accounts::preview_account_totp,
+            commands::accounts::copy_account_totp,
+            commands::accounts::open_account_in_profile,
+            // Cookies
+            commands::cookies::list_profile_cookies,
+            commands::cookies::import_profile_cookies,
+            commands::cookies::export_profile_cookies,
+            commands::cookies::clear_profile_cookies,
+            // Local Control API & MCP
+            commands::api::get_control_api_status,
+            commands::api::set_control_api_enabled,
+            commands::api::rotate_control_api_token,
+            commands::api::copy_control_api_token,
+            commands::api::get_mcp_config_snippet,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LumaBrowse");
+}

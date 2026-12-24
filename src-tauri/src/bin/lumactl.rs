@@ -1,0 +1,404 @@
+//! Standalone CLI and stdio MCP server for LumaBrowse v2.
+//! Reads sanitized `public_snapshot.json` (zero secrets) and forwards authenticated actions to 127.0.0.1 Control API.
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, BufRead, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const OFFLINE: &str =
+    "请先运行 LumaBrowse v2，并在「API & AI MCP」中启用本地可控自动化 API，确认数据目录一致";
+
+#[derive(Deserialize)]
+struct Control {
+    port: u16,
+    token: String,
+}
+
+impl Control {
+    fn load(dir: &Path) -> Result<Self, String> {
+        let file = fs::File::open(dir.join("control_api.json")).map_err(|_| OFFLINE)?;
+        let mut bytes = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut bytes)
+            .map_err(|_| OFFLINE)?;
+        if bytes.len() > 4096 {
+            return Err(OFFLINE.into());
+        }
+        let config: Self = serde_json::from_slice(&bytes).map_err(|_| OFFLINE)?;
+        if config.port == 0
+            || !(1..=1024).contains(&config.token.len())
+            || !config.token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(OFFLINE.into());
+        }
+        Ok(config)
+    }
+
+    fn request(&self, method: &str, path: &str, body: &str) -> Result<Value, String> {
+        let timeout = if path == "health" {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(32)
+        };
+        let mut socket = TcpStream::connect_timeout(
+            &(Ipv4Addr::LOCALHOST, self.port).into(),
+            Duration::from_secs(2),
+        )
+        .map_err(|_| OFFLINE)?;
+        socket
+            .set_read_timeout(Some(timeout))
+            .map_err(|_| OFFLINE)?;
+        socket
+            .set_write_timeout(Some(timeout))
+            .map_err(|_| OFFLINE)?;
+        write!(
+            socket,
+            "{method} /api/v1/{path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.port,
+            self.token,
+            body.len()
+        )
+        .map_err(|_| OFFLINE)?;
+        let err = "本地控制接口响应无效";
+        let mut response = String::new();
+        socket
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_string(&mut response)
+            .map_err(|_| "本地控制接口读取失败或超时")?;
+        let (head, body) = response.split_once("\r\n\r\n").ok_or(err)?;
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or(err)?;
+        if status == 401 {
+            return Err("本地控制接口认证失败，请检查令牌".into());
+        }
+        let data: Value = serde_json::from_str(body).map_err(|_| err)?;
+        if status != 200 {
+            return Err(format!(
+                "本地控制接口错误 ({status}) {}",
+                data["error"].as_str().unwrap_or("操作失败")
+            ));
+        }
+        Ok(data)
+    }
+}
+
+fn query_snapshot(dir: &Path, action: &str) -> Result<Value, String> {
+    let path = dir.join("public_snapshot.json");
+    let raw = fs::read_to_string(path).map_err(|_| "请先运行 LumaBrowse v2")?;
+    let snap: Value = serde_json::from_str(&raw).map_err(|_| "无法读取本机配置快照")?;
+    if snap["apiEnabled"] != true {
+        return Err("请在「API & AI MCP」中启用本地控制与自动化接口".into());
+    }
+    match action {
+        "profiles" | "windows" => Ok(json!({ "profiles": snap["windows"] })),
+        "projects" => Ok(json!({
+            "projects": snap["projects"],
+            "projectLayouts": snap["projectLayouts"],
+        })),
+        "status" | "summary" => Ok(json!({
+            "version": snap["version"],
+            "windows": snap["windows"].as_array().map(|a| a.len()).unwrap_or(0),
+            "projects": snap["projects"].as_array().map(|a| a.len()).unwrap_or(0),
+            "projectLayouts": snap["projectLayouts"],
+        })),
+        _ => Err("未知查询命令".into()),
+    }
+}
+
+fn tool_schema(name: &str, description: &str, id: bool, proxy: bool, read_only: bool) -> Value {
+    let mut properties = json!({});
+    let mut required = Vec::new();
+    if id {
+        properties["id"] = json!({"type": "integer", "minimum": 1, "maximum": u32::MAX});
+        required.push("id");
+    }
+    if proxy {
+        properties["proxy"] = json!({"type": "string"});
+        required.push("proxy");
+    }
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": read_only,
+            "openWorldHint": !read_only
+        }
+    })
+}
+
+fn list_tools(dir: &Path) -> Vec<Value> {
+    let mut tools = vec![
+        tool_schema(
+            "list_profiles",
+            "列出本机隔离窗口公开摘要",
+            false,
+            false,
+            true,
+        ),
+        tool_schema("get_profile", "读取指定窗口公开摘要", true, false, true),
+        tool_schema("list_projects", "列出项目与窗口数量", false, false, true),
+        tool_schema(
+            "get_summary",
+            "读取版本、窗口数与项目布局",
+            false,
+            false,
+            true,
+        ),
+    ];
+    if Control::load(dir)
+        .and_then(|api| api.request("GET", "health", ""))
+        .is_ok()
+    {
+        tools.extend([
+            tool_schema("open_profile", "打开指定窗口", true, false, false),
+            tool_schema("close_profile", "关闭指定窗口", true, false, false),
+            tool_schema(
+                "hot_swap_proxy",
+                "运行中热切窗口代理（direct 表示直连）",
+                true,
+                true,
+                false,
+            ),
+            tool_schema("clone_profile", "克隆窗口配置", true, false, false),
+            tool_schema(
+                "get_cdp_endpoint",
+                "获取运行中窗口本机 CDP 调试地址",
+                true,
+                false,
+                true,
+            ),
+        ]);
+    }
+    tools
+}
+
+fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
+    let name = params["name"].as_str().ok_or("Unknown tool")?;
+    let args = &params["arguments"];
+    let id_val = || -> Option<u32> { u32::try_from(args["id"].as_u64()?).ok().filter(|&n| n > 0) };
+    let result = match name {
+        "list_profiles" => query_snapshot(dir, "profiles"),
+        "list_projects" => query_snapshot(dir, "projects"),
+        "get_summary" => query_snapshot(dir, "summary"),
+        "get_profile" => {
+            let id = id_val().ok_or("Invalid profile id")?;
+            query_snapshot(dir, "profiles").and_then(|mut data| {
+                data["profiles"]
+                    .as_array_mut()
+                    .and_then(|arr| arr.iter_mut().find(|v| v["id"] == id).map(Value::take))
+                    .ok_or_else(|| "找不到指定窗口".into())
+            })
+        }
+        "open_profile" | "close_profile" | "clone_profile" | "get_cdp_endpoint"
+        | "hot_swap_proxy" => {
+            let id = id_val().ok_or("Invalid profile id")?;
+            let api = Control::load(dir).map_err(|_| "Control API unavailable")?;
+            match name {
+                "open_profile" => api.request("POST", &format!("profiles/{id}/open"), ""),
+                "close_profile" => api.request("POST", &format!("profiles/{id}/close"), ""),
+                "clone_profile" => api.request("POST", &format!("profiles/{id}/clone"), ""),
+                "get_cdp_endpoint" => api.request("GET", &format!("profiles/{id}/cdp"), ""),
+                "hot_swap_proxy" => {
+                    let proxy = args["proxy"].as_str().ok_or("Invalid proxy")?;
+                    let norm = if proxy.eq_ignore_ascii_case("direct") {
+                        ""
+                    } else {
+                        proxy
+                    };
+                    api.request(
+                        "POST",
+                        &format!("profiles/{id}/hot-swap-proxy"),
+                        &json!({"proxy": norm}).to_string(),
+                    )
+                }
+                _ => unreachable!(),
+            }
+        }
+        _ => return Err("Unknown tool"),
+    };
+    let (is_err, text) = match result {
+        Ok(v) => (false, v.to_string()),
+        Err(e) => (true, e),
+    };
+    Ok(json!({"isError": is_err, "content": [{"type": "text", "text": text}]}))
+}
+
+fn handle_rpc(dir: &Path, req: Value) -> Option<Value> {
+    let id = req.get("id")?.clone();
+    let err = |code: i32, msg: &str| {
+        Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg}}))
+    };
+    if req["jsonrpc"] != "2.0" {
+        return err(-32600, "Invalid request");
+    }
+    let result = match req["method"].as_str().unwrap_or("") {
+        "initialize" => json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": "lumabrowse", "version": env!("CARGO_PKG_VERSION") }
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": list_tools(dir)}),
+        "tools/call" => match call_tool(dir, &req["params"]) {
+            Ok(v) => v,
+            Err(m) => return err(-32602, m),
+        },
+        _ => return err(-32601, "Method not found"),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+fn serve_mcp(dir: &Path) -> io::Result<()> {
+    let stdin = io::stdin();
+    let mut out = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let s = line?;
+        if s.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&s) {
+            Ok(v) => handle_rpc(dir, v),
+            Err(_) => Some(
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+            ),
+        };
+        if let Some(msg) = reply {
+            writeln!(out, "{msg}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn default_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LUMA_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("LumaBrowse-v2"))
+        })
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1).peekable();
+    let dir = if args.peek().is_some_and(|s| s == "--data-dir") {
+        args.next();
+        args.next().map(PathBuf::from)
+    } else {
+        default_data_dir()
+    };
+    let Some(dir) = dir else { usage() };
+    let mode = args.next().unwrap_or_default();
+    let rest: Vec<String> = args.collect();
+    if mode == "mcp" {
+        if let Err(e) = serve_mcp(&dir) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let res = match mode.as_str() {
+        "profiles" | "windows" | "projects" | "status" | "summary" => query_snapshot(&dir, &mode),
+        "open" | "close" | "clone" | "cdp" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let method = if mode == "cdp" { "GET" } else { "POST" };
+            Control::load(&dir)
+                .and_then(|c| c.request(method, &format!("profiles/{id}/{mode}"), ""))
+        }
+        "hot-swap" => {
+            if rest.len() != 2 {
+                usage();
+            }
+            let id = rest[0]
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let proxy = if rest[1].eq_ignore_ascii_case("direct") {
+                ""
+            } else {
+                rest[1].as_str()
+            };
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/hot-swap-proxy"),
+                    &json!({"proxy": proxy}).to_string(),
+                )
+            })
+        }
+        _ => usage(),
+    };
+    match res {
+        Ok(v) => println!("{v}"),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary) | mcp | (open | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
+    );
+    std::process::exit(2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_initialize_and_offline_tools() {
+        let dir = std::env::temp_dir().join(format!("luma-v2-ctl-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("public_snapshot.json"),
+            json!({
+                "version": "2.0.0",
+                "apiEnabled": true,
+                "windows": [{"id": 1, "name": "主店", "runtime": "chromium"}],
+                "projects": [{"name": "", "label": "默认项目", "count": 1}],
+                "projectLayouts": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let init = handle_rpc(&dir, json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "lumabrowse");
+        let list = handle_rpc(&dir, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        let got = handle_rpc(
+            &dir,
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_profile","arguments":{"id":1}}}),
+        )
+        .unwrap();
+        assert_eq!(got["result"]["isError"], false);
+        assert!(
+            got["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("主店")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

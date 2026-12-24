@@ -1,0 +1,182 @@
+//! Current-user Windows DPAPI protection for local credentials and optional encrypted backups.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{ffi::c_void, io, ptr, slice};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub const PREFIX: &str = "dpapi:v1:";
+const FORMAT: &str = "LumaBrowse/encrypted-backup-v1";
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 1;
+
+#[repr(C)]
+struct Blob {
+    len: u32,
+    data: *mut u8,
+}
+
+#[link(name = "crypt32")]
+unsafe extern "system" {
+    fn CryptProtectData(
+        input: *const Blob,
+        description: *const u16,
+        entropy: *const Blob,
+        reserved: *mut c_void,
+        prompt: *mut c_void,
+        flags: u32,
+        output: *mut Blob,
+    ) -> i32;
+    fn CryptUnprotectData(
+        input: *const Blob,
+        description: *mut *mut u16,
+        entropy: *const Blob,
+        reserved: *mut c_void,
+        prompt: *mut c_void,
+        flags: u32,
+        output: *mut Blob,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LocalFree(memory: *mut c_void) -> *mut c_void;
+}
+
+fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
+    fn input(bytes: &[u8]) -> Result<Blob> {
+        Ok(Blob {
+            len: bytes.len().try_into()?,
+            data: bytes.as_ptr().cast_mut(),
+        })
+    }
+    let data = input(bytes)?;
+    let entropy = input(b"LumaBrowse-DPAPI-v1")?;
+    let mut out = Blob {
+        len: 0,
+        data: ptr::null_mut(),
+    };
+    // SAFETY: DPAPI only reads borrowed input buffers during the synchronous call.
+    let ok = unsafe {
+        if protect {
+            CryptProtectData(
+                &data,
+                ptr::null(),
+                &entropy,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &data,
+                ptr::null_mut(),
+                &entropy,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        }
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if out.data.is_null() {
+        return Err("DPAPI 未返回数据".into());
+    }
+    // SAFETY: DPAPI returned a LocalAlloc buffer of out.len bytes; copy then free once.
+    unsafe {
+        let result = slice::from_raw_parts(out.data, out.len as usize).to_vec();
+        LocalFree(out.data.cast());
+        Ok(result)
+    }
+}
+
+pub fn is_protected(s: &str) -> bool {
+    s.starts_with(PREFIX)
+}
+
+pub fn protect_string(plain: &str) -> Result<String> {
+    if plain.is_empty() || is_protected(plain) {
+        return Ok(plain.to_owned());
+    }
+    Ok(format!(
+        "{PREFIX}{}",
+        STANDARD.encode(dpapi(plain.as_bytes(), true)?)
+    ))
+}
+
+pub fn unprotect_string(stored: &str) -> Result<String> {
+    let Some(encoded) = stored.strip_prefix(PREFIX) else {
+        return Ok(stored.to_owned());
+    };
+    Ok(String::from_utf8(dpapi(
+        &STANDARD.decode(encoded)?,
+        false,
+    )?)?)
+}
+
+pub fn protect_proxy_if_secret(proxy: &str) -> Result<String> {
+    if crate::network::address::proxy_has_auth(proxy) {
+        protect_string(proxy)
+    } else {
+        Ok(proxy.to_owned())
+    }
+}
+
+pub fn unprotect_proxy_if_secret(stored: &str) -> Result<String> {
+    unprotect_string(stored)
+}
+
+pub fn encrypt_backup_json(plain_json: &str) -> Result<String> {
+    let payload = protect_string(plain_json)?;
+    if !is_protected(&payload) {
+        return Err("备份内容为空".into());
+    }
+    Ok(serde_json::json!({"format": FORMAT, "payload": payload}).to_string())
+}
+
+pub fn decrypt_backup_json(raw: &str) -> Result<(String, bool)> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}'))
+        && value["format"] == FORMAT
+    {
+        let payload = value["payload"]
+            .as_str()
+            .filter(|s| is_protected(s))
+            .ok_or("加密备份无效")?;
+        return Ok((unprotect_string(payload)?, true));
+    }
+    Ok((raw.to_owned(), false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_round_trip_and_backup_envelope() -> Result<()> {
+        let secret = "中文\0Secret#2026!";
+        let cipher = protect_string(secret)?;
+        assert!(is_protected(&cipher));
+        assert_eq!(protect_string(&cipher)?, cipher);
+        assert_eq!(unprotect_string(&cipher)?, secret);
+        assert_eq!(protect_string("")?, "");
+        assert!(unprotect_string("dpapi:v1:YWJj").is_err());
+
+        let proxy = "socks5://alice:supersecret@127.0.0.1:1080";
+        let protected_proxy = protect_proxy_if_secret(proxy)?;
+        assert!(is_protected(&protected_proxy));
+        assert_eq!(unprotect_proxy_if_secret(&protected_proxy)?, proxy);
+        assert_eq!(
+            protect_proxy_if_secret("http://127.0.0.1:8080")?,
+            "http://127.0.0.1:8080"
+        );
+
+        let plain = r#"{"name":"私密窗口"}"#;
+        let enc = encrypt_backup_json(plain)?;
+        assert!(!enc.contains("私密窗口"));
+        assert_eq!(decrypt_backup_json(&enc)?, (plain.to_owned(), true));
+        assert_eq!(decrypt_backup_json(plain)?, (plain.to_owned(), false));
+        Ok(())
+    }
+}

@@ -1,0 +1,60 @@
+{
+  "osList": [
+    { "id": "windows", "label": "Windows", "versions": ["11", "10"] },
+    { "id": "macos", "label": "macOS", "versions": ["15.2", "14.7", "13.6"] },
+    { "id": "linux", "label": "Linux", "versions": ["Ubuntu 24.04", "Debian 12", "Fedora 41"] },
+    { "id": "android", "label": "Android", "versions": ["15", "14", "13"] },
+    { "id": "ios", "label": "iOS", "versions": ["18.2", "17.7"] }
+  ],
+  "browserVersions": ["159", "150", "138", "137", "136", "135", "134", "133", "132", "131", "130"],
+  "timezones": ["America/New_York", "America/Los_Angeles", "America/Chicago", "Europe/London", "Europe/Berlin", "Europe/Paris", "Asia/Tokyo", "Asia/Singapore", "Asia/Hong_Kong", "Asia/Shanghai", "Asia/Seoul", "Australia/Sydney", "UTC"],
+  "languages": [
+    { "code": "en-US", "label": "English (US)", "chain": ["en-US", "en"] },
+    { "code": "en-GB", "label": "English (UK)", "chain": ["en-GB", "en"] },
+    { "code": "zh-CN", "label": "简体中文 (中国)", "chain": ["zh-CN", "zh", "en-US", "en"] },
+    { "code": "zh-TW", "label": "繁體中文 (台灣)", "chain": ["zh-TW", "zh", "en-US", "en"] },
+    { "code": "ja-JP", "label": "日本語", "chain": ["ja-JP", "ja", "en-US", "en"] },
+    { "code": "ko-KR", "label": "한국어", "chain": ["ko-KR", "ko", "en-US", "en"] },
+    { "code": "de-DE", "label": "Deutsch", "chain": ["de-DE", "de", "en-US", "en"] },
+    { "code": "fr-FR", "label": "Français", "chain": ["fr-FR", "fr", "en-US", "en"] },
+    { "code": "es-ES", "label": "Español", "chain": ["es-ES", "es", "en-US", "en"] },
+    { "code": "pt-BR", "label": "Português (Brasil)", "chain": ["pt-BR", "pt", "en-US", "en"] }
+  ],
+  "resolutions": ["1920x1080", "2560x1440", "1680x1050", "1536x864", "1440x900", "1366x768", "1280x800", "3840x2160", "412x915", "390x844"],
+  "cpuCores": [0, 2, 4, 6, 8, 12, 16, 24, 32],
+  "deviceMemory": [0, 2, 4, 8, 16, 32],
+  "gpus": {
+    "windows": [
+      { "vendor": "Google Inc. (NVIDIA)", "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+      { "vendor": "Google Inc. (NVIDIA)", "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+      { "vendor": "Google Inc. (NVIDIA)", "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+      { "vendor": "Google Inc. (Intel)", "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+      { "vendor": "Google Inc. (AMD)", "renderer": "ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)" }
+    ],
+    "macos": [
+      { "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)" },
+      { "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)" },
+      { "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)" },
+      { "vendor": "Google Inc. (Intel Inc.)", "renderer": "ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)" }
+    ],
+    "linux": [
+      { "vendor": "Google Inc. (Mesa)", "renderer": "ANGLE (Mesa, Mesa Intel(R) UHD Graphics 770 (ADL-S GT1), OpenGL 4.6)" },
+      { "vendor": "Google Inc. (NVIDIA Corporation)", "renderer": "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3070/PCIe/SSE2, OpenGL 4.5)" },
+      { "vendor": "Google Inc. (AMD)", "renderer": "ANGLE (AMD, AMD Radeon RX 6600 (radeonsi, navi23, LLVM 17.0.6), OpenGL 4.6)" }
+    ],
+    "android": [
+      { "vendor": "Qualcomm", "renderer": "Adreno (TM) 740" },
+      { "vendor": "ARM", "renderer": "Mali-G715-Immortalis MC11" }
+    ],
+    "ios": [
+      { "vendor": "Apple Inc.", "renderer": "Apple GPU" }
+    ]
+  },
+  "fontSets": {
+    "windows": ["Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Impact", "Microsoft YaHei", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"],
+    "macos": ["Arial", "Avenir", "Courier New", "Georgia", "Helvetica", "Helvetica Neue", "Menlo", "Monaco", "PingFang SC", "SF Pro Text", "Times New Roman", "Verdana"],
+    "linux": ["DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans", "Liberation Serif", "Liberation Mono", "Noto Sans", "Ubuntu", "Ubuntu Mono"],
+    "android": ["Droid Sans", "Noto Sans", "Noto Serif", "Roboto", "Roboto Mono"],
+    "ios": ["Avenir", "Courier New", "Georgia", "Helvetica Neue", "PingFang SC", "San Francisco", "Times New Roman"]
+  }
+}

@@ -1,0 +1,684 @@
+use crate::browser::{
+    cdp::{self, CdpTarget},
+    fingerprint::FingerprintConfig,
+    win32_layout,
+};
+use crate::commands::err;
+use crate::core::{
+    model::{ProfileConfig, ProfileView, label, normalize_runtime, now},
+    state::AppState,
+};
+use crate::network::address::valid;
+use serde::Deserialize;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineProfileUpdatePayload {
+    pub id: u32,
+    pub name: Option<String>,
+    pub note: Option<String>,
+    pub group: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub favorite: Option<bool>,
+    pub pinned: Option<bool>,
+    pub color: Option<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchProfileEditPayload {
+    pub ids: Vec<u32>,
+    pub group: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub tag_mode: Option<String>,
+    pub proxy: Option<String>,
+    pub runtime: Option<String>,
+    pub runtime_version: Option<String>,
+    pub reroll_fingerprint: Option<bool>,
+    pub os: Option<String>,
+    pub browser_version: Option<String>,
+}
+
+#[tauri::command]
+pub fn list_profiles(state: State<'_, Arc<AppState>>) -> Vec<ProfileView> {
+    state
+        .library
+        .read()
+        .unwrap()
+        .profiles
+        .iter()
+        .map(|p| p.view())
+        .collect()
+}
+
+#[tauri::command]
+pub fn save_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+    config: ProfileConfig,
+    count: usize,
+) -> Result<Vec<u32>, String> {
+    if id > 0 && state.running_ids().contains(&id) {
+        return Err(
+            "窗口运行中，请关闭后再修改核心指纹或内核配置（备注/标签支持行内实时修改）".into(),
+        );
+    }
+    let ids = state
+        .library
+        .write()
+        .unwrap()
+        .save_profile(id, config, count)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_profile");
+    state.log_activity(
+        Some(&app),
+        "success",
+        if id > 0 {
+            format!("已保存窗口 #{id}")
+        } else {
+            format!("已创建 {} 个浏览器窗口", ids.len())
+        },
+        "",
+    );
+    Ok(ids)
+}
+
+#[tauri::command]
+pub fn inline_update_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    payload: InlineProfileUpdatePayload,
+) -> Result<ProfileView, String> {
+    let view = {
+        let mut lib = state.library.write().unwrap();
+        let group_to_ensure = payload.group.clone();
+        let p = lib.get_mut(payload.id).map_err(err)?;
+        if let Some(name) = payload.name {
+            p.config.name = label(&name, 40, true).map_err(err)?;
+        }
+        if let Some(note) = payload.note {
+            p.config.note = label(&note, 180, false).map_err(err)?;
+        }
+        if let Some(group) = payload.group {
+            let g = label(&group, 30, false).map_err(err)?;
+            p.config.group = if g == "默认项目" {
+                String::new()
+            } else {
+                g
+            };
+        }
+        if let Some(tags) = payload.tags {
+            let mut clean = Vec::new();
+            for t in tags {
+                let t = label(&t, 16, false).map_err(err)?;
+                if !t.is_empty() && !clean.contains(&t) {
+                    clean.push(t);
+                }
+            }
+            if clean.len() > 8 {
+                return Err("最多使用 8 个标签".into());
+            }
+            p.config.tags = clean;
+        }
+        if let Some(fav) = payload.favorite {
+            p.favorite = fav;
+        }
+        if let Some(pin) = payload.pinned {
+            p.pinned = pin;
+        }
+        if let Some(c) = payload.color {
+            p.color = c.min(7);
+        }
+        p.modified = now();
+        let v = p.view();
+        if let Some(g) = group_to_ensure {
+            lib.ensure_group(&g);
+        }
+        v
+    };
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "inline_update");
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn clone_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<ProfileView, String> {
+    let cloned = state
+        .library
+        .write()
+        .unwrap()
+        .clone_profile(id)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "clone_profile");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已克隆窗口「{}」", cloned.config.name),
+        "",
+    );
+    Ok(cloned.view())
+}
+
+#[tauri::command]
+pub fn delete_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<u32>,
+    permanent: bool,
+) -> Result<(), String> {
+    let running = state.running_ids();
+    if ids.iter().any(|id| running.contains(id)) {
+        return Err("请先关闭正在运行的窗口再删除".into());
+    }
+    state
+        .library
+        .write()
+        .unwrap()
+        .delete_profiles(&ids, permanent);
+    if permanent {
+        for id in &ids {
+            let dir = state.data_dir.join("sessions").join(id.to_string());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "delete_profiles");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn restore_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<u32>,
+) -> Result<(), String> {
+    state.library.write().unwrap().restore_profiles(&ids);
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "restore_profiles");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ordered_ids: Vec<u32>,
+) -> Result<(), String> {
+    state
+        .library
+        .write()
+        .unwrap()
+        .reorder_profiles(&ordered_ids);
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "reorder_profiles");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn batch_edit_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    payload: BatchProfileEditPayload,
+) -> Result<usize, String> {
+    let running = state.running_ids();
+    let mut updated = 0usize;
+    {
+        let mut lib = state.library.write().unwrap();
+        let group_to_ensure = payload.group.clone();
+        for &id in &payload.ids {
+            let Ok(p) = lib.get_mut(id) else {
+                continue;
+            };
+            if p.archived {
+                continue;
+            }
+            if let Some(ref g) = payload.group {
+                let g = label(g, 30, false).map_err(err)?;
+                p.config.group = if g == "默认项目" {
+                    String::new()
+                } else {
+                    g
+                };
+            }
+            if let Some(ref tags) = payload.tags {
+                let mode = payload.tag_mode.as_deref().unwrap_or("append");
+                match mode {
+                    "replace" => p.config.tags = tags.clone(),
+                    "remove" => p.config.tags.retain(|t| !tags.contains(t)),
+                    _ => {
+                        for t in tags {
+                            if !p.config.tags.contains(t) && p.config.tags.len() < 8 {
+                                p.config.tags.push(t.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            // Only modify runtime/proxy/fingerprint on closed profiles
+            if !running.contains(&id) {
+                if let Some(ref proxy) = payload.proxy {
+                    p.config.proxy = proxy.clone();
+                }
+                if let Some(ref rt) = payload.runtime {
+                    p.config.runtime = normalize_runtime(rt);
+                }
+                if let Some(ref rv) = payload.runtime_version {
+                    p.config.runtime_version = label(rv, 128, false).map_err(err)?;
+                }
+                if payload.reroll_fingerprint == Some(true) || payload.os.is_some() {
+                    let target_os = payload
+                        .os
+                        .as_deref()
+                        .or(Some(p.config.fingerprint.os.as_str()));
+                    p.config.fingerprint = FingerprintConfig::generate(
+                        target_os,
+                        Some(&p.config.fingerprint),
+                        "all",
+                        payload.browser_version.as_deref(),
+                    );
+                } else if let Some(ref bv) = payload.browser_version {
+                    p.config.fingerprint.align_to_kernel_major(bv);
+                }
+                p.config.normalize().map_err(err)?;
+            }
+            p.modified = now();
+            updated += 1;
+        }
+        if let Some(g) = group_to_ensure {
+            lib.ensure_group(&g);
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "batch_edit");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已批量更新 {updated} 个窗口"),
+        "",
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn generate_fingerprint(
+    state: State<'_, Arc<AppState>>,
+    os: Option<String>,
+    current: Option<FingerprintConfig>,
+    scope: Option<String>,
+    align_kernel_major: Option<String>,
+) -> FingerprintConfig {
+    let detected_major = align_kernel_major.or_else(|| {
+        state
+            .detected_engines()
+            .into_iter()
+            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+            .map(|e| e.version)
+    });
+    FingerprintConfig::generate(
+        os.as_deref(),
+        current.as_ref(),
+        scope.as_deref().unwrap_or("all"),
+        detected_major.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn open_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<(), String> {
+    state.open_profile(Some(&app), id).map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<(), String> {
+    state.close_profile(Some(&app), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn close_all_profiles(app: AppHandle, state: State<'_, Arc<AppState>>) -> usize {
+    state.close_all_profiles(Some(&app))
+}
+
+#[tauri::command]
+pub fn focus_profile(state: State<'_, Arc<AppState>>, id: u32) -> bool {
+    let pid = state.sessions.lock().unwrap().get(&id).map(|s| s.pid);
+    pid.is_some_and(win32_layout::focus_process_window)
+}
+
+#[tauri::command]
+pub fn arrange_windows(
+    state: State<'_, Arc<AppState>>,
+    mode: String,
+    ids: Option<Vec<u32>>,
+    project: Option<String>,
+) -> usize {
+    let target_ids: Vec<u32> = if let Some(list) = ids {
+        list
+    } else if let Some(proj) = project {
+        let lib = state.library.read().unwrap();
+        lib.profiles
+            .iter()
+            .filter(|p| !p.archived && p.config.group == proj)
+            .map(|p| p.id)
+            .collect()
+    } else {
+        state.running_ids().into_iter().collect()
+    };
+    let sessions = state.sessions.lock().unwrap();
+    let pids: Vec<u32> = target_ids
+        .into_iter()
+        .filter_map(|id| sessions.get(&id).map(|s| s.pid))
+        .collect();
+    drop(sessions);
+    win32_layout::arrange_process_windows(&pids, &mode)
+}
+
+#[tauri::command]
+pub fn list_profile_tabs(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<Vec<CdpTarget>, String> {
+    let port = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&profile_id)
+        .and_then(|s| s.cdp_port)
+        .ok_or("窗口未运行或不支持 CDP 标签查看")?;
+    cdp::list_page_targets(port).map_err(err)
+}
+
+#[tauri::command]
+pub fn create_profile_tab(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    url: String,
+) -> Result<CdpTarget, String> {
+    if url != "about:blank" && !valid(&url) {
+        return Err("网址需以 http:// 或 https:// 开头".into());
+    }
+    let port = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&profile_id)
+        .and_then(|s| s.cdp_port)
+        .ok_or("窗口未运行或不支持 CDP")?;
+    cdp::create_tab(port, &url).map_err(err)
+}
+
+#[tauri::command]
+pub fn activate_profile_tab(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    target_id: String,
+) -> Result<(), String> {
+    let port = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&profile_id)
+        .and_then(|s| s.cdp_port)
+        .ok_or("窗口未运行或不支持 CDP")?;
+    cdp::activate_tab(port, &target_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn close_profile_tab(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    target_id: String,
+) -> Result<(), String> {
+    let port = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&profile_id)
+        .and_then(|s| s.cdp_port)
+        .ok_or("窗口未运行或不支持 CDP")?;
+    cdp::close_tab(port, &target_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn save_template(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    config: ProfileConfig,
+) -> Result<Vec<ProfileConfig>, String> {
+    let tpl = config.template(&name).map_err(err)?;
+    let list = {
+        let mut lib = state.library.write().unwrap();
+        lib.templates.retain(|t| t.name != tpl.name);
+        lib.templates.push(tpl);
+        lib.templates.iter().map(|t| t.masked()).collect()
+    };
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_template");
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn delete_template(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<Vec<ProfileConfig>, String> {
+    let list = {
+        let mut lib = state.library.write().unwrap();
+        lib.templates.retain(|t| t.name != name);
+        lib.templates.iter().map(|t| t.masked()).collect()
+    };
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "delete_template");
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn save_project(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<(), String> {
+    state
+        .library
+        .write()
+        .unwrap()
+        .save_project(&name)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_project");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rename_project(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    old_name: String,
+    new_name: String,
+) -> Result<(), String> {
+    state
+        .library
+        .write()
+        .unwrap()
+        .rename_project(&old_name, &new_name)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "rename_project");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_project(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<(), String> {
+    state.library.write().unwrap().delete_project(&name);
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "delete_project");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_favorite_project(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<(), String> {
+    {
+        let mut lib = state.library.write().unwrap();
+        if lib.prefs.favorite_projects.iter().any(|g| g == &name) {
+            lib.prefs.favorite_projects.retain(|g| g != &name);
+        } else {
+            lib.prefs.favorite_projects.push(name);
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "favorite_project");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_project_layout(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    layout: String,
+) -> Result<(), String> {
+    if !matches!(layout.as_str(), "grid" | "cascade" | "split" | "free") {
+        return Err("无效的排列方式".into());
+    }
+    {
+        let mut lib = state.library.write().unwrap();
+        lib.prefs.project_layouts.insert(name, layout);
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "project_layout");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_project_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<Vec<u32>, String> {
+    let (ids, layout) = {
+        let lib = state.library.read().unwrap();
+        let ids: Vec<u32> = lib
+            .profiles
+            .iter()
+            .filter(|p| !p.archived && p.config.group == name)
+            .map(|p| p.id)
+            .collect();
+        let layout = lib
+            .prefs
+            .project_layouts
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| "grid".into());
+        (ids, layout)
+    };
+    let mut opened = Vec::new();
+    for id in ids {
+        if state.open_profile(Some(&app), id).is_ok() {
+            opened.push(id);
+        }
+    }
+    if layout != "free" && !opened.is_empty() {
+        let sessions = state.sessions.lock().unwrap();
+        let pids: Vec<u32> = opened
+            .iter()
+            .filter_map(|id| sessions.get(id).map(|s| s.pid))
+            .collect();
+        drop(sessions);
+        let _ = win32_layout::arrange_process_windows(&pids, &layout);
+    }
+    Ok(opened)
+}
+
+#[tauri::command]
+pub fn save_tag(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    old_name: String,
+    new_name: String,
+    color: u8,
+) -> Result<(), String> {
+    state
+        .library
+        .write()
+        .unwrap()
+        .update_tag(&old_name, &new_name, color)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_tag");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_tag(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<(), String> {
+    state
+        .library
+        .write()
+        .unwrap()
+        .update_tag(&name, "", 0)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "delete_tag");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn dismiss_recovery(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    *state.recovery.lock().unwrap() = None;
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .clear_live_session()
+        .map_err(err)?;
+    state.emit_state_changed(Some(&app), "dismiss_recovery");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn restore_recovery_session(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<u32>, String> {
+    let rec = state.recovery.lock().unwrap().take();
+    let _ = state.storage.lock().unwrap().clear_live_session();
+    let mut opened = Vec::new();
+    if let Some(session) = rec {
+        for win in session.windows {
+            if state.open_profile(Some(&app), win.id).is_ok() {
+                opened.push(win.id);
+            }
+        }
+    }
+    state.emit_state_changed(Some(&app), "restore_recovery");
+    Ok(opened)
+}

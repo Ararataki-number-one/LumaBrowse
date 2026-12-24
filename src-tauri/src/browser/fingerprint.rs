@@ -1,0 +1,572 @@
+//! 46-parameter anti-detect fingerprint configuration, OS-coherent randomizer, and kernel major-version alignment.
+use crate::core::model::label;
+use crate::core::vault::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::hash::{BuildHasher, RandomState};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::LazyLock;
+
+fn presets() -> &'static Value {
+    static PRESETS: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("fingerprint_presets.json")).expect("bundled presets")
+    });
+    &PRESETS
+}
+
+pub fn ui_presets() -> Value {
+    presets().clone()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FingerprintConfig {
+    pub enabled: bool,
+    pub seed: u64,
+    pub os: String,
+    pub os_version: String,
+    pub browser_version: String,
+    pub user_agent_mode: String,
+    pub user_agent: String,
+    pub platform: String,
+    pub language_mode: String,
+    pub languages: Vec<String>,
+    pub timezone_mode: String,
+    pub timezone: String,
+    pub geolocation_mode: String,
+    pub geo_latitude: f64,
+    pub geo_longitude: f64,
+    pub geo_accuracy: u32,
+    pub webrtc: String,
+    pub webrtc_public_ip: String,
+    pub webrtc_local_ip: String,
+    pub screen_mode: String,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub color_depth: u8,
+    pub device_pixel_ratio: f64,
+    pub cpu_cores: u16,
+    pub device_memory: u16,
+    pub canvas: String,
+    pub webgl_image: String,
+    pub webgl_metadata: String,
+    pub webgl_vendor: String,
+    pub webgl_renderer: String,
+    pub audio: String,
+    pub client_rects: String,
+    pub fonts_mode: String,
+    pub fonts: Vec<String>,
+    pub media_devices: String,
+    pub media_microphones: u8,
+    pub media_cameras: u8,
+    pub media_speakers: u8,
+    pub speech_voices: String,
+    pub do_not_track: String,
+    pub port_scan_protection: bool,
+    pub port_scan_allowlist: Vec<u16>,
+    pub hardware_acceleration: bool,
+    pub device_name: String,
+    pub mac_address: String,
+}
+
+impl Default for FingerprintConfig {
+    fn default() -> Self {
+        let default_ua = concat!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ",
+            "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+        );
+        Self {
+            enabled: true,
+            seed: 0,
+            os: "windows".into(),
+            os_version: "11".into(),
+            browser_version: "150".into(),
+            user_agent_mode: "auto".into(),
+            user_agent: default_ua.into(),
+            platform: "Win32".into(),
+            language_mode: "custom".into(),
+            languages: vec!["en-US".into(), "en".into()],
+            timezone_mode: "custom".into(),
+            timezone: "America/New_York".into(),
+            geolocation_mode: "prompt".into(),
+            geo_latitude: 40.7128,
+            geo_longitude: -74.0060,
+            geo_accuracy: 35,
+            webrtc: "disabled".into(),
+            webrtc_public_ip: String::new(),
+            webrtc_local_ip: String::new(),
+            screen_mode: "custom".into(),
+            screen_width: 1920,
+            screen_height: 1080,
+            color_depth: 24,
+            device_pixel_ratio: 1.0,
+            cpu_cores: 8,
+            device_memory: 8,
+            canvas: "noise".into(),
+            webgl_image: "noise".into(),
+            webgl_metadata: "custom".into(),
+            webgl_vendor: "Google Inc. (NVIDIA)".into(),
+            webgl_renderer:
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+            audio: "noise".into(),
+            client_rects: "noise".into(),
+            fonts_mode: "custom".into(),
+            fonts: presets()["fontSets"]["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().into())
+                .collect(),
+            media_devices: "noise".into(),
+            media_microphones: 1,
+            media_cameras: 1,
+            media_speakers: 1,
+            speech_voices: "noise".into(),
+            do_not_track: "default".into(),
+            port_scan_protection: true,
+            port_scan_allowlist: vec![],
+            hardware_acceleration: true,
+            device_name: String::new(),
+            mac_address: String::new(),
+        }
+    }
+}
+
+#[link(name = "icu", kind = "raw-dylib")]
+unsafe extern "C" {
+    fn ucal_getCanonicalTimeZoneID(
+        id: *const u16,
+        len: i32,
+        out: *mut u16,
+        cap: i32,
+        system: *mut i8,
+        status: *mut i32,
+    ) -> i32;
+    fn uloc_forLanguageTag(
+        tag: *const u8,
+        out: *mut u8,
+        cap: i32,
+        parsed: *mut i32,
+        status: *mut i32,
+    ) -> i32;
+}
+
+pub fn valid_timezone(zone: &str) -> bool {
+    if zone.is_empty() || zone.len() > 64 || !zone.is_ascii() || zone.contains('\0') {
+        return false;
+    }
+    let id: Vec<u16> = zone.encode_utf16().collect();
+    let mut out = [0; 128];
+    let (mut system, mut status) = (0, 0);
+    // SAFETY: ICU reads explicit UTF-16 length and writes to bounded stack buffer.
+    unsafe {
+        ucal_getCanonicalTimeZoneID(
+            id.as_ptr(),
+            id.len() as i32,
+            out.as_mut_ptr(),
+            out.len() as i32,
+            &mut system,
+            &mut status,
+        );
+    }
+    status <= 0 && system != 0
+}
+
+pub fn valid_language(tag: &str) -> bool {
+    if tag.is_empty()
+        || tag.len() > 255
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return false;
+    }
+    let input = format!("{tag}\0");
+    let mut out = [0; 512];
+    let (mut parsed, mut status) = (0, 0);
+    // SAFETY: input is NUL-terminated and output capacity is bounded.
+    unsafe {
+        uloc_forLanguageTag(
+            input.as_ptr(),
+            out.as_mut_ptr(),
+            out.len() as i32,
+            &mut parsed,
+            &mut status,
+        );
+    }
+    status <= 0 && parsed as usize == tag.len()
+}
+
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+fn new_seed() -> u64 {
+    (RandomState::new().hash_one(()) & MAX_SAFE_INTEGER).max(1)
+}
+
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.next() as usize % items.len()]
+    }
+    fn preset<'a>(&mut self, items: &'a Value) -> &'a Value {
+        self.pick(items.as_array().unwrap())
+    }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+}
+
+pub fn extract_major_version(raw: &str) -> Option<String> {
+    let major = raw.trim().split('.').next()?;
+    if major.len() == 3 && matches!(major.parse::<u16>(), Ok(130..=180)) {
+        Some(major.to_owned())
+    } else {
+        None
+    }
+}
+
+impl FingerprintConfig {
+    pub fn denies_location(&self) -> bool {
+        self.enabled && self.geolocation_mode == "block"
+    }
+
+    pub fn emulates_location(&self) -> bool {
+        self.enabled && matches!(self.geolocation_mode.as_str(), "ip" | "custom")
+    }
+
+    pub fn effective_user_agent(&self) -> String {
+        if self.user_agent_mode == "auto" || self.user_agent.is_empty() {
+            self.default_user_agent()
+        } else {
+            self.user_agent.clone()
+        }
+    }
+
+    pub fn align_to_kernel_major(&mut self, kernel_version: &str) {
+        if let Some(major) = extract_major_version(kernel_version) {
+            self.browser_version = major;
+            if self.user_agent_mode == "auto" {
+                self.update_ua();
+            }
+        }
+    }
+
+    pub fn generate(
+        os: Option<&str>,
+        current: Option<&Self>,
+        scope: &str,
+        align_kernel_major: Option<&str>,
+    ) -> Self {
+        let mut fp = current.cloned().unwrap_or_default();
+        let mut seed = new_seed();
+        while seed == fp.seed {
+            seed = new_seed();
+        }
+        let mut rng = SplitMix64(seed);
+        let p = presets();
+        let systems = p["osList"].as_array().unwrap();
+        let target = os.filter(|s| !s.is_empty()).unwrap_or(&fp.os);
+        let system = systems
+            .iter()
+            .find(|s| s["id"] == target)
+            .unwrap_or(&systems[0]);
+        let id = system["id"].as_str().unwrap();
+        let all = scope == "all" || id != fp.os;
+        if all || scope == "ua" {
+            fp.os = id.into();
+            fp.os_version = rng.preset(&system["versions"]).as_str().unwrap().into();
+            if let Some(major) = align_kernel_major.and_then(extract_major_version) {
+                fp.browser_version = major;
+            } else {
+                fp.browser_version = rng.preset(&p["browserVersions"]).as_str().unwrap().into();
+            }
+            fp.user_agent_mode = "auto".into();
+            fp.update_ua();
+        }
+        if all || scope == "noise" || fp.seed == 0 {
+            fp.seed = seed;
+        }
+        if all || scope == "network" {
+            let &(zone, lang, lat, lon) = rng.pick(&[
+                ("America/New_York", "en-US", 40.7128, -74.006),
+                ("America/Los_Angeles", "en-US", 34.0522, -118.2437),
+                ("Europe/London", "en-GB", 51.5074, -0.1278),
+                ("Europe/Berlin", "de-DE", 52.52, 13.405),
+                ("Europe/Paris", "fr-FR", 48.8566, 2.3522),
+                ("Asia/Shanghai", "zh-CN", 31.2304, 121.4737),
+                ("Asia/Tokyo", "ja-JP", 35.6762, 139.6503),
+                ("Asia/Seoul", "ko-KR", 37.5665, 126.978),
+            ]);
+            let language = p["languages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["code"] == lang)
+                .unwrap();
+            fp.languages = serde_json::from_value(language["chain"].clone()).unwrap();
+            fp.timezone = zone.into();
+            (fp.geo_latitude, fp.geo_longitude) = (lat, lon);
+        }
+        fp.vary_device(&mut rng, if all { "all" } else { scope });
+        fp
+    }
+
+    fn vary_device(&mut self, rng: &mut SplitMix64, scope: &str) {
+        let os = self.os.as_str();
+        let all = matches!(scope, "all" | "batch");
+        if all || scope == "webgl" {
+            let gpu = rng.preset(&presets()["gpus"][os]);
+            self.webgl_vendor = gpu["vendor"].as_str().unwrap().into();
+            self.webgl_renderer = gpu["renderer"].as_str().unwrap().into();
+        }
+        let bundled_fonts = || {
+            let fonts = serde_json::json!(self.fonts);
+            presets()["fontSets"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|set| set == &fonts)
+        };
+        if scope == "all" || (scope == "batch" && bundled_fonts()) {
+            self.fonts = serde_json::from_value(presets()["fontSets"][os].clone()).unwrap();
+        }
+        if all || scope == "hardware" {
+            let pairs: &[(u16, u16)] = match os {
+                "ios" => &[(6, 4), (6, 8)],
+                "android" => &[(8, 8), (8, 16)],
+                "macos" if self.webgl_vendor.contains("Apple") => {
+                    &[(8, 8), (8, 16), (12, 16), (12, 32)]
+                }
+                _ => &[(4, 8), (8, 8), (8, 16), (12, 16), (16, 32)],
+            };
+            let &(cores, ram) = rng.pick(pairs);
+            if scope != "batch" || self.cpu_cores != 0 {
+                self.cpu_cores = cores;
+            }
+            if scope != "batch" || self.device_memory != 0 {
+                self.device_memory = ram;
+            }
+        }
+        if all || scope == "screen" {
+            let screens: &[(u32, u32, f64)] = match os {
+                "ios" => &[(390, 844, 3.), (393, 852, 3.), (430, 932, 3.)],
+                "android" => &[(412, 915, 2.625), (360, 800, 3.), (384, 854, 2.8125)],
+                "macos" => &[
+                    (1440, 900, 2.),
+                    (1680, 1050, 2.),
+                    (1512, 982, 2.),
+                    (1728, 1117, 2.),
+                ],
+                _ => &[
+                    (1920, 1080, 1.),
+                    (2560, 1440, 1.),
+                    (1536, 864, 1.25),
+                    (1366, 768, 1.),
+                    (1920, 1080, 2.),
+                ],
+            };
+            (
+                self.screen_width,
+                self.screen_height,
+                self.device_pixel_ratio,
+            ) = *rng.pick(screens);
+        }
+        if all || scope == "device" {
+            let prefix = match os {
+                "macos" => "MacBook",
+                "ios" => "iPhone",
+                "android" => "Android",
+                "linux" => "linux",
+                _ => "DESKTOP",
+            };
+            self.device_name = format!("{prefix}-{:07X}", rng.next() & 0xfffffff);
+            let bytes = rng.next().to_le_bytes();
+            self.mac_address = format!(
+                "02:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]
+            );
+        }
+    }
+
+    pub fn randomize_for_batch(&self, index: usize) -> Self {
+        let mut copy = self.clone();
+        let base = if self.seed == 0 {
+            new_seed()
+        } else {
+            self.seed
+        };
+        let mut rng = SplitMix64(base.wrapping_add(index as u64));
+        copy.seed = (rng.next() & MAX_SAFE_INTEGER).max(1);
+        copy.update_ua();
+        copy.vary_device(&mut rng, "batch");
+        copy
+    }
+
+    pub fn clear_ips(&mut self) {
+        self.webrtc_public_ip.clear();
+        self.webrtc_local_ip.clear();
+    }
+
+    pub fn clear_identifiers(&mut self) {
+        self.clear_ips();
+        self.seed = 0;
+        self.device_name.clear();
+        self.mac_address.clear();
+    }
+
+    pub fn normalize(&mut self) -> Result<()> {
+        if !matches!(
+            self.os.as_str(),
+            "windows" | "macos" | "linux" | "android" | "ios"
+        ) || !matches!(self.user_agent_mode.as_str(), "auto" | "custom")
+            || !matches!(
+                self.platform.as_str(),
+                "Win32" | "MacIntel" | "Linux x86_64" | "Linux armv8l" | "iPhone"
+            )
+            || !matches!(self.language_mode.as_str(), "ip" | "custom" | "system")
+            || !matches!(self.timezone_mode.as_str(), "ip" | "custom" | "system")
+            || !matches!(
+                self.geolocation_mode.as_str(),
+                "ip" | "custom" | "block" | "prompt"
+            )
+            || !matches!(
+                self.webrtc.as_str(),
+                "disabled" | "replace" | "proxy_only" | "real"
+            )
+            || !matches!(self.screen_mode.as_str(), "custom" | "real")
+            || !matches!(self.canvas.as_str(), "noise" | "real" | "block")
+            || !matches!(self.webgl_image.as_str(), "noise" | "real")
+            || !matches!(self.webgl_metadata.as_str(), "custom" | "real")
+            || !matches!(self.audio.as_str(), "noise" | "real")
+            || !matches!(self.client_rects.as_str(), "noise" | "real")
+            || !matches!(self.fonts_mode.as_str(), "custom" | "real")
+            || !matches!(self.media_devices.as_str(), "noise" | "real" | "block")
+            || !matches!(self.speech_voices.as_str(), "noise" | "real")
+            || !matches!(self.do_not_track.as_str(), "default" | "on" | "off")
+        {
+            return Err("存在无效的指纹模式选项".into());
+        }
+
+        self.os_version = label(&self.os_version, 24, true)?;
+        if self.browser_version.len() != 3
+            || !matches!(self.browser_version.parse::<u16>(), Ok(130..=180))
+        {
+            return Err("浏览器版本应为 130～180".into());
+        }
+        self.user_agent = label(&self.user_agent, 400, false)?;
+        self.update_ua();
+
+        if !(1..=6).contains(&self.languages.len())
+            || !self.languages.iter().all(|v| valid_language(v))
+            || !valid_timezone(&self.timezone)
+        {
+            return Err("请检查语言列表和时区".into());
+        }
+        if !(-90.0..=90.0).contains(&self.geo_latitude)
+            || !(-180.0..=180.0).contains(&self.geo_longitude)
+            || !(1..=5000).contains(&self.geo_accuracy)
+        {
+            return Err("地理位置或精度超出范围".into());
+        }
+        if (!self.webrtc_public_ip.is_empty() && self.webrtc_public_ip.parse::<IpAddr>().is_err())
+            || (!self.webrtc_local_ip.is_empty()
+                && self.webrtc_local_ip.parse::<Ipv4Addr>().is_err())
+        {
+            return Err("请检查 WebRTC IP 地址".into());
+        }
+        if !(360..=7680).contains(&self.screen_width)
+            || !(640..=4320).contains(&self.screen_height)
+            || !matches!(self.color_depth, 24 | 30 | 32)
+            || !(1.0..=4.0).contains(&self.device_pixel_ratio)
+            || !matches!(self.cpu_cores, 0 | 2 | 4 | 6 | 8 | 12 | 16 | 24 | 32)
+            || !matches!(self.device_memory, 0 | 2 | 4 | 8 | 16 | 32)
+        {
+            return Err("屏幕或硬件参数超出范围".into());
+        }
+        self.webgl_vendor = label(&self.webgl_vendor, 120, false)?;
+        self.webgl_renderer = label(&self.webgl_renderer, 240, false)?;
+        if self.fonts.len() > 64 {
+            return Err("最多 64 种字体".into());
+        }
+        for font in &mut self.fonts {
+            *font = label(font, 64, true)?;
+        }
+        if self.media_microphones > 4 || self.media_cameras > 4 || self.media_speakers > 4 {
+            return Err("每类媒体设备最多 4 台".into());
+        }
+        if self.port_scan_allowlist.len() > 32 || self.port_scan_allowlist.contains(&0) {
+            return Err("最多允许 32 个端口，范围 1～65535".into());
+        }
+        self.device_name = label(&self.device_name, 40, false)?;
+        if !self.mac_address.is_empty()
+            && !(self.mac_address.len() == 17
+                && self
+                    .mac_address
+                    .split(':')
+                    .all(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_hexdigit())))
+        {
+            return Err("MAC 地址格式无效".into());
+        }
+        if self.seed == 0 {
+            self.seed = new_seed();
+        }
+        Ok(())
+    }
+
+    pub fn update_ua(&mut self) {
+        if self.user_agent_mode == "auto" || self.user_agent.is_empty() {
+            self.user_agent = self.default_user_agent();
+            self.platform = match self.os.as_str() {
+                "macos" => "MacIntel",
+                "android" => "Linux armv8l",
+                "ios" => "iPhone",
+                "linux" => "Linux x86_64",
+                _ => "Win32",
+            }
+            .into();
+        }
+    }
+
+    fn default_user_agent(&self) -> String {
+        let v = &self.browser_version;
+        let platform = match self.os.as_str() {
+            "macos" => "Macintosh; Intel Mac OS X 10_15_7".into(),
+            "linux" => "X11; Linux x86_64".into(),
+            "android" => format!("Linux; Android {}; K", self.os_version),
+            "ios" => {
+                return format!(
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS {} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/{v}.0.0.0 Mobile/15E148 Safari/604.1",
+                    self.os_version.replace('.', "_")
+                );
+            }
+            _ => "Windows NT 10.0; Win64; x64".into(),
+        };
+        let mobile = if self.os == "android" { " Mobile" } else { "" };
+        format!(
+            "Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0{mobile} Safari/537.36"
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_os_coherent_and_kernel_aligned_fingerprint() {
+        let mut fp =
+            FingerprintConfig::generate(Some("macos"), None, "all", Some("150.0.7871.186"));
+        fp.normalize().unwrap();
+        assert_eq!(fp.os, "macos");
+        assert_eq!(fp.platform, "MacIntel");
+        assert_eq!(fp.browser_version, "150");
+        assert!(fp.user_agent.contains("Chrome/150.0.0.0"));
+        assert!(valid_timezone(&fp.timezone));
+        assert!(valid_language(&fp.languages[0]));
+
+        fp.align_to_kernel_major("159.0.8154.108");
+        assert_eq!(fp.browser_version, "159");
+        assert!(fp.user_agent.contains("Chrome/159.0.0.0"));
+    }
+}

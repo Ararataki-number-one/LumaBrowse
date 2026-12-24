@@ -1,0 +1,337 @@
+use crate::commands::err;
+use crate::core::{
+    model::{ProfileView, RouteView, now},
+    state::AppState,
+};
+use crate::network::{
+    address::ParsedProxyPreview,
+    probe::{self, ProbeResult},
+    proxy_bridge::BridgeSnapshot,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub address: String,
+    pub note: Option<String>,
+    pub group: Option<String>,
+}
+
+#[tauri::command]
+pub fn list_routes(state: State<'_, Arc<AppState>>) -> Vec<RouteView> {
+    state
+        .library
+        .read()
+        .unwrap()
+        .routes
+        .iter()
+        .map(|r| r.view())
+        .collect()
+}
+
+#[tauri::command]
+pub fn save_route(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    input: RouteInput,
+) -> Result<RouteView, String> {
+    let route = state
+        .library
+        .write()
+        .unwrap()
+        .save_route(
+            input.id.as_deref(),
+            &input.name,
+            &input.address,
+            input.note.as_deref().unwrap_or(""),
+            input.group.as_deref().unwrap_or(""),
+        )
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_route");
+    Ok(route.view())
+}
+
+#[tauri::command]
+pub fn delete_routes(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    state.library.write().unwrap().delete_routes(&ids);
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "delete_routes");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn smart_parse_proxies(raw_text: String) -> Vec<ParsedProxyPreview> {
+    crate::network::address::smart_parse_proxies(&raw_text)
+}
+
+#[tauri::command]
+pub fn batch_import_routes(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    raw_text: String,
+    group: String,
+) -> Result<usize, String> {
+    let count = state
+        .library
+        .write()
+        .unwrap()
+        .batch_import_routes(&raw_text, &group)
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "batch_import_routes");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已批量导入 {count} 条代理 IP"),
+        "",
+    );
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn assign_proxies_to_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_ids: Vec<u32>,
+    route_ids: Vec<String>,
+    distinct: bool,
+    sync_geo: bool,
+) -> Result<usize, String> {
+    if profile_ids.is_empty() || route_ids.is_empty() {
+        return Err("请选择至少一个窗口与一条代理 IP".into());
+    }
+    let running = state.running_ids();
+    let mut assigned = 0usize;
+    {
+        let mut lib = state.library.write().unwrap();
+        let routes: Vec<_> = route_ids
+            .iter()
+            .filter_map(|rid| lib.routes.iter().find(|r| &r.id == rid).cloned())
+            .collect();
+        if routes.is_empty() {
+            return Err("未找到所选代理线路".into());
+        }
+        if distinct && routes.len() < profile_ids.len() {
+            return Err("独享分配模式需要代理数量不少于窗口数量".into());
+        }
+        for (idx, &pid) in profile_ids.iter().enumerate() {
+            if running.contains(&pid) {
+                continue;
+            }
+            let route = &routes[idx % routes.len()];
+            if let Ok(p) = lib.get_mut(pid) {
+                p.config.proxy = route.address.clone();
+                if sync_geo {
+                    if !route.timezone.is_empty() {
+                        p.config.fingerprint.timezone_mode = "custom".into();
+                        p.config.fingerprint.timezone = route.timezone.clone();
+                    }
+                    if !route.country_code.is_empty() {
+                        p.config.fingerprint.language_mode = "custom".into();
+                        p.config.fingerprint.languages =
+                            probe::languages_for_country(&route.country_code);
+                    }
+                }
+                p.modified = now();
+                assigned += 1;
+            }
+        }
+    }
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "assign_proxies");
+    Ok(assigned)
+}
+
+#[tauri::command]
+pub async fn probe_proxies(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    route_ids: Vec<String>,
+) -> Result<Vec<ProbeResult>, String> {
+    let targets: Vec<(String, String)> = {
+        let lib = state.library.read().unwrap();
+        if route_ids.is_empty() {
+            lib.routes
+                .iter()
+                .map(|r| (r.id.clone(), r.address.clone()))
+                .collect()
+        } else {
+            route_ids
+                .iter()
+                .filter_map(|rid| {
+                    lib.routes
+                        .iter()
+                        .find(|r| &r.id == rid)
+                        .map(|r| (r.id.clone(), r.address.clone()))
+                })
+                .collect()
+        }
+    };
+    let total = targets.len();
+    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+    let mut handles = Vec::with_capacity(total);
+    for (rid, addr) in targets {
+        let permit = sem.clone().acquire_owned().await.map_err(err)?;
+        handles.push(tokio::spawn(async move {
+            let _p = permit;
+            let res = probe::probe_proxy(&addr, 12).await;
+            (rid, res)
+        }));
+    }
+
+    let mut results = Vec::with_capacity(total);
+    for (done_idx, h) in handles.into_iter().enumerate() {
+        if let Ok((rid, res)) = h.await {
+            {
+                let mut lib = state.library.write().unwrap();
+                if let Some(route) = lib.routes.iter_mut().find(|r| r.id == rid) {
+                    route.last_checked_at = res.at;
+                    route.last_error = res.error.clone();
+                    if res.ok {
+                        route.last_ip = res.ip.clone();
+                        route.last_latency_ms = Some(res.ms);
+                        if !res.country.is_empty() {
+                            route.country = res.country.clone();
+                        }
+                        if !res.country_code.is_empty() {
+                            route.country_code = res.country_code.clone();
+                        }
+                        if !res.city.is_empty() {
+                            route.city = res.city.clone();
+                        }
+                        if !res.timezone.is_empty() {
+                            route.timezone = res.timezone.clone();
+                        }
+                        if !res.asn.is_empty() {
+                            route.asn = res.asn.clone();
+                        }
+                        if !res.isp.is_empty() {
+                            route.isp = res.isp.clone();
+                        }
+                    } else {
+                        route.last_latency_ms = None;
+                    }
+                }
+            }
+            let _ = app.emit(
+                "proxy-probe-progress",
+                json!({
+                    "addressKey": res.address_key,
+                    "done": done_idx + 1,
+                    "total": total,
+                    "result": res,
+                }),
+            );
+            results.push(res);
+        }
+    }
+    let _ = state.persist();
+    state.emit_state_changed(Some(&app), "probe_proxies");
+    Ok(results)
+}
+
+#[tauri::command]
+pub async fn probe_local_network() -> ProbeResult {
+    probe::probe_proxy("", 10).await
+}
+
+#[tauri::command]
+pub fn hot_swap_proxy(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    proxy_or_route_id: String,
+    is_route_id: bool,
+) -> Result<BridgeSnapshot, String> {
+    let actual_proxy = if is_route_id {
+        if proxy_or_route_id.is_empty() || proxy_or_route_id.eq_ignore_ascii_case("direct") {
+            String::new()
+        } else {
+            state
+                .library
+                .read()
+                .unwrap()
+                .routes
+                .iter()
+                .find(|r| r.id == proxy_or_route_id)
+                .map(|r| r.address.clone())
+                .ok_or("找不到指定代理线路")?
+        }
+    } else if proxy_or_route_id.eq_ignore_ascii_case("direct") {
+        String::new()
+    } else {
+        proxy_or_route_id
+    };
+    state
+        .hot_swap_proxy(Some(&app), profile_id, &actual_proxy)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn sync_profile_geo_from_proxy(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<ProfileView, String> {
+    if state.running_ids().contains(&profile_id) {
+        return Err("请先关闭窗口后再同步代理时区与语言".into());
+    }
+    let proxy = {
+        let lib = state.library.read().unwrap();
+        lib.get(profile_id).map_err(err)?.config.proxy.clone()
+    };
+    let probe_res = probe::probe_proxy(&proxy, 12).await;
+    if !probe_res.ok {
+        return Err(if probe_res.error.is_empty() {
+            "代理出口探测失败".into()
+        } else {
+            probe_res.error
+        });
+    }
+    let view = {
+        let mut lib = state.library.write().unwrap();
+        let p = lib.get_mut(profile_id).map_err(err)?;
+        if !probe_res.timezone.is_empty() {
+            p.config.fingerprint.timezone_mode = "custom".into();
+            p.config.fingerprint.timezone = probe_res.timezone.clone();
+        }
+        if !probe_res.languages.is_empty() {
+            p.config.fingerprint.language_mode = "custom".into();
+            p.config.fingerprint.languages = probe_res.languages.clone();
+        }
+        if let (Some(lat), Some(lon)) = (probe_res.latitude, probe_res.longitude) {
+            p.config.fingerprint.geolocation_mode = "custom".into();
+            p.config.fingerprint.geo_latitude = lat;
+            p.config.fingerprint.geo_longitude = lon;
+        }
+        p.modified = now();
+        p.view()
+    };
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "sync_profile_geo");
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn get_bridge_snapshot(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Option<BridgeSnapshot> {
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&profile_id)
+        .and_then(|s| s.bridge.as_ref().map(|b| b.snapshot()))
+}

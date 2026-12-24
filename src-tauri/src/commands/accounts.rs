@@ -1,0 +1,159 @@
+use crate::accounts::{self, PlatformAccount, PlatformAccountView, TotpPreview};
+use crate::browser::{cdp, win32_layout};
+use crate::commands::err;
+use crate::core::{model::now, state::AppState};
+use serde::Deserialize;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccountInput {
+    pub id: Option<String>,
+    pub profile_id: u32,
+    pub platform: String,
+    pub url: String,
+    pub username: String,
+    pub password: Option<String>,
+    pub totp_secret: Option<String>,
+    pub keep_password: Option<bool>,
+    pub keep_totp: Option<bool>,
+    pub note: String,
+}
+
+#[tauri::command]
+pub fn list_accounts(state: State<'_, Arc<AppState>>) -> Vec<PlatformAccountView> {
+    state
+        .library
+        .read()
+        .unwrap()
+        .accounts
+        .iter()
+        .map(|a| a.masked())
+        .collect()
+}
+
+#[tauri::command]
+pub fn save_account(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    input: PlatformAccountInput,
+) -> Result<PlatformAccountView, String> {
+    let acc = PlatformAccount {
+        id: input.id.unwrap_or_default(),
+        profile_id: input.profile_id,
+        platform: input.platform,
+        url: input.url,
+        username: input.username,
+        password: input.password.unwrap_or_default(),
+        totp_secret: input.totp_secret.unwrap_or_default(),
+        note: input.note,
+        updated: 0,
+    };
+    let saved = state
+        .library
+        .write()
+        .unwrap()
+        .save_account(
+            acc,
+            input.keep_password.unwrap_or(true),
+            input.keep_totp.unwrap_or(true),
+        )
+        .map_err(err)?;
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "save_account");
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已加密保存平台账号「{}」", saved.platform),
+        &saved.username,
+    );
+    Ok(saved.masked())
+}
+
+#[tauri::command]
+pub fn delete_account(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    state.library.write().unwrap().delete_account(&id);
+    state.persist().map_err(err)?;
+    state.emit_state_changed(Some(&app), "delete_account");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn copy_account_password(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let password = {
+        let lib = state.library.read().unwrap();
+        let acc = lib
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or("找不到指定平台账号")?;
+        if acc.password.is_empty() {
+            return Err("该账号未保存密码".into());
+        }
+        acc.password.clone()
+    };
+    win32_layout::set_clipboard_text(&password).map_err(err)
+}
+
+#[tauri::command]
+pub fn preview_account_totp(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<TotpPreview, String> {
+    let secret = {
+        let lib = state.library.read().unwrap();
+        let acc = lib
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or("找不到指定平台账号")?;
+        if acc.totp_secret.is_empty() {
+            return Err("该账号未配置 2FA 密钥".into());
+        }
+        acc.totp_secret.clone()
+    };
+    accounts::totp_code(&secret, now()).map_err(err)
+}
+
+#[tauri::command]
+pub fn copy_account_totp(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<TotpPreview, String> {
+    let preview = preview_account_totp(state, id)?;
+    win32_layout::set_clipboard_text(&preview.code).map_err(err)?;
+    Ok(preview)
+}
+
+#[tauri::command]
+pub fn open_account_in_profile(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    let (profile_id, url) = {
+        let lib = state.library.read().unwrap();
+        let acc = lib
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or("找不到指定平台账号")?;
+        if acc.profile_id == 0 {
+            return Err("该平台账号尚未关联浏览器窗口".into());
+        }
+        if acc.url.is_empty() {
+            return Err("该平台账号未填写登录网址".into());
+        }
+        (acc.profile_id, acc.url.clone())
+    };
+    let session = state.open_profile(Some(&app), profile_id).map_err(err)?;
+    if let Some(port) = session.cdp_port {
+        let _ = cdp::create_tab(port, &url);
+    }
+    Ok(())
+}
