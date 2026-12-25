@@ -15,6 +15,7 @@ export interface BatchTaskState {
 
 interface BatchTaskStore {
   task: BatchTaskState | null;
+  hoverPaused: boolean;
   cancelHandler: (() => void) | null;
   startTask: (params: {
     id: string;
@@ -33,21 +34,29 @@ interface BatchTaskStore {
     summary?: { ok?: number; failed?: number; detail?: string; cancelled?: boolean }
   ) => void;
   cancelActiveTask: () => void;
+  pauseAutoClear: () => void;
+  resumeAutoClear: () => void;
   hideTask: () => void;
   clearTask: () => void;
 }
 
 let autoClearTimer: number | null = null;
 
-function scheduleAutoClear(taskId: string) {
+function clearPendingTimer() {
   if (autoClearTimer !== null) {
     window.clearTimeout(autoClearTimer);
+    autoClearTimer = null;
   }
+}
+
+function scheduleAutoClear(taskId: string) {
+  clearPendingTimer();
+  if (useBatchTaskStore.getState().hoverPaused) return;
   autoClearTimer = window.setTimeout(() => {
     autoClearTimer = null;
     useBatchTaskStore.setState((s) =>
-      s.task && s.task.id === taskId && s.task.status !== 'running'
-        ? { task: null, cancelHandler: null }
+      s.task && s.task.id === taskId && s.task.status !== 'running' && !s.hoverPaused
+        ? { task: null, cancelHandler: null, hoverPaused: false }
         : s
     );
   }, 4200);
@@ -55,13 +64,11 @@ function scheduleAutoClear(taskId: string) {
 
 export const useBatchTaskStore = create<BatchTaskStore>((set, get) => ({
   task: null,
+  hoverPaused: false,
   cancelHandler: null,
 
   startTask: ({ id, title, total, cancellable = false, detail, onCancel }) => {
-    if (autoClearTimer !== null) {
-      window.clearTimeout(autoClearTimer);
-      autoClearTimer = null;
-    }
+    clearPendingTimer();
     set({
       task: {
         id,
@@ -75,6 +82,7 @@ export const useBatchTaskStore = create<BatchTaskStore>((set, get) => ({
         hidden: false,
         detail,
       },
+      hoverPaused: false,
       cancelHandler: onCancel ?? null,
     });
   },
@@ -122,14 +130,24 @@ export const useBatchTaskStore = create<BatchTaskStore>((set, get) => ({
     scheduleAutoClear(task.id);
   },
 
+  pauseAutoClear: () => {
+    clearPendingTimer();
+    set({ hoverPaused: true });
+  },
+
+  resumeAutoClear: () => {
+    set({ hoverPaused: false });
+    const cur = get().task;
+    if (cur && cur.status !== 'running') {
+      scheduleAutoClear(cur.id);
+    }
+  },
+
   hideTask: () =>
     set((state) => (state.task ? { task: { ...state.task, hidden: true } } : state)),
 
   clearTask: () => {
-    if (autoClearTimer !== null) {
-      window.clearTimeout(autoClearTimer);
-      autoClearTimer = null;
-    }
-    set({ task: null, cancelHandler: null });
+    clearPendingTimer();
+    set({ task: null, cancelHandler: null, hoverPaused: false });
   },
 }));

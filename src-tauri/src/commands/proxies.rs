@@ -155,23 +155,58 @@ pub fn assign_proxies_to_profiles(
     route_ids: Vec<String>,
     distinct: bool,
     sync_geo: bool,
+    fastest_healthy: Option<bool>,
 ) -> Result<usize, String> {
-    if profile_ids.is_empty() || route_ids.is_empty() {
+    let use_fastest = fastest_healthy.unwrap_or(false);
+    if profile_ids.is_empty() || (!use_fastest && route_ids.is_empty()) {
         return Err("请选择至少一个窗口与一条代理 IP".into());
     }
     let running = state.running_ids();
     let mut assigned = 0usize;
     {
         let mut lib = state.library.write().unwrap();
-        let routes: Vec<_> = route_ids
+        let bound_addrs: std::collections::HashSet<String> = lib
+            .profiles
             .iter()
-            .filter_map(|rid| lib.routes.iter().find(|r| &r.id == rid).cloned())
+            .filter(|p| p.trashed == 0 && !p.archived && !p.config.proxy.is_empty())
+            .map(|p| p.config.proxy.clone())
             .collect();
+        let mut routes: Vec<_> = if route_ids.is_empty() {
+            lib.routes.clone()
+        } else {
+            route_ids
+                .iter()
+                .filter_map(|rid| lib.routes.iter().find(|r| &r.id == rid).cloned())
+                .collect()
+        };
         if routes.is_empty() {
             return Err("未找到所选代理线路".into());
         }
+        if use_fastest {
+            routes.retain(|r| r.last_error.is_empty());
+            if routes.is_empty() {
+                return Err(
+                    "所选代理线路均处于异常/超时状态，已拦截分配（不会静默分配失效代理）".into(),
+                );
+            }
+            // Prefer unbound healthy probed routes with lowest latency first
+            routes.sort_by_key(|r| {
+                let bound_rank: u8 = u8::from(bound_addrs.contains(&r.address));
+                let probed_rank: u8 = u8::from(r.last_latency_ms.is_none());
+                let lat = r.last_latency_ms.unwrap_or(u64::MAX / 2);
+                (bound_rank, probed_rank, lat, r.created)
+            });
+        }
         if distinct && routes.len() < profile_ids.len() {
-            return Err("独享分配模式需要代理数量不少于窗口数量".into());
+            return Err(if use_fastest {
+                format!(
+                    "独享最优选路模式下仅剩 {} 条健康可用代理，不足以分配给 {} 个窗口",
+                    routes.len(),
+                    profile_ids.len()
+                )
+            } else {
+                "独享分配模式需要代理数量不少于窗口数量".into()
+            });
         }
         for (idx, &pid) in profile_ids.iter().enumerate() {
             if running.contains(&pid) {
@@ -246,6 +281,7 @@ pub async fn probe_proxies(
                 if let Some(route) = lib.routes.iter_mut().find(|r| r.id == rid) {
                     route.last_checked_at = res.at;
                     route.last_error = res.error.clone();
+                    route.record_probe_latency(res.ok, res.ms);
                     if res.ok {
                         route.last_ip = res.ip.clone();
                         route.last_latency_ms = Some(res.ms);

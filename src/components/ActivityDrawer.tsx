@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { App as AntApp, Button, Drawer, Empty, Tag, Tooltip } from 'antd';
-import { Copy, Trash2 } from 'lucide-react';
+import { App as AntApp, Button, Drawer, Empty, Space, Tag, Tooltip } from 'antd';
+import { Copy, Download, Trash2 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { formatTimestamp } from '../theme/tokens';
@@ -58,6 +58,30 @@ export const ActivityDrawer: React.FC = () => {
     }
   };
 
+  const handleExportLogs = async (format: 'json' | 'csv') => {
+    try {
+      if (isTauriRuntime()) {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const dest = await save({
+          title: `导出脱敏操作日志 (${format.toUpperCase()})`,
+          defaultPath: `lumabrowse-activity-logs.${format}`,
+          filters: [{ name: format.toUpperCase(), extensions: [format] }],
+        });
+        if (!dest) return;
+        await api.exportActivityLogs(format, dest);
+        message.success(`已导出脱敏 ${format.toUpperCase()} 日志`);
+      } else {
+        const content = await api.exportActivityLogs(format);
+        if (navigator.clipboard && content) {
+          await navigator.clipboard.writeText(content);
+        }
+        message.success(`已复制脱敏 ${format.toUpperCase()} 日志`);
+      }
+    } catch (e) {
+      message.error(String(e));
+    }
+  };
+
   const filterPills: Array<{ key: LevelFilter; label: string; count: number }> = [
     { key: 'all', label: '全部', count: counts.all },
     { key: 'success', label: '成功', count: counts.success },
@@ -70,17 +94,41 @@ export const ActivityDrawer: React.FC = () => {
       title="操作日志与运行通知"
       open={activityDrawerOpen}
       onClose={() => setActivityDrawerOpen(false)}
-      width={440}
+      width={460}
       extra={
-        <Button
-          size="small"
-          data-testid="activity-clear-btn"
-          icon={<Trash2 size={13} />}
-          disabled={activities.length === 0}
-          onClick={() => void handleClear()}
-        >
-          清空
-        </Button>
+        <Space size={4}>
+          <Tooltip title="导出脱敏 JSON 操作日志">
+            <Button
+              size="small"
+              data-testid="activity-export-json-btn"
+              icon={<Download size={12} />}
+              disabled={activities.length === 0}
+              onClick={() => void handleExportLogs('json')}
+            >
+              JSON
+            </Button>
+          </Tooltip>
+          <Tooltip title="导出脱敏 CSV 操作日志">
+            <Button
+              size="small"
+              data-testid="activity-export-csv-btn"
+              icon={<Download size={12} />}
+              disabled={activities.length === 0}
+              onClick={() => void handleExportLogs('csv')}
+            >
+              CSV
+            </Button>
+          </Tooltip>
+          <Button
+            size="small"
+            data-testid="activity-clear-btn"
+            icon={<Trash2 size={13} />}
+            disabled={activities.length === 0}
+            onClick={() => void handleClear()}
+          >
+            清空
+          </Button>
+        </Space>
       }
       styles={{ body: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 } }}
     >

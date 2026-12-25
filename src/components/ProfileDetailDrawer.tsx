@@ -608,7 +608,52 @@ export const ProfileDetailDrawer: React.FC = () => {
                         </div>
                       )}
                     </div>
-                    <Space size={6}>
+                    <Space size={6} wrap>
+                      <Button
+                        size="small"
+                        data-testid="drawer-copy-summary-btn"
+                        icon={<Copy size={12} />}
+                        onClick={async () => {
+                          const proxyInfo = profile.proxyDisplay
+                            ? `${profile.proxyDisplay}${matchedRoute?.lastIp ? ` (${matchedRoute.countryCode || ''} ${matchedRoute.lastIp})` : ''}`
+                            : '直连网络';
+                          const summary = `${formatProfileCode(profile.id)} | ${profile.config.name} | ${fp.os.toUpperCase()} Cr${fp.browserVersion} | ${proxyInfo}`;
+                          try {
+                            if (isTauriRuntime()) {
+                              await api.copyToClipboard(summary);
+                            } else if (navigator.clipboard) {
+                              await navigator.clipboard.writeText(summary);
+                            }
+                            message.success('已复制脱敏窗口摘要');
+                          } catch (e) {
+                            message.error(String(e));
+                          }
+                        }}
+                      >
+                        复制摘要
+                      </Button>
+                      {runningSession?.cdpPort && (
+                        <Button
+                          size="small"
+                          data-testid="drawer-copy-cdp-btn"
+                          icon={<Copy size={12} />}
+                          onClick={async () => {
+                            const cdpUrl = `http://127.0.0.1:${runningSession.cdpPort}`;
+                            try {
+                              if (isTauriRuntime()) {
+                                await api.copyToClipboard(cdpUrl);
+                              } else if (navigator.clipboard) {
+                                await navigator.clipboard.writeText(cdpUrl);
+                              }
+                              message.success(`已复制 CDP 地址 ${cdpUrl}`);
+                            } catch (e) {
+                              message.error(String(e));
+                            }
+                          }}
+                        >
+                          复制 CDP
+                        </Button>
+                      )}
                       <Button size="small" onClick={() => void handleSyncGeo()}>
                         同步代理地理
                       </Button>
@@ -814,6 +859,29 @@ export const ProfileDetailDrawer: React.FC = () => {
                           </span>
                         ),
                       },
+                      ...(profile.config.note
+                        ? [
+                            {
+                              key: 'note',
+                              label: '运营交接备注',
+                              span: 2,
+                              children: (
+                                <div
+                                  data-testid="drawer-profile-note"
+                                  className="luma-selectable"
+                                  style={{
+                                    fontSize: 12.5,
+                                    whiteSpace: 'pre-wrap',
+                                    lineHeight: 1.55,
+                                    color: 'var(--luma-text-primary)',
+                                  }}
+                                >
+                                  {profile.config.note}
+                                </div>
+                              ),
+                            },
+                          ]
+                        : []),
                     ]}
                   />
                 </div>

@@ -8,7 +8,7 @@ import type {
   TagPatchMode,
 } from '../api/types';
 
-type ProxyAssignStrategy = 'round_robin' | 'random' | 'fixed';
+type ProxyAssignStrategy = 'fastest_healthy' | 'round_robin' | 'random' | 'fixed';
 
 interface AssignProxyModalProps {
   profileIds: number[];
@@ -29,14 +29,20 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
 }) => {
   const { message } = AntApp.useApp();
   const [selectedRouteIds, setSelectedRouteIds] = useState<string[]>(initialRouteIds);
-  const [assignStrategy, setAssignStrategy] = useState<ProxyAssignStrategy>('round_robin');
+  const [assignStrategy, setAssignStrategy] = useState<ProxyAssignStrategy>(
+    profileIds.length > 1 ? 'fastest_healthy' : 'round_robin'
+  );
   const [distinctAssign, setDistinctAssign] = useState(true);
   const [syncGeoAssign, setSyncGeoAssign] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const healthyCount = routes.filter((r) => !r.lastError).length;
+  const failedCount = routes.length - healthyCount;
+
   const handleSubmit = async () => {
     if (profileIds.length === 0) return;
-    if (selectedRouteIds.length === 0) {
+    const isFastest = profileIds.length > 1 && assignStrategy === 'fastest_healthy';
+    if (!isFastest && selectedRouteIds.length === 0) {
       message.warning('请选择至少一条代理线路');
       return;
     }
@@ -59,9 +65,14 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
           profileIds,
           orderedRoutes,
           distinctAssign && assignStrategy !== 'fixed' && profileIds.length > 1,
-          syncGeoAssign
+          syncGeoAssign,
+          isFastest
         );
-        message.success(`已为 ${n} 个窗口分配代理线路`);
+        message.success(
+          isFastest
+            ? `已按最快健康择优策略为 ${n} 个窗口分配代理线路`
+            : `已为 ${n} 个窗口分配代理线路`
+        );
       }
       onClose();
       await onSuccess();
@@ -84,30 +95,61 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
       onCancel={onClose}
       onOk={() => void handleSubmit()}
       confirmLoading={busy}
+      okButtonProps={{ 'data-testid': 'assign-proxy-submit-btn' } as Record<string, string>}
       okText="确认分配"
     >
-      <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <Space direction="vertical" style={{ width: '100%' }} size={12} data-testid="assign-proxy-modal">
         {profileIds.length > 1 && (
           <div>
-            <div style={{ marginBottom: 5, fontSize: 12.5 }}>分配策略</div>
+            <div style={{ marginBottom: 6, fontSize: 12.5, fontWeight: 550 }}>分配策略</div>
             <Radio.Group
               size="small"
               optionType="button"
+              data-testid="assign-strategy-group"
               value={assignStrategy}
               onChange={(e) => setAssignStrategy(e.target.value as ProxyAssignStrategy)}
               options={[
+                { label: '智能最快可用', value: 'fastest_healthy' },
                 { label: '顺序轮询', value: 'round_robin' },
                 { label: '随机分配', value: 'random' },
                 { label: '固定单条', value: 'fixed' },
               ]}
             />
+            {assignStrategy === 'fastest_healthy' && (
+              <div
+                className="luma-subtle-box"
+                data-testid="assign-fastest-hint"
+                style={{
+                  marginTop: 8,
+                  padding: '7px 10px',
+                  fontSize: 12,
+                  color: 'var(--luma-text-secondary)',
+                  lineHeight: 1.5,
+                }}
+              >
+                自动过滤异常/超时线路，优先按延迟升序分配未绑定健康节点；下方留空则从全部代理池自动择优（当前健康{' '}
+                <strong style={{ color: 'var(--luma-success)' }}>{healthyCount}</strong> 条
+                {failedCount > 0 ? (
+                  <>
+                    ，自动跳过 <strong style={{ color: 'var(--luma-danger)' }}>{failedCount}</strong> 条异常线路
+                  </>
+                ) : null}
+                ）。
+              </div>
+            )}
           </div>
         )}
         <Select
           mode={profileIds.length > 1 && assignStrategy !== 'fixed' ? 'multiple' : undefined}
           showSearch
+          allowClear
+          data-testid="assign-proxy-select"
           style={{ width: '100%' }}
-          placeholder="从代理 IP 库选择线路"
+          placeholder={
+            profileIds.length > 1 && assignStrategy === 'fastest_healthy'
+              ? '可选：限定候选线路子集（留空则自动从全部代理池择优）'
+              : '从代理 IP 库选择线路'
+          }
           value={
             profileIds.length > 1 && assignStrategy !== 'fixed'
               ? selectedRouteIds
@@ -116,7 +158,13 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
           onChange={(v) => setSelectedRouteIds(Array.isArray(v) ? v : v ? [v] : [])}
           options={routes.map((r) => ({
             value: r.id,
-            label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
+            label: `${r.name} · ${r.addressDisplay}${
+              r.lastError
+                ? ' [异常]'
+                : r.lastLatencyMs !== null
+                  ? ` [${r.lastLatencyMs}ms]`
+                  : ''
+            }${r.countryCode ? ` [${r.countryCode}]` : ''}`,
           }))}
         />
         {profileIds.length > 1 && assignStrategy !== 'fixed' && (

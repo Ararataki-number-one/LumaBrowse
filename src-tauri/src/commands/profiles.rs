@@ -5,7 +5,9 @@ use crate::browser::{
 };
 use crate::commands::err;
 use crate::core::{
-    model::{BookmarkItem, ProfileConfig, ProfileView, label, normalize_runtime, now},
+    model::{
+        BookmarkItem, ProfileConfig, ProfileView, label, multiline_note, normalize_runtime, now,
+    },
     state::{AppState, WindowRectView},
 };
 use crate::network::address::valid;
@@ -24,6 +26,8 @@ pub struct BatchCloneProfilePayload {
     pub unique_fingerprints: bool,
     pub proxy_group: Option<String>,
     pub unique_proxy_only: bool,
+    #[serde(default)]
+    pub fastest_healthy_only: bool,
 }
 
 #[derive(Serialize)]
@@ -145,7 +149,7 @@ pub fn inline_update_profile(
             p.config.name = label(&name, 40, true).map_err(err)?;
         }
         if let Some(note) = payload.note {
-            p.config.note = label(&note, 180, false).map_err(err)?;
+            p.config.note = multiline_note(&note, 400).map_err(err)?;
         }
         if let Some(group) = payload.group {
             let g = label(&group, 30, false).map_err(err)?;
@@ -243,6 +247,7 @@ pub fn batch_clone_profile(
             payload.unique_fingerprints,
             payload.proxy_group.as_deref(),
             payload.unique_proxy_only,
+            payload.fastest_healthy_only,
             align_major.as_deref(),
         )
         .map_err(err)?;

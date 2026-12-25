@@ -14,19 +14,25 @@ import {
   Tooltip,
 } from 'antd';
 import {
+  AlertTriangle,
   ArrowRightLeft,
+  CheckCircle2,
   Database,
   Download,
+  FileSpreadsheet,
+  FileText,
   FolderOpen,
   HardDrive,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
 import type {
   BackupPreview,
+  IntegrityHealthReport,
   MigrationReport,
   ProfileConfig,
   ProfileStorageItem,
@@ -68,6 +74,12 @@ export const DataPage: React.FC = () => {
   const [pruningAll, setPruningAll] = useState(false);
   const [pruningId, setPruningId] = useState<number | null>(null);
 
+  // Data integrity health check & safe self-repair + sanitized log export
+  const [integrityReport, setIntegrityReport] = useState<IntegrityHealthReport | null>(null);
+  const [integrityChecking, setIntegrityChecking] = useState(false);
+  const [integrityRepairing, setIntegrityRepairing] = useState(false);
+  const [exportingLogs, setExportingLogs] = useState<string | null>(null);
+
   const loadStorageUsage = useCallback(async () => {
     setStorageLoading(true);
     try {
@@ -80,9 +92,78 @@ export const DataPage: React.FC = () => {
     }
   }, [message]);
 
+  const runIntegrityCheck = useCallback(
+    async (silent = false) => {
+      setIntegrityChecking(true);
+      try {
+        const rep = await api.runIntegrityHealthCheck();
+        setIntegrityReport(rep || null);
+        if (!silent && rep) {
+          if (rep.healthy) {
+            message.success(`完整性体检通过：redb 正常 · ${rep.dpapiHealthy}/${rep.dpapiChecked} 条 DPAPI 密文校验无损`);
+          } else {
+            message.warning(`检测到 ${rep.issues.length} 项数据一致性异常，可点击一键安全修复`);
+          }
+        }
+      } catch (e) {
+        if (!silent) message.error(String(e));
+      } finally {
+        setIntegrityChecking(false);
+      }
+    },
+    [message]
+  );
+
+  const handleRepairIntegrity = async () => {
+    setIntegrityRepairing(true);
+    try {
+      const res = await api.repairIntegrityIssues();
+      if (res?.reportAfter) {
+        setIntegrityReport(res.reportAfter);
+      }
+      await loadStorageUsage();
+      await refreshState();
+      message.success(
+        `安全自愈完成：清理 ${res.removedMissingExtensions} 个缺失扩展、${res.cleanedDanglingRefs} 处悬挂引用、${res.removedOrphanDirs} 个孤立会话目录（释放 ${formatBytes(res.freedBytes)}）`
+      );
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setIntegrityRepairing(false);
+    }
+  };
+
+  const handleExportActivityLogs = async (format: 'json' | 'csv') => {
+    setExportingLogs(format);
+    try {
+      if (isTauriRuntime()) {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const dest = await save({
+          title: `导出脱敏操作日志 (${format.toUpperCase()})`,
+          defaultPath: `lumabrowse-activity-logs.${format}`,
+          filters: [{ name: format.toUpperCase(), extensions: [format] }],
+        });
+        if (!dest) return;
+        await api.exportActivityLogs(format, dest);
+        message.success(`已导出脱敏 ${format.toUpperCase()} 操作日志（已自动抹除凭据与 Token）`);
+      } else {
+        const content = await api.exportActivityLogs(format);
+        if (navigator.clipboard && content) {
+          await navigator.clipboard.writeText(content);
+        }
+        message.success(`已生成脱敏 ${format.toUpperCase()} 日志并复制到剪贴板`);
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setExportingLogs(null);
+    }
+  };
+
   useEffect(() => {
     void loadStorageUsage();
-  }, [loadStorageUsage]);
+    void runIntegrityCheck(true);
+  }, [loadStorageUsage, runIntegrityCheck]);
 
   const handlePruneCaches = async (profileIds?: number[]) => {
     if (profileIds && profileIds.length === 1) {
@@ -267,6 +348,174 @@ export const DataPage: React.FC = () => {
             打开本地目录
           </Button>
         </div>
+      </div>
+
+      {/* Card -1: Data Integrity Health Check, Safe Auto-Repair & Sanitized Log Export */}
+      <div
+        className="luma-surface-card"
+        data-testid="integrity-health-card"
+        style={{ padding: '16px 18px', marginBottom: 14 }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginBottom: 12,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
+              {integrityReport?.healthy === false ? (
+                <AlertTriangle size={16} color="#d97706" />
+              ) : (
+                <ShieldCheck size={16} color="var(--luma-success)" />
+              )}
+              <span>数据完整性一键体检与安全自愈</span>
+              {integrityReport && (
+                <Tag
+                  color={integrityReport.healthy ? 'green' : 'orange'}
+                  data-testid="integrity-status-tag"
+                  style={{ margin: 0, fontWeight: 600 }}
+                >
+                  {integrityReport.healthy
+                    ? '全部健康 · 0 异常'
+                    : `发现 ${integrityReport.issues.length} 项待修复`}
+                </Tag>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginTop: 3 }}>
+              实时核验 redb 事务库、Windows DPAPI 密文可解密性、扩展物理目录、悬挂引用与孤立会话目录；修复过程严格保留现有加密账号与正常会话。
+            </div>
+          </div>
+          <Space size={8} wrap>
+            <Button
+              icon={<RefreshCw size={13} />}
+              data-testid="integrity-check-btn"
+              loading={integrityChecking}
+              onClick={() => void runIntegrityCheck(false)}
+            >
+              立即体检
+            </Button>
+            {integrityReport && integrityReport.issues.some((i) => i.repairable) && (
+              <Button
+                type="primary"
+                icon={<Wrench size={13} />}
+                data-testid="integrity-repair-btn"
+                loading={integrityRepairing}
+                onClick={() => void handleRepairIntegrity()}
+              >
+                一键安全修复 ({integrityReport.issues.filter((i) => i.repairable).length})
+              </Button>
+            )}
+            <Button
+              icon={<FileText size={13} />}
+              data-testid="export-logs-json-btn"
+              loading={exportingLogs === 'json'}
+              onClick={() => void handleExportActivityLogs('json')}
+            >
+              导出日志 JSON
+            </Button>
+            <Button
+              icon={<FileSpreadsheet size={13} />}
+              data-testid="export-logs-csv-btn"
+              loading={exportingLogs === 'csv'}
+              onClick={() => void handleExportActivityLogs('csv')}
+            >
+              导出日志 CSV
+            </Button>
+          </Space>
+        </div>
+
+        {integrityReport && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <Tag color={integrityReport.redbOk ? 'green' : 'red'} style={{ margin: 0 }}>
+                redb 核心库：{integrityReport.redbOk ? 'ACID 校验正常' : '读取异常'}
+              </Tag>
+              <Tag
+                color={integrityReport.dpapiCorrupted === 0 ? 'green' : 'red'}
+                className="tabular-nums"
+                data-testid="integrity-dpapi-badge"
+                style={{ margin: 0 }}
+              >
+                DPAPI 实时解密：{integrityReport.dpapiHealthy} / {integrityReport.dpapiChecked} 正常
+              </Tag>
+              <Tag
+                color={integrityReport.missingExtensionsCount === 0 ? 'green' : 'orange'}
+                className="tabular-nums"
+                style={{ margin: 0 }}
+              >
+                缺失扩展目录：{integrityReport.missingExtensionsCount}
+              </Tag>
+              <Tag
+                color={integrityReport.danglingRefsCount === 0 ? 'green' : 'orange'}
+                className="tabular-nums"
+                style={{ margin: 0 }}
+              >
+                悬挂引用：{integrityReport.danglingRefsCount}
+              </Tag>
+              <Tag
+                color={integrityReport.orphanSessionDirsCount === 0 ? 'green' : 'orange'}
+                className="tabular-nums"
+                style={{ margin: 0 }}
+              >
+                孤立会话目录：{integrityReport.orphanSessionDirsCount}
+                {integrityReport.orphanSessionBytes > 0
+                  ? ` (${formatBytes(integrityReport.orphanSessionBytes)})`
+                  : ''}
+              </Tag>
+            </div>
+
+            {integrityReport.healthy ? (
+              <div
+                className="luma-fp-audit-card ok"
+                data-testid="integrity-healthy-banner"
+                style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}
+              >
+                <CheckCircle2 size={15} color="#16a34a" style={{ flexShrink: 0 }} />
+                <span>
+                  全部本地数据完整健康，0 异常（已核验 {integrityReport.profilesCount} 个窗口、
+                  {integrityReport.routesCount} 条代理、{integrityReport.accountsCount} 个账号与{' '}
+                  {integrityReport.dpapiChecked} 条 DPAPI 密文）。
+                </span>
+              </div>
+            ) : (
+              <div
+                data-testid="integrity-issues-list"
+                style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+              >
+                {integrityReport.issues.map((iss) => (
+                  <div
+                    key={iss.id}
+                    data-testid={`integrity-issue-${iss.category}`}
+                    className="luma-subtle-box"
+                    style={{
+                      padding: '8px 11px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      borderLeft: `3px solid ${iss.severity === 'error' ? '#e11d48' : '#d97706'}`,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>{iss.title}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', wordBreak: 'break-all' }}>
+                        {iss.detail}
+                      </div>
+                    </div>
+                    <Tag color={iss.repairable ? 'blue' : 'red'} style={{ margin: 0, flexShrink: 0 }}>
+                      {iss.repairable ? '可安全自愈' : '需人工核查'}
+                    </Tag>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Card 0: Local Storage Breakdown & Non-Destructive Cache Pruner */}

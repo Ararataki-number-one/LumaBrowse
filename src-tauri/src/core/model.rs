@@ -44,6 +44,20 @@ pub fn label(raw: &str, max: usize, required: bool) -> Result<String> {
     Ok(s.to_owned())
 }
 
+pub fn multiline_note(raw: &str, max: usize) -> Result<String> {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let s = normalized.trim();
+    if s.chars().count() > max
+        || s.chars().any(|c| {
+            (c.is_control() && c != '\n' && c != '\t')
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return Err(format!("备注无效，最多 {max} 个字符，请勿使用非法控制字符").into());
+    }
+    Ok(s.to_owned())
+}
+
 pub fn local_path(raw: &str) -> Result<String> {
     if raw.chars().any(char::is_control) {
         return Err("路径不能包含控制字符".into());
@@ -170,7 +184,7 @@ impl ProfileConfig {
         if self.group == "默认项目" {
             self.group.clear();
         }
-        self.note = label(&self.note, 180, false)?;
+        self.note = multiline_note(&self.note, 400)?;
         let mut tags = Vec::new();
         for tag in &self.tags {
             let tag = label(tag, 16, false)?;
@@ -422,6 +436,8 @@ pub struct Route {
     pub isp: String,
     pub last_ip: String,
     pub last_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub recent_latencies: Vec<i32>,
     pub last_error: String,
     pub last_checked_at: u64,
     pub created: u64,
@@ -446,12 +462,26 @@ pub struct RouteView {
     pub isp: String,
     pub last_ip: String,
     pub last_latency_ms: Option<u64>,
+    pub recent_latencies: Vec<i32>,
     pub last_error: String,
     pub last_checked_at: u64,
     pub created: u64,
 }
 
 impl Route {
+    pub fn record_probe_latency(&mut self, ok: bool, ms: u64) {
+        let sample: i32 = if ok {
+            (ms.min(i32::MAX as u64) as i32).max(1)
+        } else {
+            -1
+        };
+        self.recent_latencies.push(sample);
+        if self.recent_latencies.len() > 6 {
+            let drain = self.recent_latencies.len() - 6;
+            self.recent_latencies.drain(0..drain);
+        }
+    }
+
     pub fn new_id() -> String {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         format!(
@@ -487,6 +517,7 @@ impl Route {
             isp: self.isp.clone(),
             last_ip: self.last_ip.clone(),
             last_latency_ms: self.last_latency_ms,
+            recent_latencies: self.recent_latencies.clone(),
             last_error: self.last_error.clone(),
             last_checked_at: self.last_checked_at,
             created: self.created,
@@ -1156,6 +1187,7 @@ impl Library {
         unique_fingerprints: bool,
         proxy_group: Option<&str>,
         unique_proxy_only: bool,
+        fastest_healthy_only: bool,
         align_major: Option<&str>,
     ) -> Result<Vec<Profile>> {
         if !(1..=100).contains(&count) {
@@ -1175,6 +1207,12 @@ impl Library {
         // Resolve optional proxy pool candidates
         let assigned_routes: Vec<Option<Route>> =
             if let Some(grp) = proxy_group.map(str::trim).filter(|g| !g.is_empty()) {
+                let bound_addrs: HashSet<String> = self
+                    .profiles
+                    .iter()
+                    .filter(|p| p.trashed == 0 && !p.archived && !p.config.proxy.is_empty())
+                    .map(|p| p.config.proxy.clone())
+                    .collect();
                 let mut candidates: Vec<Route> = self
                     .routes
                     .iter()
@@ -1185,13 +1223,22 @@ impl Library {
                     })
                     .cloned()
                     .collect();
+                if fastest_healthy_only {
+                    candidates.retain(|r| r.last_error.is_empty());
+                    if candidates.is_empty() {
+                        return Err(format!(
+                            "代理分组「{grp}」中没有健康可用线路（均处于异常/超时状态），已拦截分配"
+                        )
+                        .into());
+                    }
+                    candidates.sort_by_key(|r| {
+                        let bound_rank: u8 = u8::from(bound_addrs.contains(&r.address));
+                        let probed_rank: u8 = u8::from(r.last_latency_ms.is_none());
+                        let lat = r.last_latency_ms.unwrap_or(u64::MAX / 2);
+                        (bound_rank, probed_rank, lat, r.created)
+                    });
+                }
                 if unique_proxy_only {
-                    let bound_addrs: HashSet<String> = self
-                        .profiles
-                        .iter()
-                        .filter(|p| p.trashed == 0 && !p.archived && !p.config.proxy.is_empty())
-                        .map(|p| p.config.proxy.clone())
-                        .collect();
                     candidates.retain(|r| !bound_addrs.contains(&r.address));
                 }
                 if candidates.is_empty() {
@@ -2055,6 +2102,7 @@ mod tests {
                 1,
                 true,
                 Some("日本住宅"),
+                true,
                 true,
                 Some("148"),
             )

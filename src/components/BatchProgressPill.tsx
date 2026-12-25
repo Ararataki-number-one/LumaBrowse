@@ -1,35 +1,63 @@
 import React from 'react';
-import { Button, Progress, Tooltip } from 'antd';
-import { CheckCircle2, Loader2, Square, X, XCircle } from 'lucide-react';
+import { Button, Tooltip } from 'antd';
+import { AlertTriangle, CheckCircle2, Loader2, Square, X, XCircle } from 'lucide-react';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
 
 export const BatchProgressPill: React.FC = () => {
   const task = useBatchTaskStore((s) => s.task);
+  const hoverPaused = useBatchTaskStore((s) => s.hoverPaused);
   const cancelActiveTask = useBatchTaskStore((s) => s.cancelActiveTask);
+  const pauseAutoClear = useBatchTaskStore((s) => s.pauseAutoClear);
+  const resumeAutoClear = useBatchTaskStore((s) => s.resumeAutoClear);
   const hideTask = useBatchTaskStore((s) => s.hideTask);
 
   if (!task || task.hidden) return null;
 
-  const pct = Math.min(100, Math.round((task.done / Math.max(1, task.total)) * 100));
   const isRunning = task.status === 'running';
-  const isCancelled = task.status === 'cancelled';
+  const pct = !isRunning
+    ? 100
+    : Math.min(100, Math.round((task.done / Math.max(1, task.total)) * 100));
+
+  const outcome: 'running' | 'success' | 'partial' | 'error' = isRunning
+    ? 'running'
+    : task.failed === 0 && task.status === 'done'
+      ? 'success'
+      : task.ok > 0
+        ? 'partial'
+        : 'error';
+
+  const barColor =
+    outcome === 'running'
+      ? 'var(--luma-accent)'
+      : outcome === 'success'
+        ? '#16a34a'
+        : outcome === 'partial'
+          ? '#d97706'
+          : '#e11d48';
 
   return (
     <div
-      className="luma-batch-progress-pill"
+      className={`luma-batch-progress-pill outcome-${outcome}`}
       data-testid="batch-progress-pill"
       data-batch-status={task.status}
+      data-batch-outcome={outcome}
+      data-batch-percent={pct}
+      data-batch-paused={hoverPaused ? '1' : '0'}
       role="status"
       aria-live="polite"
+      onMouseEnter={pauseAutoClear}
+      onMouseLeave={resumeAutoClear}
     >
       <div className="luma-batch-progress-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          {isRunning ? (
+          {outcome === 'running' ? (
             <Loader2 size={14} className="luma-spin" color="var(--luma-accent)" />
-          ) : isCancelled ? (
-            <XCircle size={14} color="var(--luma-warning)" />
+          ) : outcome === 'success' ? (
+            <CheckCircle2 size={14} color="#16a34a" style={{ flexShrink: 0 }} />
+          ) : outcome === 'partial' ? (
+            <AlertTriangle size={14} color="#d97706" style={{ flexShrink: 0 }} />
           ) : (
-            <CheckCircle2 size={14} color="var(--luma-success)" />
+            <XCircle size={14} color="#e11d48" style={{ flexShrink: 0 }} />
           )}
           <span
             style={{
@@ -79,13 +107,13 @@ export const BatchProgressPill: React.FC = () => {
         </div>
       </div>
 
-      <Progress
-        percent={pct}
-        size="small"
-        showInfo={false}
-        status={isCancelled ? 'exception' : isRunning ? 'active' : 'success'}
-        style={{ marginBlock: 2 }}
-      />
+      <div className="luma-batch-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+        <div
+          className={`luma-batch-fill${isRunning ? ' running' : ''}`}
+          data-testid="batch-progress-bar-fill"
+          style={{ width: `${pct}%`, background: barColor }}
+        />
+      </div>
 
       <div className="luma-batch-progress-foot tabular-nums">
         <span>

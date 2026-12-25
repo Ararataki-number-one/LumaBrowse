@@ -29,6 +29,7 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
   const [uniqueFingerprints, setUniqueFingerprints] = useState<boolean>(true);
   const [proxyGroup, setProxyGroup] = useState<string>('');
   const [uniqueProxyOnly, setUniqueProxyOnly] = useState<boolean>(true);
+  const [fastestHealthyOnly, setFastestHealthyOnly] = useState<boolean>(true);
   const [busy, setBusy] = useState(false);
 
   const boundDisplays = useMemo(() => {
@@ -109,6 +110,7 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
         uniqueFingerprints,
         proxyGroup: proxyGroup || null,
         uniqueProxyOnly,
+        fastestHealthyOnly,
       });
       await onSuccess();
       message.success(`已从「${sourceProfile.config.name}」批量衍生克隆 ${created?.length ?? count} 个独立窗口`);
@@ -260,24 +262,44 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
           </div>
 
           {proxyGroup && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: 12.5,
-              }}
-            >
-              <span style={{ color: 'var(--luma-text-secondary)' }}>
-                仅从未分配的独享代理挑选（杜绝多号误撞同 IP）
-              </span>
-              <Switch
-                size="small"
-                data-testid="batch-clone-unique-proxy"
-                checked={uniqueProxyOnly}
-                onChange={setUniqueProxyOnly}
-              />
-            </div>
+            <Space direction="vertical" style={{ width: '100%' }} size={8}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12.5,
+                }}
+              >
+                <span style={{ color: 'var(--luma-text-secondary)' }}>
+                  仅从未分配的独享代理挑选（杜绝多号误撞同 IP）
+                </span>
+                <Switch
+                  size="small"
+                  data-testid="batch-clone-unique-proxy"
+                  checked={uniqueProxyOnly}
+                  onChange={setUniqueProxyOnly}
+                />
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12.5,
+                }}
+              >
+                <span style={{ color: 'var(--luma-text-secondary)' }}>
+                  智能优先最快健康代理（自动跳过异常/超时线路）
+                </span>
+                <Switch
+                  size="small"
+                  data-testid="batch-clone-fastest-healthy"
+                  checked={fastestHealthyOnly}
+                  onChange={setFastestHealthyOnly}
+                />
+              </div>
+            </Space>
           )}
         </div>
       )}

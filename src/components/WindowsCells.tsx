@@ -674,7 +674,7 @@ export const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
                 whiteSpace: 'nowrap',
               }}
             >
-              {p.config.note || '添加备注...'}
+              {(p.config.note ? p.config.note.split('\n')[0] : '') || '添加备注...'}
             </span>
           </div>
         )}

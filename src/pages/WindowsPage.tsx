@@ -780,13 +780,29 @@ export const WindowsPage: React.FC = () => {
   const handleOpenContextMenuAt = useCallback(
     (p: ProfileView, clientX: number, clientY: number) => {
       const menuW = 224;
-      const menuH = statusTab === 'trash' ? 96 : runningMap.has(p.id) ? 386 : 352;
+      const menuH = statusTab === 'trash' ? 96 : runningMap.has(p.id) ? 470 : 416;
       const x = Math.max(12, Math.min(clientX, window.innerWidth - menuW - 12));
       const y = Math.max(12, Math.min(clientY, window.innerHeight - menuH - 12));
       setCtxActiveIdx(0);
       setCtxMenu({ profile: p, x, y });
     },
     [runningMap, statusTab]
+  );
+
+  const handleCopySanitized = useCallback(
+    async (text: string, okMsg: string) => {
+      try {
+        if (isTauriRuntime()) {
+          await api.copyToClipboard(text);
+        } else if (navigator.clipboard) {
+          await navigator.clipboard.writeText(text);
+        }
+        message.success(okMsg);
+      } catch (e) {
+        message.error(String(e));
+      }
+    },
+    [message]
   );
 
   const handleSetProfileColor = useCallback(
@@ -1031,7 +1047,9 @@ export const WindowsPage: React.FC = () => {
   const ctxActions = useMemo<ContextActionItem[]>(() => {
     if (!ctxMenu) return [];
     const p = ctxMenu.profile;
-    const isRunning = runningMap.has(p.id);
+    const session = runningMap.get(p.id);
+    const isRunning = Boolean(session);
+    const matched = lookupRoute(p);
     if (statusTab === 'trash') {
       return [
         {
@@ -1092,7 +1110,6 @@ export const WindowsPage: React.FC = () => {
         label: isRunning ? '运行中零重启热切代理' : '快捷绑定 / 切换代理',
         icon: <Globe size={14} />,
         run: () => {
-          const matched = lookupRoute(p);
           setProxyModalIds([p.id]);
           setSelectedRouteIds(matched ? [matched.id] : []);
         },
@@ -1113,6 +1130,46 @@ export const WindowsPage: React.FC = () => {
         icon: <CopyPlus size={14} />,
         run: () => setBatchCloneSource(p),
       },
+      {
+        key: 'copy-summary',
+        label: '复制脱敏窗口摘要',
+        dividerBefore: true,
+        icon: <Copy size={14} />,
+        run: () => {
+          const proxyInfo = p.proxyDisplay
+            ? `${p.proxyDisplay}${matched?.lastIp ? ` (${matched.countryCode || ''} ${matched.lastIp})` : ''}`
+            : '直连网络';
+          const summary = `${formatProfileCode(p.id)} | ${p.config.name} | ${p.config.fingerprint.os.toUpperCase()} Cr${p.config.fingerprint.browserVersion} | ${proxyInfo}`;
+          return handleCopySanitized(summary, '已复制脱敏窗口摘要（不含任何凭据）');
+        },
+      }
+    );
+    if (p.proxyDisplay) {
+      items.push({
+        key: 'copy-proxy',
+        label: '复制代理出口信息',
+        icon: <Globe size={14} />,
+        run: () => {
+          const txt = matched?.lastIp
+            ? `${p.proxyDisplay} · ${matched.lastIp}${matched.countryCode ? ` [${matched.countryCode}]` : ''}`
+            : p.proxyDisplay;
+          return handleCopySanitized(txt, '已复制脱敏代理出口信息');
+        },
+      });
+    }
+    if (session?.cdpPort) {
+      items.push({
+        key: 'copy-cdp',
+        label: `复制 CDP 地址 (:${session.cdpPort})`,
+        icon: <Zap size={14} />,
+        run: () =>
+          handleCopySanitized(
+            `http://127.0.0.1:${session.cdpPort}`,
+            `已复制 CDP 地址 http://127.0.0.1:${session.cdpPort}`
+          ),
+      });
+    }
+    items.push(
       {
         key: 'cookies',
         label: 'Cookie 与账号管理',
@@ -1138,6 +1195,7 @@ export const WindowsPage: React.FC = () => {
     return items;
   }, [
     ctxMenu,
+    handleCopySanitized,
     handleDeleteProfiles,
     handleExportProfileBackup,
     handleOpenOrFocus,
@@ -1479,17 +1537,33 @@ export const WindowsPage: React.FC = () => {
               : 'none';
           const isOpen = quickProxyId === p.id;
 
-          const quickProxyPopover = (
-            <Popover
-              open={isOpen}
-              onOpenChange={(open) => {
-                if (open) {
+          const quickProxyTrigger = (
+            <button
+              type="button"
+              className="luma-chain-node clickable"
+              data-testid={`quick-proxy-btn-${p.id}`}
+              title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isOpen) {
+                  setQuickProxyId(null);
+                } else {
                   setQuickProxyId(p.id);
                   setQuickProxyRouteId(matchedRoute ? matchedRoute.id : '');
                   setQuickProxyCustom('');
-                } else if (quickProxyId === p.id) {
-                  setQuickProxyId(null);
                 }
+              }}
+              aria-label="切换代理"
+            >
+              <Plus size={12} strokeWidth={2.2} />
+            </button>
+          );
+
+          const quickProxyPopover = isOpen ? (
+            <Popover
+              open
+              onOpenChange={(open) => {
+                if (!open) setQuickProxyId(null);
               }}
               trigger="click"
               placement="bottomLeft"
@@ -1565,18 +1639,10 @@ export const WindowsPage: React.FC = () => {
                 </div>
               }
             >
-              <Tooltip title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>
-                <button
-                  type="button"
-                  className="luma-chain-node clickable"
-                  data-testid={`quick-proxy-btn-${p.id}`}
-                  onClick={(e) => e.stopPropagation()}
-                  aria-label="切换代理"
-                >
-                  <Plus size={12} strokeWidth={2.2} />
-                </button>
-              </Tooltip>
+              {quickProxyTrigger}
             </Popover>
+          ) : (
+            quickProxyTrigger
           );
 
           return (
@@ -1677,18 +1743,19 @@ export const WindowsPage: React.FC = () => {
                 placement="bottomLeft"
                 destroyOnHidden
                 transitionName=""
-                content={
-                  <div
-                    data-testid="color-dot-popover"
-                    style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 0' }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {PROFILE_COLOR_DOTS.map((c) => {
-                      const active = (p.color || 0) === c.id;
-                      return (
-                        <Tooltip key={c.id} title={c.label}>
+                content={() => (
+                    <div
+                      data-testid="color-dot-popover"
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 0' }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {PROFILE_COLOR_DOTS.map((c) => {
+                        const active = (p.color || 0) === c.id;
+                        return (
                           <button
+                            key={c.id}
                             type="button"
+                            title={c.label}
                             data-testid={`color-dot-opt-${c.id}`}
                             aria-label={c.label}
                             className={`luma-color-pick-btn${active ? ' active' : ''}`}
@@ -1705,33 +1772,31 @@ export const WindowsPage: React.FC = () => {
                               }}
                             />
                           </button>
-                        </Tooltip>
-                      );
-                    })}
-                  </div>
-                }
+                        );
+                      })}
+                    </div>
+                  )}
               >
-                <Tooltip title={`色彩标记：${dotMeta.label}（点击切换）`}>
-                  <button
-                    type="button"
-                    data-testid={`color-dot-btn-${p.id}`}
-                    data-color-id={p.color || 0}
-                    aria-label="色彩标记"
-                    className={`luma-color-dot-trigger${p.color > 0 ? ' has-color' : ''}`}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span
-                      className="luma-color-dot"
-                      style={{
-                        background: p.color > 0 ? dotMeta.hex : 'transparent',
-                        border:
-                          p.color > 0
-                            ? `2px solid ${dotMeta.soft}`
-                            : '1.5px dashed var(--luma-text-muted)',
-                      }}
-                    />
-                  </button>
-                </Tooltip>
+                <button
+                  type="button"
+                  data-testid={`color-dot-btn-${p.id}`}
+                  data-color-id={p.color || 0}
+                  title={`色彩标记：${dotMeta.label}（点击切换）`}
+                  aria-label="色彩标记"
+                  className={`luma-color-dot-trigger${p.color > 0 ? ' has-color' : ''}`}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span
+                    className="luma-color-dot"
+                    style={{
+                      background: p.color > 0 ? dotMeta.hex : 'transparent',
+                      border:
+                        p.color > 0
+                          ? `2px solid ${dotMeta.soft}`
+                          : '1.5px dashed var(--luma-text-muted)',
+                    }}
+                  />
+                </button>
               </Popover>
               {isEditing ? (
                 <Input
@@ -1863,44 +1928,124 @@ export const WindowsPage: React.FC = () => {
           (id, s) => id === s.editingNoteId || id === s.prevEditingNoteId
         ),
         render: (_, p) => {
-          if (editingNoteId === p.id) {
-            return (
-              <Input
-                size="small"
-                autoFocus
-                data-testid={`inline-note-input-${p.id}`}
-                value={editingNoteVal}
-                placeholder="输入备注，回车保存"
-                onChange={(e) => setEditingNoteVal(e.target.value)}
-                onBlur={() => void handleSaveInlineNote(p)}
-                onPressEnter={() => void handleSaveInlineNote(p)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setEditingNoteId(null);
-                }}
-              />
-            );
-          }
-          return (
-            <Tooltip title={p.config.note || '点击添加备注'}>
-              <div
-                data-testid={`inline-note-cell-${p.id}`}
-                onClick={() => {
+          const isOpen = editingNoteId === p.id;
+          const lines = p.config.note ? p.config.note.split('\n') : [];
+          const firstLine = lines[0] || '';
+          const lineCount = lines.length;
+          const cellBody = (
+            <div
+              data-testid={`inline-note-cell-${p.id}`}
+              title={isOpen ? undefined : p.config.note || '点击添加多行备注'}
+              onClick={() => {
+                if (!isOpen) {
                   setEditingNoteId(p.id);
                   setEditingNoteVal(p.config.note);
-                }}
+                }
+              }}
+              style={{
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 12.5,
+                color: p.config.note ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
+                paddingRight: 6,
+                minWidth: 0,
+              }}
+            >
+              <span
                 style={{
-                  cursor: 'pointer',
-                  fontSize: 12.5,
-                  color: p.config.note ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
-                  paddingRight: 8,
+                  flex: 1,
+                  minWidth: 0,
                 }}
               >
-                {p.config.note || '添加备注...'}
-              </div>
-            </Tooltip>
+                {firstLine || '添加备注...'}
+              </span>
+              {lineCount > 1 && (
+                <span className="luma-note-lines-badge tabular-nums" data-testid={`note-lines-badge-${p.id}`}>
+                  {lineCount}行
+                </span>
+              )}
+            </div>
+          );
+
+          if (!isOpen) return cellBody;
+
+          return (
+            <Popover
+              open
+              onOpenChange={(open) => {
+                if (!open) setEditingNoteId(null);
+              }}
+              trigger="click"
+              placement="bottomLeft"
+              destroyOnHidden
+              transitionName=""
+              content={
+                <div
+                  data-testid="multiline-note-popover"
+                  style={{ width: 296, display: 'flex', flexDirection: 'column', gap: 8 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--luma-text-secondary)' }}>
+                      运营交接备注（支持多行）
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--luma-text-muted)' }}>
+                      Shift+Enter 换行
+                    </span>
+                  </div>
+                  <Input.TextArea
+                    autoFocus
+                    rows={4}
+                    maxLength={400}
+                    data-testid={`inline-note-input-${p.id}`}
+                    value={editingNoteVal}
+                    placeholder="可记录店铺 ID、养号阶段、交接人等（Enter / Ctrl+Enter 保存）"
+                    onChange={(e) => setEditingNoteVal(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingNoteId(null);
+                      } else if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        void handleSaveInlineNote(p);
+                      }
+                    }}
+                  />
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <span className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
+                      {editingNoteVal.length} / 400
+                    </span>
+                    <Space size={6}>
+                      <Button size="small" onClick={() => setEditingNoteId(null)}>
+                        取消
+                      </Button>
+                      <Button
+                        size="small"
+                        type="primary"
+                        data-testid="inline-note-save-btn"
+                        onClick={() => void handleSaveInlineNote(p)}
+                      >
+                        保存备注
+                      </Button>
+                    </Space>
+                  </div>
+                </div>
+              }
+            >
+              {cellBody}
+            </Popover>
           );
         },
       });
@@ -1926,12 +2071,81 @@ export const WindowsPage: React.FC = () => {
         render: (_, p) => {
           const tags = p.config.tags;
           const { visible, extra } = fitVisibleTags(tags, colWidths.tags);
+          const isOpen = tagPopoverId === p.id;
+          const tagCell = (
+            <div
+              data-testid={`inline-tags-cell-${p.id}`}
+              onClick={() => {
+                if (!isOpen) setTagPopoverId(p.id);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                flexWrap: 'nowrap',
+                overflow: 'hidden',
+                cursor: 'pointer',
+                minHeight: 24,
+              }}
+              title="点击快速编辑标签"
+            >
+              {visible.map((t) => {
+                const pal = TAG_PALETTE[(prefs?.tags?.[t] ?? 1) % 7] || TAG_PALETTE[1];
+                return (
+                  <span
+                    key={t}
+                    data-testid="inline-tag-pill"
+                    style={{
+                      display: 'inline-block',
+                      flexShrink: 0,
+                      maxWidth: Math.max(48, colWidths.tags - 24),
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      fontSize: 11,
+                      padding: '1px 5px',
+                      borderRadius: 999,
+                      background: resolvedDark ? pal.darkBg : pal.bg,
+                      color: resolvedDark ? pal.darkText : pal.text,
+                      fontWeight: 500,
+                    }}
+                  >
+                    {t}
+                  </span>
+                );
+              })}
+              {extra > 0 && (
+                <span
+                  title={tags.join(' / ')}
+                  className="tabular-nums"
+                  style={{
+                    fontSize: 11,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: 'var(--luma-bg-subtle)',
+                    color: 'var(--luma-text-secondary)',
+                    border: '1px solid var(--luma-border)',
+                  }}
+                >
+                  +{extra}
+                </span>
+              )}
+              {tags.length === 0 && (
+                <span style={{ color: 'var(--luma-text-muted)', fontSize: 12 }}>+ 标签</span>
+              )}
+            </div>
+          );
+
+          if (!isOpen) return tagCell;
+
           return (
             <Popover
-              open={tagPopoverId === p.id}
+              open
               onOpenChange={(open) => {
-                setTagPopoverId(open ? p.id : null);
-                if (!open) setNewTagInput('');
+                if (!open) {
+                  setTagPopoverId(null);
+                  setNewTagInput('');
+                }
               }}
               trigger="click"
               placement="bottomLeft"
@@ -2008,65 +2222,7 @@ export const WindowsPage: React.FC = () => {
                 </div>
               }
             >
-              <div
-                data-testid={`inline-tags-cell-${p.id}`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  flexWrap: 'nowrap',
-                  overflow: 'hidden',
-                  cursor: 'pointer',
-                  minHeight: 24,
-                }}
-                title="点击快速编辑标签"
-              >
-                {visible.map((t) => {
-                  const pal = TAG_PALETTE[(prefs?.tags?.[t] ?? 1) % 7] || TAG_PALETTE[1];
-                  return (
-                    <span
-                      key={t}
-                      data-testid="inline-tag-pill"
-                      style={{
-                        display: 'inline-block',
-                        flexShrink: 0,
-                        maxWidth: Math.max(48, colWidths.tags - 24),
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                        fontSize: 11,
-                        padding: '1px 5px',
-                        borderRadius: 999,
-                        background: resolvedDark ? pal.darkBg : pal.bg,
-                        color: resolvedDark ? pal.darkText : pal.text,
-                        fontWeight: 500,
-                      }}
-                    >
-                      {t}
-                    </span>
-                  );
-                })}
-                {extra > 0 && (
-                  <Tooltip title={tags.join(' / ')}>
-                    <span
-                      className="tabular-nums"
-                      style={{
-                        fontSize: 11,
-                        padding: '1px 6px',
-                        borderRadius: 999,
-                        background: 'var(--luma-bg-subtle)',
-                        color: 'var(--luma-text-secondary)',
-                        border: '1px solid var(--luma-border)',
-                      }}
-                    >
-                      +{extra}
-                    </span>
-                  </Tooltip>
-                )}
-                {tags.length === 0 && (
-                  <span style={{ color: 'var(--luma-text-muted)', fontSize: 12 }}>+ 标签</span>
-                )}
-              </div>
+              {tagCell}
             </Popover>
           );
         },
@@ -2763,12 +2919,7 @@ export const WindowsPage: React.FC = () => {
             },
             onContextMenu: (e: React.MouseEvent) => {
               e.preventDefault();
-              const menuW = 224;
-              const menuH = statusTab === 'trash' ? 96 : runningMap.has(record.id) ? 386 : 352;
-              const x = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
-              const y = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
-              setCtxActiveIdx(0);
-              setCtxMenu({ profile: record, x, y });
+              handleOpenContextMenuAt(record, e.clientX, e.clientY);
             },
           })}
           rowSelection={{

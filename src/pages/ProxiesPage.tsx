@@ -265,7 +265,13 @@ export const ProxiesPage: React.FC = () => {
         detail: `可用 ${okCnt} / 异常 ${failCnt}`,
       });
       await refreshState();
-      message.success(`测速完成：${okCnt}/${ids.length} 条代理连通`);
+      if (okCnt === 0) {
+        message.error(`测速完成：0/${ids.length} 条代理连通，请检查线路地址或网络`);
+      } else if (failCnt > 0) {
+        message.warning(`测速完成：${okCnt}/${ids.length} 条代理连通（${failCnt} 条异常）`);
+      } else {
+        message.success(`测速完成：${okCnt}/${ids.length} 条代理全部连通`);
+      }
     } catch (e) {
       batch.finishTask('proxy-probe', { ok: 0, failed: ids.length, cancelled: true, detail: String(e) });
       message.error(String(e));
@@ -406,28 +412,75 @@ export const ProxiesPage: React.FC = () => {
       ),
     },
     {
-      title: '连通延迟',
+      title: '连通延迟 / 历史波动',
       key: 'latency',
-      width: 102,
+      width: 158,
       render: (_, r) => {
-        if (r.lastError) {
-          return (
-            <Tooltip title={r.lastError}>
-              <Tag color="red" style={{ margin: 0 }}>
-                异常
-              </Tag>
-            </Tooltip>
-          );
-        }
-        if (r.lastLatencyMs !== null) {
-          const color = r.lastLatencyMs < 150 ? 'green' : r.lastLatencyMs <= 400 ? 'orange' : 'red';
-          return (
-            <Tag color={color} className="tabular-nums" style={{ margin: 0 }}>
-              {r.lastLatencyMs} ms
+        const samples = r.recentLatencies ?? [];
+        const validMax = Math.max(
+          120,
+          ...samples.filter((v) => v >= 0)
+        );
+        const sparkTip =
+          samples.length > 0
+            ? `最近 ${samples.length} 次探活：${samples
+                .map((v, i) => `#${i + 1} ${v < 0 ? '失败' : `${v}ms`}`)
+                .join(' · ')}`
+            : '';
+
+        const statusBadge = r.lastError ? (
+          <Tooltip title={r.lastError}>
+            <Tag color="red" style={{ margin: 0 }}>
+              异常
             </Tag>
-          );
-        }
-        return <Tag style={{ margin: 0 }}>未检测</Tag>;
+          </Tooltip>
+        ) : r.lastLatencyMs !== null ? (
+          <Tag
+            color={r.lastLatencyMs < 150 ? 'green' : r.lastLatencyMs <= 400 ? 'orange' : 'red'}
+            className="tabular-nums"
+            style={{ margin: 0 }}
+          >
+            {r.lastLatencyMs} ms
+          </Tag>
+        ) : (
+          <Tag style={{ margin: 0 }}>未检测</Tag>
+        );
+
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            {statusBadge}
+            {samples.length > 0 && (
+              <Tooltip title={sparkTip}>
+                <div
+                  className="luma-sparkline"
+                  data-testid={`route-sparkline-${r.id}`}
+                  aria-label={sparkTip}
+                >
+                  {samples.map((ms, idx) => {
+                    const isErr = ms < 0;
+                    const h = isErr
+                      ? 14
+                      : Math.max(4, Math.min(18, Math.round((ms / validMax) * 16) + 2));
+                    const tone = isErr
+                      ? 'err'
+                      : ms < 150
+                        ? 'ok'
+                        : ms <= 400
+                          ? 'warn'
+                          : 'err';
+                    return (
+                      <span
+                        key={idx}
+                        className={`luma-sparkline-bar ${tone}`}
+                        style={{ height: h }}
+                      />
+                    );
+                  })}
+                </div>
+              </Tooltip>
+            )}
+          </div>
+        );
       },
     },
     {

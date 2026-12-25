@@ -113,6 +113,7 @@ export interface RouteView {
   isp: string;
   lastIp: string;
   lastLatencyMs: number | null;
+  recentLatencies?: number[];
   lastError: string;
   lastCheckedAt: number;
   created: number;
@@ -504,6 +505,7 @@ export interface BatchCloneProfilePayload {
   uniqueFingerprints: boolean;
   proxyGroup?: string | null;
   uniqueProxyOnly: boolean;
+  fastestHealthyOnly?: boolean;
 }
 
 export interface DeduplicateRoutesReport {
@@ -544,4 +546,39 @@ export interface PruneCachesReport {
   cleanedProfiles: number;
   skippedRunning: number;
   freedBytes: number;
+}
+
+export interface IntegrityIssue {
+  id: string;
+  category: string;
+  severity: 'error' | 'warn' | 'info' | string;
+  title: string;
+  detail: string;
+  repairable: boolean;
+}
+
+export interface IntegrityHealthReport {
+  checkedAt: number;
+  healthy: boolean;
+  redbOk: boolean;
+  profilesCount: number;
+  routesCount: number;
+  accountsCount: number;
+  extensionsCount: number;
+  dpapiChecked: number;
+  dpapiHealthy: number;
+  dpapiCorrupted: number;
+  missingExtensionsCount: number;
+  danglingRefsCount: number;
+  orphanSessionDirsCount: number;
+  orphanSessionBytes: number;
+  issues: IntegrityIssue[];
+}
+
+export interface IntegrityRepairReport {
+  removedMissingExtensions: number;
+  cleanedDanglingRefs: number;
+  removedOrphanDirs: number;
+  freedBytes: number;
+  reportAfter: IntegrityHealthReport;
 }

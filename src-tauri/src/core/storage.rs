@@ -44,6 +44,53 @@ impl Storage {
         &self.dir
     }
 
+    /// Reads the raw on-disk `redb` `library_v2` record and live-verifies Windows DPAPI
+    /// decryption health for every encrypted proxy/account/TOTP/API-token ciphertext without
+    /// returning or logging any plaintext.
+    pub fn verify_redb_dpapi_health(&self) -> (bool, usize, usize, usize) {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return (false, 0, 0, 0);
+        };
+        let Ok(table) = read_txn.open_table(STATE_TABLE) else {
+            return (false, 0, 0, 0);
+        };
+        let Ok(Some(guard)) = table.get(KEY_LIBRARY) else {
+            return (false, 0, 0, 0);
+        };
+        let Ok(raw_lib) = serde_json::from_slice::<Library>(guard.value()) else {
+            return (false, 0, 0, 0);
+        };
+
+        let mut checked = 0usize;
+        let mut healthy = 0usize;
+        let mut corrupted = 0usize;
+        let mut check_cipher = |s: &str| {
+            if vault::is_protected(s) {
+                checked += 1;
+                if vault::unprotect_string(s).is_ok() {
+                    healthy += 1;
+                } else {
+                    corrupted += 1;
+                }
+            }
+        };
+
+        for p in &raw_lib.profiles {
+            check_cipher(&p.config.proxy);
+        }
+        for r in &raw_lib.routes {
+            check_cipher(&r.address);
+        }
+        for a in &raw_lib.accounts {
+            check_cipher(&a.password);
+            check_cipher(&a.totp_secret);
+        }
+        check_cipher(&raw_lib.prefs.quick.proxy);
+        check_cipher(&raw_lib.prefs.api_token);
+
+        (true, checked, healthy, corrupted)
+    }
+
     pub fn load_library(&self) -> Result<Library> {
         self.load_library_aligned(None)
     }

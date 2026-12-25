@@ -265,6 +265,9 @@ pub fn run() {
             commands::system::clear_profile_data,
             commands::system::analyze_storage_usage,
             commands::system::prune_profile_caches,
+            commands::system::run_integrity_health_check,
+            commands::system::repair_integrity_issues,
+            commands::system::export_activity_logs,
             // Profiles, Projects, Templates, Tags, Live Tabs
             commands::profiles::list_profiles,
             commands::profiles::save_profile,

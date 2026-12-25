@@ -1635,6 +1635,76 @@ code,
   color: var(--luma-text-secondary);
 }
 
+.luma-batch-progress-pill.outcome-success {
+  border-color: rgba(22, 163, 74, 0.42);
+}
+
+.luma-batch-progress-pill.outcome-partial {
+  border-color: rgba(217, 119, 6, 0.48);
+}
+
+.luma-batch-progress-pill.outcome-error {
+  border-color: rgba(225, 29, 72, 0.48);
+}
+
+.luma-batch-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--luma-bg-subtle);
+  overflow: hidden;
+  margin-block: 4px;
+}
+
+.luma-batch-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: none;
+}
+
+.luma-batch-fill.running {
+  transition: width 150ms ease;
+}
+
+/* v2.11.0: Proxy 6-bar micro latency sparkline */
+.luma-sparkline {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 18px;
+  padding: 0 2px;
+}
+
+.luma-sparkline-bar {
+  width: 4px;
+  border-radius: 1.5px;
+  transition: height 160ms ease;
+}
+
+.luma-sparkline-bar.ok {
+  background: #16a34a;
+}
+
+.luma-sparkline-bar.warn {
+  background: #d97706;
+}
+
+.luma-sparkline-bar.err {
+  background: #e11d48;
+}
+
+/* v2.11.0: Compact multi-line note badge */
+.luma-note-lines-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--luma-bg-subtle);
+  border: 1px solid var(--luma-border);
+  color: var(--luma-text-muted);
+}
+
 @keyframes lumaSpin {
   from {
     transform: rotate(0deg);

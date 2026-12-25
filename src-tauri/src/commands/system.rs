@@ -105,6 +105,278 @@ pub struct PruneCachesReport {
     pub freed_bytes: u64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityIssue {
+    pub id: String,
+    pub category: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub repairable: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityHealthReport {
+    pub checked_at: u64,
+    pub healthy: bool,
+    pub redb_ok: bool,
+    pub profiles_count: usize,
+    pub routes_count: usize,
+    pub accounts_count: usize,
+    pub extensions_count: usize,
+    pub dpapi_checked: usize,
+    pub dpapi_healthy: usize,
+    pub dpapi_corrupted: usize,
+    pub missing_extensions_count: usize,
+    pub dangling_refs_count: usize,
+    pub orphan_session_dirs_count: usize,
+    pub orphan_session_bytes: u64,
+    pub issues: Vec<IntegrityIssue>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityRepairReport {
+    pub removed_missing_extensions: usize,
+    pub cleaned_dangling_refs: usize,
+    pub removed_orphan_dirs: usize,
+    pub freed_bytes: u64,
+    pub report_after: IntegrityHealthReport,
+}
+
+fn inspect_library_integrity(
+    lib: &crate::core::model::Library,
+    data_dir: &Path,
+    redb_ok: bool,
+    dpapi_checked: usize,
+    dpapi_healthy: usize,
+    dpapi_corrupted: usize,
+) -> IntegrityHealthReport {
+    let mut issues = Vec::new();
+    if !redb_ok {
+        issues.push(IntegrityIssue {
+            id: "redb-unreadable".into(),
+            category: "database".into(),
+            severity: "error".into(),
+            title: "核心 redb 数据库校验异常".into(),
+            detail: "无法读取核心库表 library_v2，请检查磁盘权限或使用备份恢复".into(),
+            repairable: false,
+        });
+    }
+    if dpapi_corrupted > 0 {
+        issues.push(IntegrityIssue {
+            id: "dpapi-corrupted".into(),
+            category: "dpapi".into(),
+            severity: "error".into(),
+            title: format!("检测到 {dpapi_corrupted} 条 DPAPI 密文无法在当前 Windows 账户下解密"),
+            detail: "通常由跨主机直接拷贝 redb 文件导致；请在对应代理或账号中重新填写凭据".into(),
+            repairable: false,
+        });
+    }
+
+    // Check physical extension folders
+    let mut missing_ext_ids = HashSet::new();
+    for ext in &lib.extensions {
+        if ext.path.trim().is_empty() || !Path::new(&ext.path).is_dir() {
+            missing_ext_ids.insert(ext.id.clone());
+            issues.push(IntegrityIssue {
+                id: format!("missing-ext-{}", ext.id),
+                category: "extension".into(),
+                severity: "warn".into(),
+                title: format!("扩展「{}」物理目录缺失", ext.name),
+                detail: format!("登记路径不存在：{}", ext.path),
+                repairable: true,
+            });
+        }
+    }
+
+    let valid_ext_ids: HashSet<&str> = lib
+        .extensions
+        .iter()
+        .filter(|e| !missing_ext_ids.contains(&e.id))
+        .map(|e| e.id.as_str())
+        .collect();
+    let valid_profile_ids: HashSet<u32> = lib.profiles.iter().map(|p| p.id).collect();
+    let valid_groups: HashSet<&str> = lib.groups.iter().map(String::as_str).collect();
+
+    // Check dangling references in profiles & accounts
+    let mut dangling_refs_count = 0usize;
+    for p in &lib.profiles {
+        let bad_exts: Vec<&String> = p
+            .config
+            .extension_ids
+            .iter()
+            .filter(|eid| !valid_ext_ids.contains(eid.as_str()))
+            .collect();
+        if !bad_exts.is_empty() {
+            dangling_refs_count += bad_exts.len();
+            issues.push(IntegrityIssue {
+                id: format!("dangling-ext-profile-{}", p.id),
+                category: "reference".into(),
+                severity: "warn".into(),
+                title: format!(
+                    "窗口 #{}「{}」挂载了 {} 个已失效扩展引用",
+                    p.id,
+                    p.config.name,
+                    bad_exts.len()
+                ),
+                detail: "对应扩展已删除或磁盘目录缺失，可一键安全清理悬挂引用".into(),
+                repairable: true,
+            });
+        }
+        if !p.config.group.is_empty() && !valid_groups.contains(p.config.group.as_str()) {
+            dangling_refs_count += 1;
+            issues.push(IntegrityIssue {
+                id: format!("dangling-group-profile-{}", p.id),
+                category: "reference".into(),
+                severity: "warn".into(),
+                title: format!(
+                    "窗口 #{}「{}」引用了未登记的项目「{}」",
+                    p.id, p.config.name, p.config.group
+                ),
+                detail: "可一键自动补全项目登记确保筛选与统计一致".into(),
+                repairable: true,
+            });
+        }
+        if !p.config.proxy.is_empty()
+            && crate::network::address::proxy_arg(&p.config.proxy).is_err()
+        {
+            dangling_refs_count += 1;
+            issues.push(IntegrityIssue {
+                id: format!("invalid-proxy-profile-{}", p.id),
+                category: "reference".into(),
+                severity: "warn".into(),
+                title: format!("窗口 #{}「{}」存在格式损坏的代理配置", p.id, p.config.name),
+                detail: "可一键重置为直连模式避免启动失败".into(),
+                repairable: true,
+            });
+        }
+    }
+    for acc in &lib.accounts {
+        if acc.profile_id > 0 && !valid_profile_ids.contains(&acc.profile_id) {
+            dangling_refs_count += 1;
+            issues.push(IntegrityIssue {
+                id: format!("dangling-acc-{}", acc.id),
+                category: "reference".into(),
+                severity: "warn".into(),
+                title: format!(
+                    "账号「{} · {}」关联了已删除窗口 #{}",
+                    acc.platform, acc.username, acc.profile_id
+                ),
+                detail: "可一键解除失效窗口关联（保留账号与加密密码不变）".into(),
+                repairable: true,
+            });
+        }
+    }
+
+    // Check orphan session dirs on disk with no matching profile in redb
+    let mut orphan_dirs = 0usize;
+    let mut orphan_bytes = 0u64;
+    let sessions_root = data_dir.join("sessions");
+    if let Ok(entries) = fs::read_dir(&sessions_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if !valid_profile_ids.contains(&pid) {
+                let sz = dir_size_bytes(&path);
+                orphan_dirs += 1;
+                orphan_bytes = orphan_bytes.saturating_add(sz);
+                issues.push(IntegrityIssue {
+                    id: format!("orphan-session-{pid}"),
+                    category: "orphan".into(),
+                    severity: "warn".into(),
+                    title: format!("检测到孤立会话目录 sessions/{pid}"),
+                    detail: format!(
+                        "数据库中已无窗口 #{pid} 记录（占用 {:.2} MB），可安全回收磁盘空间",
+                        (sz as f64) / (1024.0 * 1024.0)
+                    ),
+                    repairable: true,
+                });
+            }
+        }
+    }
+
+    let healthy = issues.is_empty();
+    IntegrityHealthReport {
+        checked_at: now(),
+        healthy,
+        redb_ok,
+        profiles_count: lib.profiles.len(),
+        routes_count: lib.routes.len(),
+        accounts_count: lib.accounts.len(),
+        extensions_count: lib.extensions.len(),
+        dpapi_checked,
+        dpapi_healthy,
+        dpapi_corrupted,
+        missing_extensions_count: missing_ext_ids.len(),
+        dangling_refs_count,
+        orphan_session_dirs_count: orphan_dirs,
+        orphan_session_bytes: orphan_bytes,
+        issues,
+    }
+}
+
+fn redact_log_field(raw: &str) -> String {
+    let mut out = raw.to_owned();
+    // Redact any accidental DPAPI blob
+    while let Some(pos) = out.find("dpapi:v1:") {
+        let end = out[pos..]
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
+            .map(|o| pos + o)
+            .unwrap_or(out.len());
+        out.replace_range(pos..end, "[REDACTED_DPAPI]");
+    }
+    // Redact Bearer tokens
+    while let Some(pos) = out.find("Bearer ") {
+        let tok_start = pos + 7;
+        let end = out[tok_start..]
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
+            .map(|o| tok_start + o)
+            .unwrap_or(out.len());
+        if &out[tok_start..end] == "[REDACTED]" {
+            break;
+        }
+        out.replace_range(tok_start..end, "[REDACTED]");
+    }
+    // Redact scheme://user:pass@host credential segments
+    for scheme in ["http://", "https://", "socks5://", "socks4://"] {
+        let mut search_from = 0;
+        while let Some(rel) = out[search_from..].find(scheme) {
+            let start = search_from + rel + scheme.len();
+            let rest = &out[start..];
+            let stop = rest
+                .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
+                .unwrap_or(rest.len());
+            if let Some(at_pos) = rest[..stop].find('@') {
+                out.replace_range(start..start + at_pos, "***:***");
+                search_from = start + 8;
+            } else {
+                search_from = start + stop;
+            }
+        }
+    }
+    out
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_owned()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapState {
@@ -711,6 +983,212 @@ pub async fn prune_profile_caches(
     Ok(report)
 }
 
+#[tauri::command]
+pub async fn run_integrity_health_check(
+    state: State<'_, Arc<AppState>>,
+) -> Result<IntegrityHealthReport, String> {
+    let state_arc = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || {
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
+            state_arc.storage.lock().unwrap().verify_redb_dpapi_health();
+        let lib = state_arc.library.read().unwrap().clone();
+        inspect_library_integrity(
+            &lib,
+            &state_arc.data_dir,
+            redb_ok,
+            dpapi_checked,
+            dpapi_healthy,
+            dpapi_corrupted,
+        )
+    })
+    .await
+    .map_err(|e| format!("数据完整性体检失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn repair_integrity_issues(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<IntegrityRepairReport, String> {
+    let state_arc = Arc::clone(&state);
+    let running_ids = state.running_ids();
+    let (
+        removed_missing_extensions,
+        cleaned_dangling_refs,
+        removed_orphan_dirs,
+        freed_bytes,
+        report_after,
+    ) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let removed_missing_extensions: usize;
+        let mut cleaned_dangling_refs = 0usize;
+        let valid_profile_ids: HashSet<u32>;
+
+        {
+            let mut lib = state_arc.library.write().unwrap();
+
+            // 1. Remove missing-folder extension registrations
+            let before_ext = lib.extensions.len();
+            lib.extensions
+                .retain(|e| !e.path.trim().is_empty() && Path::new(&e.path).is_dir());
+            removed_missing_extensions = before_ext.saturating_sub(lib.extensions.len());
+
+            let valid_ext_ids: HashSet<String> =
+                lib.extensions.iter().map(|e| e.id.clone()).collect();
+            let existing_groups: HashSet<String> = lib.groups.iter().cloned().collect();
+            valid_profile_ids = lib.profiles.iter().map(|p| p.id).collect();
+
+            // 2. Clean dangling extensionIds, missing group registrations & corrupted proxy URLs
+            let mut groups_to_add = Vec::new();
+            for p in &mut lib.profiles {
+                let before_ids = p.config.extension_ids.len();
+                p.config
+                    .extension_ids
+                    .retain(|eid| valid_ext_ids.contains(eid));
+                cleaned_dangling_refs += before_ids.saturating_sub(p.config.extension_ids.len());
+
+                if !p.config.group.is_empty() && !existing_groups.contains(&p.config.group) {
+                    groups_to_add.push(p.config.group.clone());
+                    cleaned_dangling_refs += 1;
+                }
+                if !p.config.proxy.is_empty()
+                    && crate::network::address::proxy_arg(&p.config.proxy).is_err()
+                {
+                    p.config.proxy.clear();
+                    cleaned_dangling_refs += 1;
+                }
+            }
+            for g in groups_to_add {
+                lib.ensure_group(&g);
+            }
+
+            // 3. Unlink accounts pointing to deleted profiles (keeps account + encrypted secrets intact)
+            for acc in &mut lib.accounts {
+                if acc.profile_id > 0 && !valid_profile_ids.contains(&acc.profile_id) {
+                    acc.profile_id = 0;
+                    cleaned_dangling_refs += 1;
+                }
+            }
+        }
+
+        // 4. Safely remove orphan sessions/<id> dirs with no matching profile & not running
+        let mut removed_orphan_dirs = 0usize;
+        let mut freed_bytes = 0u64;
+        let sessions_root = state_arc.data_dir.join("sessions");
+        if let Ok(entries) = fs::read_dir(&sessions_root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                if !valid_profile_ids.contains(&pid) && !running_ids.contains(&pid) {
+                    let sz = dir_size_bytes(&path);
+                    if fs::remove_dir_all(&path).is_ok() {
+                        removed_orphan_dirs += 1;
+                        freed_bytes = freed_bytes.saturating_add(sz);
+                    }
+                }
+            }
+        }
+
+        state_arc.persist().map_err(err)?;
+
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
+            state_arc.storage.lock().unwrap().verify_redb_dpapi_health();
+        let lib = state_arc.library.read().unwrap().clone();
+        let report_after = inspect_library_integrity(
+            &lib,
+            &state_arc.data_dir,
+            redb_ok,
+            dpapi_checked,
+            dpapi_healthy,
+            dpapi_corrupted,
+        );
+        Ok((
+            removed_missing_extensions,
+            cleaned_dangling_refs,
+            removed_orphan_dirs,
+            freed_bytes,
+            report_after,
+        ))
+    })
+    .await
+    .map_err(|e| format!("安全修复执行失败：{e}"))??;
+
+    state.emit_state_changed(Some(&app), "repair_integrity");
+    state.log_activity(
+        Some(&app),
+        "success",
+        "已完成数据完整性一键安全修复",
+        format!(
+            "清理 {removed_missing_extensions} 个缺失扩展、{cleaned_dangling_refs} 处悬挂引用、{removed_orphan_dirs} 个孤立会话目录"
+        ),
+    );
+    Ok(IntegrityRepairReport {
+        removed_missing_extensions,
+        cleaned_dangling_refs,
+        removed_orphan_dirs,
+        freed_bytes,
+        report_after,
+    })
+}
+
+#[tauri::command]
+pub fn export_activity_logs(
+    state: State<'_, Arc<AppState>>,
+    format: String,
+    dest_path: Option<String>,
+) -> Result<String, String> {
+    let entries: Vec<ActivityEntry> = state
+        .activities
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| ActivityEntry {
+            id: a.id,
+            at: a.at,
+            level: a.level.clone(),
+            message: redact_log_field(&a.message),
+            detail: redact_log_field(&a.detail),
+        })
+        .collect();
+
+    let output = if format.eq_ignore_ascii_case("csv") {
+        let mut csv = String::from("\u{feff}id,timestamp,level,message,detail\n");
+        for e in &entries {
+            csv.push_str(&format!(
+                "{},{},{},{},{}\n",
+                e.id,
+                e.at,
+                csv_escape(&e.level),
+                csv_escape(&e.message),
+                csv_escape(&e.detail)
+            ));
+        }
+        csv
+    } else {
+        serde_json::to_string_pretty(&serde_json::json!({
+            "format": "LumaBrowse/activity-log-v1",
+            "sanitized": true,
+            "exportedAt": now(),
+            "count": entries.len(),
+            "entries": entries,
+        }))
+        .map_err(err)?
+    };
+
+    if let Some(dest) = dest_path.filter(|s| !s.trim().is_empty()) {
+        fs::write(&dest, &output).map_err(err)?;
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,6 +1280,62 @@ mod tests {
         let after = analyze_storage_at(&dir, &meta, &running);
         assert_eq!(after.prunable_cache_bytes, 0);
         assert_eq!(after.running_cache_bytes, 50 * 1024);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn integrity_check_and_log_redaction() {
+        let dir = std::env::temp_dir().join(format!("luma-v211-integrity-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sessions").join("9999")).unwrap();
+        fs::write(
+            dir.join("sessions").join("9999").join("junk.bin"),
+            vec![1u8; 4096],
+        )
+        .unwrap();
+
+        let mut lib = crate::core::model::Library::empty();
+        let ids = lib
+            .save_profile(
+                0,
+                ProfileConfig {
+                    name: "体检测试窗".into(),
+                    note: "第一行备注\n第二行交接".into(),
+                    extension_ids: vec!["ext-missing".into()],
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            lib.get(ids[0]).unwrap().config.note,
+            "第一行备注\n第二行交接"
+        );
+        lib.extensions.push(crate::extensions::hub::ExtensionEntry {
+            id: "ext-missing".into(),
+            name: "丢失目录扩展".into(),
+            version: "1.0".into(),
+            description: String::new(),
+            path: dir.join("does_not_exist").display().to_string(),
+            group: String::new(),
+            source: "folder".into(),
+            added: 1,
+        });
+
+        let rep = inspect_library_integrity(&lib, &dir, true, 2, 2, 0);
+        assert!(!rep.healthy);
+        assert_eq!(rep.missing_extensions_count, 1);
+        assert_eq!(rep.dangling_refs_count, 1);
+        assert_eq!(rep.orphan_session_dirs_count, 1);
+        assert_eq!(rep.orphan_session_bytes, 4096);
+
+        let redacted = redact_log_field(
+            "http://secretUser:secretPass@1.2.3.4:8080 Bearer tok_abc123 dpapi:v1:AAA111",
+        );
+        assert!(!redacted.contains("secretPass"));
+        assert!(!redacted.contains("tok_abc123"));
+        assert!(!redacted.contains("AAA111"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -19,6 +19,8 @@ import type {
   FingerprintConfig,
   InlineProfileUpdatePayload,
   InstalledKernel,
+  IntegrityHealthReport,
+  IntegrityRepairReport,
   KernelDownloadProgressEvent,
   LayoutMode,
   MigrationReport,
@@ -52,6 +54,7 @@ export function isTauriRuntime(): boolean {
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriRuntime()) {
+    const { mockInvoke } = await import('./mockClient');
     return mockInvoke<T>(cmd, args);
   }
   return invoke<T>(cmd, args);
@@ -65,375 +68,6 @@ async function tauriListen<T>(
     return () => {};
   }
   return listen<T>(event, (ev) => handler(ev.payload));
-}
-
-// ---------- Built-in high-fidelity mock fallback for browser preview & UI unit tests ----------
-const MOCK_NOW = Math.floor(Date.now() / 1000);
-
-function defaultMockFingerprint(
-  os: FingerprintConfig['os'] = 'windows',
-  tz = 'Asia/Tokyo',
-  lang = ['ja-JP', 'ja']
-): FingerprintConfig {
-  return {
-    enabled: true,
-    seed: 1024881123,
-    os,
-    osVersion: os === 'macos' ? '15.2' : '11',
-    browserVersion: '148',
-    userAgentMode: 'auto',
-    userAgent:
-      os === 'macos'
-        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36'
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
-    platform: os === 'macos' ? 'MacIntel' : 'Win32',
-    languageMode: 'custom',
-    languages: lang,
-    timezoneMode: 'custom',
-    timezone: tz,
-    geolocationMode: 'prompt',
-    geoLatitude: 35.6762,
-    geoLongitude: 139.6503,
-    geoAccuracy: 35,
-    webrtc: 'disabled',
-    webrtcPublicIp: '',
-    webrtcLocalIp: '',
-    screenMode: 'custom',
-    screenWidth: 1920,
-    screenHeight: 1080,
-    colorDepth: 24,
-    devicePixelRatio: os === 'macos' ? 2 : 1,
-    cpuCores: 8,
-    deviceMemory: 16,
-    canvas: 'noise',
-    webglImage: 'noise',
-    webglMetadata: 'custom',
-    webglVendor: os === 'macos' ? 'Google Inc. (Apple)' : 'Google Inc. (NVIDIA)',
-    webglRenderer:
-      os === 'macos'
-        ? 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)'
-        : 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
-    audio: 'noise',
-    clientRects: 'noise',
-    fontsMode: 'custom',
-    fonts: ['Arial', 'Segoe UI', 'Microsoft YaHei', 'Verdana'],
-    mediaDevices: 'noise',
-    mediaMicrophones: 1,
-    mediaCameras: 1,
-    mediaSpeakers: 1,
-    speechVoices: 'noise',
-    doNotTrack: 'default',
-    portScanProtection: true,
-    portScanAllowlist: [],
-    hardwareAcceleration: true,
-    deviceName: 'DESKTOP-LUMA01',
-    macAddress: '02:A1:4C:9E:12:08',
-  };
-}
-
-function defaultMockProfileConfig(
-  name: string,
-  os: FingerprintConfig['os'] = 'windows',
-  tz = 'Asia/Tokyo',
-  lang = ['ja-JP', 'ja']
-): ProfileConfig {
-  return {
-    fingerprint: defaultMockFingerprint(os, tz, lang),
-    runtime: 'chromium',
-    runtimeVersion: '',
-    extensionIds: [],
-    extensions: [],
-    bridgeAlways: true,
-    name,
-    group: '',
-    note: '',
-    tags: [],
-    home: '',
-    pages: [],
-    proxy: '',
-    engine: 'google',
-    restore: false,
-    mute: false,
-    restricted: false,
-    blockImages: false,
-    blockMedia: false,
-    zoom: 100,
-    width: 1280,
-    height: 840,
-    theme: 'system',
-    placement: 'default',
-  };
-}
-
-const mockState: BootstrapState = {
-  version: '2.10.0',
-  dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
-  backgroundTestMode: false,
-  profiles: [
-    {
-      id: 1,
-      config: {
-        ...defaultMockProfileConfig('日本旗舰店 · 01', 'windows', 'Asia/Tokyo', ['ja-JP', 'ja']),
-        note: 'Amazon JP 主店铺运营',
-        tags: ['Amazon', 'VIP'],
-      },
-      proxyDisplay: 'SOCKS5 · jp-edge.luma.test:1080 (已认证)',
-      hasProxyAuth: true,
-      archived: false,
-      pinned: true,
-      favorite: true,
-      color: 1,
-      lastUsed: MOCK_NOW - 120,
-      created: MOCK_NOW - 86400,
-      modified: MOCK_NOW - 120,
-      trashed: 0,
-      bookmarksCount: 4,
-    },
-    {
-      id: 2,
-      config: {
-        ...defaultMockProfileConfig('美西投放 · 02', 'macos', 'America/Los_Angeles', [
-          'en-US',
-          'en',
-        ]),
-        note: 'TikTok Ads 美区投放',
-        tags: ['US', 'Ads'],
-      },
-      proxyDisplay: 'HTTP · us-west.luma.test:8080 (已认证)',
-      hasProxyAuth: true,
-      archived: false,
-      pinned: false,
-      favorite: false,
-      color: 2,
-      lastUsed: MOCK_NOW - 3600,
-      created: MOCK_NOW - 172800,
-      modified: MOCK_NOW - 3600,
-      trashed: 0,
-      bookmarksCount: 2,
-    },
-  ],
-  projects: [
-    {
-      name: '',
-      label: '默认项目',
-      count: 2,
-      running: 0,
-      favorite: false,
-      layout: 'grid',
-    },
-  ],
-  routes: [
-    {
-      id: 'route-demo-jp',
-      name: '东京住宅静态 01',
-      addressDisplay: 'SOCKS5 · jp-edge.luma.test:1080 (已认证)',
-      scheme: 'socks5',
-      hostPort: 'jp-edge.luma.test:1080',
-      hasAuth: true,
-      note: '独享住宅 IP',
-      group: '日本线路',
-      country: 'Japan',
-      countryCode: 'JP',
-      city: 'Tokyo',
-      timezone: 'Asia/Tokyo',
-      asn: 'AS2516',
-      isp: 'KDDI Corporation',
-      lastIp: '38.47.105.48',
-      lastLatencyMs: 42,
-      lastError: '',
-      lastCheckedAt: MOCK_NOW - 60,
-      created: MOCK_NOW - 86400,
-    },
-  ],
-  accounts: [
-    {
-      id: 'acc-demo-1',
-      profileId: 1,
-      platform: 'Amazon JP Seller',
-      url: 'https://sellercentral.amazon.co.jp/',
-      username: 'seller-jp@lumabrowse.dev',
-      hasPassword: true,
-      hasTotp: true,
-      note: 'DPAPI 加密主账号',
-      updated: MOCK_NOW - 600,
-    },
-  ],
-  extensions: [],
-  templates: [],
-  installedKernels: [],
-  detectedEngines: [
-    {
-      family: 'chromium',
-      name: 'Fingerprint-Chromium / Chrome',
-      available: true,
-      version: '148.0.7778.215',
-      path: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2\\engines\\fp-chromium-148.0.7778.215\\chrome.exe',
-      customPath: '',
-      detectedName: 'Fingerprint-Chromium',
-      isFingerprintPatched: true,
-      capabilities: ['C++ 底层指纹核', '持久 CDP', '原生扩展加载', 'SOCKS5 认证', '运行中热切代理'],
-    },
-    {
-      family: 'camoucat',
-      name: 'Camoucat (Gecko C++ 指纹)',
-      available: false,
-      version: '',
-      path: '',
-      customPath: '',
-      detectedName: '',
-      isFingerprintPatched: true,
-      capabilities: ['Gecko C++ 底层指纹', '高风控抗检测', 'SOCKS5 认证', '运行中热切代理'],
-    },
-  ],
-  prefs: {
-    compact: false,
-    hideNotes: false,
-    hiddenColumns: ['created', 'modified'],
-    columnWidths: {},
-    perPage: 20,
-    quick: defaultMockProfileConfig('快捷窗口'),
-    tags: { Amazon: 1, VIP: 2, US: 3, Ads: 4 },
-    projects: [],
-    projectLayouts: {},
-    favoriteProjects: [],
-    checkProxyBeforeOpen: false,
-    defaultEngine: 'chromium',
-    enginePaths: {},
-    activeKernels: {},
-    filters: [],
-    apiEnabled: false,
-    apiPort: 17890,
-    theme: 'light',
-    workspace: '本地工作区',
-    closeBehavior: 'ask',
-    shortcuts: {
-      commandPalette: 'Ctrl+K',
-      newProfile: 'Ctrl+N',
-      toggleTheme: 'Ctrl+Shift+D',
-      focusSearch: '/',
-      arrangeGrid: 'Ctrl+Shift+G',
-      shortcutsHelp: 'Shift+?',
-    },
-  },
-  running: [],
-  activities: [
-    {
-      id: 1,
-      at: MOCK_NOW - 30,
-      level: 'info',
-      message: 'LumaBrowse v2.0.0 预览模式已就绪',
-      detail: 'Mock Fallback Active',
-    },
-  ],
-  unreadActivities: 1,
-  controlApi: {
-    enabled: false,
-    running: false,
-    port: 17890,
-    endpoint: 'http://127.0.0.1:17890/api/v1',
-    hasToken: false,
-  },
-  dpapi: {
-    enabled: true,
-    encryptedProxies: 1,
-    encryptedAccounts: 1,
-    encryptedApiToken: false,
-  },
-  recovery: null,
-  fingerprintPresets: {},
-};
-
-async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  switch (cmd) {
-    case 'get_bootstrap_state':
-      return structuredClone(mockState) as T;
-    case 'list_profiles':
-      return structuredClone(mockState.profiles) as T;
-    case 'generate_fingerprint':
-      return defaultMockFingerprint((args?.os as FingerprintConfig['os']) || 'windows') as T;
-    case 'preview_account_totp':
-    case 'copy_account_totp':
-      return { code: '482916', remaining: 24, period: 30 } as T;
-    case 'batch_preview_totp': {
-      const ids = Array.isArray(args?.ids) ? (args.ids as string[]) : [];
-      const out: Record<string, TotpPreview> = {};
-      for (const id of ids) {
-        out[id] = { code: '482916', remaining: 24, period: 30 };
-      }
-      return out as T;
-    }
-    case 'list_profile_bookmarks':
-      return [] as T;
-    case 'deduplicate_routes':
-      return { removed: 0, kept: mockState.routes.length, remappedProfiles: 0 } as T;
-    case 'purge_trashed_profiles':
-      return { purgedCount: 0, freedBytes: 0 } as T;
-    case 'analyze_storage_usage':
-      return {
-        dataDir: mockState.dataDir,
-        totalBytes: 245 * 1024 * 1024,
-        databaseBytes: 180 * 1024,
-        kernelsBytes: 189 * 1024 * 1024,
-        extensionsBytes: 12 * 1024 * 1024,
-        profilesStateBytes: 14 * 1024 * 1024,
-        prunableCacheBytes: 30 * 1024 * 1024,
-        runningCacheBytes: 0,
-        profileCount: 2,
-        topProfiles: [
-          {
-            profileId: 1,
-            profileName: '日本旗舰店 · 01',
-            running: false,
-            trashed: false,
-            totalBytes: 28 * 1024 * 1024,
-            cacheBytes: 20 * 1024 * 1024,
-            stateBytes: 8 * 1024 * 1024,
-          },
-          {
-            profileId: 2,
-            profileName: '美西投放 · 02',
-            running: false,
-            trashed: false,
-            totalBytes: 16 * 1024 * 1024,
-            cacheBytes: 10 * 1024 * 1024,
-            stateBytes: 6 * 1024 * 1024,
-          },
-        ],
-      } as T;
-    case 'prune_profile_caches':
-      return { cleanedProfiles: 2, skippedRunning: 0, freedBytes: 30 * 1024 * 1024 } as T;
-    case 'window_is_maximized':
-      return false as T;
-    case 'fetch_kernel_catalog':
-      return [
-        {
-          id: 'fp-chromium-148.0.7778.215',
-          family: 'chromium',
-          name: 'Fingerprint-Chromium (默认推荐 · C++ 稳定指纹内核)',
-          version: '148.0.7778.215',
-          url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip',
-          sha256: '9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579',
-          sizeHint: '181 MiB',
-          notes: 'Windows x64 · Chromium 148 C++ 底层全量指纹核（Canvas/WebGL/Audio/Fonts/Rects 全稳零崩溃）',
-          recommended: true,
-          source: 'builtin-fallback',
-        },
-        {
-          id: 'camoucat-159.0-beta.52',
-          family: 'camoucat',
-          name: 'Camoucat (高风控推荐 · Gecko C++ 底层指纹)',
-          version: '159.0-beta.52',
-          url: 'https://github.com/daijro/camoucat/releases/download/v159.0-beta.52/camoucat-159.0-beta.52-win.x86_64.zip',
-          sha256: '',
-          sizeHint: '1.67 GiB',
-          notes: 'Windows x64 · Gecko C++ 底层防关联内核（原 Camoufox）',
-          recommended: true,
-          source: 'builtin-fallback',
-        },
-      ] as T;
-    default:
-      return undefined as T;
-  }
 }
 
 export const api = {
@@ -488,6 +122,12 @@ export const api = {
   analyzeStorageUsage: () => tauriInvoke<StorageUsageReport>('analyze_storage_usage'),
   pruneProfileCaches: (ids?: number[]) =>
     tauriInvoke<PruneCachesReport>('prune_profile_caches', { ids: ids ?? null }),
+  runIntegrityHealthCheck: () =>
+    tauriInvoke<IntegrityHealthReport>('run_integrity_health_check'),
+  repairIntegrityIssues: () =>
+    tauriInvoke<IntegrityRepairReport>('repair_integrity_issues'),
+  exportActivityLogs: (format: 'json' | 'csv', destPath?: string) =>
+    tauriInvoke<string>('export_activity_logs', { format, destPath: destPath ?? null }),
 
   // Profiles, Projects, Templates, Tags, Live Tabs
   listProfiles: () => tauriInvoke<ProfileView[]>('list_profiles'),
@@ -581,13 +221,15 @@ export const api = {
     profileIds: number[],
     routeIds: string[],
     distinct: boolean,
-    syncGeo: boolean
+    syncGeo: boolean,
+    fastestHealthy = false
   ) =>
     tauriInvoke<number>('assign_proxies_to_profiles', {
       profileIds,
       routeIds,
       distinct,
       syncGeo,
+      fastestHealthy,
     }),
   probeProxies: (routeIds: string[]) =>
     tauriInvoke<ProbeResult[]>('probe_proxies', { routeIds }),
