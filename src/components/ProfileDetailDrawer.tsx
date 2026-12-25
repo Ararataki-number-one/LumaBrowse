@@ -8,6 +8,7 @@ import {
   Globe,
   KeyRound,
   Layers,
+  LocateFixed,
   Pencil,
   Play,
   Plus,
@@ -489,7 +490,7 @@ export const ProfileDetailDrawer: React.FC = () => {
       label: 'User-Agent',
       full: true,
       value: (
-        <span className="luma-selectable text-[11.5px] text-ink-secondary break-all">
+        <span className="luma-selectable text-[11.5px] text-ink-secondary break-words leading-relaxed">
           {fp.userAgent}
         </span>
       ),
@@ -555,7 +556,11 @@ export const ProfileDetailDrawer: React.FC = () => {
               variant={runningSession ? 'outline' : 'primary'}
               onClick={() => void handleOpenOrFocus()}
             >
-              <Play className="h-3 w-3" />
+              {runningSession ? (
+                <LocateFixed className="h-3 w-3 text-accent" />
+              ) : (
+                <Play className="h-3 w-3" />
+              )}
               <span>{runningSession ? '定位' : '打开'}</span>
             </Button>
             {runningSession && (
@@ -760,7 +765,7 @@ export const ProfileDetailDrawer: React.FC = () => {
               <div className="flex flex-wrap gap-1.5">
                 <Badge variant={kernelMeta.isFingerprintPatched ? 'success' : 'accent'}>
                   {kernelMeta.isFingerprintPatched
-                    ? '✓ C++ 底层指纹核（零 JS 谎言）'
+                    ? '✓ C++ 底层指纹核'
                     : '○ CDP + Stealth 模式'}
                 </Badge>
                 <Badge variant={hasVersionMismatch ? 'warning' : 'success'}>
@@ -1007,25 +1012,123 @@ export const ProfileDetailDrawer: React.FC = () => {
                   暂无关联平台账号，可在左侧「平台账号」页绑定该窗口并托管加密密码与 2FA。
                 </div>
               ) : (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2.5">
                   {linkedAccounts.map((acc) => {
                     const totp = totpMap[acc.id];
+                    const rem = totp?.remaining ?? 0;
+                    const pct = Math.max(0, Math.min(100, (rem / 30) * 100));
                     return (
                       <div
                         key={acc.id}
-                        className="flex items-center justify-between gap-2.5 rounded-[9px] bg-subtle border border-hairline px-3 py-2.5"
+                        data-testid={`drawer-account-card-${acc.id}`}
+                        className="rounded-[11px] bg-subtle border border-strong/70 p-3 flex flex-col gap-2.5"
                       >
-                        <div className="min-w-0">
-                          <div className="truncate text-[12.5px] font-semibold text-ink">
-                            {acc.platform} · {acc.username}
-                          </div>
-                          {totp && (
-                            <div className="tabular-nums mt-0.5 text-[12.5px] font-bold text-accent">
-                              2FA: {totp.code.slice(0, 3)} {totp.code.slice(3)} ({totp.remaining}s)
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant="accent" className="py-0 text-[10.5px]">
+                                {acc.platform}
+                              </Badge>
+                              <span className="truncate text-[13px] font-semibold text-ink">
+                                {acc.username}
+                              </span>
                             </div>
+                            {acc.url && (
+                              <div className="mt-0.5 truncate text-[11px] text-ink-muted">
+                                {acc.url}
+                              </div>
+                            )}
+                          </div>
+                          {acc.url && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              data-testid={`drawer-acc-open-url-${acc.id}`}
+                              onClick={async () => {
+                                try {
+                                  if (runningSession) {
+                                    await api.createProfileTab(profile.id, acc.url);
+                                    toast.success(`已在当前运行窗口打开 ${acc.platform} 登录页`);
+                                  } else {
+                                    await api.openProfile(profile.id);
+                                    toast.success(`正在启动窗口以打开 ${acc.platform}`);
+                                  }
+                                } catch (e) {
+                                  toast.error(String(e));
+                                }
+                              }}
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span>直开登录页</span>
+                            </Button>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+
+                        {acc.hasTotp && (
+                          <div className="rounded-[9px] bg-canvas border border-hairline px-3 py-2 flex items-center justify-between gap-3">
+                            <div className="flex flex-col gap-1 min-w-0 flex-1">
+                              <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                                <span>动态 2FA 验证码</span>
+                                <span
+                                  className={cn(
+                                    'tabular-nums font-semibold',
+                                    rem <= 5 ? 'text-warning' : 'text-ink-secondary'
+                                  )}
+                                >
+                                  {totp ? `${rem}s 后刷新` : '计算中...'}
+                                </span>
+                              </div>
+                              <div
+                                data-testid={`drawer-totp-code-${acc.id}`}
+                                className="tabular-nums font-mono text-[22px] font-bold tracking-[0.14em] text-accent leading-tight"
+                              >
+                                {totp
+                                  ? `${totp.code.slice(0, 3)} ${totp.code.slice(3)}`
+                                  : '••• •••'}
+                              </div>
+                              <div className="h-1 w-full overflow-hidden rounded-full bg-subtle mt-0.5">
+                                <div
+                                  style={{ width: `${pct}%` }}
+                                  className={cn(
+                                    'h-full rounded-full transition-[width] duration-700 ease-linear',
+                                    rem <= 5 ? 'bg-warning' : 'bg-accent'
+                                  )}
+                                />
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              data-testid={`drawer-copy-2fa-${acc.id}`}
+                              onClick={async () => {
+                                const res = await api.copyAccountTotp(acc.id);
+                                toast.success(`2FA 验证码 ${res.code} 已复制`);
+                              }}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>复制 2FA</span>
+                            </Button>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={async () => {
+                              try {
+                                if (isTauriRuntime()) await api.copyToClipboard(acc.username);
+                                else if (navigator.clipboard)
+                                  await navigator.clipboard.writeText(acc.username);
+                                toast.success('已复制账号用户名');
+                              } catch (e) {
+                                toast.error(String(e));
+                              }
+                            }}
+                          >
+                            <Copy className="h-3 w-3" />
+                            <span>复制账号</span>
+                          </Button>
                           {acc.hasPassword && (
                             <Button
                               size="xs"
@@ -1036,19 +1139,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                               }}
                             >
                               <Copy className="h-3 w-3" />
-                              <span>密码</span>
-                            </Button>
-                          )}
-                          {acc.hasTotp && (
-                            <Button
-                              size="xs"
-                              variant="accent"
-                              onClick={async () => {
-                                const res = await api.copyAccountTotp(acc.id);
-                                toast.success(`2FA 验证码 ${res.code} 已复制`);
-                              }}
-                            >
-                              复制 2FA
+                              <span>复制密码</span>
                             </Button>
                           )}
                         </div>

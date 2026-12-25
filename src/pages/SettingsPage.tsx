@@ -1,29 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
-  App as AntApp,
-  Button,
-  Divider,
-  Input,
-  Radio,
-  Select,
-  Space,
-  Switch,
-  Table,
-  Tag,
-} from 'antd';
-import {
+  AlertTriangle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
   HelpCircle,
   Keyboard,
   Palette,
   RotateCcw,
-  ShieldAlert,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { CloseBehavior, EngineFamily, ThemeMode } from '../api/types';
-import { useAppStore } from '../store/useAppStore';
+import { cn } from '../lib/cn';
+import {
+  loadDefaultStartPage,
+  saveDefaultStartPage,
+  useAppStore,
+  type NavPage,
+} from '../store/useAppStore';
 import { formatTimestamp } from '../theme/tokens';
 import {
   DEFAULT_SHORTCUTS,
@@ -32,27 +29,80 @@ import {
   resolveShortcuts,
   type ShortcutActionId,
 } from '../utils/shortcuts';
+import { Badge, Button, Input, SegmentedTabs, Select, Switch, toast } from '../components/ui';
+
+const BIG_THEME_CARDS: Array<{
+  mode: ThemeMode;
+  title: string;
+  desc: string;
+  shellBg: string;
+  canvasBg: string;
+  accentBg: string;
+  barBg: string;
+}> = [
+  {
+    mode: 'light',
+    title: '纯净浅色',
+    desc: '云母浅灰壳体 + 纯白工作画布 + 黛蓝主控',
+    shellBg: '#ECEFF4',
+    canvasBg: '#FFFFFF',
+    accentBg: '#2563EB',
+    barBg: '#E2E8F0',
+  },
+  {
+    mode: 'dark',
+    title: '曜石深色',
+    desc: '深邃曜石底色 + 抬升画布 + 顶边折射高光',
+    shellBg: '#090B10',
+    canvasBg: '#121620',
+    accentBg: '#60A5FA',
+    barBg: '#1E2534',
+  },
+  {
+    mode: 'warm',
+    title: '暖砂纸感',
+    desc: '低蓝光米瓷纸感 + 暖铜点缀 + 苔绿健康态',
+    shellBg: '#EAE2D3',
+    canvasBg: '#FBF8F2',
+    accentBg: '#B45309',
+    barBg: '#E5DBC8',
+  },
+];
+
+const START_PAGE_OPTIONS: Array<{ value: NavPage; label: string }> = [
+  { value: 'windows', label: '浏览器窗口（默认）' },
+  { value: 'projects', label: '项目管理' },
+  { value: 'proxies', label: '代理 IP' },
+  { value: 'accounts', label: '平台账号' },
+  { value: 'extensions', label: '扩展库' },
+  { value: 'kernels', label: '内核中心' },
+  { value: 'data', label: '数据管理' },
+  { value: 'api', label: 'API & AI MCP' },
+];
 
 export const SettingsPage: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const {
-    bootstrap,
-    setThemeMode,
-    savePreferences,
-    setShortcutsHelpOpen,
-    refreshState,
-  } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const reduceTransparency = useAppStore((s) => s.reduceTransparency);
+  const setThemeMode = useAppStore((s) => s.setThemeMode);
+  const setReduceTransparency = useAppStore((s) => s.setReduceTransparency);
+  const savePreferences = useAppStore((s) => s.savePreferences);
+  const setShortcutsHelpOpen = useAppStore((s) => s.setShortcutsHelpOpen);
+  const refreshState = useAppStore((s) => s.refreshState);
 
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [recorderError, setRecorderError] = useState<string>('');
+  const [defaultStartPage, setDefaultStartPage] = useState<NavPage>(loadDefaultStartPage);
+  const [workspaceVal, setWorkspaceVal] = useState<string>(bootstrap?.prefs.workspace ?? '');
+  const [logPage, setLogPage] = useState(1);
 
   const prefs = bootstrap?.prefs;
   const activities = bootstrap?.activities ?? [];
 
-  const shortcuts = useMemo(
-    () => resolveShortcuts(prefs?.shortcuts),
-    [prefs?.shortcuts]
-  );
+  useEffect(() => {
+    if (prefs?.workspace !== undefined) setWorkspaceVal(prefs.workspace);
+  }, [prefs?.workspace]);
+
+  const shortcuts = useMemo(() => resolveShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);
 
   useEffect(() => {
     if (!recordingId) {
@@ -76,20 +126,19 @@ export const SettingsPage: React.FC = () => {
       if (result.error || !result.combo) {
         const msg = result.error || '无效的快捷键组合';
         setRecorderError(msg);
-        message.warning(msg);
+        toast.warning(msg);
         return;
       }
 
       const nextCombo = result.combo;
       const conflictDef = SHORTCUT_DEFINITIONS.find(
         (d) =>
-          d.id !== recordingId &&
-          shortcuts[d.id].toLowerCase() === nextCombo.toLowerCase()
+          d.id !== recordingId && shortcuts[d.id].toLowerCase() === nextCombo.toLowerCase()
       );
       if (conflictDef) {
         const msg = `快捷键冲突：${nextCombo} 已被「${conflictDef.label}」占用，请改用其他组合键`;
         setRecorderError(msg);
-        message.error(msg);
+        toast.error(msg);
         return;
       }
 
@@ -98,7 +147,7 @@ export const SettingsPage: React.FC = () => {
       setRecordingId(null);
       setRecorderError('');
       void savePreferences({ shortcuts: nextMap }).then(() => {
-        message.success(`已将「${targetDef?.label || recordingId}」快捷键更新为 ${nextCombo}`);
+        toast.success(`已将「${targetDef?.label || recordingId}」快捷键更新为 ${nextCombo}`);
       });
     };
 
@@ -107,7 +156,7 @@ export const SettingsPage: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown, true);
       delete document.body.dataset.lumaRecordingShortcut;
     };
-  }, [message, recordingId, savePreferences, shortcuts]);
+  }, [recordingId, savePreferences, shortcuts]);
 
   if (!prefs) return null;
 
@@ -115,164 +164,256 @@ export const SettingsPage: React.FC = () => {
     (d) => shortcuts[d.id].toLowerCase() === DEFAULT_SHORTCUTS[d.id].toLowerCase()
   );
 
+  const logPageSize = 8;
+  const maxLogPage = Math.max(1, Math.ceil(activities.length / logPageSize));
+  const safeLogPage = Math.min(logPage, maxLogPage);
+  const pagedLogs = activities.slice((safeLogPage - 1) * logPageSize, safeLogPage * logPageSize);
+
   return (
-    <div className="luma-page-scroll">
-      <div style={{ maxWidth: 880, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Appearance */}
-        <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div
-            style={{
-              fontSize: 15,
-              fontWeight: 650,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              marginBottom: 12,
-            }}
-          >
-            <Palette size={16} color="var(--luma-accent)" />
-            <span>外观主题与工作区展示</span>
+    <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+      <div className="mx-auto flex max-w-[880px] flex-col gap-3.5 pb-6">
+        {/* Card 1: Edge-Style Appearance & 3 Big Theme Swatches */}
+        <section
+          data-testid="settings-appearance-card"
+          className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-4"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Palette className="h-4 w-4 text-accent" />
+              <h2 className="m-0 text-[14.5px] font-semibold text-ink">外观主题与桌面材质</h2>
+            </div>
+            <Button
+              size="xs"
+              variant={prefs.theme === 'system' ? 'accent' : 'outline'}
+              data-testid="settings-theme-system"
+              onClick={() => void setThemeMode('system')}
+            >
+              {prefs.theme === 'system' && <Check className="h-3 w-3" />}
+              <span>跟随 Windows 系统</span>
+            </Button>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {BIG_THEME_CARDS.map((card) => {
+              const active = prefs.theme === card.mode;
+              return (
+                <button
+                  key={card.mode}
+                  type="button"
+                  data-testid={`settings-theme-card-${card.mode}`}
+                  onClick={() => void setThemeMode(card.mode)}
+                  className={cn(
+                    'flex flex-col gap-2 rounded-[10px] border p-3 text-left transition-all cursor-pointer',
+                    active
+                      ? 'border-accent bg-accent-soft/55 shadow-[0_1px_4px_rgba(0,0,0,0.05)]'
+                      : 'border-hairline bg-subtle/50 hover:border-strong hover:bg-hover/50'
+                  )}
+                >
+                  {/* Mini desktop frame preview */}
+                  <div
+                    className="flex h-[54px] w-full overflow-hidden rounded-[7px] border border-strong/35 p-1 gap-1"
+                    style={{ background: card.shellBg }}
+                  >
+                    <div className="w-[26%] flex flex-col gap-1 py-0.5 px-0.5">
+                      <div
+                        className="h-2 w-full rounded-[3px]"
+                        style={{ background: card.accentBg }}
+                      />
+                      <div
+                        className="h-1.5 w-4/5 rounded-[2px] opacity-65"
+                        style={{ background: card.barBg }}
+                      />
+                      <div
+                        className="h-1.5 w-3/5 rounded-[2px] opacity-45"
+                        style={{ background: card.barBg }}
+                      />
+                    </div>
+                    <div
+                      className="flex-1 rounded-[5px] p-1.5 flex flex-col gap-1 border border-black/5"
+                      style={{ background: card.canvasBg }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <div
+                          className="h-1.5 w-10 rounded-full"
+                          style={{ background: card.barBg }}
+                        />
+                        <div
+                          className="h-2 w-2 rounded-full"
+                          style={{ background: card.accentBg }}
+                        />
+                      </div>
+                      <div
+                        className="h-1.5 w-full rounded-full opacity-55"
+                        style={{ background: card.barBg }}
+                      />
+                      <div
+                        className="h-1.5 w-3/4 rounded-full opacity-40"
+                        style={{ background: card.barBg }}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[13px] font-semibold text-ink">{card.title}</span>
+                    {active && <Badge variant="accent">当前</Badge>}
+                  </div>
+                  <div className="text-[11px] text-ink-muted leading-snug">{card.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="divide-y divide-hairline border-t border-hairline">
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <div>
-                <div style={{ fontWeight: 500 }}>界面主题</div>
-                <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-                  同步切换控制台与 Windows 11 DWM 原生深浅边框色
+                <div className="text-[13px] font-medium text-ink">降低透明度（实色表面）</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  关闭 Windows 11 Mica Alt 云母透明与毛玻璃，提升暗光与高对比阅读体验
                 </div>
               </div>
-              <Radio.Group
-                optionType="button"
-                buttonStyle="solid"
-                value={prefs.theme}
-                onChange={(e) => void setThemeMode(e.target.value as ThemeMode)}
-                options={[
-                  { label: '浅色', value: 'light' },
-                  { label: '深色', value: 'dark' },
-                  { label: '跟随系统', value: 'system' },
-                ]}
+              <Switch
+                aria-label="降低透明度"
+                data-testid="settings-reduce-transparency"
+                checked={reduceTransparency}
+                onCheckedChange={(v) => void setReduceTransparency(v)}
               />
             </div>
 
-            <Divider style={{ margin: '4px 0' }} />
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <div>
-                <div style={{ fontWeight: 500 }}>本地工作区名称</div>
-                <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+                <div className="text-[13px] font-medium text-ink">本地工作区名称</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
                   仅保存在本机，无云端账号强制绑定
                 </div>
               </div>
               <Input
-                style={{ width: 220 }}
-                defaultValue={prefs.workspace}
-                onBlur={(e) => {
-                  const val = e.target.value.trim();
+                size="sm"
+                containerClassName="w-[220px]"
+                className="w-[220px]"
+                value={workspaceVal}
+                onChange={(e) => setWorkspaceVal(e.target.value)}
+                onBlur={() => {
+                  const val = workspaceVal.trim();
                   if (val && val !== prefs.workspace) {
                     void savePreferences({ workspace: val });
-                    message.success('已更新工作区名称');
+                    toast.success('已更新工作区名称');
                   }
                 }}
               />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <div>
-                <div style={{ fontWeight: 500 }}>表格紧凑模式</div>
-                <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-                  适合同时管理大量窗口时提高单屏密度
+                <div className="text-[13px] font-medium text-ink">表格紧凑模式</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  适合同时管理大量窗口时提高单屏可见行数
                 </div>
               </div>
               <Switch
+                aria-label="表格紧凑模式"
                 checked={prefs.compact}
-                onChange={(v) => void savePreferences({ compact: v })}
+                onCheckedChange={(v) => void savePreferences({ compact: v })}
               />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div className="flex items-center justify-between gap-4 pt-2.5">
               <div>
-                <div style={{ fontWeight: 500 }}>隐藏窗口备注列</div>
-                <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+                <div className="text-[13px] font-medium text-ink">隐藏窗口备注列</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
                   录屏或共享屏幕时可一键隐藏敏感备注文本
                 </div>
               </div>
               <Switch
+                aria-label="隐藏窗口备注列"
                 checked={prefs.hideNotes}
-                onChange={(v) => void savePreferences({ hideNotes: v })}
+                onCheckedChange={(v) => void savePreferences({ hideNotes: v })}
               />
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* System Tray & Close Guard Behavior */}
-        <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div
-            style={{
-              fontSize: 15,
-              fontWeight: 650,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              marginBottom: 12,
-            }}
-          >
-            <ShieldAlert size={16} color="var(--luma-accent)" />
-            <span>系统托盘与关闭主窗口护栏</span>
+        {/* Card 2: Startup Default Page & Close Guard */}
+        <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <Compass className="h-4 w-4 text-accent" />
+            <h2 className="m-0 text-[14.5px] font-semibold text-ink">启动页与主窗口护栏</h2>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-            <div>
-              <div style={{ fontWeight: 500 }}>点击右上角 × 关闭主控台时</div>
-              <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-                保护正在运行的独立隔离浏览器窗口，防止误触主窗导致多开店铺会话中断
+
+          <div className="divide-y divide-hairline">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+              <div>
+                <div className="text-[13px] font-medium text-ink">启动时默认打开页面</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  自定义每次冷启动进入 LumaBrowse 后首先呈现的工作台页面
+                </div>
+              </div>
+              <Select
+                aria-label="启动时默认打开页面"
+                data-testid="default-start-page-select"
+                className="w-[210px]"
+                value={defaultStartPage}
+                onValueChange={(v) => {
+                  if (!v) return;
+                  const next = v as NavPage;
+                  setDefaultStartPage(next);
+                  saveDefaultStartPage(next);
+                  const label =
+                    START_PAGE_OPTIONS.find((o) => o.value === next)?.label ?? next;
+                  toast.success(`下次启动将默认打开「${label}」`);
+                }}
+                options={START_PAGE_OPTIONS}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+              <div>
+                <div className="text-[13px] font-medium text-ink">
+                  点击右上角 × 关闭主控台时
+                </div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  保护正在运行的独立隔离浏览器窗口，防止误触主窗导致多开店铺会话中断
+                </div>
+              </div>
+              <div data-testid="close-behavior-group">
+                <SegmentedTabs
+                  aria-label="关闭主窗口策略"
+                  value={prefs.closeBehavior || 'ask'}
+                  onValueChange={(v) => {
+                    void savePreferences({ closeBehavior: v as CloseBehavior });
+                    toast.success('已更新主窗口关闭行为策略');
+                  }}
+                  items={[
+                    { value: 'ask', label: '有运行窗口时询问' },
+                    { value: 'tray', label: '最小化到托盘' },
+                    { value: 'exit', label: '直接退出' },
+                  ]}
+                />
               </div>
             </div>
-            <Radio.Group
-              data-testid="close-behavior-group"
-              optionType="button"
-              buttonStyle="solid"
-              value={prefs.closeBehavior || 'ask'}
-              onChange={(e) => {
-                const next = e.target.value as CloseBehavior;
-                void savePreferences({ closeBehavior: next });
-                message.success('已更新主窗口关闭行为策略');
-              }}
-              options={[
-                { label: '有运行窗口时询问', value: 'ask' },
-                { label: '最小化到托盘', value: 'tray' },
-                { label: '直接退出', value: 'exit' },
-              ]}
-            />
           </div>
-        </div>
+        </section>
 
-        {/* Engine & Launch Behavior */}
-        <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div
-            style={{
-              fontSize: 15,
-              fontWeight: 650,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              marginBottom: 12,
-            }}
-          >
-            <SlidersHorizontal size={16} color="var(--luma-accent)" />
-            <span>默认内核与启动策略</span>
+        {/* Card 3: Default Engine & Proxy Preflight */}
+        <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="h-4 w-4 text-accent" />
+            <h2 className="m-0 text-[14.5px] font-semibold text-ink">默认内核与启动策略</h2>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+
+          <div className="divide-y divide-hairline">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
               <div>
-                <div style={{ fontWeight: 500 }}>新建窗口默认内核</div>
-                <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+                <div className="text-[13px] font-medium text-ink">新建窗口默认内核</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
                   100% 真实独立外部内核进程，绝不使用 WebView2 假浏览壳
                 </div>
               </div>
               <Select
-                style={{ width: 250 }}
+                aria-label="新建窗口默认内核"
+                className="w-[244px]"
                 value={prefs.defaultEngine}
-                onChange={(v) => void savePreferences({ defaultEngine: v as EngineFamily })}
+                onValueChange={(v) => {
+                  if (v) void savePreferences({ defaultEngine: v as EngineFamily });
+                }}
                 options={[
                   { value: 'chromium', label: 'Fingerprint-Chromium / Chrome' },
                   { value: 'camoucat', label: 'Camoucat (Gecko C++ 高风控)' },
@@ -280,112 +421,104 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div className="flex items-center justify-between gap-4 pt-3">
               <div>
-                <div style={{ fontWeight: 500 }}>打开窗口前先检测代理连通性</div>
-                <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+                <div className="text-[13px] font-medium text-ink">打开窗口前先检测代理连通性</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
                   若绑定代理不可达则提前拦截启动，防止意外暴露或登录失败
                 </div>
               </div>
               <Switch
+                aria-label="打开窗口前先检测代理连通性"
                 checked={prefs.checkProxyBeforeOpen}
-                onChange={(v) => void savePreferences({ checkProxyBeforeOpen: v })}
+                onCheckedChange={(v) => void savePreferences({ checkProxyBeforeOpen: v })}
               />
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Interactive Custom Shortcuts Recorder */}
-        <div
-          className="luma-surface-card"
+        {/* Card 4: Custom Global Shortcuts Recorder */}
+        <section
           data-testid="shortcuts-settings-card"
-          style={{ padding: '16px 18px' }}
+          className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3"
         >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              flexWrap: 'wrap',
-              marginBottom: 10,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Keyboard size={16} color="var(--luma-accent)" />
-              <span style={{ fontSize: 15, fontWeight: 650 }}>自定义全局快捷键</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Keyboard className="h-4 w-4 text-accent" />
+              <h2 className="m-0 text-[14.5px] font-semibold text-ink">自定义全局快捷键</h2>
             </div>
-            <Space size={8}>
-              <Button
-                size="small"
-                icon={<HelpCircle size={13} />}
-                onClick={() => setShortcutsHelpOpen(true)}
-              >
-                打开速查卡
+            <div className="flex items-center gap-1.5">
+              <Button size="xs" variant="outline" onClick={() => setShortcutsHelpOpen(true)}>
+                <HelpCircle className="h-3 w-3" />
+                <span>打开速查卡</span>
               </Button>
               <Button
-                size="small"
-                icon={<RotateCcw size={13} />}
+                size="xs"
+                variant="outline"
                 data-testid="reset-shortcuts-btn"
                 disabled={isDefaultShortcuts}
                 onClick={() => {
                   setRecordingId(null);
                   setRecorderError('');
                   void savePreferences({ shortcuts: { ...DEFAULT_SHORTCUTS } });
-                  message.success('已恢复全部默认快捷键');
+                  toast.success('已恢复全部默认快捷键');
                 }}
               >
-                恢复默认快捷键
+                <RotateCcw className="h-3 w-3" />
+                <span>恢复默认快捷键</span>
               </Button>
-            </Space>
+            </div>
           </div>
 
-          <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginBottom: 10 }}>
+          <p className="m-0 text-[12px] text-ink-muted">
             点击任意快捷键槽位后按下新组合键即可实时录制，内置冲突校验与防单键误触保护，持久化保存跨重启生效。
-          </div>
+          </p>
 
           {recorderError && (
-            <Alert
-              type="warning"
-              showIcon
-              closable
+            <div
               data-testid="shortcut-recorder-error"
-              onClose={() => setRecorderError('')}
-              message={recorderError}
-              style={{ marginBottom: 10 }}
-            />
+              className="flex items-center justify-between gap-2 rounded-[9px] border border-warning/35 bg-warning-soft px-3 py-2 text-[12px] text-warning"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{recorderError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setRecorderError('')}
+                className="text-[11px] underline cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="flex flex-col gap-1.5">
             {SHORTCUT_DEFINITIONS.map((def) => {
               const isRec = recordingId === def.id;
               return (
                 <div
                   key={def.id}
-                  className="luma-subtle-box"
-                  style={{
-                    padding: '9px 12px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                  }}
+                  className="flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
                 >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 550, fontSize: 13 }}>{def.label}</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
-                      {def.desc}
-                    </div>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-ink">{def.label}</div>
+                    <div className="text-[11.5px] text-ink-muted">{def.desc}</div>
                   </div>
                   <button
                     type="button"
                     data-testid={`shortcut-slot-${def.id}`}
                     data-recording={isRec ? 'true' : 'false'}
-                    className={`luma-shortcut-recorder${isRec ? ' recording' : ''}`}
                     onClick={() => {
                       setRecorderError('');
                       setRecordingId((cur) => (cur === def.id ? null : def.id));
                     }}
+                    className={cn(
+                      'shrink-0 rounded-[7px] border px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors cursor-pointer',
+                      isRec
+                        ? 'border-accent bg-accent-soft text-accent'
+                        : 'border-strong bg-canvas text-ink hover:border-accent'
+                    )}
                   >
                     {isRec ? '请按下新组合键 (Esc 取消)...' : shortcuts[def.id]}
                   </button>
@@ -393,71 +526,100 @@ export const SettingsPage: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        </section>
 
-        {/* Activity Log History */}
-        <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: 10,
-            }}
-          >
-            <span style={{ fontSize: 15, fontWeight: 650 }}>
+        {/* Card 5: Activity Log History (Lightweight Semantic Table) */}
+        <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="m-0 text-[14.5px] font-semibold text-ink">
               最近操作与系统日志 ({activities.length})
-            </span>
+            </h2>
             <Button
-              size="small"
-              icon={<Trash2 size={13} />}
+              size="xs"
+              variant="outline"
               disabled={activities.length === 0}
               onClick={async () => {
                 await api.clearActivities();
                 await refreshState();
-                message.success('已清空系统日志');
+                toast.success('已清空系统日志');
               }}
             >
-              清空日志
+              <Trash2 className="h-3 w-3" />
+              <span>清空日志</span>
             </Button>
           </div>
-          <Table
-            rowKey="id"
-            size="small"
-            pagination={{ pageSize: 8 }}
-            dataSource={activities}
-            columns={[
-              {
-                title: '时间',
-                dataIndex: 'at',
-                width: 155,
-                render: (t: number) => <span className="tabular-nums">{formatTimestamp(t)}</span>,
-              },
-              {
-                title: '级别',
-                dataIndex: 'level',
-                width: 80,
-                render: (lv: string) => (
-                  <Tag
-                    color={
-                      lv === 'error'
-                        ? 'red'
-                        : lv === 'warn'
-                          ? 'orange'
-                          : lv === 'success'
-                            ? 'green'
-                            : 'blue'
-                    }
-                    style={{ margin: 0 }}
-                  >
-                    {lv}
-                  </Tag>
-                ),
-              },
-              { title: '事件内容', dataIndex: 'message' },
-            ]}
-          />
-        </div>
+
+          <div className="overflow-hidden rounded-[9px] border border-hairline">
+            <table className="w-full border-collapse text-left text-[12px]">
+              <thead className="bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
+                <tr>
+                  <th className="py-2 px-3 font-semibold w-[156px]">时间</th>
+                  <th className="py-2 px-3 font-semibold w-[82px]">级别</th>
+                  <th className="py-2 px-3 font-semibold">事件内容</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {pagedLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="py-6 text-center text-ink-muted">
+                      暂无操作日志
+                    </td>
+                  </tr>
+                ) : (
+                  pagedLogs.map((item) => (
+                    <tr key={item.id} className="hover:bg-subtle/60">
+                      <td className="py-2 px-3 tabular-nums text-ink-secondary whitespace-nowrap">
+                        {formatTimestamp(item.at)}
+                      </td>
+                      <td className="py-2 px-3">
+                        <Badge
+                          variant={
+                            item.level === 'error'
+                              ? 'danger'
+                              : item.level === 'warn'
+                                ? 'warning'
+                                : item.level === 'success'
+                                  ? 'success'
+                                  : 'accent'
+                          }
+                        >
+                          {item.level}
+                        </Badge>
+                      </td>
+                      <td className="py-2 px-3 text-ink break-words">{item.message}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {activities.length > logPageSize && (
+            <div className="flex items-center justify-end gap-1.5 text-[11.5px] text-ink-secondary tabular-nums">
+              <Button
+                size="icon-xs"
+                variant="outline"
+                aria-label="上一页日志"
+                disabled={safeLogPage <= 1}
+                onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <span className="px-1.5">
+                {safeLogPage} / {maxLogPage}
+              </span>
+              <Button
+                size="icon-xs"
+                variant="outline"
+                aria-label="下一页日志"
+                disabled={safeLogPage >= maxLogPage}
+                onClick={() => setLogPage((p) => Math.min(maxLogPage, p + 1))}
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

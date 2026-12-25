@@ -81,7 +81,7 @@ export const BatchProgressPill: React.FC = () => {
       data-batch-percent={pct}
       data-batch-paused={hoverPaused ? '1' : '0'}
       data-batch-lifted={liftedBottom !== null ? '1' : '0'}
-      style={{ bottom: liftedBottom !== null ? liftedBottom : 56 }}
+      style={{ bottom: liftedBottom !== null ? liftedBottom : 68 }}
       role="status"
       aria-live="polite"
       onMouseEnter={pauseAutoClear}
@@ -166,7 +166,7 @@ export const BatchProgressPill: React.FC = () => {
             </>
           )}
         </span>
-        {task.detail && (
+        {task.detail && !/^可用\s*\d+\s*\/\s*异常\s*\d+$/.test(task.detail.trim()) && (
           <span className="truncate max-w-[165px] text-ink-muted">{task.detail}</span>
         )}
       </div>

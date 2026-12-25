@@ -600,8 +600,8 @@ async function main() {
 
       // Now open ProfileDetailDrawer -> Accounts & Cookie tab -> test UI Cookie Import Modal + Live Preview!
       await page.click('[data-testid="inspect-profile-btn-1"]');
-      await page.waitForSelector('.ant-drawer-content', { timeout: 6000 });
-      await page.locator('.ant-drawer-content .ant-tabs-tab', { hasText: '账号与 Cookie' }).click();
+      await page.waitForSelector('[data-testid="profile-detail-drawer"]', { timeout: 6000 });
+      await page.locator('[data-testid="profile-detail-drawer"] button', { hasText: '账号与 Cookie' }).click();
       await page.waitForSelector('[data-testid="drawer-cookie-import-btn"]', { timeout: 6000 });
       await page.click('[data-testid="drawer-cookie-import-btn"]');
       await page.waitForSelector('[data-testid="cookie-import-modal"]', { timeout: 5000 });
@@ -612,11 +612,11 @@ async function main() {
       const shotCkPreview = path.join(OUT_DIR, '01-cookie-import-preview.png');
       await page.screenshot({ path: shotCkPreview });
       report.screenshots.push(shotCkPreview);
-      await page.locator('.ant-modal-footer .ant-btn-primary').click();
+      await page.locator('[data-testid="cookie-import-modal"] button', { hasText: '确认导入' }).click();
       await page.waitForTimeout(600);
 
       // Verify UI DOM shows live CDP badge + masked values, ZERO plaintext secrets!
-      const drawerCookieDom = await page.evaluate(() => document.querySelector('.ant-drawer-content')?.innerText || '');
+      const drawerCookieDom = await page.evaluate(() => document.querySelector('[data-testid="profile-detail-drawer"]')?.innerText || '');
       if (drawerCookieDom.includes('LiveSecretVal77') || drawerCookieDom.includes('OfflineSecretVal99')) {
         throw new Error('SECURITY VIOLATION: Plaintext cookie leaked into Drawer DOM!');
       }
@@ -657,7 +657,7 @@ async function main() {
         throw new Error(`Cleared cookies still present! got: ${JSON.stringify(clearedEcho)}`);
       }
 
-      await page.click('.ant-drawer-close');
+      await page.click('[data-testid="sheet-close"]');
       await page.waitForTimeout(250);
       report.loops.loop1_cookies = {
         offlineInjected: true,
@@ -742,7 +742,7 @@ async function main() {
     const shotExtMount = path.join(OUT_DIR, '03-extensions-batch-mount.png');
     await page.screenshot({ path: shotExtMount });
     report.screenshots.push(shotExtMount);
-    await page.locator('.ant-modal-footer .ant-btn-primary').click();
+    await page.locator('[role="dialog"] button', { hasText: '保存挂载' }).click();
     await page.waitForTimeout(500);
     const shotExtPage = path.join(OUT_DIR, '04-extensions-page.png');
     await page.screenshot({ path: shotExtPage });
@@ -929,6 +929,8 @@ async function main() {
     );
 
     await page.click('[data-nav="data"]');
+    await page.waitForSelector('[data-testid="data-tab-migrate"]', { timeout: 6000 });
+    await page.click('[data-testid="data-tab-migrate"]');
     await page.waitForSelector('[data-testid="v12-path-popover-btn"]', { timeout: 6000 });
     await page.click('[data-testid="v12-path-popover-btn"]');
     await page.waitForSelector('[data-testid="v12-manual-path-input"]', { timeout: 5000 });
@@ -986,6 +988,8 @@ async function main() {
     await page.waitForTimeout(300);
 
     // Open Backup Diff Modal in DataPage UI!
+    await page.click('[data-testid="data-tab-backup"]');
+    await page.waitForSelector('[data-testid="backup-path-popover-btn"]', { timeout: 5000 });
     await page.click('[data-testid="backup-path-popover-btn"]');
     await page.waitForSelector('[data-testid="backup-manual-path-input"]', { timeout: 5000 });
     await page.fill('[data-testid="backup-manual-path-input"]', bakPath);
@@ -997,7 +1001,7 @@ async function main() {
     report.screenshots.push(shotDiff);
 
     // Confirm restore in UI Modal!
-    await page.locator('.ant-modal-footer .ant-btn-primary').click();
+    await page.locator('[role="dialog"] button', { hasText: '确认覆盖恢复' }).click();
     await page.waitForTimeout(550);
     const bootRestored = await tauriInvoke(page, 'get_bootstrap_state');
     const p1Restored = bootRestored.profiles.find((p) => p.id === 1);

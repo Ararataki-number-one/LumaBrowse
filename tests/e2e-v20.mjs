@@ -66,8 +66,8 @@ async function assertNoOverflow(page, label, checkTableHorizontal = false) {
     const body = document.body;
     const topbar = document.querySelector('.luma-topbar');
     const tableScrollEl =
-      document.querySelector('.luma-table-wrap .ant-table-content') ||
-      document.querySelector('.luma-table-wrap .ant-table-body');
+      document.querySelector('[data-testid="windows-table"]')?.parentElement ||
+      document.querySelector('.luma-table-wrap');
     return {
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
@@ -160,24 +160,26 @@ async function runPartAPreview(report) {
 
     // Command palette
     await page.click('[data-testid="topbar-cmd-k"]');
-    await page.waitForSelector('.ant-modal', { timeout: 5000 });
+    await page.waitForSelector('[data-testid="command-palette-dialog"]', { timeout: 5000 });
     await page.waitForTimeout(220);
     await shot('02-cmdk-1440-light.png');
     await page.keyboard.press('Escape');
-    await page.waitForSelector('.ant-modal', { state: 'hidden', timeout: 5000 });
+    await page.waitForSelector('[data-testid="command-palette-dialog"]', { state: 'hidden', timeout: 5000 });
     await page.waitForTimeout(200);
 
     // ProfileDetailDrawer
     await page.click('[data-testid="inspect-profile-btn-1"]');
-    await page.waitForSelector('.ant-drawer-content', { timeout: 5000 });
+    await page.waitForSelector('[data-testid="profile-detail-drawer"]', { timeout: 5000 });
     await page.waitForTimeout(260);
     await shot('03-drawer-1440-light.png');
-    await page.click('.ant-drawer-close');
-    await page.waitForSelector('.ant-drawer-content', { state: 'hidden', timeout: 5000 });
+    await page.click('[data-testid="sheet-close"]');
+    await page.waitForSelector('[data-testid="profile-detail-drawer"]', { state: 'hidden', timeout: 5000 });
     await page.waitForTimeout(220);
 
-    // Create / Editor page
+    // Create / Editor page (via QuickCreateModal -> Advanced 46-item Editor)
     await page.click('[data-testid="sidebar-create-btn"]');
+    await page.waitForSelector('[data-testid="quick-create-advanced-link"]', { timeout: 5000 });
+    await page.click('[data-testid="quick-create-advanced-link"]');
     await page.waitForSelector('[data-testid="editor-name-input"]', { timeout: 5000 });
     await page.waitForTimeout(250);
     await assertNoOverflow(page, 'create-1440-light');
@@ -213,13 +215,15 @@ async function runPartAPreview(report) {
     // Dark theme shots at 1440x900
     await page.click('[data-nav="windows"]');
     await page.waitForTimeout(200);
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await clearHoverAndFocus(page);
     const darkMetrics = await assertNoOverflow(page, 'windows-1440-dark', true);
     if (darkMetrics.theme !== 'dark') throw new Error('Dark theme toggle did not set data-theme=dark');
     await shot('13-windows-1440-dark.png');
 
     await page.click('[data-testid="sidebar-create-btn"]');
+    await page.waitForSelector('[data-testid="quick-create-advanced-link"]', { timeout: 5000 });
+    await page.click('[data-testid="quick-create-advanced-link"]');
     await page.waitForTimeout(250);
     await assertNoOverflow(page, 'create-1440-dark');
     await shot('14-create-1440-dark.png');
@@ -230,7 +234,7 @@ async function runPartAPreview(report) {
     await shot('15-kernels-1440-dark.png');
 
     // Back to Light for 1380x860 (default desktop window), 1280x800, and 960x680
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.click('[data-nav="windows"]');
     await clearHoverAndFocus(page);
 
@@ -265,7 +269,10 @@ async function runPartAPreview(report) {
 
 function verifyDesignMd() {
   const md = fs.readFileSync(path.join(ROOT, 'DESIGN.md'), 'utf8');
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'theme', 'global.css'), 'utf8');
+  const css =
+    fs.readFileSync(path.join(ROOT, 'src', 'theme', 'tokens-v3.css'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'src', 'theme', 'global.css'), 'utf8');
   const paths = [...md.matchAll(/`((?:src\/)[^`]+)`/g)].map((m) => m[1]);
   const vars = [...md.matchAll(/`(--luma-[a-z0-9-]+)`/g)].map((m) => m[1]);
   const missingPaths = paths.filter((p) => !fs.existsSync(path.join(ROOT, p)));
@@ -404,6 +411,8 @@ async function runPartBRealExe(exePath, report) {
 
     // 1. Create a real profile via Rust IPC + redb
     await page.click('[data-testid="sidebar-create-btn"]');
+    await page.waitForSelector('[data-testid="quick-create-advanced-link"]', { timeout: 6000 });
+    await page.click('[data-testid="quick-create-advanced-link"]');
     await page.waitForSelector('[data-testid="editor-name-input"]', { timeout: 10000 });
     await page.fill('[data-testid="editor-name-input"]', 'E2E 东京店铺 01');
     await page.click('[data-testid="editor-save-btn"]');
@@ -412,7 +421,7 @@ async function runPartBRealExe(exePath, report) {
 
     // Check toast position if visible
     const toastTop = await page.evaluate(() => {
-      const el = document.querySelector('.ant-message');
+      const el = document.querySelector('[role="region"], [data-base-ui-toast]');
       return el ? el.getBoundingClientRect().top : null;
     });
     if (toastTop !== null && toastTop > 160) {
@@ -434,9 +443,9 @@ async function runPartBRealExe(exePath, report) {
     const detectedPillText = await page.textContent('[data-testid="topbar-kernel-pill"]');
     const detectedMajorMatch = (detectedPillText || '').match(/\b(1\d{2})\b/);
     await page.click('[data-testid="inspect-profile-btn-1"]');
-    await page.waitForSelector('.ant-drawer-content', { timeout: 5000 });
+    await page.waitForSelector('[data-testid="profile-detail-drawer"]', { timeout: 5000 });
     await page.waitForTimeout(350);
-    const drawerText = await page.textContent('.ant-drawer-content');
+    const drawerText = await page.textContent('[data-testid="profile-detail-drawer"]');
     const drawerKernelTitle = await page.textContent('[data-testid="drawer-kernel-title"]');
     if (detectedMajorMatch && !(drawerText || '').includes(`v${detectedMajorMatch[1]}`)) {
       throw new Error(
@@ -451,8 +460,8 @@ async function runPartBRealExe(exePath, report) {
     const shotDrawer = path.join(OUT_DIR, '18-real-exe-drawer-light.png');
     await page.screenshot({ path: shotDrawer });
     report.screenshots.push(shotDrawer);
-    await page.click('.ant-drawer-close');
-    await page.waitForSelector('.ant-drawer-content', { state: 'hidden', timeout: 5000 });
+    await page.click('[data-testid="sheet-close"]');
+    await page.waitForSelector('[data-testid="profile-detail-drawer"]', { state: 'hidden', timeout: 5000 });
     await page.waitForTimeout(250);
 
     // 4. Smart Batch Import Proxies via real Rust DPAPI backend
@@ -465,7 +474,7 @@ async function runPartBRealExe(exePath, report) {
       'socks5://alice:s3cr3t@127.0.0.1:1080\nhttp://bob:pass99@127.0.0.1:8080'
     );
     await page.waitForTimeout(450);
-    await page.click('.ant-modal-footer .ant-btn-primary');
+    await page.locator('[role="dialog"] button', { hasText: '导入有效代理' }).click();
     await page.waitForTimeout(500);
 
     const proxyDomText = await page.evaluate(() => document.body.innerText);
@@ -485,7 +494,7 @@ async function runPartBRealExe(exePath, report) {
     await page.fill('[data-testid="account-username-input"]', 'qa-seller@luma.test');
     await page.fill('[data-testid="account-password-input"]', 'UltraSecret123!');
     await page.fill('[data-testid="account-totp-input"]', 'JBSWY3DPEHPK3PXP');
-    await page.click('.ant-modal-footer .ant-btn-primary');
+    await page.locator('[role="dialog"] button', { hasText: '安全保存' }).click();
     await page.waitForFunction(
       () => /\d{3}\s\d{3}/.test(document.body.innerText) && document.body.innerText.includes('Amazon JP'),
       null,
@@ -505,7 +514,7 @@ async function runPartBRealExe(exePath, report) {
     // 6. Toggle Dark Mode on real exe & capture WindowsPage (with hover cleared + 0 table horizontal overflow!)
     await page.click('[data-nav="windows"]');
     await page.waitForTimeout(250);
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await clearHoverAndFocus(page);
     await assertNoOverflow(page, 'real-exe-windows-dark', true);
     const shotRealDark = path.join(OUT_DIR, '20-real-exe-windows-dark.png');

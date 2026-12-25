@@ -34,7 +34,7 @@ export const LumaEmptyState: React.FC<LumaEmptyStateProps> = ({
   <div
     data-testid={testId || 'luma-empty-state'}
     className={cn(
-      'flex flex-col items-center justify-center text-center mx-auto max-w-[380px]',
+      'flex flex-col items-center justify-center text-center mx-auto max-w-[460px]',
       compact ? 'py-7 px-4 gap-2' : 'py-12 px-6 gap-2.5'
     )}
   >

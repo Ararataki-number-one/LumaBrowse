@@ -676,10 +676,10 @@ async function main() {
     await page.locator('[data-testid="proxy-group-pill-ungrouped"]').click();
     await page.waitForTimeout(250);
 
-    const rowChecks = page.locator('.ant-table-tbody tr.ant-table-row .ant-checkbox-input');
-    await rowChecks.nth(0).waitFor({ state: 'attached', timeout: 6000 });
-    await rowChecks.nth(0).click({ force: true });
-    await rowChecks.nth(1).click({ force: true });
+    const rowChecks = page.locator('[data-testid^="proxy-checkbox-"]');
+    await rowChecks.nth(0).waitFor({ state: 'visible', timeout: 6000 });
+    await rowChecks.nth(0).click();
+    await rowChecks.nth(1).click();
     const bulkBar = page.locator('[data-testid="proxy-bulk-bar"]');
     await bulkBar.waitFor({ state: 'visible', timeout: 5000 });
     await page.waitForTimeout(200);
@@ -887,8 +887,10 @@ async function main() {
     await page.locator('[data-nav="windows"]').click();
     await page.waitForTimeout(250);
     await page.locator('[data-testid="sidebar-create-btn"]').click();
+    await page.locator('[data-testid="quick-create-advanced-link"]').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('[data-testid="quick-create-advanced-link"]').click();
     await page.locator('[data-testid="noise-strategy-toggle"]').waitFor({ state: 'visible', timeout: 8000 });
-    await page.locator('[data-testid="noise-strategy-toggle"] label', { hasText: '高兼容零噪点直通' }).click();
+    await page.locator('[data-testid="noise-strategy-toggle"] [role="tab"]', { hasText: '高兼容零噪点直通' }).click();
     await page.waitForTimeout(250);
     await page.locator('[data-testid="editor-name-input"]').fill('实战模式B · 零噪点直通');
     // Save via editor primary button

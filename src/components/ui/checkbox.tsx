@@ -31,7 +31,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
       disabled={disabled}
       onCheckedChange={(val) => onCheckedChange?.(Boolean(val))}
       className={cn(
-        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border border-strong bg-canvas',
+        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border border-[var(--luma-checkbox-border)] bg-canvas',
         'transition-[background-color,border-color,transform] duration-150 cursor-pointer',
         'hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
         'data-[checked]:bg-accent data-[checked]:border-accent data-[checked]:text-accent-fg',

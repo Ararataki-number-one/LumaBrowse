@@ -346,7 +346,7 @@ async function main() {
     // Open Window A's Detail Drawer -> Cookie tab -> Cross-Profile Cookie Transfer modal
     await page.click('[data-testid="inspect-profile-btn-1"]');
     await page.waitForSelector('[data-testid="drawer-profile-title"]', { timeout: 6000 });
-    await page.locator('.ant-drawer .ant-tabs-tab', { hasText: '账号与 Cookie' }).click();
+    await page.locator('[data-testid="profile-detail-drawer"] [role="tab"]', { hasText: '账号与 Cookie' }).click();
     await page.waitForSelector('[data-testid="drawer-cookie-transfer-btn"]', { timeout: 6000 });
     await page.waitForTimeout(300);
 
@@ -354,9 +354,7 @@ async function main() {
     await page.waitForSelector('[data-testid="cookie-transfer-modal"]', { timeout: 6000 });
 
     // Select Target Window B (#2) and filter strictly to domain `127.0.0.1`
-    await page.locator('[data-testid="cookie-transfer-targets-select"]').click();
-    await page.locator('.ant-select-item-option', { hasText: 'Cookie接收窗 B' }).click();
-    await page.keyboard.press('Escape');
+    await page.locator('[data-testid="cookie-transfer-targets-select"] button', { hasText: 'Cookie接收窗 B' }).click();
     await page.fill('[data-testid="cookie-transfer-domain-input"]', '127.0.0.1');
     await page.waitForTimeout(200);
 
@@ -375,9 +373,9 @@ async function main() {
     report.screenshots.push(shot2);
 
     // Close modal & drawer
-    await page.locator('.ant-modal-close').last().click();
+    await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
-    await page.locator('.ant-drawer-close').click();
+    await page.locator('[data-testid="sheet-close"]').click();
     await page.waitForTimeout(200);
 
     // Verify inside real Window B: navigate to both 127.0.0.1 and localhost echo endpoints!
@@ -548,7 +546,11 @@ async function main() {
     // =========================================================================
     console.log('[Suite 2] Testing Persistent Named Saved Views (filter + quick-filter + sort + reload)...');
     // Apply quickFilter `已标星` + project `日本高优组` + sort `窗口名称 DESC`
+    await page.click('[data-testid="filter-popover-btn"]');
+    await page.waitForSelector('[data-testid="qf-chip-favorite"]', { timeout: 5000 });
     await page.click('[data-testid="qf-chip-favorite"]');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(120);
     await page.click('[data-testid="sort-col-name"]'); // ASC
     await page.waitForTimeout(80);
     await page.click('[data-testid="sort-col-name"]'); // DESC -> Zulu日本高优店 comes before Alpha日本旗舰店!
@@ -565,13 +567,13 @@ async function main() {
     await page.screenshot({ path: shot3 });
     report.screenshots.push(shot3);
 
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.mouse.move(10, 10);
     await page.waitForTimeout(300);
     const shot4 = path.join(OUT_DIR, '04-saved-views-dark.png');
     await page.screenshot({ path: shot4 });
     report.screenshots.push(shot4);
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(200);
 
     const savedViewsRaw = await page.evaluate(() => localStorage.getItem('luma_saved_views_v1'));
@@ -597,13 +599,17 @@ async function main() {
     // Click saved view pill -> must restore quickFilter=favorite AND sort=name DESC (`Zulu` first!)
     await page.click('[data-testid="saved-filter-pill-日本高优运维"]');
     await page.waitForTimeout(200);
+    await page.click('[data-testid="filter-popover-btn"]');
+    await page.waitForSelector('[data-testid="qf-chip-favorite"]', { timeout: 4000 });
     const qfFavActive = await page.getAttribute('[data-testid="qf-chip-favorite"]', 'data-active');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(120);
     const sortPillText = await page.locator('[data-testid="sort-reset-default-btn"]').innerText();
     const firstRowName = await page.evaluate(
-      () => document.querySelector('.ant-table-tbody tr.ant-table-row')?.textContent || ''
+      () => document.querySelector('[data-testid="windows-table"] tbody tr[data-row-profile-id]')?.textContent || ''
     );
     const visibleRowCount = await page.evaluate(
-      () => document.querySelectorAll('.ant-table-tbody tr.ant-table-row').length
+      () => document.querySelectorAll('[data-testid="windows-table"] tbody tr[data-row-profile-id]').length
     );
 
     if (

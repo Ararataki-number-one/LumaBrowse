@@ -1,21 +1,8 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
-  App as AntApp,
-  Button,
-  Input,
-  Modal,
-  Popconfirm,
-  Popover,
-  Progress,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Tooltip,
-  type TableColumnsType,
-} from 'antd';
-import {
   Activity,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Edit3,
   ExternalLink,
@@ -31,11 +18,26 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { ParsedProxyPreview, ProbeResult, ProfileView, RouteView } from '../api/types';
+import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
 import { COUNTRY_NAMES, formatProfileCode } from '../theme/tokens';
 import { CountryFlagCircle } from '../components/BrandLogo';
 import { LumaEmptyState } from '../components/LumaEmptyState';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Dialog,
+  Input,
+  Popover,
+  Select,
+  Separator,
+  Textarea,
+  Tooltip,
+  toast,
+  useAnyDialogOpen,
+} from '../components/ui';
 
 function extractProxyHostPort(display: string): string {
   if (!display) return '';
@@ -46,17 +48,16 @@ function extractProxyHostPort(display: string): string {
 }
 
 export const ProxiesPage: React.FC = () => {
-  const { message, modal } = AntApp.useApp();
-  const {
-    bootstrap,
-    probeProgress,
-    setInspectorProfileId,
-    setPage,
-    refreshState,
-    optimisticSaveRoute,
-    optimisticDeleteRoutes,
-    optimisticBatchUpdateRouteGroup,
-  } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const probeProgress = useAppStore((s) => s.probeProgress);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
+  const setPage = useAppStore((s) => s.setPage);
+  const refreshState = useAppStore((s) => s.refreshState);
+  const optimisticSaveRoute = useAppStore((s) => s.optimisticSaveRoute);
+  const optimisticDeleteRoutes = useAppStore((s) => s.optimisticDeleteRoutes);
+  const optimisticBatchUpdateRouteGroup = useAppStore((s) => s.optimisticBatchUpdateRouteGroup);
+  const anyDialogOpen = useAnyDialogOpen();
 
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<string>('__all__');
@@ -70,6 +71,7 @@ export const ProxiesPage: React.FC = () => {
   const [dedupBusy, setDedupBusy] = useState(false);
   const [batchGroupOpen, setBatchGroupOpen] = useState(false);
   const [batchGroupValue, setBatchGroupValue] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ ids: string[]; label: string } | null>(null);
 
   // Local network probe
   const [localNet, setLocalNet] = useState<ProbeResult | null>(null);
@@ -161,7 +163,11 @@ export const ProxiesPage: React.FC = () => {
     const q = deferredSearch.trim().toLowerCase();
     return routes.filter((r) => {
       if (groupFilter === '__ungrouped__' && (r.group || '').trim() !== '') return false;
-      if (groupFilter !== '__all__' && groupFilter !== '__ungrouped__' && (r.group || '').trim() !== groupFilter) {
+      if (
+        groupFilter !== '__all__' &&
+        groupFilter !== '__ungrouped__' &&
+        (r.group || '').trim() !== groupFilter
+      ) {
         return false;
       }
       if (countryFilter && r.countryCode.toUpperCase() !== countryFilter) return false;
@@ -201,7 +207,7 @@ export const ProxiesPage: React.FC = () => {
     return { valid, duplicate, invalid, annotated };
   }, [parsedPreview, routes]);
 
-  // Strict O(profiles + routes) single-pass reverse lookup index (eliminates O(R*P) scans at 1,000 profiles × 300 routes)
+  // Strict O(profiles + routes) single-pass reverse lookup index
   const boundProfilesMap = useMemo(() => {
     const byDisplay = new Map<string, ProfileView[]>();
     const byHostPort = new Map<string, ProfileView[]>();
@@ -238,11 +244,37 @@ export const ProxiesPage: React.FC = () => {
     return map;
   }, [profiles, routes]);
 
-  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(filteredRoutes.length / pageSize)));
+  const maxPage = Math.max(1, Math.ceil(filteredRoutes.length / pageSize));
+  const safePage = Math.min(currentPage, maxPage);
   const pagedRoutes = useMemo(
     () => filteredRoutes.slice((safePage - 1) * pageSize, safePage * pageSize),
     [filteredRoutes, pageSize, safePage]
   );
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allPagedSelected =
+    pagedRoutes.length > 0 && pagedRoutes.every((r) => selectedIdSet.has(r.id));
+  const somePagedSelected =
+    !allPagedSelected && pagedRoutes.some((r) => selectedIdSet.has(r.id));
+
+  const toggleAllPaged = (checked: boolean) => {
+    if (checked) {
+      const next = new Set(selectedIds);
+      for (const r of pagedRoutes) next.add(r.id);
+      setSelectedIds(Array.from(next));
+    } else {
+      const pageSet = new Set(pagedRoutes.map((r) => r.id));
+      setSelectedIds(selectedIds.filter((id) => !pageSet.has(id)));
+    }
+  };
+
+  const toggleOne = (id: string, checked: boolean) => {
+    if (checked) {
+      if (!selectedIdSet.has(id)) setSelectedIds([...selectedIds, id]);
+    } else {
+      setSelectedIds(selectedIds.filter((x) => x !== id));
+    }
+  };
 
   const handleDeduplicate = async () => {
     setDedupBusy(true);
@@ -250,14 +282,14 @@ export const ProxiesPage: React.FC = () => {
       const res = await api.deduplicateRoutes();
       await refreshState();
       if (res && res.removed > 0) {
-        message.success(
+        toast.success(
           `去重完成：已合并移除 ${res.removed} 条重复节点，保留 ${res.kept} 条最优线路（重绑 ${res.remappedProfiles} 个窗口）`
         );
       } else {
-        message.info('当前代理池无重复节点');
+        toast.info('当前代理池无重复节点');
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setDedupBusy(false);
     }
@@ -270,9 +302,9 @@ export const ProxiesPage: React.FC = () => {
       setBatchGroupOpen(false);
       setBatchGroupValue('');
       setSelectedIds([]);
-      message.success(`已更新 ${n} 条代理的分组`);
+      toast.success(`已更新 ${n} 条代理的分组`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -294,19 +326,24 @@ export const ProxiesPage: React.FC = () => {
       batch.finishTask('proxy-probe', {
         ok: okCnt,
         failed: failCnt,
-        detail: `可用 ${okCnt} / 异常 ${failCnt}`,
+        detail: '全部线路检测完成',
       });
       await refreshState();
       if (okCnt === 0) {
-        message.error(`测速完成：0/${ids.length} 条代理连通，请检查线路地址或网络`);
+        toast.error(`测速完成：0/${ids.length} 条代理连通，请检查线路地址或网络`);
       } else if (failCnt > 0) {
-        message.warning(`测速完成：${okCnt}/${ids.length} 条代理连通（${failCnt} 条异常）`);
+        toast.warning(`测速完成：${okCnt}/${ids.length} 条代理连通（${failCnt} 条异常）`);
       } else {
-        message.success(`测速完成：${okCnt}/${ids.length} 条代理全部连通`);
+        toast.success(`测速完成：${okCnt}/${ids.length} 条代理全部连通`);
       }
     } catch (e) {
-      batch.finishTask('proxy-probe', { ok: 0, failed: ids.length, cancelled: true, detail: String(e) });
-      message.error(String(e));
+      batch.finishTask('proxy-probe', {
+        ok: 0,
+        failed: ids.length,
+        cancelled: true,
+        detail: String(e),
+      });
+      toast.error(String(e));
     } finally {
       setProbing(false);
     }
@@ -318,12 +355,12 @@ export const ProxiesPage: React.FC = () => {
       const res = await api.probeLocalNetwork();
       setLocalNet(res || null);
       if (res?.ok) {
-        message.success(`本机出口 ${res.ip} (${res.country || res.countryCode})`);
+        toast.success(`本机出口 ${res.ip} (${res.country || res.countryCode})`);
       } else if (res?.error) {
-        message.warning(res.error);
+        toast.warning(res.error);
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setLocalProbing(false);
     }
@@ -340,11 +377,11 @@ export const ProxiesPage: React.FC = () => {
 
   const handleSaveSingle = async () => {
     if (!routeName.trim()) {
-      message.warning('请输入代理名称');
+      toast.warning('请输入代理名称');
       return;
     }
     if (!editingRoute && !routeAddr.trim()) {
-      message.warning('请输入代理地址');
+      toast.warning('请输入代理地址');
       return;
     }
     try {
@@ -356,15 +393,15 @@ export const ProxiesPage: React.FC = () => {
         note: routeNote.trim(),
       });
       setRouteModalOpen(false);
-      message.success(editingRoute ? '已更新代理配置' : '已添加代理线路');
+      toast.success(editingRoute ? '已更新代理配置' : '已添加代理线路');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handleBatchImport = async () => {
     if (!batchRaw.trim()) {
-      message.warning('请粘贴至少一条代理记录');
+      toast.warning('请粘贴至少一条代理记录');
       return;
     }
     setBatchBusy(true);
@@ -375,358 +412,92 @@ export const ProxiesPage: React.FC = () => {
       setBatchGroup('');
       setParsedPreview([]);
       await refreshState();
-      message.success(`已成功导入 ${count} 条代理 IP（凭据自动 DPAPI 加密）`);
+      toast.success(`已成功导入 ${count} 条代理 IP（凭据自动 DPAPI 加密）`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBatchBusy(false);
     }
   };
 
-  const columns: TableColumnsType<RouteView> = [
-    {
-      title: '代理名称 / 分组',
-      key: 'name',
-      width: 184,
-      render: (_, r) => (
-        <div>
-          <div style={{ fontWeight: 600 }}>{r.name}</div>
-          {r.group && (
-            <Tag style={{ marginTop: 3, marginBottom: 0, fontSize: 11 }}>{r.group}</Tag>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: '代理协议与地址（脱敏展示）',
-      key: 'address',
-      width: 232,
-      render: (_, r) => (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span className="tabular-nums" style={{ fontSize: 12.5, fontWeight: 500 }}>
-            {r.addressDisplay}
-          </span>
-          <Space size={4}>
-            <Tag color={r.scheme === 'socks5' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 11 }}>
-              {r.scheme.toUpperCase()}
-            </Tag>
-            {r.hasAuth && (
-              <Tag icon={<ShieldCheck size={10} />} color="green" style={{ margin: 0, fontSize: 11 }}>
-                DPAPI 凭据保护
-              </Tag>
-            )}
-          </Space>
-        </div>
-      ),
-    },
-    {
-      title: '地区 / 出口 IP / 时区',
-      key: 'geo',
-      width: 212,
-      render: (_, r) => (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {r.countryCode ? (
-            <CountryFlagCircle code={r.countryCode} size={18} />
-          ) : (
-            <Globe size={16} color="var(--luma-text-muted)" />
-          )}
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 500 }}>
-              {r.countryCode
-                ? `${COUNTRY_NAMES[r.countryCode.toUpperCase()] || r.country || r.countryCode}${r.city ? ` · ${r.city}` : ''}`
-                : '尚未探测地区'}
-            </div>
-            <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
-              {r.lastIp ? `${r.lastIp}${r.timezone ? ` · ${r.timezone}` : ''}` : r.isp || '点击测速获取出口 IP'}
-            </div>
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: '连通延迟 / 历史波动',
-      key: 'latency',
-      width: 158,
-      render: (_, r) => {
-        const samples = r.recentLatencies ?? [];
-        const validMax = Math.max(
-          120,
-          ...samples.filter((v) => v >= 0)
-        );
-        const sparkTip =
-          samples.length > 0
-            ? `最近 ${samples.length} 次探活：${samples
-                .map((v, i) => `#${i + 1} ${v < 0 ? '失败' : `${v}ms`}`)
-                .join(' · ')}`
-            : '';
-
-        const statusBadge = r.lastError ? (
-          <Tag color="red" title={r.lastError} style={{ margin: 0 }}>
-            异常
-          </Tag>
-        ) : r.lastLatencyMs !== null ? (
-          <Tag
-            color={r.lastLatencyMs < 150 ? 'green' : r.lastLatencyMs <= 400 ? 'orange' : 'red'}
-            className="tabular-nums"
-            style={{ margin: 0 }}
-          >
-            {r.lastLatencyMs} ms
-          </Tag>
-        ) : (
-          <Tag style={{ margin: 0 }}>未检测</Tag>
-        );
-
-        return (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            {statusBadge}
-            {samples.length > 0 && (
-              <div
-                className="luma-sparkline"
-                data-testid={`route-sparkline-${r.id}`}
-                title={sparkTip}
-                aria-label={sparkTip}
-              >
-                {samples.map((ms, idx) => {
-                  const isErr = ms < 0;
-                  const h = isErr
-                    ? 14
-                    : Math.max(4, Math.min(18, Math.round((ms / validMax) * 16) + 2));
-                  const tone = isErr
-                    ? 'err'
-                    : ms < 150
-                      ? 'ok'
-                      : ms <= 400
-                        ? 'warn'
-                        : 'err';
-                  return (
-                    <span
-                      key={idx}
-                      className={`luma-sparkline-bar ${tone}`}
-                      style={{ height: h }}
-                    />
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      title: '已绑窗口',
-      key: 'bound',
-      width: 96,
-      render: (_, r) => {
-        const boundList = boundProfilesMap.get(r.id) ?? [];
-        if (boundList.length === 0) {
-          return (
-            <span className="tabular-nums" style={{ color: 'var(--luma-text-muted)', fontSize: 12.5 }}>
-              0
-            </span>
-          );
-        }
-        const boundTag = (
-          <Tag
-            color="blue"
-            data-testid={`route-bound-btn-${r.id}`}
-            className="tabular-nums"
-            style={{ margin: 0, cursor: 'pointer', fontWeight: 600 }}
-            onClick={() =>
-              setBoundPopoverRouteId((cur) => (cur === r.id ? null : r.id))
-            }
-          >
-            {boundList.length} 个窗口
-          </Tag>
-        );
-        if (boundPopoverRouteId !== r.id) return boundTag;
-        return (
-          <Popover
-            open
-            onOpenChange={(open) => {
-              if (!open) setBoundPopoverRouteId(null);
-            }}
-            trigger="click"
-            placement="bottom"
-            destroyOnHidden
-            transitionName=""
-            title={`绑定此线路的窗口 (${boundList.length})`}
-            content={
-              <div
-                data-testid={`route-bound-popover-${r.id}`}
-                style={{ width: 256, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}
-              >
-                {boundList.slice(0, 60).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    data-testid={`route-bound-jump-${p.id}`}
-                    className="luma-context-menu-item"
-                    style={{ justifyContent: 'space-between', padding: '5px 8px' }}
-                    onClick={() => {
-                      setBoundPopoverRouteId(null);
-                      setPage('windows');
-                      setInspectorProfileId(p.id, 'overview');
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      <strong className="tabular-nums" style={{ color: 'var(--luma-accent)', marginRight: 6 }}>
-                        {formatProfileCode(p.id)}
-                      </strong>
-                      {p.config.name}
-                    </span>
-                    <ExternalLink size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
-                  </button>
-                ))}
-              </div>
-            }
-          >
-            {boundTag}
-          </Popover>
-        );
-      },
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 204,
-      fixed: 'right',
-      render: (_, r) => {
-        const boundCnt = (boundProfilesMap.get(r.id) ?? []).length;
-        const canSyncGeo = boundCnt > 0 && Boolean(r.timezone || r.countryCode);
-        return (
-          <Space size={4}>
-            <Button size="small" onClick={() => void handleProbe([r.id])}>
-              测速
-            </Button>
-            {canSyncGeo && (
-              <Button
-                size="small"
-                type="primary"
-                ghost
-                title={`一键同步地区时区与语言至已绑定的 ${boundCnt} 个窗口`}
-                data-testid={`sync-route-geo-${r.id}`}
-                icon={<Compass size={12} />}
-                onClick={async () => {
-                  try {
-                    const n = await api.syncRouteGeoToBoundProfiles(r.id);
-                    await refreshState();
-                    message.success(`已同步地区时区至 ${n} 个绑定窗口`);
-                  } catch (e) {
-                    message.error(String(e));
-                  }
-                }}
-              >
-                同步({boundCnt})
-              </Button>
-            )}
-            <Button
-              size="small"
-              type="text"
-              aria-label={`编辑代理 ${r.name}`}
-              icon={<Edit3 size={13} />}
-              onClick={() => openSingleModal(r)}
-            />
-            <Button
-              size="small"
-              type="text"
-              danger
-              aria-label={`删除代理 ${r.name}`}
-              title={`删除代理「${r.name}」`}
-              icon={<Trash2 size={13} />}
-              onClick={() => {
-                modal.confirm({
-                  title: `删除代理「${r.name}」？`,
-                  okText: '删除',
-                  okButtonProps: { danger: true },
-                  onOk: async () => {
-                    await optimisticDeleteRoutes([r.id]);
-                    message.success('已删除代理线路');
-                  },
-                });
-              }}
-            />
-          </Space>
-        );
-      },
-    },
-  ];
-
   return (
-    <div className="luma-page">
-      <div
-        className="luma-subtle-box"
-        style={{
-          padding: '10px 14px',
-          marginBottom: 10,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          flexWrap: 'wrap',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Activity size={16} color="var(--luma-accent)" />
-          <span style={{ fontWeight: 600, fontSize: 13 }}>本机网络出口检测</span>
+    <div className="flex flex-1 min-h-0 flex-col gap-2.5 px-4 pt-3 pb-3 overflow-hidden">
+      {/* Local Exit Network Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-hairline bg-subtle/60 px-3.5 py-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Activity className="h-4 w-4 text-accent shrink-0" />
+          <span className="text-[12.5px] font-semibold text-ink shrink-0">本机网络出口检测</span>
           {localNet?.ok ? (
-            <Space size={6}>
-              {localNet.countryCode && <CountryFlagCircle code={localNet.countryCode} size={15} />}
-              <span className="tabular-nums" style={{ fontSize: 12.5 }}>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-secondary tabular-nums truncate">
+              {localNet.countryCode && <CountryFlagCircle code={localNet.countryCode} size={14} />}
+              <span>
                 {localNet.ip} · {localNet.country} {localNet.city} · {localNet.ms}ms
               </span>
-            </Space>
+            </span>
           ) : (
-            <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
+            <span className="text-[12px] text-ink-muted truncate">
               点击右侧按钮检查当前本机直连出口 IP 与归属地
             </span>
           )}
         </div>
-        <Button size="small" loading={localProbing} onClick={() => void handleProbeLocal()}>
+        <Button size="xs" variant="outline" loading={localProbing} onClick={() => void handleProbeLocal()}>
           检测本机出口
         </Button>
       </div>
 
+      {/* Live Probe Progress Strip */}
       {probeProgress && (
-        <div style={{ marginBottom: 10, flexShrink: 0 }}>
-          <Progress
-            percent={Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100)}
-            size="small"
-            format={() => `测速中 ${probeProgress.done}/${probeProgress.total}`}
-          />
+        <div className="flex items-center gap-3 rounded-[9px] border border-accent/25 bg-accent-soft/50 px-3 py-1.5 shrink-0">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-canvas/80">
+            <div
+              style={{
+                width: `${Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100)}%`,
+              }}
+              className="h-full rounded-full bg-accent transition-[width] duration-150"
+            />
+          </div>
+          <span className="tabular-nums text-[11.5px] font-medium text-accent shrink-0">
+            测速中 {probeProgress.done}/{probeProgress.total}
+          </span>
         </div>
       )}
 
       {/* Proxy Pool Group Pills Bar */}
       {routes.length > 0 && (
-        <div
-          data-testid="proxy-groups-bar"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            flexWrap: 'wrap',
-            marginBottom: 8,
-            flexShrink: 0,
-          }}
-        >
-          <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>分组：</span>
+        <div data-testid="proxy-groups-bar" className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <span className="text-[11.5px] text-ink-muted">分组：</span>
           <button
             type="button"
             data-testid="proxy-group-pill-all"
-            className={`luma-preset-pill${groupFilter === '__all__' ? ' active' : ''}`}
-            onClick={() => setGroupFilter('__all__')}
+            onClick={() => {
+              setGroupFilter('__all__');
+              setCurrentPage(1);
+            }}
+            className={cn(
+              'inline-flex h-6 items-center rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums',
+              groupFilter === '__all__'
+                ? 'bg-accent-soft border-accent/35 text-accent'
+                : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover hover:text-ink'
+            )}
           >
-            <span>全部 ({routes.length})</span>
+            全部 ({routes.length})
           </button>
           {groupCounts.ungrouped > 0 && (
             <button
               type="button"
               data-testid="proxy-group-pill-ungrouped"
-              className={`luma-preset-pill${groupFilter === '__ungrouped__' ? ' active' : ''}`}
-              onClick={() => setGroupFilter('__ungrouped__')}
+              onClick={() => {
+                setGroupFilter('__ungrouped__');
+                setCurrentPage(1);
+              }}
+              className={cn(
+                'inline-flex h-6 items-center rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums',
+                groupFilter === '__ungrouped__'
+                  ? 'bg-accent-soft border-accent/35 text-accent'
+                  : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover hover:text-ink'
+              )}
             >
-              <span>未分组 ({groupCounts.ungrouped})</span>
+              未分组 ({groupCounts.ungrouped})
             </button>
           )}
           {groupCounts.named.map(([grp, cnt]) => (
@@ -734,56 +505,79 @@ export const ProxiesPage: React.FC = () => {
               key={grp}
               type="button"
               data-testid={`proxy-group-pill-${grp}`}
-              className={`luma-preset-pill${groupFilter === grp ? ' active' : ''}`}
-              onClick={() => setGroupFilter(grp)}
+              onClick={() => {
+                setGroupFilter(grp);
+                setCurrentPage(1);
+              }}
+              className={cn(
+                'inline-flex h-6 items-center rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums',
+                groupFilter === grp
+                  ? 'bg-accent-soft border-accent/35 text-accent'
+                  : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover hover:text-ink'
+              )}
             >
-              <span>
-                {grp} ({cnt})
-              </span>
+              {grp} ({cnt})
             </button>
           ))}
         </div>
       )}
 
-      <div className="luma-toolbar-row" style={{ paddingTop: 2 }}>
-        <div className="luma-toolbar-group">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
-            type="primary"
-            icon={<Upload size={14} />}
+            size="sm"
+            variant="primary"
             data-testid="proxy-batch-import-btn"
             onClick={() => setBatchOpen(true)}
           >
-            智能批量导入
+            <Upload className="h-3.5 w-3.5" />
+            <span>智能批量导入</span>
           </Button>
-          <Button icon={<Plus size={14} />} onClick={() => openSingleModal()}>
-            添加单条
+          <Button size="sm" variant="outline" onClick={() => openSingleModal()}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>添加单条</span>
           </Button>
           <Input
-            allowClear
-            prefix={<Search size={14} color="var(--luma-text-muted)" />}
+            size="sm"
+            clearable
+            leading={<Search className="h-3.5 w-3.5" />}
             placeholder="搜索名称、地区、IP 或分组"
-            style={{ width: 210 }}
+            containerClassName="w-[210px]"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setCurrentPage(1);
+            }}
           />
           <Select
+            size="sm"
             allowClear
             placeholder="按国家筛选"
-            style={{ width: 124 }}
-            value={countryFilter || undefined}
-            onChange={(v) => setCountryFilter(v || '')}
+            aria-label="按国家筛选"
+            className="w-[126px]"
+            value={countryFilter || null}
+            onValueChange={(v) => {
+              setCountryFilter(v || '');
+              setCurrentPage(1);
+            }}
             options={countryOptions.map((c) => ({
               value: c,
               label: `${COUNTRY_NAMES[c] || c} (${c})`,
             }))}
           />
           <Select
+            size="sm"
             allowClear
             data-testid="proxy-health-filter"
             placeholder="连通状态"
-            style={{ width: 134 }}
-            value={healthFilter || undefined}
-            onChange={(v) => setHealthFilter(v || '')}
+            aria-label="连通状态"
+            className="w-[132px]"
+            value={healthFilter || null}
+            onValueChange={(v) => {
+              setHealthFilter(v || '');
+              setCurrentPage(1);
+            }}
             options={[
               { value: 'ok', label: '连通正常' },
               { value: 'err', label: '仅看异常 / 超时' },
@@ -791,110 +585,468 @@ export const ProxiesPage: React.FC = () => {
             ]}
           />
         </div>
-        <div className="luma-toolbar-group">
+
+        <div className="flex flex-wrap items-center gap-1.5">
           {routes.length > 1 && (
             <Button
-              icon={<Sparkles size={13} />}
+              size="sm"
+              variant={duplicateEstimate > 0 ? 'accent' : 'outline'}
               data-testid="proxy-dedup-btn"
               loading={dedupBusy}
-              type={duplicateEstimate > 0 ? 'primary' : 'default'}
-              ghost={duplicateEstimate > 0}
               onClick={() => void handleDeduplicate()}
             >
-              一键去重{duplicateEstimate > 0 ? ` (${duplicateEstimate})` : ''}
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>一键去重{duplicateEstimate > 0 ? ` (${duplicateEstimate})` : ''}</span>
             </Button>
           )}
           {failedRouteIds.length > 0 && (
             <Button
-              danger
-              ghost
+              size="sm"
+              variant="danger-outline"
               data-testid="proxy-retry-failed-btn"
-              icon={<RefreshCw size={13} />}
               loading={probing}
               onClick={() => void handleProbe(failedRouteIds)}
             >
-              重试失败 ({failedRouteIds.length})
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>重试失败 ({failedRouteIds.length})</span>
             </Button>
           )}
           <Button
-            icon={<RefreshCw size={14} />}
+            size="sm"
+            variant="outline"
             loading={probing}
             disabled={routes.length === 0}
             onClick={() => void handleProbe(routes.map((r) => r.id))}
           >
-            并发测速全部
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>并发测速全部</span>
           </Button>
         </div>
       </div>
 
-      <div className="luma-table-wrap">
-        <Table<RouteView>
-          rowKey="id"
-          dataSource={pagedRoutes}
-          columns={columns}
-          rowSelection={{
-            selectedRowKeys: selectedIds,
-            onChange: (keys) => setSelectedIds(keys.map(String)),
-          }}
-          scroll={{ x: 'max-content' }}
-          pagination={{
-            current: safePage,
-            pageSize,
-            total: filteredRoutes.length,
-            showSizeChanger: true,
-            pageSizeOptions: ['20', '50', '100'],
-            showTotal: (t) => `共 ${t} 条代理 IP`,
-            onChange: (p, sz) => {
-              setCurrentPage(p);
-              if (sz && sz !== pageSize) setPageSize(sz);
-            },
-          }}
-          locale={{
-            emptyText:
-              routes.length === 0 ? (
-                <LumaEmptyState
-                  testId="proxies-empty-state"
-                  compact
-                  icon={<Globe size={20} />}
-                  title="代理池为空"
-                  description="支持 HTTP / SOCKS5 多格式一键粘贴批量导入，账密自动由 Windows DPAPI 硬件级加密存储。"
-                  ctaLabel="智能批量导入代理"
-                  ctaIcon={<Upload size={14} />}
-                  ctaTestId="proxies-empty-import-btn"
-                  onCta={() => setBatchOpen(true)}
-                  secondaryLabel="添加单条"
-                  secondaryIcon={<Plus size={14} />}
-                  onSecondary={() => openSingleModal()}
-                />
+      {/* Fast Zero-AntD Semantic Proxy Table */}
+      <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-[10px] border border-hairline bg-canvas">
+        <div className="flex-1 min-h-0 overflow-auto">
+          <table
+            data-testid="proxies-table"
+            className="w-full min-w-[960px] border-collapse text-left"
+          >
+            <thead className="sticky top-0 z-[5] bg-subtle border-b border-hairline text-[11.5px] font-semibold text-ink-secondary">
+              <tr>
+                <th className="w-[38px] px-1 py-2 text-center">
+                  <Checkbox
+                    aria-label="全选当前页代理"
+                    checked={allPagedSelected}
+                    indeterminate={somePagedSelected}
+                    onCheckedChange={toggleAllPaged}
+                  />
+                </th>
+                <th className="py-2 px-2.5 w-[176px]">代理名称 / 分组</th>
+                <th className="py-2 px-2.5 w-[224px]">代理协议与地址（脱敏）</th>
+                <th className="py-2 px-2.5 w-[210px]">地区 / 出口 IP / 时区</th>
+                <th className="py-2 px-2.5 w-[156px]">连通延迟 / 历史波动</th>
+                <th className="py-2 px-2.5 w-[96px]">已绑窗口</th>
+                <th className="py-2 px-2.5 w-[198px]">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline text-[12.5px]">
+              {pagedRoutes.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-0">
+                    {routes.length === 0 ? (
+                      <LumaEmptyState
+                        testId="proxies-empty-state"
+                        compact
+                        icon={<Globe className="h-5 w-5" />}
+                        title="代理池为空"
+                        description="支持 HTTP / SOCKS5 多格式一键粘贴批量导入，账密自动由 Windows DPAPI 硬件级加密存储。"
+                        ctaLabel="智能批量导入代理"
+                        ctaIcon={<Upload className="h-3.5 w-3.5" />}
+                        ctaTestId="proxies-empty-import-btn"
+                        onCta={() => setBatchOpen(true)}
+                        secondaryLabel="添加单条"
+                        secondaryIcon={<Plus className="h-3.5 w-3.5" />}
+                        onSecondary={() => openSingleModal()}
+                      />
+                    ) : (
+                      <LumaEmptyState
+                        testId="proxies-empty-filtered"
+                        compact
+                        icon={<Search className="h-5 w-5" />}
+                        title="暂无匹配的代理线路"
+                        description="请尝试清除搜索词、分组、国家或连通状态筛选条件。"
+                        ctaLabel="清空筛选条件"
+                        onCta={() => {
+                          setSearch('');
+                          setGroupFilter('__all__');
+                          setCountryFilter('');
+                          setHealthFilter('');
+                        }}
+                      />
+                    )}
+                  </td>
+                </tr>
               ) : (
-                <LumaEmptyState
-                  testId="proxies-empty-filtered"
-                  compact
-                  icon={<Search size={20} />}
-                  title="暂无匹配的代理线路"
-                  description="请尝试清除搜索词、分组、国家或连通状态筛选条件。"
-                  ctaLabel="清空筛选条件"
-                  onCta={() => {
-                    setSearch('');
-                    setGroupFilter('__all__');
-                    setCountryFilter('');
-                    setHealthFilter('');
-                  }}
-                />
-              ),
-          }}
-        />
+                pagedRoutes.map((r) => {
+                  const checked = selectedIdSet.has(r.id);
+                  const boundList = boundProfilesMap.get(r.id) ?? [];
+                  const boundCnt = boundList.length;
+                  const canSyncGeo = boundCnt > 0 && Boolean(r.timezone || r.countryCode);
+                  const samples = r.recentLatencies ?? [];
+                  const validMax = Math.max(120, ...samples.filter((v) => v >= 0));
+                  const sparkTip =
+                    samples.length > 0
+                      ? `最近 ${samples.length} 次探活：${samples
+                          .map((v, i) => `#${i + 1} ${v < 0 ? '失败' : `${v}ms`}`)
+                          .join(' · ')}`
+                      : '';
+
+                  return (
+                    <tr
+                      key={r.id}
+                      data-row-key={r.id}
+                      data-proxy-row={r.id}
+                      className={cn(
+                        'transition-colors duration-75',
+                        checked ? 'bg-accent-soft/35' : 'hover:bg-subtle/70'
+                      )}
+                    >
+                      <td className="px-1 py-2 text-center align-middle">
+                        <Checkbox
+                          data-testid={`proxy-checkbox-${r.id}`}
+                          aria-label={`选择代理 ${r.name}`}
+                          checked={checked}
+                          onCheckedChange={(v) => toggleOne(r.id, v)}
+                        />
+                      </td>
+                      <td className="py-2 px-2.5 align-middle">
+                        <div className="font-semibold text-ink truncate max-w-[162px]">{r.name}</div>
+                        {r.group && (
+                          <Badge className="mt-1 py-0 text-[10.5px]">{r.group}</Badge>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 align-middle">
+                        <div className="tabular-nums text-[12px] font-medium text-ink truncate max-w-[210px]">
+                          {r.addressDisplay}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1">
+                          <Badge
+                            variant={r.scheme === 'socks5' ? 'warning' : 'accent'}
+                            className="py-0 text-[10px]"
+                          >
+                            {r.scheme.toUpperCase()}
+                          </Badge>
+                          {r.hasAuth && (
+                            <Badge variant="success" className="py-0 text-[10px]">
+                              <ShieldCheck className="h-2.5 w-2.5" />
+                              <span>DPAPI 保护</span>
+                            </Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2.5 align-middle">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {r.countryCode ? (
+                            <CountryFlagCircle code={r.countryCode} size={17} />
+                          ) : (
+                            <Globe className="h-4 w-4 text-ink-muted shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-medium text-ink truncate">
+                              {r.countryCode
+                                ? `${COUNTRY_NAMES[r.countryCode.toUpperCase()] || r.country || r.countryCode}${r.city ? ` · ${r.city}` : ''}`
+                                : '尚未探测地区'}
+                            </div>
+                            <div className="tabular-nums text-[11px] text-ink-muted truncate">
+                              {r.lastIp
+                                ? `${r.lastIp}${r.timezone ? ` · ${r.timezone}` : ''}`
+                                : r.isp || '点击测速获取出口 IP'}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2 px-2.5 align-middle">
+                        <div className="flex items-center gap-2">
+                          {r.lastError ? (
+                            <Badge variant="danger" title={r.lastError}>
+                              异常
+                            </Badge>
+                          ) : r.lastLatencyMs !== null ? (
+                            <Badge
+                              variant={
+                                r.lastLatencyMs < 150
+                                  ? 'success'
+                                  : r.lastLatencyMs <= 400
+                                    ? 'warning'
+                                    : 'danger'
+                              }
+                              className="tabular-nums"
+                            >
+                              {r.lastLatencyMs} ms
+                            </Badge>
+                          ) : (
+                            <Badge>未检测</Badge>
+                          )}
+                          {samples.length > 0 && (
+                            <div
+                              className="luma-sparkline"
+                              data-testid={`route-sparkline-${r.id}`}
+                              title={sparkTip}
+                              aria-label={sparkTip}
+                            >
+                              {Array.from({ length: Math.max(0, 6 - samples.length) }).map((_, emptyIdx) => (
+                                <span key={`empty-${emptyIdx}`} className="luma-sparkline-slot" />
+                              ))}
+                              {samples.map((ms, idx) => {
+                                const isErr = ms < 0;
+                                const h = isErr
+                                  ? 14
+                                  : Math.max(4, Math.min(16, Math.round((ms / validMax) * 14) + 2));
+                                const tone = isErr
+                                  ? 'err'
+                                  : ms < 150
+                                    ? 'ok'
+                                    : ms <= 400
+                                      ? 'warn'
+                                      : 'err';
+                                return (
+                                  <span
+                                    key={idx}
+                                    className={`luma-sparkline-bar ${tone}`}
+                                    style={{ height: h }}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2.5 align-middle">
+                        {boundCnt === 0 ? (
+                          <span className="tabular-nums text-[12px] text-ink-muted">0</span>
+                        ) : (
+                          <Popover
+                            open={boundPopoverRouteId === r.id}
+                            onOpenChange={(open) => setBoundPopoverRouteId(open ? r.id : null)}
+                            align="start"
+                            trigger={
+                              <button
+                                type="button"
+                                data-testid={`route-bound-btn-${r.id}`}
+                                className="inline-flex items-center rounded-[6px] bg-accent-soft border border-accent/25 px-1.5 py-0.5 text-[11px] font-semibold text-accent tabular-nums cursor-pointer hover:brightness-95"
+                              >
+                                {boundCnt} 个窗口
+                              </button>
+                            }
+                            content={
+                              <div
+                                data-testid={`route-bound-popover-${r.id}`}
+                                className="w-[252px] flex flex-col gap-1.5"
+                              >
+                                <div className="text-[12px] font-semibold text-ink">
+                                  绑定此线路的窗口 ({boundCnt})
+                                </div>
+                                <div className="max-h-[210px] overflow-y-auto flex flex-col gap-1">
+                                  {boundList.slice(0, 60).map((p) => (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      data-testid={`route-bound-jump-${p.id}`}
+                                      onClick={() => {
+                                        setBoundPopoverRouteId(null);
+                                        setPage('windows');
+                                        setInspectorProfileId(p.id, 'overview');
+                                      }}
+                                      className="flex items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left text-[12px] text-ink hover:bg-hover cursor-pointer"
+                                    >
+                                      <span className="truncate">
+                                        <strong className="tabular-nums text-accent mr-1.5">
+                                          {formatProfileCode(p.id)}
+                                        </strong>
+                                        {p.config.name}
+                                      </span>
+                                      <ExternalLink className="h-3 w-3 shrink-0 opacity-65" />
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            }
+                          />
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 align-middle">
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => void handleProbe([r.id])}
+                          >
+                            测速
+                          </Button>
+                          {canSyncGeo && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              className="border-accent/35 text-accent hover:bg-accent-soft"
+                              title={`一键同步地区时区与语言至已绑定的 ${boundCnt} 个窗口`}
+                              data-testid={`sync-route-geo-${r.id}`}
+                              onClick={async () => {
+                                try {
+                                  const n = await api.syncRouteGeoToBoundProfiles(r.id);
+                                  await refreshState();
+                                  toast.success(`已同步地区时区至 ${n} 个绑定窗口`);
+                                } catch (e) {
+                                  toast.error(String(e));
+                                }
+                              }}
+                            >
+                              <Compass className="h-3 w-3" />
+                              <span>同步({boundCnt})</span>
+                            </Button>
+                          )}
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={`编辑代理 ${r.name}`}
+                            onClick={() => openSingleModal(r)}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            className="text-ink-muted hover:bg-danger-soft hover:text-danger focus-visible:text-danger"
+                            aria-label={`删除代理 ${r.name}`}
+                            onClick={() =>
+                              setDeleteTarget({ ids: [r.id], label: `代理「${r.name}」` })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Compact Pagination Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-hairline bg-subtle/40 px-3 py-1.5 text-[12px] text-ink-secondary">
+          <div className="flex items-center gap-2 tabular-nums">
+            <span>共 {filteredRoutes.length} 条代理 IP</span>
+            <Select
+              size="sm"
+              aria-label="每页条数"
+              className="w-[88px]"
+              value={String(pageSize)}
+              onValueChange={(v) => {
+                if (!v) return;
+                setPageSize(Number(v));
+                setCurrentPage(1);
+              }}
+              options={[
+                { value: '20', label: '20 条/页' },
+                { value: '50', label: '50 条/页' },
+                { value: '100', label: '100 条/页' },
+              ]}
+            />
+          </div>
+          <div className="flex items-center gap-1 tabular-nums">
+            <Button
+              size="icon-xs"
+              variant="outline"
+              aria-label="上一页"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </Button>
+            <span className="px-2 text-[11.5px] font-medium text-ink">
+              {safePage} / {maxPage}
+            </span>
+            <Button
+              size="icon-xs"
+              variant="outline"
+              aria-label="下一页"
+              disabled={safePage >= maxPage}
+              onClick={() => setCurrentPage((p) => Math.min(maxPage, p + 1))}
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
       </div>
 
-      {routeModalOpen && (
-      <Modal
+      {/* Floating Dock Bulk Action Bar */}
+      {selectedIds.length > 0 && !anyDialogOpen && (
+        <div
+          data-testid="proxy-bulk-bar"
+          className={cn(
+            'luma-bulk-bar luma-glass-dock fixed bottom-[56px] z-[1050] -translate-x-1/2 flex flex-nowrap items-center gap-1.5 rounded-[13px] border border-strong px-3 py-1.5',
+            sidebarCollapsed ? 'left-[calc(50%+30px)]' : 'left-[calc(50%+107px)]'
+          )}
+        >
+          <span className="tabular-nums px-1 text-[12.5px] font-semibold text-ink whitespace-nowrap">
+            已选 {selectedIds.length} 条代理
+          </span>
+          <Separator orientation="vertical" />
+          <Button
+            size="xs"
+            variant="primary"
+            data-testid="proxy-batch-group-btn"
+            onClick={() => setBatchGroupOpen(true)}
+          >
+            <FolderKanban className="h-3 w-3" />
+            <span>批量改分组</span>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            loading={probing}
+            data-testid="proxy-bulk-probe-btn"
+            onClick={() => void handleProbe(selectedIds)}
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>批量测速</span>
+          </Button>
+          <Button
+            size="xs"
+            variant="danger-outline"
+            data-testid="proxy-bulk-del-btn"
+            onClick={() =>
+              setDeleteTarget({ ids: [...selectedIds], label: `已选 ${selectedIds.length} 条代理` })
+            }
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>批量删除</span>
+          </Button>
+          <Button size="xs" variant="ghost" onClick={() => setSelectedIds([])}>
+            取消
+          </Button>
+        </div>
+      )}
+
+      {/* Single Route Dialog */}
+      <Dialog
+        open={routeModalOpen}
+        onOpenChange={setRouteModalOpen}
+        width={480}
         title={editingRoute ? `编辑代理「${editingRoute.name}」` : '添加代理 IP'}
-        open
-        onCancel={() => setRouteModalOpen(false)}
-        onOk={() => void handleSaveSingle()}
-        okText="保存"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setRouteModalOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void handleSaveSingle()}>
+              保存
+            </Button>
+          </>
+        }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <div className="flex flex-col gap-2.5">
           <Input
             placeholder="线路名称，例如：东京住宅 01"
             value={routeName}
@@ -919,27 +1071,37 @@ export const ProxiesPage: React.FC = () => {
             value={routeNote}
             onChange={(e) => setRouteNote(e.target.value)}
           />
-        </Space>
-      </Modal>
-      )}
+        </div>
+      </Dialog>
 
-      {batchOpen && (
-      <Modal
-        title="智能多格式批量导入代理 IP"
-        open
-        onCancel={() => setBatchOpen(false)}
-        onOk={() => void handleBatchImport()}
-        confirmLoading={batchBusy}
+      {/* Batch Smart Paste Import Dialog */}
+      <Dialog
+        open={batchOpen}
+        onOpenChange={setBatchOpen}
         width={640}
-        okText={`导入有效代理 (${parsedStats.valid})`}
+        title="智能多格式批量导入代理 IP"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setBatchOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={batchBusy}
+              onClick={() => void handleBatchImport()}
+            >
+              导入有效代理 ({parsedStats.valid})
+            </Button>
+          </>
+        }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <div className="flex flex-col gap-2.5">
           <Input
             placeholder="统一导入分组（可选，例如：北美住宅组）"
             value={batchGroup}
             onChange={(e) => setBatchGroup(e.target.value)}
           />
-          <Input.TextArea
+          <Textarea
             rows={6}
             data-testid="proxy-batch-textarea"
             placeholder={`每行一条，自动识别以下常见格式：\nsocks5://user:pass@1.2.3.4:1080\nhttp://user:pass@host:8080\n1.2.3.4:1080:user:pass\nuser:pass@1.2.3.4:1080\n1.2.3.4:8080`}
@@ -947,159 +1109,93 @@ export const ProxiesPage: React.FC = () => {
             onChange={(e) => setBatchRaw(e.target.value)}
           />
           {parsedPreview.length > 0 && (
-            <div
-              className="luma-subtle-box"
-              style={{ maxHeight: 205, overflowY: 'auto', padding: '8px 10px' }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 6,
-                  marginBottom: 6,
-                }}
-              >
-                <span style={{ fontSize: 12, fontWeight: 600 }}>实时解析预览</span>
-                <Space size={5}>
-                  <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                    有效 {parsedStats.valid}
-                  </Tag>
+            <div className="max-h-[205px] overflow-y-auto rounded-[9px] bg-subtle border border-hairline p-2.5 flex flex-col gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <span className="text-[12px] font-semibold text-ink">实时解析预览</span>
+                <div className="flex items-center gap-1">
+                  <Badge variant="success">有效 {parsedStats.valid}</Badge>
                   {parsedStats.duplicate > 0 && (
-                    <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
-                      重复 {parsedStats.duplicate}
-                    </Tag>
+                    <Badge variant="warning">重复 {parsedStats.duplicate}</Badge>
                   )}
                   {parsedStats.invalid > 0 && (
-                    <Tag color="red" style={{ margin: 0, fontSize: 11 }}>
-                      无效 {parsedStats.invalid}
-                    </Tag>
+                    <Badge variant="danger">无效 {parsedStats.invalid}</Badge>
                   )}
-                </Space>
+                </div>
               </div>
               {parsedStats.annotated.map((item, idx) => (
                 <div
                   key={idx}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '4px 0',
-                    borderBottom: '1px solid var(--luma-border)',
-                    fontSize: 12,
-                  }}
+                  className="flex items-center justify-between gap-2 border-t border-hairline py-1 text-[12px]"
                 >
-                  <span
-                    className="tabular-nums"
-                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  >
+                  <span className="tabular-nums truncate text-ink-secondary">
                     {item.valid ? item.display : item.raw}
                   </span>
                   {item.valid ? (
                     item.duplicate ? (
-                      <Tag color="orange" style={{ margin: 0 }}>
-                        已存在/重复
-                      </Tag>
+                      <Badge variant="warning">已存在/重复</Badge>
                     ) : (
-                      <Tag color="green" style={{ margin: 0 }}>
+                      <Badge variant="success">
                         {item.scheme.toUpperCase()} {item.hasAuth ? '· 认证' : ''}
-                      </Tag>
+                      </Badge>
                     )
                   ) : (
-                    <Tooltip title="请检查是否为 host:port、host:port:user:pass 或 protocol://user:pass@host:port">
-                      <Tag color="red" style={{ margin: 0 }}>
-                        {item.error || '格式无效'}
-                      </Tag>
+                    <Tooltip content="请检查是否为 host:port、host:port:user:pass 或 protocol://user:pass@host:port">
+                      <Badge variant="danger">{item.error || '格式无效'}</Badge>
                     </Tooltip>
                   )}
                 </div>
               ))}
             </div>
           )}
-        </Space>
-      </Modal>
-      )}
-
-      {selectedIds.length > 0 && (
-        <div className="luma-bulk-bar" data-testid="proxy-bulk-bar">
-          <span className="tabular-nums" style={{ fontWeight: 600, fontSize: 13 }}>
-            已选 {selectedIds.length} 条代理
-          </span>
-          <Button
-            size="small"
-            type="primary"
-            icon={<FolderKanban size={13} />}
-            data-testid="proxy-batch-group-btn"
-            onClick={() => setBatchGroupOpen(true)}
-          >
-            批量改分组
-          </Button>
-          <Button
-            size="small"
-            icon={<RefreshCw size={13} />}
-            loading={probing}
-            data-testid="proxy-bulk-probe-btn"
-            onClick={() => void handleProbe(selectedIds)}
-          >
-            批量测速
-          </Button>
-          <Popconfirm
-            title={`确认删除已选 ${selectedIds.length} 条代理？`}
-            onConfirm={async () => {
-              await optimisticDeleteRoutes(selectedIds);
-              setSelectedIds([]);
-              message.success('已批量删除所选代理');
-            }}
-          >
-            <Button size="small" danger icon={<Trash2 size={13} />} data-testid="proxy-bulk-del-btn">
-              批量删除
-            </Button>
-          </Popconfirm>
-          <Button size="small" type="text" onClick={() => setSelectedIds([])}>
-            取消
-          </Button>
         </div>
-      )}
+      </Dialog>
 
-      {batchGroupOpen && (
-      <Modal
+      {/* Batch Group Dialog */}
+      <Dialog
+        open={batchGroupOpen}
+        onOpenChange={setBatchGroupOpen}
+        width={460}
         title={`为已选 ${selectedIds.length} 条代理统一设置分组`}
-        open
-        transitionName=""
-        onCancel={() => setBatchGroupOpen(false)}
         footer={
-          <Space>
-            <Button onClick={() => setBatchGroupOpen(false)}>取消</Button>
+          <>
+            <Button variant="outline" onClick={() => setBatchGroupOpen(false)}>
+              取消
+            </Button>
             <Button
-              type="primary"
+              variant="primary"
               data-testid="proxy-batch-group-confirm-btn"
               onClick={() => void handleBatchGroupSave()}
             >
               应用分组
             </Button>
-          </Space>
+          </>
         }
       >
-        <div data-testid="proxy-batch-group-modal" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div data-testid="proxy-batch-group-modal" className="flex flex-col gap-2.5">
           <Input
             autoFocus
             data-testid="proxy-batch-group-input"
             placeholder="输入目标分组名（留空则移入未分组）"
             value={batchGroupValue}
             onChange={(e) => setBatchGroupValue(e.target.value)}
-            onPressEnter={() => void handleBatchGroupSave()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleBatchGroupSave();
+            }}
           />
           {groupCounts.named.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>已有分组：</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11.5px] text-ink-muted">已有分组：</span>
               {groupCounts.named.map(([grp]) => (
                 <button
                   key={grp}
                   type="button"
-                  className={`luma-preset-pill${batchGroupValue === grp ? ' active' : ''}`}
                   onClick={() => setBatchGroupValue(grp)}
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[11.5px] cursor-pointer transition-colors',
+                    batchGroupValue === grp
+                      ? 'bg-accent-soft border-accent/35 text-accent font-medium'
+                      : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover'
+                  )}
                 >
                   {grp}
                 </button>
@@ -1107,8 +1203,42 @@ export const ProxiesPage: React.FC = () => {
             </div>
           )}
         </div>
-      </Modal>
-      )}
+      </Dialog>
+
+      {/* Delete Confirm Dialog */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        width={420}
+        title={`确认删除${deleteTarget?.label || ''}？`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              data-testid="proxy-delete-confirm-btn"
+              onClick={async () => {
+                if (!deleteTarget) return;
+                const ids = deleteTarget.ids;
+                setDeleteTarget(null);
+                await optimisticDeleteRoutes(ids);
+                setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+                toast.success('已删除所选代理线路');
+              }}
+            >
+              确认删除
+            </Button>
+          </>
+        }
+      >
+        <div className="text-[12.5px] text-ink-secondary">
+          删除后将立即清除本地 DPAPI 加密代理记录，已绑定该线路的窗口将保持原代理快照。
+        </div>
+      </Dialog>
     </div>
   );
 };

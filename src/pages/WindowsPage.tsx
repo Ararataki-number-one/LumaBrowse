@@ -20,23 +20,27 @@ import {
   CopyPlus,
   Download,
   Edit3,
+  Filter,
   GitCompareArrows,
   Globe,
   GripVertical,
   Info,
+  KeyRound,
   Layers,
   LayoutGrid,
+  LayoutList,
   MoreVertical,
+  Pin,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  SlidersHorizontal,
   Square,
   Star,
   Tag as TagIcon,
   Trash2,
+  Wifi,
   X,
   Zap,
 } from 'lucide-react';
@@ -52,6 +56,7 @@ import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
 import {
+  COUNTRY_NAMES,
   PROFILE_COLOR_DOTS,
   TAG_PALETTE,
   formatProfileCode,
@@ -60,7 +65,7 @@ import {
   getProfileColorDot,
   inferCountryCode,
 } from '../theme/tokens';
-import { EnvChainBadge } from '../components/BrandLogo';
+import { CountryFlagCircle, EnvChainBadge } from '../components/BrandLogo';
 import { LumaEmptyState } from '../components/LumaEmptyState';
 import {
   Badge,
@@ -77,10 +82,12 @@ import {
   Textarea,
   Tooltip,
   toast,
+  useAnyDialogOpen,
   type DropdownMenuItem,
 } from '../components/ui';
 import {
   LiveKernelTrafficCell,
+  LivePageCountPill,
   MemoActionCell,
   getPerfCounters,
 } from '../components/WindowsCells';
@@ -114,11 +121,11 @@ const BatchEditModal = lazy(() =>
 const WARM_TAG_PALETTE = [
   { bg: '#EFE7D8', text: '#5C4D3C' },
   { bg: '#F4E5CE', text: '#8C4A0B' },
-  { bg: '#E3EFE4', text: '#2B5E42' },
+  { bg: '#E6EDE3', text: '#355A3B' },
   { bg: '#F7E7CA', text: '#9A5A0A' },
   { bg: '#EFE4DF', text: '#7C443B' },
   { bg: '#F6E1DC', text: '#9F342A' },
-  { bg: '#E3ECEA', text: '#2D625E' },
+  { bg: '#E7ECE7', text: '#345E52' },
 ];
 
 function formatFreedBytes(bytes: number): string {
@@ -160,9 +167,28 @@ function extractDisplayHostPort(display: string): string {
 type SortField = 'default' | 'id' | 'name' | 'lastUsed' | 'created';
 type SortDir = 'asc' | 'desc';
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
+type TableViewMode = 'detailed' | 'compact';
 
 const SORT_STORAGE_KEY = 'luma_windows_sort_v1';
 const SAVED_VIEWS_STORAGE_KEY = 'luma_saved_views_v1';
+const VIEW_MODE_STORAGE_KEY = 'luma_windows_view_mode_v1';
+const PIN_RUNNING_STORAGE_KEY = 'luma_windows_pin_running_v1';
+
+function loadTableViewMode(): TableViewMode {
+  try {
+    return localStorage.getItem(VIEW_MODE_STORAGE_KEY) === 'compact' ? 'compact' : 'detailed';
+  } catch {
+    return 'detailed';
+  }
+}
+
+function loadPinRunning(): boolean {
+  try {
+    return localStorage.getItem(PIN_RUNNING_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 const SORT_LABELS: Record<SortField, string> = {
   default: '默认拖拽序',
   id: '编号',
@@ -211,15 +237,15 @@ function loadInitialSort(): { field: SortField; dir: SortDir } {
 }
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 168,
-  name: 164,
-  action: 112,
-  kernel: 152,
-  note: 102,
-  tags: 118,
-  project: 88,
-  lastUsed: 86,
-  other: 92,
+  code: 188,
+  name: 190,
+  action: 102,
+  kernel: 150,
+  note: 84,
+  tags: 114,
+  project: 78,
+  lastUsed: 78,
+  other: 88,
 };
 
 const KERNEL_SELECT_OPTIONS = [
@@ -245,7 +271,7 @@ function estimateTagPillWidth(tag: string): number {
 
 function fitVisibleTags(tags: string[], colWidth: number): { visible: string[]; extra: number } {
   if (tags.length === 0) return { visible: [], extra: 0 };
-  const avail = Math.max(48, colWidth - 20);
+  const avail = Math.max(48, colWidth - 14);
   const visible: string[] = [];
   let used = 0;
   for (let i = 0; i < tags.length; i++) {
@@ -364,11 +390,13 @@ export const WindowsPage: React.FC = () => {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const resolvedDark = useAppStore((s) => s.resolvedDark);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const selectedProfileIds = useAppStore((s) => s.selectedProfileIds);
   const activeProjectFilter = useAppStore((s) => s.activeProjectFilter);
   const setSelectedProfileIds = useAppStore((s) => s.setSelectedProfileIds);
   const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
   const openCreateProfile = useAppStore((s) => s.openCreateProfile);
+  const openQuickCreate = useAppStore((s) => s.openQuickCreate);
   const openEditProfile = useAppStore((s) => s.openEditProfile);
   const setActiveProjectFilter = useAppStore((s) => s.setActiveProjectFilter);
   const savePreferences = useAppStore((s) => s.savePreferences);
@@ -377,10 +405,14 @@ export const WindowsPage: React.FC = () => {
   const optimisticReorderProfiles = useAppStore((s) => s.optimisticReorderProfiles);
   const optimisticTrashProfiles = useAppStore((s) => s.optimisticTrashProfiles);
   const optimisticRestoreProfiles = useAppStore((s) => s.optimisticRestoreProfiles);
+  const anyDialogOpen = useAnyDialogOpen();
 
   const isWarm = resolvedTheme === 'warm';
 
   const [statusTab, setStatusTab] = useState<StatusTab>('all');
+  const [viewMode, setViewMode] = useState<TableViewMode>(loadTableViewMode);
+  const [pinRunning, setPinRunning] = useState<boolean>(loadPinRunning);
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState<string>('');
@@ -646,9 +678,18 @@ export const WindowsPage: React.FC = () => {
       if (q && !getProfileSearchBlob(p).includes(q)) return false;
       return true;
     });
-    if (sortField === 'default' || list.length <= 1) return list;
+    if (list.length <= 1) return list;
+    const shouldSort = sortField !== 'default';
+    const shouldPin = pinRunning && statusTab !== 'trash' && runningMap.size > 0;
+    if (!shouldSort && !shouldPin) return list;
     const mul = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
+      if (shouldPin) {
+        const ra = runningMap.has(a.id) ? 0 : 1;
+        const rb = runningMap.has(b.id) ? 0 : 1;
+        if (ra !== rb) return ra - rb;
+      }
+      if (!shouldSort) return 0;
       if (sortField === 'id') return (a.id - b.id) * mul;
       if (sortField === 'lastUsed') return (a.lastUsed - b.lastUsed) * mul;
       if (sortField === 'created') return (a.created - b.created) * mul;
@@ -661,6 +702,7 @@ export const WindowsPage: React.FC = () => {
     colorFilter,
     kernelFilter,
     lookupRoute,
+    pinRunning,
     profiles,
     quickFilter,
     runningMap,
@@ -827,23 +869,32 @@ export const WindowsPage: React.FC = () => {
     );
   };
 
-  const handleQuickCreate = async () => {
-    if (!prefs) return;
-    try {
-      const fp = await api.generateFingerprint('windows');
-      const nextIndex = profiles.length + 1;
-      const cfg = {
-        ...prefs.quick,
-        name: `快捷环境 ${String(nextIndex).padStart(2, '0')}`,
-        runtime: prefs.defaultEngine || 'chromium',
-        fingerprint: fp,
-      };
-      await api.saveProfile(0, cfg, 1);
-      await refreshState();
-      toast.success(`已快速创建「${cfg.name}」`);
-    } catch (e) {
-      toast.error(String(e));
-    }
+  const handleQuickCreate = () => {
+    openQuickCreate();
+  };
+
+  const toggleViewMode = () => {
+    setViewMode((prev) => {
+      const next: TableViewMode = prev === 'detailed' ? 'compact' : 'detailed';
+      try {
+        localStorage.setItem(VIEW_MODE_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const togglePinRunning = () => {
+    setPinRunning((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(PIN_RUNNING_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const handleOpenOrFocus = useCallback(
@@ -1250,6 +1301,7 @@ export const WindowsPage: React.FC = () => {
         },
       ];
     }
+    // Streamlined Top 5 high-frequency actions, divider, then advanced actions
     const items: ContextActionItem[] = [
       {
         key: 'open',
@@ -1272,19 +1324,6 @@ export const WindowsPage: React.FC = () => {
     }
     items.push(
       {
-        key: 'edit',
-        label: '编辑完整指纹配置',
-        dividerBefore: true,
-        icon: <Edit3 size={13.5} />,
-        run: () => openEditProfile(p.id),
-      },
-      {
-        key: 'inspect',
-        label: '查看实时详情 / 标签页',
-        icon: <Info size={13.5} />,
-        run: () => setInspectorProfileId(p.id, isRunning ? 'tabs' : 'overview'),
-      },
-      {
         key: 'proxy',
         label: isRunning ? '运行中零重启热切代理' : '快捷绑定 / 切换代理',
         icon: <Globe size={13.5} />,
@@ -1294,8 +1333,33 @@ export const WindowsPage: React.FC = () => {
         },
       },
       {
+        key: 'edit',
+        label: '编辑完整指纹配置',
+        icon: <Edit3 size={13.5} />,
+        run: () => openEditProfile(p.id),
+      },
+      {
+        key: 'cookies',
+        label: '账号与 2FA / Cookie',
+        icon: <KeyRound size={13.5} />,
+        run: () => setInspectorProfileId(p.id, 'accounts'),
+      },
+      {
+        key: 'batch-clone',
+        label: '衍生克隆...',
+        icon: <CopyPlus size={13.5} />,
+        run: () => setBatchCloneSource(p),
+      },
+      {
+        key: 'inspect',
+        label: '查看实时详情 / 标签页',
+        dividerBefore: true,
+        icon: <Info size={13.5} />,
+        run: () => setInspectorProfileId(p.id, isRunning ? 'tabs' : 'overview'),
+      },
+      {
         key: 'clone',
-        label: '克隆为新窗口',
+        label: '快速单克隆',
         icon: <Copy size={13.5} />,
         run: async () => {
           const cloned = await api.cloneProfile(p.id);
@@ -1304,15 +1368,27 @@ export const WindowsPage: React.FC = () => {
         },
       },
       {
-        key: 'batch-clone',
-        label: '批量衍生克隆...',
-        icon: <CopyPlus size={13.5} />,
-        run: () => setBatchCloneSource(p),
+        key: 'cookie-transfer',
+        label: '跨窗同步 Cookie',
+        icon: <ArrowRightLeft size={13.5} />,
+        run: () => setCookieTransferProfile(p),
+      },
+      {
+        key: 'compare-fp',
+        label: '与其他窗口对比指纹',
+        icon: <GitCompareArrows size={13.5} />,
+        run: () => {
+          const other = profiles.find((x) => x.trashed === 0 && !x.archived && x.id !== p.id);
+          if (!other) {
+            toast.info('至少需要 2 个可用窗口才能进行指纹对比');
+            return;
+          }
+          setComparePair([p.id, other.id]);
+        },
       },
       {
         key: 'copy-summary',
         label: '复制脱敏窗口摘要',
-        dividerBefore: true,
         icon: <Copy size={13.5} />,
         run: () => {
           const proxyInfo = p.proxyDisplay
@@ -1349,32 +1425,6 @@ export const WindowsPage: React.FC = () => {
       });
     }
     items.push(
-      {
-        key: 'cookies',
-        label: 'Cookie 与账号管理',
-        dividerBefore: true,
-        icon: <Layers size={13.5} />,
-        run: () => setInspectorProfileId(p.id, 'accounts'),
-      },
-      {
-        key: 'cookie-transfer',
-        label: '跨窗同步 Cookie',
-        icon: <ArrowRightLeft size={13.5} />,
-        run: () => setCookieTransferProfile(p),
-      },
-      {
-        key: 'compare-fp',
-        label: '与其他窗口对比指纹',
-        icon: <GitCompareArrows size={13.5} />,
-        run: () => {
-          const other = profiles.find((x) => x.trashed === 0 && !x.archived && x.id !== p.id);
-          if (!other) {
-            toast.info('至少需要 2 个可用窗口才能进行指纹对比');
-            return;
-          }
-          setComparePair([p.id, other.id]);
-        },
-      },
       {
         key: 'backup',
         label: '导出 DPAPI 加密备份',
@@ -1600,21 +1650,32 @@ export const WindowsPage: React.FC = () => {
     void savePreferences({ hiddenColumns: Array.from(next) });
   };
 
-  const showKernel = !hiddenCols.has('kernel');
-  const showNote = !hiddenCols.has('note') && !prefs?.hideNotes;
-  const showTags = !hiddenCols.has('tags');
-  const showProject = !hiddenCols.has('project');
-  const showLastUsed = !hiddenCols.has('lastUsed');
+  const compactView = viewMode === 'compact';
+  const showKernel = !compactView && !hiddenCols.has('kernel');
+  const showNote = !compactView && !hiddenCols.has('note') && !prefs?.hideNotes;
+  const showTags = !compactView && !hiddenCols.has('tags');
+  const showProject = !compactView && !hiddenCols.has('project');
+  const showLastUsed = !compactView && !hiddenCols.has('lastUsed');
+
+  const popoverFilterCount =
+    (tagFilter ? 1 : 0) +
+    (kernelFilter ? 1 : 0) +
+    (colorFilter !== null ? 1 : 0) +
+    (quickFilter ? 1 : 0);
 
   const rawColsTotalWidth = useMemo(() => {
     let sum = 38 + colWidths.code + colWidths.name + colWidths.action + colWidths.other;
-    if (showKernel) sum += colWidths.kernel;
-    if (showNote) sum += colWidths.note;
-    if (showTags) sum += colWidths.tags;
-    if (showProject) sum += colWidths.project;
-    if (showLastUsed) sum += colWidths.lastUsed;
+    if (compactView) {
+      sum += 276;
+    } else {
+      if (showKernel) sum += colWidths.kernel;
+      if (showNote) sum += colWidths.note;
+      if (showTags) sum += colWidths.tags;
+      if (showProject) sum += colWidths.project;
+      if (showLastUsed) sum += colWidths.lastUsed;
+    }
     return sum;
-  }, [colWidths, showKernel, showLastUsed, showNote, showProject, showTags]);
+  }, [colWidths, compactView, showKernel, showLastUsed, showNote, showProject, showTags]);
 
   const needsHorizontalScroll = rawColsTotalWidth > tableWrapWidth + 2;
 
@@ -1651,20 +1712,24 @@ export const WindowsPage: React.FC = () => {
       { key: 'name', title: renderSortTitle('name', '窗口名称'), width: colWidths.name },
       { key: 'action', title: '操作', width: colWidths.action },
     ];
-    if (showKernel) list.push({ key: 'kernel', title: '内核与指纹', width: colWidths.kernel });
-    if (showNote) list.push({ key: 'note', title: '备注', width: colWidths.note });
-    if (showTags) list.push({ key: 'tags', title: '标签', width: colWidths.tags });
-    if (showProject) list.push({ key: 'project', title: '项目', width: colWidths.project });
-    if (showLastUsed) {
-      list.push({
-        key: 'lastUsed',
-        title: renderSortTitle('lastUsed', '最后打开'),
-        width: colWidths.lastUsed,
-      });
+    if (compactView) {
+      list.push({ key: 'proxy', title: '代理与地区', width: 276 });
+    } else {
+      if (showKernel) list.push({ key: 'kernel', title: '内核与指纹', width: colWidths.kernel });
+      if (showNote) list.push({ key: 'note', title: '备注', width: colWidths.note });
+      if (showTags) list.push({ key: 'tags', title: '标签', width: colWidths.tags });
+      if (showProject) list.push({ key: 'project', title: '项目', width: colWidths.project });
+      if (showLastUsed) {
+        list.push({
+          key: 'lastUsed',
+          title: renderSortTitle('lastUsed', '最后打开'),
+          width: colWidths.lastUsed,
+        });
+      }
     }
     list.push({ key: 'other', title: '其他', width: colWidths.other });
     return list;
-  }, [colWidths, renderSortTitle, showKernel, showLastUsed, showNote, showProject, showTags]);
+  }, [colWidths, compactView, renderSortTitle, showKernel, showLastUsed, showNote, showProject, showTags]);
 
   const allPagedSelected =
     pagedProfiles.length > 0 && pagedProfiles.every((p) => selectedIdSet.has(p.id));
@@ -1809,7 +1874,7 @@ export const WindowsPage: React.FC = () => {
               size="sm"
               variant="secondary"
               data-testid="quick-create-btn"
-              onClick={() => void handleQuickCreate()}
+              onClick={handleQuickCreate}
             >
               <Zap className="h-3.5 w-3.5 text-accent" />
               <span>快速创建</span>
@@ -1826,34 +1891,52 @@ export const WindowsPage: React.FC = () => {
               <span>清空回收站</span>
             </Button>
           )}
-          {statusTab !== 'trash' && routes.length > 0 && (
-            <Tooltip content="并发测速全部代理 IP">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    toast.info(`开始并发检测 ${routes.length} 条代理 IP...`);
-                    const res = await api.probeProxies(routes.map((r) => r.id));
-                    const okCnt = (res || []).filter((x) => x.ok).length;
-                    await refreshState();
-                    toast.success(`代理检测完成：${okCnt}/${routes.length} 条可用`);
-                  } catch (e) {
-                    toast.error(String(e));
-                  }
-                }}
+          {statusTab !== 'trash' && (
+            <>
+              <Tooltip
+                content={
+                  compactView
+                    ? '当前为简洁视图（点击切换为详细多列视图）'
+                    : '切换为简洁视图（仅显示名称、操作与代理状态）'
+                }
               >
-                <Globe className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">测试代理</span>
-              </Button>
-            </Tooltip>
+                <Button
+                  size="sm"
+                  variant={compactView ? 'soft' : 'outline'}
+                  data-testid="table-view-mode-toggle"
+                  data-view-mode={viewMode}
+                  onClick={toggleViewMode}
+                >
+                  <LayoutList className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">{compactView ? '简洁' : '详细'}</span>
+                </Button>
+              </Tooltip>
+              <Tooltip
+                content={
+                  pinRunning
+                    ? '已开启运行中置顶（点击关闭）'
+                    : '开启后所有运行中窗口自动排在列表最顶部'
+                }
+              >
+                <Button
+                  size="sm"
+                  variant={pinRunning ? 'soft' : 'outline'}
+                  data-testid="pin-running-toggle"
+                  data-pinned={pinRunning ? '1' : '0'}
+                  onClick={togglePinRunning}
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">运行置顶</span>
+                </Button>
+              </Tooltip>
+            </>
           )}
           <DropdownMenu
             items={arrangeMenuItems}
             trigger={
-              <Button size="sm" variant="outline">
+              <Button size="sm" variant="outline" aria-label="排列运行窗口">
                 <LayoutGrid className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">排列</span>
+                <span className="hidden lg:inline">排列</span>
               </Button>
             }
           />
@@ -1868,8 +1951,8 @@ export const WindowsPage: React.FC = () => {
               </Button>
             }
             content={
-              <div className="w-[178px] flex flex-col gap-2">
-                <div className="text-[12px] font-semibold text-ink">自定义列表列与宽度</div>
+              <div className="w-[186px] flex flex-col gap-2">
+                <div className="text-[12px] font-semibold text-ink">自定义列表列与密度</div>
                 <div className="flex flex-col gap-1.5">
                   {toggleableColumns.map((col) => (
                     <label
@@ -1885,6 +1968,15 @@ export const WindowsPage: React.FC = () => {
                   ))}
                 </div>
                 <Separator />
+                <div className="flex items-center justify-between text-[12px] text-ink-secondary">
+                  <span>紧凑行高</span>
+                  <Switch
+                    size="sm"
+                    aria-label="切换紧凑行高"
+                    checked={Boolean(prefs?.compact)}
+                    onCheckedChange={(v) => void savePreferences({ compact: v })}
+                  />
+                </div>
                 <Button
                   size="xs"
                   variant="outline"
@@ -1903,28 +1995,18 @@ export const WindowsPage: React.FC = () => {
           <Tooltip
             content={
               virtualAllMode
-                ? '当前已开启全量虚拟滚动（点击切回分页）'
+                ? '当前已开启全量连续滚动（点击切回分页）'
                 : '启用 1,000+ 窗口全量虚拟滚动模式'
             }
           >
             <Button
               size="sm"
-              variant={virtualAllMode ? 'accent' : 'outline'}
+              variant={virtualAllMode ? 'soft' : 'outline'}
               data-testid="virtual-scroll-toggle"
               onClick={() => void savePreferences({ perPage: virtualAllMode ? 20 : 0 })}
             >
               <Layers className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">{virtualAllMode ? '虚拟滚动中' : '虚拟滚动'}</span>
-            </Button>
-          </Tooltip>
-          <Tooltip content={prefs?.compact ? '切换为舒适行高' : '切换为紧凑行高'}>
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label="切换表格密度"
-              onClick={() => void savePreferences({ compact: !prefs?.compact })}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
             </Button>
           </Tooltip>
           <Tooltip content="刷新实时状态">
@@ -1940,89 +2022,321 @@ export const WindowsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Layer 2: Unified Search + Filter Selects + Quick-Filter Micro-Pills + Sort */}
-      <div className="flex flex-col gap-1.5 shrink-0">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Input
-            size="sm"
-            clearable
-            data-testid="windows-search-input"
-            leading={<Search className="h-3.5 w-3.5" />}
-            placeholder="搜索窗口名称、编号、备注或标签..."
-            containerClassName="w-[216px] sm:w-[236px]"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setCurrentPage(1);
-            }}
-          />
-          <Select
-            size="sm"
-            allowClear
-            placeholder="全部项目"
-            aria-label="按项目筛选"
-            className="w-[128px]"
-            value={
-              activeProjectFilter === null
-                ? null
-                : activeProjectFilter === ''
-                  ? '__default__'
-                  : activeProjectFilter
-            }
-            onValueChange={(v) => {
-              setActiveProjectFilter(v === null ? null : v === '__default__' ? '' : v);
-              setCurrentPage(1);
-            }}
-            options={projectSelectOptions}
-          />
-          <Select
-            size="sm"
-            allowClear
-            placeholder="标签筛选"
-            aria-label="按标签筛选"
-            className="w-[112px]"
-            value={tagFilter || null}
-            onValueChange={(v) => {
-              setTagFilter(v || '');
-              setCurrentPage(1);
-            }}
-            options={tagSelectOptions}
-          />
-          <Select
-            size="sm"
-            allowClear
-            placeholder="内核筛选"
-            aria-label="按内核筛选"
-            className="w-[106px]"
-            value={kernelFilter || null}
-            onValueChange={(v) => {
-              setKernelFilter(v || '');
-              setCurrentPage(1);
-            }}
-            options={KERNEL_SELECT_OPTIONS}
-          />
-          <Select
-            size="sm"
-            allowClear
-            data-testid="color-filter-select"
-            placeholder="色标"
-            aria-label="按色标筛选"
-            className="w-[98px]"
-            value={colorFilter !== null ? String(colorFilter) : null}
-            onValueChange={(v) => {
-              setColorFilter(v ? Number(v) : null);
-              setCurrentPage(1);
-            }}
-            options={COLOR_SELECT_OPTIONS}
-          />
+      {/* Layer 2: Single Crisp Edge Control Row (Search + Project + Aggregated Filter Popover + Inline Alerts + Sort) */}
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <Input
+          size="sm"
+          clearable
+          data-testid="windows-search-input"
+          leading={<Search className="h-3.5 w-3.5" />}
+          placeholder="搜索窗口名称、编号、备注或标签..."
+          containerClassName="w-[216px] sm:w-[244px]"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setCurrentPage(1);
+          }}
+        />
+        <Select
+          size="sm"
+          allowClear
+          placeholder="全部项目"
+          aria-label="按项目筛选"
+          className="w-[132px]"
+          value={
+            activeProjectFilter === null
+              ? null
+              : activeProjectFilter === ''
+                ? '__default__'
+                : activeProjectFilter
+          }
+          onValueChange={(v) => {
+            setActiveProjectFilter(v === null ? null : v === '__default__' ? '' : v);
+            setCurrentPage(1);
+          }}
+          options={projectSelectOptions}
+        />
 
-          {statusTab !== 'trash' && (hasActiveFilters || sortField !== 'default') && (
+        {statusTab !== 'trash' && (
+          <Popover
+            open={filterPopoverOpen}
+            onOpenChange={setFilterPopoverOpen}
+            align="start"
+            trigger={
+              <Button
+                size="sm"
+                variant={popoverFilterCount > 0 ? 'soft' : 'outline'}
+                data-testid="filter-popover-btn"
+              >
+                <Filter className="h-3.5 w-3.5" />
+                <span>
+                  筛选{popoverFilterCount > 0 ? ` (${popoverFilterCount})` : ''}
+                </span>
+              </Button>
+            }
+            content={
+              <div
+                data-testid="filter-popover-panel"
+                className="w-[336px] flex flex-col gap-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-semibold text-ink">多维筛选</span>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetAllFilters();
+                        setFilterPopoverOpen(false);
+                      }}
+                      className="text-[11.5px] text-accent hover:underline cursor-pointer"
+                    >
+                      清空全部
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-ink-muted">标签</span>
+                    <Select
+                      size="sm"
+                      allowClear
+                      placeholder="全部标签"
+                      aria-label="按标签筛选"
+                      className="w-full"
+                      value={tagFilter || null}
+                      onValueChange={(v) => {
+                        setTagFilter(v || '');
+                        setCurrentPage(1);
+                      }}
+                      options={tagSelectOptions}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-ink-muted">内核</span>
+                    <Select
+                      size="sm"
+                      allowClear
+                      placeholder="全部内核"
+                      aria-label="按内核筛选"
+                      className="w-full"
+                      value={kernelFilter || null}
+                      onValueChange={(v) => {
+                        setKernelFilter(v || '');
+                        setCurrentPage(1);
+                      }}
+                      options={KERNEL_SELECT_OPTIONS}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-ink-muted">色标</span>
+                    <Select
+                      size="sm"
+                      allowClear
+                      data-testid="color-filter-select"
+                      placeholder="全部色标"
+                      aria-label="按色标筛选"
+                      className="w-full"
+                      value={colorFilter !== null ? String(colorFilter) : null}
+                      onValueChange={(v) => {
+                        setColorFilter(v ? Number(v) : null);
+                        setCurrentPage(1);
+                      }}
+                      options={COLOR_SELECT_OPTIONS}
+                    />
+                  </div>
+                </div>
+
+                <Separator />
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] text-ink-muted">快捷状态</span>
+                  <div data-testid="quick-filter-bar" className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        {
+                          key: 'running',
+                          label: '运行中',
+                          count: qfCounts.running,
+                          dot: qfCounts.running > 0,
+                        },
+                        { key: 'direct', label: '无代理直连', count: qfCounts.direct },
+                        {
+                          key: 'proxy_err',
+                          label: '代理异常',
+                          count: qfCounts.proxy_err,
+                          danger: qfCounts.proxy_err > 0,
+                        },
+                        { key: 'today', label: '今日打开', count: qfCounts.today },
+                        { key: 'favorite', label: '已标星', count: qfCounts.favorite },
+                      ] as const
+                    ).map((chip) => {
+                      const active = quickFilter === chip.key;
+                      const isWarn = 'danger' in chip && chip.danger;
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          data-testid={`qf-chip-${chip.key}`}
+                          data-active={active ? '1' : '0'}
+                          onClick={() => {
+                            setCurrentPage(1);
+                            setQuickFilter((cur) => (cur === chip.key ? '' : chip.key));
+                          }}
+                          className={cn(
+                            'inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer select-none',
+                            active
+                              ? 'bg-accent-soft border-accent/35 text-accent'
+                              : isWarn
+                                ? 'bg-danger-soft/75 border-danger/35 text-danger hover:bg-danger-soft'
+                                : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover hover:text-ink'
+                          )}
+                        >
+                          {'dot' in chip && chip.dot && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                          )}
+                          <span>{chip.label}</span>
+                          <span className="tabular-nums opacity-75">{chip.count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            }
+          />
+        )}
+
+        {/* Inline alert chip when broken proxies exist */}
+        {statusTab !== 'trash' && qfCounts.proxy_err > 0 && quickFilter !== 'proxy_err' && (
+          <button
+            type="button"
+            data-testid="inline-proxy-err-chip"
+            onClick={() => {
+              setCurrentPage(1);
+              setQuickFilter('proxy_err');
+            }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-danger-soft border border-danger/35 px-2 text-[11.5px] font-semibold text-danger hover:brightness-95 transition-all cursor-pointer tabular-nums"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-danger" />
+            <span>代理异常 {qfCounts.proxy_err}</span>
+          </button>
+        )}
+
+        {/* Inline removable active filter pills */}
+        {statusTab !== 'trash' && hasActiveFilters && (
+          <div className="flex flex-wrap items-center gap-1">
+            {quickFilter && (
+              <span
+                data-testid="active-filter-quick"
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+              >
+                {quickFilter === 'running'
+                  ? '状态:运行中'
+                  : quickFilter === 'direct'
+                    ? '状态:直连'
+                    : quickFilter === 'proxy_err'
+                      ? '状态:代理异常'
+                      : quickFilter === 'today'
+                        ? '状态:今日打开'
+                        : '状态:已标星'}
+                <button
+                  type="button"
+                  aria-label="清除状态筛选"
+                  onClick={() => setQuickFilter('')}
+                  className="cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            )}
+            {activeProjectFilter !== null && (
+              <span
+                data-testid="active-filter-project"
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+              >
+                项目:{activeProjectFilter || '默认项目'}
+                <button
+                  type="button"
+                  aria-label="清除项目筛选"
+                  onClick={() => setActiveProjectFilter(null)}
+                  className="cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            )}
+            {tagFilter && (
+              <span
+                data-testid="active-filter-tag"
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+              >
+                标签:{tagFilter}
+                <button
+                  type="button"
+                  aria-label="清除标签筛选"
+                  onClick={() => setTagFilter('')}
+                  className="cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            )}
+            {kernelFilter && (
+              <span
+                data-testid="active-filter-kernel"
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+              >
+                内核:{kernelFilter}
+                <button
+                  type="button"
+                  aria-label="清除内核筛选"
+                  onClick={() => setKernelFilter('')}
+                  className="cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            )}
+            {colorFilter !== null && (
+              <span
+                data-testid="active-filter-color"
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+              >
+                色标:{getProfileColorDot(colorFilter).label}
+                <button
+                  type="button"
+                  aria-label="清除色标筛选"
+                  onClick={() => setColorFilter(null)}
+                  className="cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            )}
+            {search.trim() && (
+              <span
+                data-testid="active-filter-search"
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+              >
+                搜:{search.trim()}
+                <button
+                  type="button"
+                  aria-label="清除搜索关键词"
+                  onClick={() => setSearch('')}
+                  className="cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            )}
             <Popover
               open={saveFilterOpen}
               onOpenChange={setSaveFilterOpen}
               align="start"
               trigger={
-                <Button size="sm" variant="outline" data-testid="save-filter-btn">
+                <Button size="xs" variant="outline" data-testid="save-filter-btn">
                   <Bookmark className="h-3 w-3" />
                   <span>保存筛选</span>
                 </Button>
@@ -2046,189 +2360,86 @@ export const WindowsPage: React.FC = () => {
                 </div>
               }
             />
-          )}
-        </div>
-
-        {/* Micro Quick-Filter Row + Right-Aligned Sort Control */}
-        {statusTab !== 'trash' && (
-          <div data-testid="quick-filter-bar" className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { key: 'running', label: '运行中', count: qfCounts.running, dot: qfCounts.running > 0 },
-                { key: 'direct', label: '无代理直连', count: qfCounts.direct },
-                {
-                  key: 'proxy_err',
-                  label: '代理异常',
-                  count: qfCounts.proxy_err,
-                  danger: qfCounts.proxy_err > 0,
-                },
-                { key: 'today', label: '今日打开', count: qfCounts.today },
-                { key: 'favorite', label: '已标星', count: qfCounts.favorite },
-              ] as const
-            ).map((chip) => {
-              const active = quickFilter === chip.key;
-              const isWarn = 'danger' in chip && chip.danger;
-              return (
-                <button
-                  key={chip.key}
-                  type="button"
-                  data-testid={`qf-chip-${chip.key}`}
-                  data-active={active ? '1' : '0'}
-                  onClick={() => {
-                    setCurrentPage(1);
-                    setQuickFilter((cur) => (cur === chip.key ? '' : chip.key));
-                  }}
-                  className={cn(
-                    'inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer select-none',
-                    active
-                      ? 'bg-accent-soft border-accent/35 text-accent'
-                      : isWarn
-                        ? 'bg-danger-soft/70 border-danger/30 text-danger hover:bg-danger-soft'
-                        : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover hover:text-ink'
-                  )}
-                >
-                  {'dot' in chip && chip.dot && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                  )}
-                  <span>{chip.label}</span>
-                  <span className="tabular-nums opacity-75">{chip.count}</span>
-                </button>
-              );
-            })}
-
-            {hasActiveFilters && (
-              <>
-                <span className="h-3.5 w-px bg-hairline mx-0.5" />
-                {activeProjectFilter !== null && (
-                  <span
-                    data-testid="active-filter-project"
-                    className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
-                  >
-                    项目:{activeProjectFilter || '默认项目'}
-                    <button
-                      type="button"
-                      aria-label="清除项目筛选"
-                      onClick={() => setActiveProjectFilter(null)}
-                      className="cursor-pointer"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                )}
-                {tagFilter && (
-                  <span
-                    data-testid="active-filter-tag"
-                    className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
-                  >
-                    标签:{tagFilter}
-                    <button
-                      type="button"
-                      aria-label="清除标签筛选"
-                      onClick={() => setTagFilter('')}
-                      className="cursor-pointer"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                )}
-                {kernelFilter && (
-                  <span
-                    data-testid="active-filter-kernel"
-                    className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
-                  >
-                    内核:{kernelFilter}
-                    <button
-                      type="button"
-                      aria-label="清除内核筛选"
-                      onClick={() => setKernelFilter('')}
-                      className="cursor-pointer"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                )}
-                {colorFilter !== null && (
-                  <span
-                    data-testid="active-filter-color"
-                    className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
-                  >
-                    色标:{getProfileColorDot(colorFilter).label}
-                    <button
-                      type="button"
-                      aria-label="清除色标筛选"
-                      onClick={() => setColorFilter(null)}
-                      className="cursor-pointer"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                )}
-                {search.trim() && (
-                  <span
-                    data-testid="active-filter-search"
-                    className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
-                  >
-                    搜:{search.trim()}
-                    <button
-                      type="button"
-                      aria-label="清除搜索关键词"
-                      onClick={() => setSearch('')}
-                      className="cursor-pointer"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                )}
-                <button
-                  type="button"
-                  data-testid="reset-all-filters-btn"
-                  onClick={resetAllFilters}
-                  className="text-[11.5px] font-medium text-ink-secondary hover:text-accent underline-offset-2 hover:underline px-1 cursor-pointer"
-                >
-                  重置筛选
-                </button>
-              </>
-            )}
-
-            <div className="ml-auto flex items-center gap-1.5">
-              {sortField !== 'default' && (
-                <button
-                  type="button"
-                  data-testid="sort-reset-default-btn"
-                  title="点击恢复自定义拖拽顺序"
-                  onClick={() => updateSort({ field: 'default', dir: 'asc' })}
-                  className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft border border-accent/30 px-2 text-[11px] font-medium text-accent hover:brightness-95 cursor-pointer"
-                >
-                  <span>
-                    {SORT_LABELS[sortField]} {sortDir === 'asc' ? '↑' : '↓'}
-                  </span>
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-              <Select
-                size="sm"
-                aria-label="排序方式"
-                data-testid="sort-field-select"
-                className="w-[108px]"
-                value={sortField}
-                onValueChange={(v) => {
-                  if (!v) return;
-                  updateSort({
-                    field: v as SortField,
-                    dir: v === 'lastUsed' || v === 'created' ? 'desc' : 'asc',
-                  });
-                }}
-                options={[
-                  { value: 'default', label: '默认拖拽序' },
-                  { value: 'id', label: '按编号排序' },
-                  { value: 'name', label: '按名称排序' },
-                  { value: 'lastUsed', label: '按最后打开' },
-                  { value: 'created', label: '按创建时间' },
-                ]}
-              />
-            </div>
+            <button
+              type="button"
+              data-testid="reset-all-filters-btn"
+              onClick={resetAllFilters}
+              className="text-[11.5px] font-medium text-ink-secondary hover:text-accent underline-offset-2 hover:underline px-1 cursor-pointer"
+            >
+              重置筛选
+            </button>
           </div>
         )}
+
+        {/* Right-aligned Sort Control (+ Save Filter when sort-only is active) */}
+        <div className="ml-auto flex items-center gap-1.5">
+          {statusTab !== 'trash' && !hasActiveFilters && sortField !== 'default' && (
+            <Popover
+              open={saveFilterOpen}
+              onOpenChange={setSaveFilterOpen}
+              align="end"
+              trigger={
+                <Button size="xs" variant="outline" data-testid="save-filter-btn">
+                  <Bookmark className="h-3 w-3" />
+                  <span>保存视图</span>
+                </Button>
+              }
+              content={
+                <div className="flex items-center gap-1.5 w-[238px]">
+                  <Input
+                    size="sm"
+                    autoFocus
+                    data-testid="save-filter-name-input"
+                    placeholder="输入筛选视图名称"
+                    value={filterNameInput}
+                    onChange={(e) => setFilterNameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleSaveFilterView();
+                    }}
+                  />
+                  <Button size="sm" variant="primary" onClick={() => void handleSaveFilterView()}>
+                    保存
+                  </Button>
+                </div>
+              }
+            />
+          )}
+          {sortField !== 'default' && (
+            <button
+              type="button"
+              data-testid="sort-reset-default-btn"
+              title="点击恢复自定义拖拽顺序"
+              onClick={() => updateSort({ field: 'default', dir: 'asc' })}
+              className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft border border-accent/30 px-2 text-[11px] font-medium text-accent hover:brightness-95 cursor-pointer"
+            >
+              <span>
+                {SORT_LABELS[sortField]} {sortDir === 'asc' ? '↑' : '↓'}
+              </span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <Select
+            size="sm"
+            aria-label="排序方式"
+            data-testid="sort-field-select"
+            className="w-[108px]"
+            value={sortField}
+            onValueChange={(v) => {
+              if (!v) return;
+              updateSort({
+                field: v as SortField,
+                dir: v === 'lastUsed' || v === 'created' ? 'desc' : 'asc',
+              });
+            }}
+            options={[
+              { value: 'default', label: '默认拖拽序' },
+              { value: 'id', label: '按编号排序' },
+              { value: 'name', label: '按名称排序' },
+              { value: 'lastUsed', label: '按最后打开' },
+              { value: 'created', label: '按创建时间' },
+            ]}
+          />
+        </div>
       </div>
 
       {/* Main Data Surface: Virtualized Table OR Clean Semantic Pagination Table */}
@@ -2254,6 +2465,7 @@ export const WindowsPage: React.FC = () => {
               tableWrapWidth={tableWrapWidth}
               needsHorizontalScroll={needsHorizontalScroll}
               isTrash={statusTab === 'trash'}
+              compactView={compactView}
               resolvedTheme={resolvedTheme}
               selectedProfileIdsCount={selectedProfileIds.length}
               selectedIdSet={selectedIdSet}
@@ -2333,6 +2545,14 @@ export const WindowsPage: React.FC = () => {
                     >
                       操作
                     </ResizableTh>
+                    {compactView && (
+                      <th
+                        style={{ width: 276 }}
+                        className="px-2 py-2 text-left text-[11.5px] font-semibold text-ink-secondary whitespace-nowrap"
+                      >
+                        代理与地区
+                      </th>
+                    )}
                     {showKernel && (
                       <ResizableTh
                         colKey="kernel"
@@ -2679,7 +2899,7 @@ export const WindowsPage: React.FC = () => {
                           }}
                           className={cn(
                             'group transition-colors duration-100',
-                            checked ? 'bg-accent-soft/45' : 'hover:bg-subtle/75',
+                            checked ? 'bg-accent-soft/35' : 'hover:bg-subtle/75',
                             focused && 'ring-1 ring-inset ring-accent bg-accent-soft/35',
                             draggingProfileId === p.id && 'opacity-45',
                             dragOverProfileId === p.id &&
@@ -2697,7 +2917,7 @@ export const WindowsPage: React.FC = () => {
                           </td>
 
                           {/* Code + EnvChain */}
-                          <td className={cn('px-2 align-middle overflow-hidden', pyClass)}>
+                          <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                             <div className="flex items-center gap-1 overflow-hidden">
                               {statusTab !== 'trash' && (
                                 <Tooltip
@@ -2879,6 +3099,16 @@ export const WindowsPage: React.FC = () => {
                                       {p.config.name}
                                     </span>
                                   </Tooltip>
+                                  {running && (compactView || !showKernel) && (
+                                    <LivePageCountPill
+                                      profileId={p.id}
+                                      initialTabsCount={session?.tabsCount ?? 1}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setInspectorProfileId(p.id, 'tabs');
+                                      }}
+                                    />
+                                  )}
                                   <button
                                     type="button"
                                     aria-label="行内改名"
@@ -2897,7 +3127,7 @@ export const WindowsPage: React.FC = () => {
                           </td>
 
                           {/* Action */}
-                          <td className={cn('px-2 align-middle', pyClass)}>
+                          <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                             <MemoActionCell
                               profile={p}
                               isTrash={statusTab === 'trash'}
@@ -2909,9 +3139,44 @@ export const WindowsPage: React.FC = () => {
                             />
                           </td>
 
+                          {/* Compact Mode: Proxy & Region */}
+                          {compactView && (
+                            <td className={cn('px-2 align-middle overflow-hidden', pyClass)}>
+                              <div className="flex items-center gap-2 min-w-0">
+                                {p.proxyDisplay ? (
+                                  <>
+                                    {cc ? (
+                                      <CountryFlagCircle code={cc} size={14} />
+                                    ) : (
+                                      <Globe className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                                    )}
+                                    <span className="truncate text-[12px] text-ink-secondary">
+                                      {matchedRoute?.name || p.proxyDisplay}
+                                      {cc ? ` · ${COUNTRY_NAMES[cc] || cc}` : ''}
+                                    </span>
+                                    {matchedRoute?.lastError ? (
+                                      <Badge variant="danger" className="py-0 text-[10px] shrink-0">
+                                        异常
+                                      </Badge>
+                                    ) : matchedRoute?.lastLatencyMs ? (
+                                      <span className="tabular-nums text-[11px] text-success shrink-0">
+                                        {matchedRoute.lastLatencyMs}ms
+                                      </span>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
+                                    <Wifi className="h-3.5 w-3.5 shrink-0" />
+                                    <span>本机直连</span>
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          )}
+
                           {/* Kernel & Live Traffic */}
                           {showKernel && (
-                            <td className={cn('px-2 align-middle overflow-hidden', pyClass)}>
+                            <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                               <LiveKernelTrafficCell
                                 profileId={p.id}
                                 runtime={p.config.runtime}
@@ -3034,7 +3299,7 @@ export const WindowsPage: React.FC = () => {
 
                           {/* Inline Tags */}
                           {showTags && (
-                            <td className={cn('px-2 align-middle overflow-hidden', pyClass)}>
+                            <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                               {(() => {
                                 const tagCell = (
                                   <div
@@ -3163,7 +3428,7 @@ export const WindowsPage: React.FC = () => {
 
                           {/* Project */}
                           {showProject && (
-                            <td className={cn('px-2 align-middle overflow-hidden', pyClass)}>
+                            <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                               <Tooltip content={p.config.group || '默认项目'}>
                                 <span className="inline-block max-w-full truncate rounded-[6px] bg-subtle border border-hairline px-1.5 py-0.5 text-[11px] text-ink-secondary align-middle">
                                   {p.config.group || '默认项目'}
@@ -3174,7 +3439,7 @@ export const WindowsPage: React.FC = () => {
 
                           {/* Last Used */}
                           {showLastUsed && (
-                            <td className={cn('px-2 align-middle overflow-hidden', pyClass)}>
+                            <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                               <Tooltip content={formatTimestamp(p.lastUsed)}>
                                 <span className="tabular-nums whitespace-nowrap text-[11.5px] text-ink-secondary">
                                   {formatShortTime(p.lastUsed)}
@@ -3184,7 +3449,7 @@ export const WindowsPage: React.FC = () => {
                           )}
 
                           {/* Other Actions */}
-                          <td className={cn('px-2 align-middle', pyClass)}>
+                          <td className={cn('px-1.5 align-middle overflow-hidden', pyClass)}>
                             <div className="inline-flex items-center gap-0.5">
                               <Tooltip content="查看实时详情 / 标签页 / Cookie">
                                 <Button
@@ -3361,11 +3626,14 @@ export const WindowsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Frosted Glass Floating Dock Bulk Action Bar */}
-      {selectedProfileIds.length > 0 && (
+      {/* Frosted Glass Floating Dock Bulk Action Bar (centered over <main>, auto-hidden when ANY Dialog is open) */}
+      {selectedProfileIds.length > 0 && !anyDialogOpen && (
         <div
           data-testid="bulk-action-bar"
-          className="luma-bulk-bar luma-glass-dock fixed bottom-[56px] left-1/2 z-[1050] -translate-x-1/2 flex flex-nowrap items-center gap-1.5 rounded-[13px] border border-strong px-3 py-1.5 max-w-[calc(100vw-32px)] overflow-x-auto"
+          className={cn(
+            'luma-bulk-bar luma-glass-dock fixed bottom-[68px] z-[1050] -translate-x-1/2 flex flex-nowrap items-center gap-1.5 rounded-[13px] border border-strong px-3 py-1.5 max-w-[calc(100vw-240px)] overflow-x-auto transition-[left] duration-180 ease-[var(--luma-ease)]',
+            sidebarCollapsed ? 'left-[calc(50%+30px)]' : 'left-[calc(50%+107px)]'
+          )}
         >
           <span className="tabular-nums px-1 text-[12.5px] font-semibold text-ink whitespace-nowrap">
             已选 {selectedProfileIds.length} 项
@@ -3406,8 +3674,9 @@ export const WindowsPage: React.FC = () => {
               {selectedProfileIds.length === 2 && (
                 <Button
                   size="xs"
-                  variant="accent"
+                  variant="outline"
                   data-testid="bulk-compare-fp-btn"
+                  className="border-accent/40 text-accent hover:bg-accent-soft"
                   onClick={() => setComparePair([selectedProfileIds[0], selectedProfileIds[1]])}
                 >
                   <GitCompareArrows className="h-3 w-3" />

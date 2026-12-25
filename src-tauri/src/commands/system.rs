@@ -821,6 +821,15 @@ pub fn analyze_storage_at(
     profile_meta: &HashMap<u32, (String, bool)>,
     running_ids: &HashSet<u32>,
 ) -> StorageUsageReport {
+    analyze_storage_at_with_extra_kernels(data_dir, profile_meta, running_ids, 0)
+}
+
+pub fn analyze_storage_at_with_extra_kernels(
+    data_dir: &Path,
+    profile_meta: &HashMap<u32, (String, bool)>,
+    running_ids: &HashSet<u32>,
+    extra_kernels_bytes: u64,
+) -> StorageUsageReport {
     let mut database_bytes = 0u64;
     if let Ok(entries) = fs::read_dir(data_dir) {
         for entry in entries.flatten() {
@@ -832,7 +841,8 @@ pub fn analyze_storage_at(
     }
     database_bytes = database_bytes.saturating_add(dir_size_bytes(&data_dir.join("cookies")));
     let kernels_bytes = dir_size_bytes(&data_dir.join("engines"))
-        .saturating_add(dir_size_bytes(&data_dir.join("kernel-cache")));
+        .saturating_add(dir_size_bytes(&data_dir.join("kernel-cache")))
+        .saturating_add(extra_kernels_bytes);
     let extensions_bytes = dir_size_bytes(&data_dir.join("extensions"));
 
     let mut profiles_state_bytes = 0u64;
@@ -983,6 +993,7 @@ pub async fn analyze_storage_usage(
 ) -> Result<StorageUsageReport, String> {
     let data_dir = state.data_dir.clone();
     let running_ids = state.running_ids();
+    let installed_kernels = state.installed_kernels();
     let profile_meta: HashMap<u32, (String, bool)> = {
         let lib = state.library.read().unwrap();
         lib.profiles
@@ -990,9 +1001,48 @@ pub async fn analyze_storage_usage(
             .map(|p| (p.id, (p.config.name.clone(), p.trashed > 0 || p.archived)))
             .collect()
     };
-    tokio::task::spawn_blocking(move || analyze_storage_at(&data_dir, &profile_meta, &running_ids))
-        .await
-        .map_err(|e| format!("磁盘占用统计失败：{e}"))
+    tokio::task::spawn_blocking(move || {
+        let local_engines = data_dir.join("engines");
+        let local_engines_canon = fs::canonicalize(&local_engines).ok();
+        let mut seen_kernel_dirs: HashSet<PathBuf> = HashSet::new();
+        let mut extra_kernels_bytes = 0u64;
+        for k in &installed_kernels {
+            let exe_path = Path::new(&k.executable);
+            if !exe_path.exists() {
+                continue;
+            }
+            let canon = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+            if let Some(ref le) = local_engines_canon
+                && canon.starts_with(le)
+            {
+                continue;
+            }
+            if canon.starts_with(&local_engines) {
+                continue;
+            }
+            let dir_key = canon
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| canon.clone());
+            if !seen_kernel_dirs.insert(dir_key.clone()) {
+                continue;
+            }
+            let sz = if k.disk_size_bytes > 0 {
+                k.disk_size_bytes
+            } else {
+                dir_size_bytes(&dir_key)
+            };
+            extra_kernels_bytes = extra_kernels_bytes.saturating_add(sz);
+        }
+        analyze_storage_at_with_extra_kernels(
+            &data_dir,
+            &profile_meta,
+            &running_ids,
+            extra_kernels_bytes,
+        )
+    })
+    .await
+    .map_err(|e| format!("磁盘占用统计失败：{e}"))
 }
 
 #[tauri::command]

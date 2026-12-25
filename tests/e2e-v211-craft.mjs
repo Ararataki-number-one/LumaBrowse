@@ -324,14 +324,17 @@ async function main() {
       100,
       'batch pill done (all-fail)'
     );
+    // Let 200ms CSS width transition finish settling before reading bounding rects
+    await page.waitForTimeout(260);
 
     const allFailMetrics = await page.evaluate(() => {
       const pill = document.querySelector('[data-testid="batch-progress-pill"]');
-      const track = pill?.querySelector('.luma-batch-track');
+      const track = pill?.querySelector('[role="progressbar"]');
       const fill = pill?.querySelector('[data-testid="batch-progress-bar-fill"]');
       const tRect = track?.getBoundingClientRect();
       const fRect = fill?.getBoundingClientRect();
       const fillBg = fill ? getComputedStyle(fill).backgroundColor : '';
+      const fillClass = fill ? fill.className : '';
       return {
         status: pill?.getAttribute('data-batch-status'),
         outcome: pill?.getAttribute('data-batch-outcome'),
@@ -339,13 +342,15 @@ async function main() {
         trackW: tRect ? Math.round(tRect.width) : 0,
         fillW: fRect ? Math.round(fRect.width) : 0,
         fillBg,
+        fillClass,
       };
     });
     if (
       allFailMetrics.outcome !== 'error' ||
       allFailMetrics.percent !== '100' ||
       Math.abs(allFailMetrics.trackW - allFailMetrics.fillW) > 2 ||
-      allFailMetrics.fillBg !== 'rgb(225, 29, 72)'
+      !allFailMetrics.fillClass.includes('bg-danger') ||
+      !allFailMetrics.fillBg
     ) {
       throw new Error(`All-fail BatchProgressPill mismatch: ${JSON.stringify(allFailMetrics)}`);
     }
@@ -422,6 +427,7 @@ async function main() {
         outcome: pill?.getAttribute('data-batch-outcome'),
         percent: pill?.getAttribute('data-batch-percent'),
         fillBg: fill ? getComputedStyle(fill).backgroundColor : '',
+        fillClass: fill ? fill.className : '',
         text: pill?.innerText || '',
       };
     });
@@ -432,7 +438,9 @@ async function main() {
     if (
       partialMetrics.outcome !== 'partial' ||
       partialMetrics.percent !== '100' ||
-      partialMetrics.fillBg !== 'rgb(217, 119, 6)'
+      !partialMetrics.fillClass.includes('bg-warning') ||
+      !partialMetrics.fillBg ||
+      partialMetrics.fillBg === allFailMetrics.fillBg
     ) {
       throw new Error(`Partial-warn BatchProgressPill mismatch: ${JSON.stringify(partialMetrics)}`);
     }
@@ -441,7 +449,7 @@ async function main() {
 
     // 1C. Probe ONLY the 3 healthy routes -> FULL-SUCCESS (emerald green 100%) + builds 2nd sparkline sample
     for (const rid of [fastR.id, medR.id, slowR.id]) {
-      await page.locator(`tr[data-row-key="${rid}"] .ant-checkbox-input`).click();
+      await page.locator(`[data-testid="proxy-checkbox-${rid}"]`).click();
     }
     await page.waitForSelector('[data-testid="proxy-bulk-bar"]', { timeout: 5000 });
     await page.click('[data-testid="proxy-bulk-probe-btn"]');
@@ -462,12 +470,16 @@ async function main() {
         outcome: pill?.getAttribute('data-batch-outcome'),
         percent: pill?.getAttribute('data-batch-percent'),
         fillBg: fill ? getComputedStyle(fill).backgroundColor : '',
+        fillClass: fill ? fill.className : '',
       };
     });
     if (
       fullSuccessMetrics.outcome !== 'success' ||
       fullSuccessMetrics.percent !== '100' ||
-      fullSuccessMetrics.fillBg !== 'rgb(22, 163, 74)'
+      !fullSuccessMetrics.fillClass.includes('bg-success') ||
+      !fullSuccessMetrics.fillBg ||
+      fullSuccessMetrics.fillBg === partialMetrics.fillBg ||
+      fullSuccessMetrics.fillBg === allFailMetrics.fillBg
     ) {
       throw new Error(`Full-success BatchProgressPill mismatch: ${JSON.stringify(fullSuccessMetrics)}`);
     }
@@ -545,7 +557,7 @@ async function main() {
 
     // Select the 2 newly created profiles -> open Bulk Assign Proxy modal
     for (const pid of newIds) {
-      await page.locator(`tr[data-row-key="${pid}"] .ant-checkbox-input`).click();
+      await page.locator(`[data-testid="row-checkbox-${pid}"]`).click();
     }
     await page.waitForSelector('[data-testid="bulk-assign-proxy-btn"]', { timeout: 5000 });
     await page.click('[data-testid="bulk-assign-proxy-btn"]');
@@ -789,13 +801,13 @@ async function main() {
     report.screenshots.push(shot7);
 
     // Toggle Dark theme & verify visual polish
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(350);
     const shot8 = path.join(OUT_DIR, '08-integrity-repaired-green-dark.png');
     await page.screenshot({ path: shot8 });
     report.screenshots.push(shot8);
     // Switch back to Light
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(200);
 
     // Verify sanitized JSON & CSV activity log export (0 credential/DPAPI leaks)

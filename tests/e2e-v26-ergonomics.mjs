@@ -378,14 +378,14 @@ async function main() {
     // Close modal, switch to Dark Mode, re-open '?' Help Modal for Dark screenshot
     await app.page.keyboard.press('Escape');
     await app.page.locator('[data-testid="shortcuts-help-modal"]').waitFor({ state: 'hidden', timeout: 4000 });
-    await app.page.locator('[data-testid="topbar-theme-toggle"]').click();
+    await app.page.keyboard.press('Control+Shift+D');
     await app.page.waitForTimeout(450);
     await app.page.keyboard.press('Shift+?');
     await app.page.locator('[data-testid="shortcuts-help-modal"]').waitFor({ state: 'visible', timeout: 5000 });
     await app.page.waitForTimeout(250);
     await snap('05-shortcuts-help-dark.png');
     await app.page.keyboard.press('Escape');
-    await app.page.locator('[data-testid="topbar-theme-toggle"]').click();
+    await app.page.keyboard.press('Control+Shift+D');
     await app.page.waitForTimeout(350);
 
     // 2e. Restart LumaBrowse.exe to verify custom shortcut persisted in redb
@@ -479,10 +479,10 @@ async function main() {
     await app.page.locator('[data-testid="fp-platform-input"]').fill('MacIntel');
     // (2) browserVersion='134' vs active Fingerprint-Chromium 148 (kernel-version-drift)
     await app.page.locator('[data-testid="fp-browser-version-select"]').click();
-    await app.page.locator('.ant-select-item-option', { hasText: 'v134' }).click();
+    await app.page.locator('[role="option"]', { hasText: 'v134' }).click();
     // (3) Bound proxy + WebRTC='real' (proxy-webrtc-leak)
     await app.page.locator('[data-testid="fp-webrtc-select"]').click();
-    await app.page.locator('.ant-select-item-option', { hasText: '真实本机' }).click();
+    await app.page.locator('[role="option"]', { hasText: '真实本机' }).click();
     await app.page.waitForTimeout(250);
 
     const conflictCountBefore = Number(
@@ -502,9 +502,9 @@ async function main() {
     }
 
     // Test C++ noise strategy toggle (zero_noise -> balanced)
-    await app.page.locator('[data-testid="noise-strategy-toggle"]', { hasText: '高兼容零噪点直通' }).locator('label').nth(1).click();
+    await app.page.locator('[data-testid="noise-strategy-toggle"] [role="tab"]', { hasText: '高兼容零噪点直通' }).click();
     await app.page.waitForTimeout(150);
-    await app.page.locator('[data-testid="noise-strategy-toggle"]').locator('label').nth(0).click();
+    await app.page.locator('[data-testid="noise-strategy-toggle"] [role="tab"]', { hasText: '均衡防追踪' }).click();
     await app.page.waitForTimeout(150);
 
     // Export sanitized preset JSON -> verify zero proxy password leakage -> import modified seed!
@@ -550,7 +550,7 @@ async function main() {
     await app.page.waitForTimeout(250);
 
     // 5a. With Chromium running & closeBehavior='ask', clicking × opens CloseGuardModal
-    await app.page.locator('[data-testid="win-close-btn"]').click();
+    await app.page.locator('[data-testid="topbar-close-btn"]').click();
     await app.page.locator('[data-testid="close-guard-modal"]').waitFor({ state: 'visible', timeout: 5000 });
     await app.page.waitForTimeout(250);
     await snap('09-close-guard-modal.png');
@@ -563,7 +563,7 @@ async function main() {
     }
 
     // 5c. Click × -> Minimize to Tray -> activity logged, Chromium stays alive
-    await app.page.locator('[data-testid="win-close-btn"]').click();
+    await app.page.locator('[data-testid="topbar-close-btn"]').click();
     await app.page.locator('[data-testid="close-guard-modal"]').waitFor({ state: 'visible', timeout: 5000 });
     await app.page.locator('[data-testid="close-guard-tray-btn"]').click();
     await app.page.locator('[data-testid="close-guard-modal"]').waitFor({ state: 'hidden', timeout: 4000 });
@@ -577,7 +577,7 @@ async function main() {
     // 5d. Switch closeBehavior='tray' directly -> clicking × hides without modal & keeps Chromium alive
     await app.invoke('save_prefs', { prefs: { ...bootAfterTray.prefs, closeBehavior: 'tray' } });
     await app.page.waitForTimeout(250);
-    await app.page.locator('[data-testid="win-close-btn"]').click();
+    await app.page.locator('[data-testid="topbar-close-btn"]').click();
     await app.page.waitForTimeout(300);
     const modalVisibleOnTrayPolicy = await app.page.locator('[data-testid="close-guard-modal"]').isVisible();
     if (modalVisibleOnTrayPolicy || !isPidAlive(launchedSess.pid)) {
@@ -588,7 +588,7 @@ async function main() {
     const bootPreExit = await app.invoke('get_bootstrap_state');
     await app.invoke('save_prefs', { prefs: { ...bootPreExit.prefs, closeBehavior: 'ask' } });
     await app.page.waitForTimeout(250);
-    await app.page.locator('[data-testid="win-close-btn"]').click();
+    await app.page.locator('[data-testid="topbar-close-btn"]').click();
     await app.page.locator('[data-testid="close-guard-modal"]').waitFor({ state: 'visible', timeout: 5000 });
 
     const appPid = app.child.pid;

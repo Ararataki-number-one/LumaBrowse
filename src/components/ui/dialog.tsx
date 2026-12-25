@@ -3,6 +3,29 @@ import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/cn';
 
+// Global reactive counter so bottom Floating Docks auto-hide whenever ANY modal Dialog is open
+let activeDialogCount = 0;
+const dialogListeners = new Set<() => void>();
+
+function notifyDialogListeners() {
+  for (const l of dialogListeners) l();
+}
+
+function subscribeDialogCount(listener: () => void) {
+  dialogListeners.add(listener);
+  return () => {
+    dialogListeners.delete(listener);
+  };
+}
+
+function getActiveDialogCount() {
+  return activeDialogCount;
+}
+
+export function useAnyDialogOpen(): boolean {
+  return React.useSyncExternalStore(subscribeDialogCount, getActiveDialogCount, () => 0) > 0;
+}
+
 export interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -36,12 +59,22 @@ export const Dialog: React.FC<DialogProps> = ({
   closeTestId = 'dialog-close',
   alignTop = false,
 }) => {
+  React.useEffect(() => {
+    if (!open) return;
+    activeDialogCount += 1;
+    notifyDialogListeners();
+    return () => {
+      activeDialogCount = Math.max(0, activeDialogCount - 1);
+      notifyDialogListeners();
+    };
+  }, [open]);
+
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop
           className={cn(
-            'fixed inset-0 z-[1200] bg-[var(--luma-bg-backdrop)]',
+            'fixed inset-0 z-[1200] bg-[var(--luma-bg-backdrop)] backdrop-blur-[2px]',
             'transition-opacity duration-150 ease-[var(--luma-ease)]',
             'data-[starting-style]:opacity-0 data-[ending-style]:opacity-0'
           )}
@@ -58,7 +91,7 @@ export const Dialog: React.FC<DialogProps> = ({
               width: typeof width === 'number' ? `min(${width}px, calc(100vw - 32px))` : width,
             }}
             className={cn(
-              'luma-glass-dialog relative flex max-h-[86vh] flex-col rounded-[14px] border border-strong text-ink outline-none',
+              'luma-solid-dialog relative flex max-h-[86vh] flex-col rounded-[14px] border border-strong text-ink outline-none',
               'transition-[opacity,transform] duration-180 ease-[var(--luma-ease)]',
               'data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[starting-style]:translate-y-1.5',
               'data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:translate-y-1',

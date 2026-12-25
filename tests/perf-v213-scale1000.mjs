@@ -456,12 +456,12 @@ async function main() {
     await page.screenshot({ path: shot1 });
     report.screenshots.push(shot1);
 
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(300);
     const shot2 = path.join(OUT_DIR, '02-scale1000-vscroll-sorted-dark.png');
     await page.screenshot({ path: shot2 });
     report.screenshots.push(shot2);
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(200);
 
     // Reset sort back to default drag order
@@ -512,6 +512,8 @@ async function main() {
     }
 
     // 1D. Quick-Filter Chip Click Latency at 1,000-Profile Scale (<= 25ms)
+    await page.click('[data-testid="filter-popover-btn"]');
+    await page.waitForSelector('[data-testid="qf-chip-favorite"]', { timeout: 5000 });
     const qfClickMs = await page.evaluate(
       () =>
         new Promise((resolve, reject) => {
@@ -533,6 +535,8 @@ async function main() {
           }, 2000);
         })
     );
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(120);
     await page.click('[data-testid="reset-all-filters-btn"]');
     await waitForCondition(
       () => page.evaluate(() => (document.querySelector('[data-testid="virtual-table-stats"]')?.textContent || '').includes('共 1000 个窗口')),
@@ -641,7 +645,7 @@ async function main() {
           if (!nav) return reject(new Error('nav proxies missing'));
           const t0 = performance.now();
           const obs = new MutationObserver(() => {
-            const rows = document.querySelectorAll('.ant-table-tbody tr.ant-table-row').length;
+            const rows = document.querySelectorAll('[data-testid="proxies-table"] tbody tr[data-row-key]').length;
             if (rows >= 20 && (document.body.innerText || '').includes('共 300 条代理 IP')) {
               obs.disconnect();
               resolve(Number((performance.now() - t0).toFixed(1)));

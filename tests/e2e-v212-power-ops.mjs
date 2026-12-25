@@ -376,7 +376,7 @@ async function main() {
     await page.waitForTimeout(350);
 
     // Switch to Dark mode, re-open Ctrl+K, capture Dark screenshot, then close the Shopify tab inside Ctrl+K!
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(300);
     await page.click('[data-testid="topbar-cmd-k"]');
     await page.waitForSelector(`[data-testid="cmd-close-tab-${shopTab.targetId}"]`, { timeout: 6000 });
@@ -399,7 +399,7 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
     // Switch back to Light mode
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(250);
 
     report.suites.suite2_cmdKLiveTabs = {
@@ -411,9 +411,10 @@ async function main() {
     console.log('[Suite 2] PASS:', JSON.stringify(report.suites.suite2_cmdKLiveTabs));
 
     // =========================================================================
-    // SUITE 3: WindowsPage Quick-Filter Chips & One-Click Reset
+    // SUITE 3: WindowsPage Quick-Filter Chips & One-Click Reset (inside Aggregated Filter Popover)
     // =========================================================================
     console.log('[Suite 3] Testing WindowsPage Quick-Filter Chips & Reset...');
+    await page.click('[data-testid="filter-popover-btn"]');
     await page.waitForSelector('[data-testid="quick-filter-bar"]', { timeout: 5000 });
 
     const chipTexts = {
@@ -457,7 +458,9 @@ async function main() {
       throw new Error(`qf-chip-direct expected 3 direct profiles without #${p3Id}, got ${JSON.stringify(directRowIds)}`);
     }
 
-    // One-click Reset restores all 4 rows
+    // Close filter popover, then One-click Reset restores all 4 rows
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(120);
     await page.click('[data-testid="reset-all-filters-btn"]');
     await page.waitForTimeout(200);
     const allRowIds = await page.evaluate(() =>

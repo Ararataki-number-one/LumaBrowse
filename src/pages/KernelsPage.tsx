@@ -1,18 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
-  App as AntApp,
-  Button,
-  Input,
-  Modal,
-  Popconfirm,
-  Progress,
-  Select,
-  Skeleton,
-  Space,
-  Tag,
-} from 'antd';
-import {
+  AlertTriangle,
+  Check,
   CheckCircle2,
   Cpu,
   Download,
@@ -27,10 +16,12 @@ import { api, isTauriRuntime } from '../api/client';
 import type { CatalogKernel, EngineFamily } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { SYSTEM_KERNEL_ID, formatBytes, formatEta } from '../theme/tokens';
+import { Badge, Button, Dialog, Input, Popover, Select, toast } from '../components/ui';
 
 export const KernelsPage: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const { bootstrap, kernelDownloads, refreshState } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const kernelDownloads = useAppStore((s) => s.kernelDownloads);
+  const refreshState = useAppStore((s) => s.refreshState);
 
   const [catalog, setCatalog] = useState<CatalogKernel[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -46,21 +37,19 @@ export const KernelsPage: React.FC = () => {
   const [zipVersion, setZipVersion] = useState('150');
   const [zipPath, setZipPath] = useState('');
   const [zipBusy, setZipBusy] = useState(false);
+  const [removeConfirmId, setRemoveConfirmId] = useState<string | null>(null);
 
-  const loadCatalog = useCallback(
-    async (force = false) => {
-      setCatalogLoading(true);
-      try {
-        const list = await api.fetchKernelCatalog(force);
-        setCatalog(list || []);
-      } catch (e) {
-        message.error(`拉取内核目录失败：${String(e)}`);
-      } finally {
-        setCatalogLoading(false);
-      }
-    },
-    [message]
-  );
+  const loadCatalog = useCallback(async (force = false) => {
+    setCatalogLoading(true);
+    try {
+      const list = await api.fetchKernelCatalog(force);
+      setCatalog(list || []);
+    } catch (e) {
+      toast.error(`拉取内核目录失败：${String(e)}`);
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadCatalog(false);
@@ -70,22 +59,20 @@ export const KernelsPage: React.FC = () => {
   const installed = bootstrap?.installedKernels ?? [];
   const activeMap = bootstrap?.prefs.activeKernels ?? {};
   const activeChromium = detected.find((e) => e.family === 'chromium');
-  const activeFpKernel = installed.find(
-    (k) => k.family === 'chromium' && k.isFingerprintPatched
-  );
+  const activeFpKernel = installed.find((k) => k.family === 'chromium' && k.isFingerprintPatched);
 
   const handleInstallCatalog = async (kernel: CatalogKernel) => {
     try {
-      message.info(`开始流式下载 ${kernel.name} (${kernel.version})...`);
+      toast.info(`开始流式下载 ${kernel.name} (${kernel.version})...`);
       await api.installKernelFromCatalog(kernel);
       await refreshState();
-      message.success(`内核「${kernel.name}」安装完成并已就绪`);
+      toast.success(`内核「${kernel.name}」安装完成并已就绪`);
     } catch (e) {
       const msg = String(e);
       if (msg.includes('取消')) {
-        message.warning('已取消内核下载并清理临时文件');
+        toast.warning('已取消内核下载并清理临时文件');
       } else {
-        message.error(`安装内核失败：${msg}`);
+        toast.error(`安装内核失败：${msg}`);
       }
     }
   };
@@ -93,9 +80,9 @@ export const KernelsPage: React.FC = () => {
   const handleCancelDownload = async (kernelId: string) => {
     try {
       await api.cancelKernelDownload(kernelId);
-      message.info('正在中断下载并清理分片...');
+      toast.info('正在中断下载并清理分片...');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -105,9 +92,9 @@ export const KernelsPage: React.FC = () => {
       await api.setCustomEnginePath(pathModalFamily, customPathVal.trim());
       setPathModalFamily(null);
       await refreshState();
-      message.success('已更新自定义内核可执行文件路径');
+      toast.success('已更新自定义内核可执行文件路径');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -125,7 +112,7 @@ export const KernelsPage: React.FC = () => {
 
   const handleInstallZip = async () => {
     if (!zipPath.trim()) {
-      message.warning('请选择或输入本地 .zip 路径');
+      toast.warning('请选择或输入本地 .zip 路径');
       return;
     }
     setZipBusy(true);
@@ -139,485 +126,487 @@ export const KernelsPage: React.FC = () => {
       setZipModalOpen(false);
       setZipPath('');
       await refreshState();
-      message.success('已成功解压并登记本地真实内核');
+      toast.success('已成功解压并登记本地真实内核');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setZipBusy(false);
     }
   };
 
   return (
-    <div className="luma-page-scroll">
-      <Alert
-        type="info"
-        showIcon
-        icon={<ShieldCheck size={17} />}
-        style={{ marginBottom: 16, borderRadius: 10 }}
-        message="零 WebView2 假浏览壳 · 真实独立内核引擎"
-        description="每个隔离窗口均以独立外部进程 + 独立数据目录 + 独立代理桥接启动：默认优先使用 C++ 底层指纹版 Fingerprint-Chromium，其次无缝调用本机 Chrome / Edge / Brave（持久 CDP + 深度 Stealth 注入），并支持高风控场景可选 Camoucat (Gecko C++)。"
-      />
+    <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-4 pb-6">
+        {/* Top Architecture Notice */}
+        <div className="flex items-start gap-3 rounded-[11px] border border-accent/25 bg-accent-soft/60 px-4 py-3">
+          <ShieldCheck className="h-4 w-4 text-accent mt-0.5 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-ink">
+              独立真实浏览器内核引擎（独立进程 + 独立数据目录 + 独立代理桥接）
+            </div>
+            <div className="mt-0.5 text-[12px] text-ink-secondary leading-relaxed">
+              优先使用 C++ 底层指纹版 Fingerprint-Chromium，其次无缝调用本机 Chrome / Edge / Brave（持久 CDP + 深度 Stealth 注入），并支持高风控场景可选 Camoucat (Gecko C++)。
+            </div>
+          </div>
+        </div>
 
-      {/* Section 1: Detected Local Engines */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 10,
-        }}
-      >
-        <span style={{ fontSize: 15, fontWeight: 650 }}>本机已探测内核引擎</span>
-        <Button size="small" icon={<FolderArchive size={13} />} onClick={() => setZipModalOpen(true)}>
-          导入本地 .zip 内核包
-        </Button>
-      </div>
+        {/* Section 1: Detected Local Engines */}
+        <section className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="m-0 text-[14.5px] font-semibold text-ink">本机已探测内核引擎</h2>
+            <Button size="xs" variant="outline" onClick={() => setZipModalOpen(true)}>
+              <FolderArchive className="h-3.5 w-3.5" />
+              <span>导入本地 .zip 内核包</span>
+            </Button>
+          </div>
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-          gap: 12,
-          marginBottom: 20,
-        }}
-      >
-        {detected.map((eng) => (
-          <div
-            key={eng.family}
-            className="luma-surface-card"
-            style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Cpu size={17} color="var(--luma-accent)" />
-                <span style={{ fontWeight: 650, fontSize: 14.5 }}>{eng.name}</span>
-              </div>
-              <Tag color={eng.available ? 'green' : 'default'} style={{ margin: 0 }}>
-                {eng.available ? `可用 · ${eng.version || '就绪'}` : '未安装'}
-              </Tag>
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--luma-text-secondary)', wordBreak: 'break-all' }}>
-              {eng.available
-                ? `${eng.detectedName || eng.name} — ${eng.path}`
-                : '暂未在本机探测到该内核，可从下方官方目录一键下载或指定本地 .exe 路径。'}
-            </div>
-            {eng.fallbackNotice && (
-              <Alert
-                type="warning"
-                showIcon
-                data-testid={`kernel-fallback-notice-${eng.family}`}
-                message={eng.fallbackNotice}
-                style={{ padding: '6px 10px', fontSize: 12 }}
-              />
-            )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {eng.isFingerprintPatched && (
-                <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                  C++ 底层指纹补丁
-                </Tag>
-              )}
-              {eng.capabilities.map((cap) => (
-                <Tag key={cap} style={{ margin: 0, fontSize: 11 }}>
-                  {cap}
-                </Tag>
-              ))}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <Button
-                size="small"
-                icon={<Settings2 size={13} />}
-                onClick={() => {
-                  setPathModalFamily(eng.family);
-                  setCustomPathVal(eng.customPath || eng.path || '');
-                }}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
+            {detected.map((eng) => (
+              <div
+                key={eng.family}
+                className="h-full rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-2.5"
               >
-                指定自定义 .exe 路径
-              </Button>
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Cpu className="h-4 w-4 text-accent" />
+                    <span className="text-[14px] font-semibold text-ink">{eng.name}</span>
+                  </div>
+                  <Badge variant={eng.available ? 'success' : 'default'}>
+                    {eng.available ? `可用 · ${eng.version || '就绪'}` : '未安装'}
+                  </Badge>
+                </div>
+                <div className="text-[12px] text-ink-secondary break-words leading-relaxed">
+                  {eng.available
+                    ? `${eng.detectedName || eng.name} — ${eng.path}`
+                    : '暂未在本机探测到该内核，可从下方官方目录一键下载或指定本地 .exe 路径。'}
+                </div>
+                {eng.fallbackNotice && (
+                  <div
+                    data-testid={`kernel-fallback-notice-${eng.family}`}
+                    className="flex items-start gap-2 rounded-[8px] border border-warning/35 bg-warning-soft px-2.5 py-1.5 text-[11.5px] text-warning"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                    <span>{eng.fallbackNotice}</span>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {eng.isFingerprintPatched && <Badge variant="accent">C++ 底层指纹补丁</Badge>}
+                  {eng.capabilities.map((cap) => (
+                    <Badge key={cap}>{cap}</Badge>
+                  ))}
+                </div>
+                <div className="mt-auto flex justify-end pt-3">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setPathModalFamily(eng.family);
+                      setCustomPathVal(eng.customPath || eng.path || '');
+                    }}
+                  >
+                    <Settings2 className="h-3 w-3" />
+                    <span>指定自定义 .exe 路径</span>
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </section>
 
-      {/* Section 1.5: Kernel Fingerprint Health Check */}
-      <div
-        className="luma-surface-card"
-        data-testid="kernel-health-panel"
-        style={{
-          padding: '14px 16px',
-          marginBottom: 20,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
-          }}
+        {/* Section 1.5: Kernel Fingerprint Health Check */}
+        <section
+          data-testid="kernel-health-panel"
+          className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-2.5"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ShieldCheck
-              size={16}
-              color={activeChromium?.isFingerprintPatched ? 'var(--luma-success)' : 'var(--luma-accent)'}
-            />
-            <span style={{ fontSize: 14.5, fontWeight: 650 }}>内核指纹健康体检</span>
-            <Tag
-              color={activeChromium?.isFingerprintPatched ? 'green' : 'blue'}
-              style={{ margin: 0 }}
-            >
-              {activeChromium?.isFingerprintPatched
-                ? `C++ 底层指纹核激活 · ${activeChromium.version}`
-                : `CDP + Stealth 回退模式 · ${activeChromium?.detectedName || 'Chromium'} ${activeChromium?.version || ''}`}
-            </Tag>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <ShieldCheck
+                className={
+                  activeChromium?.isFingerprintPatched
+                    ? 'h-4 w-4 text-success'
+                    : 'h-4 w-4 text-accent'
+                }
+              />
+              <span className="text-[14px] font-semibold text-ink">内核指纹健康体检</span>
+              <Badge variant={activeChromium?.isFingerprintPatched ? 'success' : 'accent'}>
+                {activeChromium?.isFingerprintPatched
+                  ? `C++ 底层指纹核激活 · ${activeChromium.version}`
+                  : `CDP + Stealth 回退模式 · ${activeChromium?.detectedName || 'Chromium'} ${activeChromium?.version || ''}`}
+              </Badge>
+            </div>
+            {activeFpKernel && (
+              <span className="tabular-nums text-[11.5px] text-ink-muted">
+                磁盘占用 {formatBytes(activeFpKernel.diskSizeBytes || 0)} · SHA-256{' '}
+                {activeFpKernel.sha256 ? `${activeFpKernel.sha256.slice(0, 12)}…` : '已校验'}
+              </span>
+            )}
           </div>
-          {activeFpKernel && (
-            <span className="tabular-nums" style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-              磁盘占用 {formatBytes(activeFpKernel.diskSizeBytes || 0)} · SHA-256{' '}
-              {activeFpKernel.sha256 ? `${activeFpKernel.sha256.slice(0, 12)}…` : '已校验'}
-            </span>
-          )}
-        </div>
-        <div style={{ fontSize: 12.5, color: 'var(--luma-text-secondary)', lineHeight: 1.55 }}>
-          {activeChromium?.isFingerprintPatched
-            ? '当前已命中真 C++ 指纹内核：Canvas、WebGL、Audio、ClientRects、Fonts、HardwareConcurrency、Timezone 与 Accept-Language 全部由 Blink/Skia 底层原生直出，自动停用冲突 JS 原型链覆写以杜绝 CreepJS/Worker 穿帮。'
-            : activeFpKernel
-              ? '当前已手动切换为本机浏览器（CDP + Stealth 注入模式）；本机已安装 C++ 指纹版 Fingerprint-Chromium，可在下方「多版本内核快速切换」中一键切回零 JS 谎言底层指纹核。'
-              : '当前本机尚未安装 C++ 指纹版 Fingerprint-Chromium，系统正以持久 CDP + Stealth 注入模式运行本机浏览器。建议从下方目录一键下载安装 Fingerprint-Chromium 获得零 JS 谎言的底层防关联能力。'}
-        </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {[
-            { label: '--fingerprint=<seed>', ok: Boolean(activeChromium?.isFingerprintPatched) },
-            { label: '--fingerprint-platform / brand=Chrome', ok: Boolean(activeChromium?.isFingerprintPatched) },
-            { label: '--fingerprint-hardware-concurrency', ok: Boolean(activeChromium?.isFingerprintPatched) },
-            { label: '--timezone / --lang / --accept-lang', ok: Boolean(activeChromium?.isFingerprintPatched) },
-            { label: '--disable-non-proxied-udp (WebRTC 防泄漏)', ok: true },
-            { label: '--disable-blink-features=AutomationControlled', ok: true },
-          ].map((item) => (
-            <Tag
-              key={item.label}
-              color={item.ok ? 'green' : 'default'}
-              style={{ margin: 0, fontSize: 11.5 }}
-            >
-              {item.ok ? '✓ ' : '○ '}
-              {item.label}
-            </Tag>
-          ))}
-        </div>
-      </div>
+          <p className="m-0 text-[12px] text-ink-secondary leading-relaxed">
+            {activeChromium?.isFingerprintPatched
+              ? '当前已命中真 C++ 指纹内核：Canvas、WebGL、Audio、ClientRects、Fonts、HardwareConcurrency、Timezone 与 Accept-Language 全部由 Blink/Skia 底层原生直出，自动停用冲突 JS 原型链覆写以保持环境一致性。'
+              : activeFpKernel
+                ? '当前已手动切换为本机浏览器（CDP + Stealth 注入模式）；本机已安装 C++ 指纹版 Fingerprint-Chromium，可在下方「多版本内核快速切换」中一键切回底层指纹核。'
+                : '当前本机尚未安装 C++ 指纹版 Fingerprint-Chromium，系统正以持久 CDP + Stealth 注入模式运行本机浏览器。建议从下方目录一键下载安装 Fingerprint-Chromium 获得底层防关联能力。'}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { label: '--fingerprint=<seed>', ok: Boolean(activeChromium?.isFingerprintPatched) },
+              {
+                label: '--fingerprint-platform / brand=Chrome',
+                ok: Boolean(activeChromium?.isFingerprintPatched),
+              },
+              {
+                label: '--fingerprint-hardware-concurrency',
+                ok: Boolean(activeChromium?.isFingerprintPatched),
+              },
+              {
+                label: '--timezone / --lang / --accept-lang',
+                ok: Boolean(activeChromium?.isFingerprintPatched),
+              },
+              { label: '--disable-non-proxied-udp (WebRTC 防泄漏)', ok: true },
+              { label: '--disable-blink-features=AutomationControlled', ok: true },
+            ].map((item) => (
+              <Badge key={item.label} variant={item.ok ? 'success' : 'default'}>
+                {item.ok ? '✓ ' : '○ '}
+                {item.label}
+              </Badge>
+            ))}
+          </div>
+        </section>
 
-      {/* Section 2: Installed Managed & Switchable Local Kernels */}
-      {(installed.length > 0 || activeChromium?.systemPath) && (
-        <div style={{ marginBottom: 20 }} data-testid="switchable-kernels-section">
-          <div style={{ fontSize: 15, fontWeight: 650, marginBottom: 10 }}>
-            多版本内核快速切换 ({installed.length + (activeChromium?.systemPath ? 1 : 0)})
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {installed.map((k) => {
-              const isActive =
-                activeMap[k.family] === k.id ||
-                (!activeMap[k.family] &&
-                  detected.find((d) => d.family === k.family)?.activeKernelId === k.id);
-              return (
-                <div
-                  key={k.id}
-                  data-testid={`kernel-row-${k.id}`}
-                  className="luma-subtle-box"
-                  style={{
-                    padding: '11px 14px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                  }}
-                >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span>
-                        {k.name} · v{k.version}
-                      </span>
-                      <Tag color={k.family === 'camoucat' ? 'purple' : 'blue'} style={{ margin: 0 }}>
-                        {k.family}
-                      </Tag>
-                      {k.isFingerprintPatched && (
-                        <Tag icon={<ShieldCheck size={11} />} color="green" style={{ margin: 0 }}>
-                          C++ 指纹内核
-                        </Tag>
-                      )}
-                      {k.sha256 && (
-                        <Tag color="cyan" style={{ margin: 0 }}>
-                          SHA-256 已校验
-                        </Tag>
-                      )}
-                      {isActive && (
-                        <Tag
-                          data-testid={`kernel-active-tag-${k.id}`}
-                          icon={<CheckCircle2 size={11} />}
-                          color="processing"
-                          style={{ margin: 0 }}
-                        >
-                          当前默认激活
-                        </Tag>
-                      )}
+        {/* Section 2: Installed Managed & Switchable Local Kernels */}
+        {(installed.length > 0 || activeChromium?.systemPath) && (
+          <section data-testid="switchable-kernels-section" className="flex flex-col gap-2">
+            <h2 className="m-0 text-[14.5px] font-semibold text-ink">
+              多版本内核快速切换 ({installed.length + (activeChromium?.systemPath ? 1 : 0)})
+            </h2>
+            <div className="flex flex-col gap-2">
+              {installed.map((k) => {
+                const isActive =
+                  activeMap[k.family] === k.id ||
+                  (!activeMap[k.family] &&
+                    detected.find((d) => d.family === k.family)?.activeKernelId === k.id);
+                return (
+                  <div
+                    key={k.id}
+                    data-testid={`kernel-row-${k.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-hairline bg-subtle/60 px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[13px] text-ink">
+                        <span>
+                          {k.name} · v{k.version}
+                        </span>
+                        <Badge variant={k.family === 'camoucat' ? 'warning' : 'accent'}>
+                          {k.family}
+                        </Badge>
+                        {k.isFingerprintPatched && (
+                          <Badge variant="success">
+                            <ShieldCheck className="h-3 w-3" />
+                            <span>C++ 指纹内核</span>
+                          </Badge>
+                        )}
+                        {k.sha256 && <Badge variant="accent">SHA-256 已校验</Badge>}
+                        {isActive && (
+                          <Badge variant="success" data-testid={`kernel-active-tag-${k.id}`}>
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>当前默认激活</span>
+                          </Badge>
+                        )}
+                      </div>
+                      <div
+                        title={k.executable}
+                        className="mt-1 tabular-nums truncate text-[11.5px] text-ink-muted"
+                      >
+                        {k.executable}
+                        {k.diskSizeBytes ? ` · 占用 ${formatBytes(k.diskSizeBytes)}` : ''}
+                        {k.sha256 ? ` · SHA256 ${k.sha256.slice(0, 16)}…` : ''}
+                      </div>
                     </div>
-                    <div
-                      className="tabular-nums"
-                      title={k.executable}
-                      style={{
-                        fontSize: 11.5,
-                        color: 'var(--luma-text-muted)',
-                        marginTop: 3,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {k.executable}
-                      {k.diskSizeBytes ? ` · 占用 ${formatBytes(k.diskSizeBytes)}` : ''}
-                      {k.sha256 ? ` · SHA256 ${k.sha256.slice(0, 16)}…` : ''}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isActive && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          className="border-accent/35 text-accent hover:bg-accent-soft"
+                          data-testid={`activate-kernel-${k.id}`}
+                          onClick={async () => {
+                            await api.setActiveKernel(k.family, k.id);
+                            await refreshState();
+                            toast.success(`已设为 ${k.family} 默认激活内核`);
+                          }}
+                        >
+                          设为默认
+                        </Button>
+                      )}
+                      <Popover
+                        open={removeConfirmId === k.id}
+                        onOpenChange={(open) => setRemoveConfirmId(open ? k.id : null)}
+                        align="end"
+                        trigger={
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            className="text-ink-muted hover:bg-danger-soft hover:text-danger focus-visible:text-danger"
+                            aria-label={`卸载内核 ${k.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        }
+                        content={
+                          <div className="w-[210px] flex flex-col gap-2">
+                            <div className="text-[12.5px] font-semibold text-ink">
+                              删除托管内核「{k.name}」？
+                            </div>
+                            <div className="flex justify-end gap-1.5">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => setRemoveConfirmId(null)}
+                              >
+                                取消
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                onClick={async () => {
+                                  setRemoveConfirmId(null);
+                                  await api.removeInstalledKernel(k.id);
+                                  await refreshState();
+                                  toast.success('已删除托管内核');
+                                }}
+                              >
+                                删除
+                              </Button>
+                            </div>
+                          </div>
+                        }
+                      />
                     </div>
                   </div>
-                  <Space size={6} style={{ flexShrink: 0 }}>
-                    {!isActive && (
+                );
+              })}
+
+              {activeChromium?.systemPath && (
+                <div
+                  data-testid="kernel-row-system-chromium"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-hairline bg-subtle/60 px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[13px] text-ink">
+                      <span>
+                        本机系统内核 · {activeChromium.systemName || 'Chromium'}{' '}
+                        {activeChromium.systemVersion ? `v${activeChromium.systemVersion}` : ''}
+                      </span>
+                      <Badge>chromium · CDP + Stealth</Badge>
+                      {(activeMap.chromium === SYSTEM_KERNEL_ID ||
+                        activeChromium.activeKernelId === SYSTEM_KERNEL_ID) && (
+                        <Badge variant="success" data-testid="kernel-active-tag-system">
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span>当前默认激活</span>
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="mt-1 tabular-nums truncate text-[11.5px] text-ink-muted">
+                      {activeChromium.systemPath}
+                    </div>
+                  </div>
+                  {activeMap.chromium !== SYSTEM_KERNEL_ID &&
+                    activeChromium.activeKernelId !== SYSTEM_KERNEL_ID && (
                       <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        data-testid={`activate-kernel-${k.id}`}
+                        size="xs"
+                        variant="outline"
+                        data-testid="activate-kernel-system"
                         onClick={async () => {
-                          await api.setActiveKernel(k.family, k.id);
+                          await api.setActiveKernel('chromium', SYSTEM_KERNEL_ID);
                           await refreshState();
-                          message.success(`已设为 ${k.family} 默认激活内核`);
+                          toast.success(
+                            `已切换默认 Chromium 为本机 ${activeChromium.systemName || 'Chrome'}`
+                          );
                         }}
                       >
-                        设为默认
+                        切换为默认
                       </Button>
                     )}
-                    <Popconfirm
-                      title={`删除托管内核「${k.name}」？`}
-                      onConfirm={async () => {
-                        await api.removeInstalledKernel(k.id);
-                        await refreshState();
-                        message.success('已删除托管内核');
-                      }}
-                    >
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Section 3: Online GitHub Releases Catalog */}
+        <section className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="m-0 text-[14.5px] font-semibold text-ink">官方独立内核在线目录</h2>
+            <Button
+              size="xs"
+              variant="outline"
+              loading={catalogLoading}
+              onClick={() => void loadCatalog(true)}
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>刷新 GitHub Releases</span>
+            </Button>
+          </div>
+
+          <div className="flex flex-col gap-2.5">
+            {catalogLoading && catalog.length === 0 && (
+              <>
+                {[0, 1].map((idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-[12px] border border-hairline bg-canvas p-4 animate-pulse flex flex-col gap-2"
+                  >
+                    <div className="h-4 w-48 rounded bg-subtle" />
+                    <div className="h-3 w-80 rounded bg-subtle" />
+                  </div>
+                ))}
+              </>
+            )}
+            {catalog.map((item) => {
+              const dl = kernelDownloads[item.id];
+              const isInstalled = installed.some((k) => k.id === item.id);
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[14px] font-semibold text-ink">{item.name}</span>
+                        <Badge className="tabular-nums">v{item.version}</Badge>
+                        {item.recommended && <Badge variant="accent">推荐</Badge>}
+                        <Badge>{item.sizeHint}</Badge>
+                        <Badge variant={item.source === 'github-live' ? 'success' : 'default'}>
+                          {item.source === 'github-live' ? 'GitHub 实时源' : '内置镜像目录'}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 text-[12px] text-ink-secondary">{item.notes}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {dl && !dl.done && (
+                        <Button
+                          size="sm"
+                          variant="danger-outline"
+                          data-testid={`cancel-dl-btn-${item.id}`}
+                          onClick={() => void handleCancelDownload(item.id)}
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          <span>取消下载</span>
+                        </Button>
+                      )}
                       <Button
-                        size="small"
-                        danger
-                        aria-label={`卸载内核 ${k.name}`}
-                        icon={<Trash2 size={13} />}
-                      />
-                    </Popconfirm>
-                  </Space>
+                        size="sm"
+                        variant={isInstalled ? 'outline' : item.recommended ? 'primary' : 'outline'}
+                        className={
+                          isInstalled
+                            ? 'disabled:bg-success-soft disabled:text-success disabled:border-success/30'
+                            : undefined
+                        }
+                        data-testid={`install-catalog-btn-${item.id}`}
+                        disabled={Boolean(dl && !dl.done) || isInstalled}
+                        onClick={() => void handleInstallCatalog(item)}
+                      >
+                        {isInstalled ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {isInstalled
+                            ? '已安装'
+                            : dl && !dl.done
+                              ? `${dl.stage} ${dl.percent}%`
+                              : '下载并安装'}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                  {dl && !dl.done && (
+                    <div
+                      data-testid={`kernel-dl-progress-${item.id}`}
+                      className="flex flex-col gap-1"
+                    >
+                      <div className="h-1.5 overflow-hidden rounded-full bg-subtle">
+                        <div
+                          style={{ width: `${dl.percent}%` }}
+                          className="h-full rounded-full bg-accent transition-[width] duration-150"
+                        />
+                      </div>
+                      <div className="tabular-nums text-[11.5px] text-ink-muted">
+                        {dl.stage} · {formatBytes(dl.downloadedBytes)}
+                        {dl.totalBytes ? ` / ${formatBytes(dl.totalBytes)}` : ''}
+                        {dl.speedBytesPerSec && dl.speedBytesPerSec > 0
+                          ? ` · ${formatBytes(dl.speedBytesPerSec)}/s`
+                          : ''}
+                        {formatEta(dl.etaSeconds) ? ` · ${formatEta(dl.etaSeconds)}` : ''}
+                      </div>
+                    </div>
+                  )}
+                  {dl?.error && (
+                    <div className="rounded-[8px] border border-danger/35 bg-danger-soft px-3 py-1.5 text-[12px] text-danger">
+                      {dl.error}
+                    </div>
+                  )}
                 </div>
               );
             })}
-            {activeChromium?.systemPath && (
-              <div
-                data-testid="kernel-row-system-chromium"
-                className="luma-subtle-box"
-                style={{
-                  padding: '11px 14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span>
-                      本机系统内核 · {activeChromium.systemName || 'Chromium'}{' '}
-                      {activeChromium.systemVersion ? `v${activeChromium.systemVersion}` : ''}
-                    </span>
-                    <Tag color="default" style={{ margin: 0 }}>
-                      chromium · CDP + Stealth
-                    </Tag>
-                    {(activeMap.chromium === SYSTEM_KERNEL_ID ||
-                      activeChromium.activeKernelId === SYSTEM_KERNEL_ID) && (
-                      <Tag
-                        data-testid="kernel-active-tag-system"
-                        icon={<CheckCircle2 size={11} />}
-                        color="processing"
-                        style={{ margin: 0 }}
-                      >
-                        当前默认激活
-                      </Tag>
-                    )}
-                  </div>
-                  <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-                    {activeChromium.systemPath}
-                  </div>
-                </div>
-                {activeMap.chromium !== SYSTEM_KERNEL_ID &&
-                  activeChromium.activeKernelId !== SYSTEM_KERNEL_ID && (
-                    <Button
-                      size="small"
-                      data-testid="activate-kernel-system"
-                      onClick={async () => {
-                        await api.setActiveKernel('chromium', SYSTEM_KERNEL_ID);
-                        await refreshState();
-                        message.success(
-                          `已切换默认 Chromium 为本机 ${activeChromium.systemName || 'Chrome'}`
-                        );
-                      }}
-                    >
-                      切换为默认
-                    </Button>
-                  )}
-              </div>
-            )}
           </div>
-        </div>
-      )}
-
-      {/* Section 3: Online GitHub Releases Catalog */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 10,
-        }}
-      >
-        <span style={{ fontSize: 15, fontWeight: 650 }}>官方独立内核在线目录</span>
-        <Button
-          size="small"
-          icon={<RefreshCw size={13} />}
-          loading={catalogLoading}
-          onClick={() => void loadCatalog(true)}
-        >
-          刷新 GitHub Releases
-        </Button>
+        </section>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {catalogLoading && catalog.length === 0 && (
-          <>
-            {[0, 1].map((idx) => (
-              <div key={idx} className="luma-surface-card" style={{ padding: '14px 16px' }}>
-                <Skeleton active title={{ width: '42%' }} paragraph={{ rows: 2 }} />
-              </div>
-            ))}
-          </>
-        )}
-        {catalog.map((item) => {
-          const dl = kernelDownloads[item.id];
-          const isInstalled = installed.some((k) => k.id === item.id);
-          return (
-            <div
-              key={item.id}
-              className="luma-surface-card"
-              style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontWeight: 650, fontSize: 14 }}>{item.name}</span>
-                    <Tag className="tabular-nums" style={{ margin: 0 }}>
-                      v{item.version}
-                    </Tag>
-                    {item.recommended && (
-                      <Tag color="blue" style={{ margin: 0 }}>
-                        推荐
-                      </Tag>
-                    )}
-                    <Tag style={{ margin: 0 }}>{item.sizeHint}</Tag>
-                    <Tag color={item.source === 'github-live' ? 'green' : 'default'} style={{ margin: 0 }}>
-                      {item.source === 'github-live' ? 'GitHub 实时源' : '内置镜像目录'}
-                    </Tag>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--luma-text-secondary)', marginTop: 4 }}>
-                    {item.notes}
-                  </div>
-                </div>
-                <Space size={6}>
-                  {dl && !dl.done && (
-                    <Button
-                      size="small"
-                      danger
-                      data-testid={`cancel-dl-btn-${item.id}`}
-                      icon={<XCircle size={13} />}
-                      onClick={() => void handleCancelDownload(item.id)}
-                    >
-                      取消下载
-                    </Button>
-                  )}
-                  <Button
-                    type={item.recommended ? 'primary' : 'default'}
-                    icon={<Download size={14} />}
-                    data-testid={`install-catalog-btn-${item.id}`}
-                    disabled={Boolean(dl && !dl.done) || isInstalled}
-                    onClick={() => void handleInstallCatalog(item)}
-                  >
-                    {isInstalled ? '已安装' : dl && !dl.done ? `${dl.stage} ${dl.percent}%` : '下载并安装'}
-                  </Button>
-                </Space>
-              </div>
-              {dl && !dl.done && (
-                <div data-testid={`kernel-dl-progress-${item.id}`}>
-                  <Progress
-                    percent={dl.percent}
-                    size="small"
-                    status="active"
-                    format={() => {
-                      const speed =
-                        dl.speedBytesPerSec && dl.speedBytesPerSec > 0
-                          ? ` · ${formatBytes(dl.speedBytesPerSec)}/s`
-                          : '';
-                      const eta = formatEta(dl.etaSeconds);
-                      return `${dl.stage} · ${formatBytes(dl.downloadedBytes)}${
-                        dl.totalBytes ? ` / ${formatBytes(dl.totalBytes)}` : ''
-                      }${speed}${eta ? ` · ${eta}` : ''}`;
-                    }}
-                  />
-                </div>
-              )}
-              {dl?.error && <Alert type="error" message={dl.error} showIcon />}
-            </div>
-          );
-        })}
-      </div>
-
-      <Modal
-        title={`自定义 ${pathModalFamily === 'camoucat' ? 'Camoucat' : 'Chromium'} 可执行文件路径`}
+      {/* Custom Exe Path Dialog */}
+      <Dialog
         open={Boolean(pathModalFamily)}
-        onCancel={() => setPathModalFamily(null)}
-        onOk={() => void handleSaveCustomPath()}
-        okText="保存路径"
+        onOpenChange={(open) => {
+          if (!open) setPathModalFamily(null);
+        }}
+        width={520}
+        title={`自定义 ${pathModalFamily === 'camoucat' ? 'Camoucat' : 'Chromium'} 可执行文件路径`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setPathModalFamily(null)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void handleSaveCustomPath()}>
+              保存路径
+            </Button>
+          </>
+        }
       >
         <Input
           placeholder="例如 C:\Program Files\Google\Chrome\Application\chrome.exe（留空恢复自动探测）"
           value={customPathVal}
           onChange={(e) => setCustomPathVal(e.target.value)}
         />
-      </Modal>
+      </Dialog>
 
-      <Modal
-        title="导入本地内核 .zip 压缩包"
+      {/* Local ZIP Kernel Import Dialog */}
+      <Dialog
         open={zipModalOpen}
-        onCancel={() => setZipModalOpen(false)}
-        onOk={() => void handleInstallZip()}
-        confirmLoading={zipBusy}
-        okText="解压并安装"
+        onOpenChange={setZipModalOpen}
+        width={500}
+        title="导入本地内核 .zip 压缩包"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setZipModalOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" loading={zipBusy} onClick={() => void handleInstallZip()}>
+              解压并安装
+            </Button>
+          </>
+        }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <div className="flex flex-col gap-2.5">
           <Select
-            style={{ width: '100%' }}
+            aria-label="内核类型"
+            className="w-full"
             value={zipFamily}
-            onChange={setZipFamily}
+            onValueChange={(v) => {
+              if (v) setZipFamily(v as EngineFamily);
+            }}
             options={[
               { value: 'chromium', label: 'Chromium / Fingerprint-Chromium' },
               { value: 'camoucat', label: 'Camoucat (Gecko)' },
@@ -633,16 +622,19 @@ export const KernelsPage: React.FC = () => {
             value={zipVersion}
             onChange={(e) => setZipVersion(e.target.value)}
           />
-          <Space.Compact style={{ width: '100%' }}>
+          <div className="flex items-center gap-1.5">
             <Input
+              containerClassName="flex-1"
               placeholder="本地 .zip 压缩包路径"
               value={zipPath}
               onChange={(e) => setZipPath(e.target.value)}
             />
-            <Button onClick={() => void handlePickZip()}>浏览</Button>
-          </Space.Compact>
-        </Space>
-      </Modal>
+            <Button variant="outline" onClick={() => void handlePickZip()}>
+              浏览
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 };

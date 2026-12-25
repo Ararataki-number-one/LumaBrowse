@@ -1,19 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
-  App as AntApp,
-  Button,
-  Input,
-  Modal,
-  Popover,
-  Select,
-  Space,
-  Switch,
-  Table,
-  Tag,
-  Tooltip,
-} from 'antd';
-import {
   AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
@@ -36,15 +22,32 @@ import type {
   IntegrityHealthReport,
   MigrationReport,
   ProfileConfig,
-  ProfileStorageItem,
   StorageUsageReport,
 } from '../api/types';
+import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
+import {
+  Badge,
+  Button,
+  Dialog,
+  Input,
+  Popover,
+  SegmentedTabs,
+  Select,
+  Switch,
+  Textarea,
+  Tooltip,
+  toast,
+} from '../components/ui';
+
+type DataTab = 'health' | 'backup' | 'migrate';
 
 export const DataPage: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const { bootstrap, refreshState } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const refreshState = useAppStore((s) => s.refreshState);
+
+  const [activeTab, setActiveTab] = useState<DataTab>('health');
 
   const [migrating, setMigrating] = useState(false);
   const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
@@ -89,33 +92,32 @@ export const DataPage: React.FC = () => {
       const rep = await api.analyzeStorageUsage();
       setStorageReport(rep || null);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setStorageLoading(false);
     }
-  }, [message]);
+  }, []);
 
-  const runIntegrityCheck = useCallback(
-    async (silent = false) => {
-      setIntegrityChecking(true);
-      try {
-        const rep = await api.runIntegrityHealthCheck();
-        setIntegrityReport(rep || null);
-        if (!silent && rep) {
-          if (rep.healthy) {
-            message.success(`完整性体检通过：redb 正常 · ${rep.dpapiHealthy}/${rep.dpapiChecked} 条 DPAPI 密文校验无损`);
-          } else {
-            message.warning(`检测到 ${rep.issues.length} 项数据一致性异常，可点击一键安全修复`);
-          }
+  const runIntegrityCheck = useCallback(async (silent = false) => {
+    setIntegrityChecking(true);
+    try {
+      const rep = await api.runIntegrityHealthCheck();
+      setIntegrityReport(rep || null);
+      if (!silent && rep) {
+        if (rep.healthy) {
+          toast.success(
+            `完整性体检通过：redb 正常 · ${rep.dpapiHealthy}/${rep.dpapiChecked} 条 DPAPI 密文校验无损`
+          );
+        } else {
+          toast.warning(`检测到 ${rep.issues.length} 项数据一致性异常，可点击一键安全修复`);
         }
-      } catch (e) {
-        if (!silent) message.error(String(e));
-      } finally {
-        setIntegrityChecking(false);
       }
-    },
-    [message]
-  );
+    } catch (e) {
+      if (!silent) toast.error(String(e));
+    } finally {
+      setIntegrityChecking(false);
+    }
+  }, []);
 
   const handleRepairIntegrity = async () => {
     setIntegrityRepairing(true);
@@ -126,11 +128,11 @@ export const DataPage: React.FC = () => {
       }
       await loadStorageUsage();
       await refreshState();
-      message.success(
+      toast.success(
         `安全自愈完成：清理 ${res.removedMissingExtensions} 个缺失扩展、${res.cleanedDanglingRefs} 处悬挂引用、${res.removedOrphanDirs} 个孤立会话目录（释放 ${formatBytes(res.freedBytes)}）`
       );
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setIntegrityRepairing(false);
     }
@@ -145,12 +147,12 @@ export const DataPage: React.FC = () => {
       await runIntegrityCheck(true);
       await refreshState();
       if (rep) {
-        message.success(
+        toast.success(
           `数据库紧缩完成：${formatBytes(rep.beforeBytes)} → ${formatBytes(rep.afterBytes)}（释放 ${formatBytes(rep.freedBytes)}）`
         );
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setCompactingDb(false);
     }
@@ -168,16 +170,16 @@ export const DataPage: React.FC = () => {
         });
         if (!dest) return;
         await api.exportActivityLogs(format, dest);
-        message.success(`已导出脱敏 ${format.toUpperCase()} 操作日志（已自动抹除凭据与 Token）`);
+        toast.success(`已导出脱敏 ${format.toUpperCase()} 操作日志（已自动抹除凭据与 Token）`);
       } else {
         const content = await api.exportActivityLogs(format);
         if (navigator.clipboard && content) {
           await navigator.clipboard.writeText(content);
         }
-        message.success(`已生成脱敏 ${format.toUpperCase()} 日志并复制到剪贴板`);
+        toast.success(`已生成脱敏 ${format.toUpperCase()} 日志并复制到剪贴板`);
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setExportingLogs(null);
     }
@@ -199,16 +201,16 @@ export const DataPage: React.FC = () => {
       await loadStorageUsage();
       await refreshState();
       if (res && res.freedBytes > 0) {
-        message.success(
+        toast.success(
           `安全缓存瘦身完成：清理 ${res.cleanedProfiles} 个窗口，释放 ${formatBytes(res.freedBytes)}（Cookie 与登录态 100% 保留）`
         );
       } else if (res && res.skippedRunning > 0) {
-        message.info(`跳过 ${res.skippedRunning} 个正在运行的窗口，无闲置缓存可清理`);
+        toast.info(`跳过 ${res.skippedRunning} 个正在运行的窗口，无闲置缓存可清理`);
       } else {
-        message.info('当前所有闲置窗口缓存均已处于精简状态');
+        toast.info('当前所有闲置窗口缓存均已处于精简状态');
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setPruningAll(false);
       setPruningId(null);
@@ -237,9 +239,9 @@ export const DataPage: React.FC = () => {
       setMigrationReport(report || null);
       setV12PathPopover(false);
       await refreshState();
-      message.success('已完成 v1.2 数据无损迁移');
+      toast.success('已完成 v1.2 数据无损迁移');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setMigrating(false);
     }
@@ -248,33 +250,33 @@ export const DataPage: React.FC = () => {
   const handleExportSettings = async () => {
     try {
       if (!isTauriRuntime()) {
-        message.info('桌面运行态下将弹出保存对话框导出脱敏配置文件');
+        toast.info('桌面运行态下将弹出保存对话框导出脱敏配置文件');
         return;
       }
       const { save } = await import('@tauri-apps/plugin-dialog');
       const dest = await save({
-        title: '导出 LumaBrowse v2 配置（不含敏感凭据明文）',
-        defaultPath: 'lumabrowse-v2-settings.json',
+        title: '导出 LumaBrowse v3 配置（不含敏感凭据明文）',
+        defaultPath: 'lumabrowse-settings.json',
       });
       if (!dest) return;
       const n = await api.exportSettingsJson(dest);
-      message.success(`已安全导出 ${n} 个窗口配置`);
+      toast.success(`已安全导出 ${n} 个窗口配置`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handlePreviewSettingsImport = async () => {
     if (!importText.trim()) {
-      message.warning('请粘贴 JSON / CSV / TSV 文本');
+      toast.warning('请粘贴 JSON / CSV / TSV 文本');
       return;
     }
     try {
       const parsed = await api.importSettingsPreview(importText.trim());
       setImportPreview(parsed || []);
-      message.success(`已解析 ${parsed?.length ?? 0} 条待导入窗口配置`);
+      toast.success(`已解析 ${parsed?.length ?? 0} 条待导入窗口配置`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -285,43 +287,44 @@ export const DataPage: React.FC = () => {
       setImportText('');
       setImportPreview([]);
       await refreshState();
-      message.success(`已导入 ${ids?.length ?? 0} 个浏览器窗口`);
+      toast.success(`已导入 ${ids?.length ?? 0} 个浏览器窗口`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handleExportProfileBackup = async () => {
-    if (!backupProfileId) {
-      message.warning('请先选择目标窗口');
+    const targetId = backupProfileId || profiles[0]?.id;
+    if (!targetId) {
+      toast.warning('请先选择目标窗口');
       return;
     }
     if (!isTauriRuntime()) {
-      message.info('桌面运行态下将弹出保存对话框导出单窗口备份');
+      toast.info('桌面运行态下将弹出保存对话框导出单窗口备份');
       return;
     }
     try {
       const { save } = await import('@tauri-apps/plugin-dialog');
       const dest = await save({
         title: '导出单窗口备份文件',
-        defaultPath: `profile-${backupProfileId}.lumabak.json`,
+        defaultPath: `profile-${targetId}.lumabak.json`,
       });
       if (!dest) return;
-      await api.exportProfileBackup(backupProfileId, dest, encryptBackup);
-      message.success(encryptBackup ? '已导出 DPAPI 加密单窗口备份' : '已导出单窗口配置备份');
+      await api.exportProfileBackup(targetId, dest, encryptBackup);
+      toast.success(encryptBackup ? '已导出 DPAPI 加密单窗口备份' : '已导出单窗口配置备份');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handlePreviewProfileRestore = async (explicitPath?: string) => {
     const targetId = backupProfileId || profiles[0]?.id;
     if (!targetId) {
-      message.warning('请先选择目标窗口');
+      toast.warning('请先选择目标窗口');
       return;
     }
     if (!explicitPath && !isTauriRuntime()) {
-      message.info('桌面运行态下将弹出文件选择框进行备份差异预览');
+      toast.info('桌面运行态下将弹出文件选择框进行备份差异预览');
       return;
     }
     try {
@@ -339,722 +342,806 @@ export const DataPage: React.FC = () => {
       setBackupPathPopover(false);
       setRestorePreview({ profileId: targetId, path: sel, preview });
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   return (
-    <div className="luma-page-scroll">
-      <div className="luma-kpi-strip">
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">持久化引擎</span>
-          <span className="luma-kpi-value" style={{ fontSize: 16 }}>
-            redb ACID + DPAPI
-          </span>
-        </div>
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">DPAPI 保护代理</span>
-          <span className="luma-kpi-value tabular-nums">{bootstrap?.dpapi.encryptedProxies ?? 0}</span>
-        </div>
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">DPAPI 保护账号</span>
-          <span className="luma-kpi-value tabular-nums">{bootstrap?.dpapi.encryptedAccounts ?? 0}</span>
-        </div>
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">数据目录</span>
-          <Button
-            size="small"
-            icon={<FolderOpen size={13} />}
-            style={{ width: 'fit-content', marginTop: 2 }}
-            onClick={() => void api.openDataDir()}
-          >
-            打开本地目录
-          </Button>
-        </div>
-      </div>
-
-      {/* Card -1: Data Integrity Health Check, Safe Auto-Repair & Sanitized Log Export */}
-      <div
-        className="luma-surface-card"
-        data-testid="integrity-health-card"
-        style={{ padding: '16px 18px', marginBottom: 14 }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            marginBottom: 12,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
-              {integrityReport?.healthy === false ? (
-                <AlertTriangle size={16} color="#d97706" />
-              ) : (
-                <ShieldCheck size={16} color="var(--luma-success)" />
-              )}
-              <span>数据完整性一键体检与安全自愈</span>
-              {integrityReport && (
-                <Tag
-                  color={integrityReport.healthy ? 'green' : 'orange'}
-                  data-testid="integrity-status-tag"
-                  style={{ margin: 0, fontWeight: 600 }}
-                >
-                  {integrityReport.healthy
-                    ? '全部健康 · 0 异常'
-                    : `发现 ${integrityReport.issues.length} 项待修复`}
-                </Tag>
-              )}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-              实时核验 redb 事务库、Windows DPAPI 密文可解密性、扩展物理目录、悬挂引用与孤立会话目录；修复过程严格保留现有加密账号与正常会话。
-            </div>
+    <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-3.5 pb-6">
+        {/* Top KPI Strip (Uniform pure-data KPI baseline, zero proxy-count contradictions) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col justify-between gap-1">
+            <span className="text-[11.5px] text-ink-muted">持久化引擎</span>
+            <span className="text-[16px] font-bold text-ink leading-tight">
+              redb ACID + DPAPI
+            </span>
+            <span className="text-[11px] text-ink-muted">本机硬件绑定加密</span>
           </div>
-          <Space size={8} wrap>
-            <Button
-              icon={<RefreshCw size={13} />}
-              data-testid="integrity-check-btn"
-              loading={integrityChecking}
-              onClick={() => void runIntegrityCheck(false)}
-            >
-              立即体检
-            </Button>
-            <Button
-              icon={<Database size={13} />}
-              data-testid="compact-database-btn"
-              loading={compactingDb}
-              onClick={() => void handleCompactDatabase()}
-            >
-              紧缩数据库
-            </Button>
-            {integrityReport && integrityReport.issues.some((i) => i.repairable) && (
-              <Button
-                type="primary"
-                icon={<Wrench size={13} />}
-                data-testid="integrity-repair-btn"
-                loading={integrityRepairing}
-                onClick={() => void handleRepairIntegrity()}
-              >
-                一键安全修复 ({integrityReport.issues.filter((i) => i.repairable).length})
-              </Button>
-            )}
-            <Button
-              icon={<FileText size={13} />}
-              data-testid="export-logs-json-btn"
-              loading={exportingLogs === 'json'}
-              onClick={() => void handleExportActivityLogs('json')}
-            >
-              导出日志 JSON
-            </Button>
-            <Button
-              icon={<FileSpreadsheet size={13} />}
-              data-testid="export-logs-csv-btn"
-              loading={exportingLogs === 'csv'}
-              onClick={() => void handleExportActivityLogs('csv')}
-            >
-              导出日志 CSV
-            </Button>
-          </Space>
+          <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col justify-between gap-1">
+            <span className="text-[11.5px] text-ink-muted">代理 IP 线路</span>
+            <span className="text-[20px] font-bold text-ink tabular-nums leading-tight">
+              {bootstrap?.routes.length ?? 0}
+            </span>
+            <span className="text-[11px] text-ink-muted tabular-nums">
+              含 {(bootstrap?.routes ?? []).filter((r) => r.hasAuth).length} 条 DPAPI 认证
+            </span>
+          </div>
+          <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col justify-between gap-1">
+            <span className="text-[11.5px] text-ink-muted">DPAPI 保护账号</span>
+            <span className="text-[20px] font-bold text-ink tabular-nums leading-tight">
+              {bootstrap?.dpapi.encryptedAccounts ?? 0}
+            </span>
+            <span className="text-[11px] text-ink-muted">账密与 2FA 零明文</span>
+          </div>
+          <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col justify-between gap-1">
+            <span className="text-[11.5px] text-ink-muted">本地数据总占用</span>
+            <span className="text-[20px] font-bold text-ink tabular-nums leading-tight">
+              {storageReport ? formatBytes(storageReport.totalBytes) : '—'}
+            </span>
+            <span className="text-[11px] text-ink-muted tabular-nums">
+              托管内核 {storageReport ? formatBytes(storageReport.kernelsBytes) : '—'}
+            </span>
+          </div>
         </div>
 
-        {integrityReport && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <Tag color={integrityReport.redbOk ? 'green' : 'red'} style={{ margin: 0 }}>
-                redb 核心库：{integrityReport.redbOk ? 'ACID 校验正常' : '读取异常'}
-              </Tag>
-              <Tag
-                color={integrityReport.dpapiCorrupted === 0 ? 'green' : 'red'}
-                className="tabular-nums"
-                data-testid="integrity-dpapi-badge"
-                style={{ margin: 0 }}
-              >
-                DPAPI 实时解密：{integrityReport.dpapiHealthy} / {integrityReport.dpapiChecked} 正常
-              </Tag>
-              <Tag
-                color={integrityReport.missingExtensionsCount === 0 ? 'green' : 'orange'}
-                className="tabular-nums"
-                style={{ margin: 0 }}
-              >
-                缺失扩展目录：{integrityReport.missingExtensionsCount}
-              </Tag>
-              <Tag
-                color={integrityReport.danglingRefsCount === 0 ? 'green' : 'orange'}
-                className="tabular-nums"
-                style={{ margin: 0 }}
-              >
-                悬挂引用：{integrityReport.danglingRefsCount}
-              </Tag>
-              <Tag
-                color={integrityReport.orphanSessionDirsCount === 0 ? 'green' : 'orange'}
-                className="tabular-nums"
-                style={{ margin: 0 }}
-              >
-                孤立会话目录：{integrityReport.orphanSessionDirsCount}
-                {integrityReport.orphanSessionBytes > 0
-                  ? ` (${formatBytes(integrityReport.orphanSessionBytes)})`
-                  : ''}
-              </Tag>
-              {compactReport && (
-                <Tag
-                  color="cyan"
-                  className="tabular-nums"
-                  data-testid="compact-database-result"
-                  data-before-bytes={compactReport.beforeBytes}
-                  data-after-bytes={compactReport.afterBytes}
-                  style={{ margin: 0, fontWeight: 600 }}
-                >
-                  redb 紧缩：{formatBytes(compactReport.beforeBytes)} →{' '}
-                  {formatBytes(compactReport.afterBytes)}
-                  {compactReport.freedBytes > 0
-                    ? `（释放 ${formatBytes(compactReport.freedBytes)}）`
-                    : '（已最紧凑）'}
-                </Tag>
-              )}
-            </div>
+        {/* Edge 3-Tab Organization + Open Local Data Dir action */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div data-testid="data-page-tabs">
+            <SegmentedTabs
+              aria-label="数据管理分类"
+              value={activeTab}
+              onValueChange={(v) => setActiveTab(v as DataTab)}
+              items={[
+                {
+                  value: 'health',
+                  label: '健康体检与瘦身',
+                  badge:
+                    integrityReport && !integrityReport.healthy
+                      ? integrityReport.issues.length
+                      : undefined,
+                  'data-testid': 'data-tab-health',
+                },
+                {
+                  value: 'backup',
+                  label: '备份与恢复',
+                  'data-testid': 'data-tab-backup',
+                },
+                {
+                  value: 'migrate',
+                  label: '迁移与导入导出',
+                  'data-testid': 'data-tab-migrate',
+                },
+              ]}
+            />
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="hidden lg:inline text-[11.5px] text-ink-muted">
+              Windows DPAPI 硬件绑定加密，零明文外泄
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void api.openDataDir()}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>打开本地目录</span>
+            </Button>
+          </div>
+        </div>
 
-            {integrityReport.healthy ? (
-              <div
-                className="luma-fp-audit-card ok"
-                data-testid="integrity-healthy-banner"
-                style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}
-              >
-                <CheckCircle2 size={15} color="#16a34a" style={{ flexShrink: 0 }} />
-                <span>
-                  全部本地数据完整健康，0 异常（已核验 {integrityReport.profilesCount} 个窗口、
-                  {integrityReport.routesCount} 条代理、{integrityReport.accountsCount} 个账号与{' '}
-                  {integrityReport.dpapiChecked} 条 DPAPI 密文）。
-                </span>
-              </div>
-            ) : (
-              <div
-                data-testid="integrity-issues-list"
-                style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
-              >
-                {integrityReport.issues.map((iss) => (
-                  <div
-                    key={iss.id}
-                    data-testid={`integrity-issue-${iss.category}`}
-                    className="luma-subtle-box"
-                    style={{
-                      padding: '8px 11px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 10,
-                      borderLeft: `3px solid ${iss.severity === 'error' ? '#e11d48' : '#d97706'}`,
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>{iss.title}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', wordBreak: 'break-all' }}>
-                        {iss.detail}
-                      </div>
-                    </div>
-                    <Tag color={iss.repairable ? 'blue' : 'red'} style={{ margin: 0, flexShrink: 0 }}>
-                      {iss.repairable ? '可安全自愈' : '需人工核查'}
-                    </Tag>
+        {/* TAB 1: Health Check & Safe Storage Pruning (Default Landing Tab) */}
+        {activeTab === 'health' && (
+          <div className="flex flex-col gap-3.5">
+            {/* Integrity Health Card */}
+            <section
+              data-testid="integrity-health-card"
+              className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3"
+            >
+              <div className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[14.5px] font-semibold text-ink">
+                    {integrityReport?.healthy === false ? (
+                      <AlertTriangle className="h-4 w-4 text-warning shrink-0" />
+                    ) : (
+                      <ShieldCheck className="h-4 w-4 text-success shrink-0" />
+                    )}
+                    <span>数据完整性一键体检与安全自愈</span>
+                    {integrityReport && (
+                      <Badge
+                        variant={integrityReport.healthy ? 'success' : 'warning'}
+                        data-testid="integrity-status-tag"
+                      >
+                        {integrityReport.healthy
+                          ? '全部健康 · 0 异常'
+                          : `发现 ${integrityReport.issues.length} 项待修复`}
+                      </Badge>
+                    )}
                   </div>
-                ))}
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="integrity-check-btn"
+                      loading={integrityChecking}
+                      onClick={() => void runIntegrityCheck(false)}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>立即体检</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="compact-database-btn"
+                      loading={compactingDb}
+                      onClick={() => void handleCompactDatabase()}
+                    >
+                      <Database className="h-3.5 w-3.5" />
+                      <span>紧缩数据库</span>
+                    </Button>
+                    {integrityReport && integrityReport.issues.some((i) => i.repairable) && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        data-testid="integrity-repair-btn"
+                        loading={integrityRepairing}
+                        onClick={() => void handleRepairIntegrity()}
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        <span>
+                          一键安全修复 ({integrityReport.issues.filter((i) => i.repairable).length})
+                        </span>
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="export-logs-json-btn"
+                      loading={exportingLogs === 'json'}
+                      onClick={() => void handleExportActivityLogs('json')}
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      <span>日志 JSON</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid="export-logs-csv-btn"
+                      loading={exportingLogs === 'csv'}
+                      onClick={() => void handleExportActivityLogs('csv')}
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      <span>日志 CSV</span>
+                    </Button>
+                  </div>
+                </div>
+                <p className="m-0 text-[12px] text-ink-muted leading-relaxed">
+                  实时核验 redb 事务库、Windows DPAPI 密文可解密性、扩展物理目录、悬挂引用与孤立会话目录；修复过程严格保留现有加密账号与正常会话。
+                </p>
               </div>
-            )}
+
+              {integrityReport && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant={integrityReport.redbOk ? 'success' : 'danger'}>
+                      redb 核心库：{integrityReport.redbOk ? 'ACID 校验正常' : '读取异常'}
+                    </Badge>
+                    <Badge
+                      variant={integrityReport.dpapiCorrupted === 0 ? 'success' : 'danger'}
+                      data-testid="integrity-dpapi-badge"
+                      className="tabular-nums"
+                    >
+                      DPAPI 实时解密：{integrityReport.dpapiHealthy} /{' '}
+                      {integrityReport.dpapiChecked} 正常
+                    </Badge>
+                    <Badge
+                      variant={integrityReport.missingExtensionsCount === 0 ? 'success' : 'warning'}
+                      className="tabular-nums"
+                    >
+                      缺失扩展目录：{integrityReport.missingExtensionsCount}
+                    </Badge>
+                    <Badge
+                      variant={integrityReport.danglingRefsCount === 0 ? 'success' : 'warning'}
+                      className="tabular-nums"
+                    >
+                      悬挂引用：{integrityReport.danglingRefsCount}
+                    </Badge>
+                    <Badge
+                      variant={integrityReport.orphanSessionDirsCount === 0 ? 'success' : 'warning'}
+                      className="tabular-nums"
+                    >
+                      孤立会话目录：{integrityReport.orphanSessionDirsCount}
+                      {integrityReport.orphanSessionBytes > 0
+                        ? ` (${formatBytes(integrityReport.orphanSessionBytes)})`
+                        : ''}
+                    </Badge>
+                    {compactReport && (
+                      <Badge
+                        variant="accent"
+                        data-testid="compact-database-result"
+                        data-before-bytes={compactReport.beforeBytes}
+                        data-after-bytes={compactReport.afterBytes}
+                        className="tabular-nums"
+                      >
+                        redb 紧缩：{formatBytes(compactReport.beforeBytes)} →{' '}
+                        {formatBytes(compactReport.afterBytes)}
+                        {compactReport.freedBytes > 0
+                          ? `（释放 ${formatBytes(compactReport.freedBytes)}）`
+                          : '（已最紧凑）'}
+                      </Badge>
+                    )}
+                  </div>
+
+                  {integrityReport.healthy ? (
+                    <div
+                      data-testid="integrity-healthy-banner"
+                      className="flex items-center gap-2 rounded-[9px] border border-success/30 bg-success-soft px-3 py-2 text-[12.5px] text-ink"
+                    >
+                      <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
+                      <span>
+                        全部本地数据完整健康，0 异常（已核验 {integrityReport.profilesCount} 个窗口、
+                        {integrityReport.routesCount} 条代理、{integrityReport.accountsCount} 个账号与{' '}
+                        {integrityReport.dpapiChecked} 条 DPAPI 密文）。
+                      </span>
+                    </div>
+                  ) : (
+                    <div data-testid="integrity-issues-list" className="flex flex-col gap-1.5">
+                      {integrityReport.issues.map((iss) => (
+                        <div
+                          key={iss.id}
+                          data-testid={`integrity-issue-${iss.category}`}
+                          className={cn(
+                            'flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline border-l-[3px] px-3 py-2',
+                            iss.severity === 'error' ? 'border-l-danger' : 'border-l-warning'
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-semibold text-ink">{iss.title}</div>
+                            <div className="text-[11.5px] text-ink-muted break-words">
+                              {iss.detail}
+                            </div>
+                          </div>
+                          <Badge
+                            variant={iss.repairable ? 'accent' : 'danger'}
+                            className="shrink-0"
+                          >
+                            {iss.repairable ? '可安全自愈' : '需人工核查'}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Storage Breakdown & Non-Destructive Cache Pruner */}
+            <section
+              data-testid="storage-usage-card"
+              className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[14.5px] font-semibold text-ink">
+                    <HardDrive className="h-4 w-4 text-accent shrink-0" />
+                    <span>本地磁盘占用透视与一键安全缓存瘦身</span>
+                    {storageReport && (
+                      <Badge className="tabular-nums">
+                        总计 {formatBytes(storageReport.totalBytes)}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="m-0 mt-1 text-[12px] text-ink-muted">
+                    仅清除已关闭窗口的 Cache / Code Cache / GPUCache / ShaderCache / Crashpad，100% 保留 Cookies、LocalStorage、书签与登录态。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="storage-refresh-btn"
+                    loading={storageLoading}
+                    onClick={() => void loadStorageUsage()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>刷新统计</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    data-testid="storage-prune-btn"
+                    loading={pruningAll}
+                    disabled={!storageReport || storageReport.prunableCacheBytes === 0}
+                    onClick={() => void handlePruneCaches()}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>
+                      一键安全清理闲置缓存
+                      {storageReport && storageReport.prunableCacheBytes > 0
+                        ? ` (${formatBytes(storageReport.prunableCacheBytes)})`
+                        : ''}
+                    </span>
+                  </Button>
+                </div>
+              </div>
+
+              {storageReport &&
+                (() => {
+                  const total = Math.max(1, storageReport.totalBytes);
+                  const segments = [
+                    {
+                      key: 'kernels',
+                      label: '托管内核',
+                      bytes: storageReport.kernelsBytes,
+                      color: '#3b82f6',
+                    },
+                    {
+                      key: 'state',
+                      label: '登录态与配置',
+                      bytes: storageReport.profilesStateBytes,
+                      color: '#10b981',
+                    },
+                    {
+                      key: 'cache',
+                      label: '可安全清理缓存',
+                      bytes: storageReport.prunableCacheBytes,
+                      color: '#f59e0b',
+                    },
+                    {
+                      key: 'runningCache',
+                      label: '运行中缓存',
+                      bytes: storageReport.runningCacheBytes,
+                      color: '#8b5cf6',
+                    },
+                    {
+                      key: 'db',
+                      label: '数据库与扩展',
+                      bytes: storageReport.databaseBytes + storageReport.extensionsBytes,
+                      color: '#64748b',
+                    },
+                  ];
+
+                  return (
+                    <div className="flex flex-col gap-3">
+                      <div className="flex h-2.5 overflow-hidden rounded-full bg-subtle border border-hairline">
+                        {segments.map((seg) => {
+                          const pct = (seg.bytes / total) * 100;
+                          if (pct <= 0) return null;
+                          return (
+                            <Tooltip
+                              key={seg.key}
+                              content={`${seg.label}：${formatBytes(seg.bytes)}`}
+                            >
+                              <div
+                                style={{
+                                  width: `${Math.max(pct, 1.2)}%`,
+                                  background: seg.color,
+                                }}
+                                className="h-full transition-[width] duration-200"
+                              />
+                            </Tooltip>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 text-[12px]">
+                        {segments.map((seg) => (
+                          <span
+                            key={seg.key}
+                            data-testid={`storage-stat-${seg.key}`}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full shrink-0"
+                              style={{ background: seg.color }}
+                            />
+                            <span className="text-ink-secondary">{seg.label}</span>
+                            <strong className="tabular-nums text-ink font-semibold">
+                              {formatBytes(seg.bytes)}
+                            </strong>
+                          </span>
+                        ))}
+                      </div>
+
+                      {storageReport.topProfiles.length > 0 && (
+                        <div className="overflow-x-auto rounded-[9px] border border-hairline">
+                          <table className="w-full border-collapse text-left text-[12px]">
+                            <thead className="bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
+                              <tr>
+                                <th className="py-2 px-3 font-semibold">窗口</th>
+                                <th className="py-2 px-3 font-semibold w-[124px]">登录态与配置</th>
+                                <th className="py-2 px-3 font-semibold w-[184px]">缓存状态</th>
+                                <th className="py-2 px-3 font-semibold w-[104px]">总占用</th>
+                                <th className="py-2 px-3 font-semibold w-[96px]">操作</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-hairline">
+                              {storageReport.topProfiles.map((item) => (
+                                <tr key={item.profileId} className="hover:bg-subtle/60">
+                                  <td className="py-2 px-3">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <Badge className="tabular-nums text-[10.5px]">
+                                        {formatProfileCode(item.profileId)}
+                                      </Badge>
+                                      <span className="font-medium text-ink">
+                                        {item.profileName}
+                                      </span>
+                                      {item.running && (
+                                        <Badge variant="success" className="text-[10.5px]">
+                                          运行中（自动跳过）
+                                        </Badge>
+                                      )}
+                                      {item.trashed && (
+                                        <Badge className="text-[10.5px]">已移入回收站</Badge>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-3 tabular-nums text-ink-secondary">
+                                    {formatBytes(item.stateBytes)}
+                                  </td>
+                                  <td
+                                    className={cn(
+                                      'py-2 px-3 tabular-nums',
+                                      item.running
+                                        ? 'text-ink-muted'
+                                        : item.cacheBytes > 0
+                                          ? 'font-semibold text-warning'
+                                          : 'text-ink-muted'
+                                    )}
+                                  >
+                                    {item.running ? (
+                                      <span className="inline-flex items-center gap-1.5">
+                                        <span
+                                          className="h-1.5 w-1.5 rounded-full shrink-0"
+                                          style={{ background: '#8b5cf6' }}
+                                        />
+                                        <span>
+                                          运行中锁定（{formatBytes(item.cacheBytes)}）
+                                        </span>
+                                      </span>
+                                    ) : (
+                                      formatBytes(item.cacheBytes)
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 tabular-nums text-ink">
+                                    {formatBytes(item.totalBytes)}
+                                  </td>
+                                  <td className="py-2 px-3">
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      className="text-accent"
+                                      data-testid={`prune-single-profile-btn-${item.profileId}`}
+                                      disabled={item.running || item.cacheBytes === 0}
+                                      loading={pruningId === item.profileId}
+                                      onClick={() => void handlePruneCaches([item.profileId])}
+                                    >
+                                      安全瘦身
+                                    </Button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+            </section>
           </div>
         )}
-      </div>
 
-      {/* Card 0: Local Storage Breakdown & Non-Destructive Cache Pruner */}
-      <div
-        className="luma-surface-card"
-        data-testid="storage-usage-card"
-        style={{ padding: '16px 18px', marginBottom: 14 }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            marginBottom: 12,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <HardDrive size={16} color="var(--luma-accent)" />
-              <span>本地磁盘占用透视与一键安全缓存瘦身</span>
-              {storageReport && (
-                <Tag className="tabular-nums" style={{ margin: 0, fontWeight: 600 }}>
-                  总计 {formatBytes(storageReport.totalBytes)}
-                </Tag>
-              )}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-              仅清除已关闭窗口的 Cache / Code Cache / GPUCache / ShaderCache / Crashpad，100% 保留 Cookies、LocalStorage、书签与登录态。
-            </div>
-          </div>
-          <Space size={8} wrap>
-            <Button
-              icon={<RefreshCw size={13} />}
-              data-testid="storage-refresh-btn"
-              loading={storageLoading}
-              onClick={() => void loadStorageUsage()}
-            >
-              刷新统计
-            </Button>
-            <Button
-              type="primary"
-              icon={<Sparkles size={13} />}
-              data-testid="storage-prune-btn"
-              loading={pruningAll}
-              disabled={!storageReport || storageReport.prunableCacheBytes === 0}
-              onClick={() => void handlePruneCaches()}
-            >
-              一键安全清理闲置缓存
-              {storageReport && storageReport.prunableCacheBytes > 0
-                ? ` (${formatBytes(storageReport.prunableCacheBytes)})`
-                : ''}
-            </Button>
-          </Space>
-        </div>
-
-        {storageReport && (() => {
-          const total = Math.max(1, storageReport.totalBytes);
-          const segments = [
-            {
-              key: 'kernels',
-              label: '托管内核',
-              bytes: storageReport.kernelsBytes,
-              color: '#3b82f6',
-            },
-            {
-              key: 'state',
-              label: '登录态与配置',
-              bytes: storageReport.profilesStateBytes,
-              color: '#10b981',
-            },
-            {
-              key: 'cache',
-              label: '可安全清理缓存',
-              bytes: storageReport.prunableCacheBytes,
-              color: '#f59e0b',
-            },
-            {
-              key: 'runningCache',
-              label: '运行中缓存',
-              bytes: storageReport.runningCacheBytes,
-              color: '#8b5cf6',
-            },
-            {
-              key: 'db',
-              label: '数据库与扩展',
-              bytes: storageReport.databaseBytes + storageReport.extensionsBytes,
-              color: '#64748b',
-            },
-          ];
-
-          return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div
-                style={{
-                  height: 10,
-                  borderRadius: 999,
-                  overflow: 'hidden',
-                  display: 'flex',
-                  background: 'var(--luma-bg-subtle)',
-                  border: '1px solid var(--luma-border)',
-                }}
-              >
-                {segments.map((seg) => {
-                  const pct = (seg.bytes / total) * 100;
-                  if (pct <= 0) return null;
-                  return (
-                    <Tooltip key={seg.key} title={`${seg.label}：${formatBytes(seg.bytes)}`}>
-                      <div
-                        style={{
-                          width: `${Math.max(pct, 1.2)}%`,
-                          background: seg.color,
-                          transition: 'width 240ms ease',
-                        }}
-                      />
-                    </Tooltip>
-                  );
-                })}
+        {/* TAB 2: Backup & Diff Restore */}
+        {activeTab === 'backup' && (
+          <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3.5">
+            <div>
+              <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+                <ShieldCheck className="h-4 w-4 text-success" />
+                <span>单窗口 DPAPI 加密备份与差异对比恢复</span>
               </div>
+              <p className="m-0 mt-1 text-[12px] text-ink-muted">
+                支持以本机 Windows DPAPI 加密信封导出单窗口完整配置；恢复前自动逐字段展示差异，杜绝误覆盖。
+              </p>
+            </div>
 
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 14,
-                  flexWrap: 'wrap',
-                  fontSize: 12,
-                }}
-              >
-                {segments.map((seg) => (
-                  <span
-                    key={seg.key}
-                    data-testid={`storage-stat-${seg.key}`}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                  >
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '50%',
-                        background: seg.color,
-                        display: 'inline-block',
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Select
+                aria-label="选择目标窗口"
+                className="w-[244px]"
+                placeholder="选择目标窗口"
+                value={backupProfileId ? String(backupProfileId) : null}
+                onValueChange={(v) => setBackupProfileId(v ? Number(v) : undefined)}
+                options={profiles.map((p) => ({
+                  value: String(p.id),
+                  label: `${formatProfileCode(p.id)} · ${p.config.name}`,
+                }))}
+              />
+              <label className="inline-flex items-center gap-2 text-[12.5px] text-ink-secondary cursor-pointer select-none">
+                <Switch
+                  size="sm"
+                  aria-label="DPAPI 加密导出"
+                  checked={encryptBackup}
+                  onCheckedChange={setEncryptBackup}
+                />
+                <span>DPAPI 加密导出</span>
+              </label>
+              <Button size="sm" variant="primary" onClick={() => void handleExportProfileBackup()}>
+                <Download className="h-3.5 w-3.5" />
+                <span>导出窗口备份</span>
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => void handlePreviewProfileRestore()}>
+                <Upload className="h-3.5 w-3.5" />
+                <span>预览并恢复备份</span>
+              </Button>
+              <Popover
+                open={backupPathPopover}
+                onOpenChange={setBackupPathPopover}
+                align="end"
+                trigger={
+                  <Button size="sm" variant="outline" data-testid="backup-path-popover-btn">
+                    按路径对比
+                  </Button>
+                }
+                content={
+                  <div className="flex items-center gap-1.5 w-[336px]">
+                    <Input
+                      size="sm"
+                      containerClassName="flex-1"
+                      data-testid="backup-manual-path-input"
+                      placeholder="粘贴 .lumabak.json 备份路径..."
+                      value={backupManualPath}
+                      onChange={(e) => setBackupManualPath(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && backupManualPath.trim()) {
+                          void handlePreviewProfileRestore(backupManualPath.trim());
+                        }
                       }}
                     />
-                    <span style={{ color: 'var(--luma-text-secondary)' }}>{seg.label}</span>
-                    <strong className="tabular-nums">{formatBytes(seg.bytes)}</strong>
-                  </span>
-                ))}
-              </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      data-testid="backup-manual-path-submit"
+                      onClick={() =>
+                        backupManualPath.trim() &&
+                        void handlePreviewProfileRestore(backupManualPath.trim())
+                      }
+                    >
+                      对比差异
+                    </Button>
+                  </div>
+                }
+              />
+            </div>
+          </section>
+        )}
 
-              {storageReport.topProfiles.length > 0 && (
-                <Table<ProfileStorageItem>
-                  size="small"
-                  rowKey="profileId"
-                  pagination={false}
-                  scroll={{ x: 'max-content' }}
-                  dataSource={storageReport.topProfiles}
-                  columns={[
-                    {
-                      title: '窗口',
-                      key: 'name',
-                      render: (_, item) => (
-                        <Space size={6}>
-                          <Tag className="tabular-nums" style={{ margin: 0, fontSize: 11 }}>
-                            {formatProfileCode(item.profileId)}
-                          </Tag>
-                          <span style={{ fontWeight: 550 }}>{item.profileName}</span>
-                          {item.running && (
-                            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                              运行中（自动跳过）
-                            </Tag>
-                          )}
-                          {item.trashed && (
-                            <Tag style={{ margin: 0, fontSize: 11 }}>已移入回收站</Tag>
-                          )}
-                        </Space>
-                      ),
-                    },
-                    {
-                      title: '登录态与配置',
-                      dataIndex: 'stateBytes',
-                      width: 120,
-                      render: (v: number) => (
-                        <span className="tabular-nums" style={{ color: 'var(--luma-text-secondary)' }}>
-                          {formatBytes(v)}
-                        </span>
-                      ),
-                    },
-                    {
-                      title: '可清理缓存',
-                      dataIndex: 'cacheBytes',
-                      width: 120,
-                      render: (v: number) => (
-                        <span
-                          className="tabular-nums"
-                          style={{
-                            fontWeight: v > 0 ? 600 : 400,
-                            color: v > 0 ? '#d97706' : 'var(--luma-text-muted)',
+        {/* TAB 3: Migration & Global Import/Export */}
+        {activeTab === 'migrate' && (
+          <div className="flex flex-col gap-3.5">
+            {/* v1.2 Migration */}
+            <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+                    <ArrowRightLeft className="h-4 w-4 text-accent" />
+                    <span>LumaBrowse v1.2 无损一键迁移</span>
+                  </div>
+                  <p className="m-0 mt-1 text-[12px] text-ink-muted">
+                    自动迁移旧版窗口、46 项指纹、代理库、账号与扩展，并将旧版 WebView2 运行时无缝升级为真实独立 Chromium 内核。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={migrating}
+                    onClick={() => void handleMigrateV12(false)}
+                  >
+                    自动检测并迁移
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={migrating}
+                    onClick={() => void handleMigrateV12(true)}
+                  >
+                    手动选择 v1.2 文件
+                  </Button>
+                  <Popover
+                    open={v12PathPopover}
+                    onOpenChange={setV12PathPopover}
+                    align="end"
+                    trigger={
+                      <Button size="sm" variant="outline" data-testid="v12-path-popover-btn">
+                        指定路径
+                      </Button>
+                    }
+                    content={
+                      <div className="flex items-center gap-1.5 w-[336px]">
+                        <Input
+                          size="sm"
+                          containerClassName="flex-1"
+                          data-testid="v12-manual-path-input"
+                          placeholder="粘贴 profiles.json 完整路径..."
+                          value={v12ManualPath}
+                          onChange={(e) => setV12ManualPath(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && v12ManualPath.trim()) {
+                              void handleMigrateV12(false, v12ManualPath.trim());
+                            }
                           }}
-                        >
-                          {formatBytes(v)}
-                        </span>
-                      ),
-                    },
-                    {
-                      title: '总占用',
-                      dataIndex: 'totalBytes',
-                      width: 108,
-                      render: (v: number) => <span className="tabular-nums">{formatBytes(v)}</span>,
-                    },
-                    {
-                      title: '操作',
-                      key: 'op',
-                      width: 88,
-                      render: (_, item) => (
+                        />
                         <Button
-                          size="small"
-                          type="link"
-                          style={{ padding: 0 }}
-                          data-testid={`prune-single-profile-btn-${item.profileId}`}
-                          disabled={item.running || item.cacheBytes === 0}
-                          loading={pruningId === item.profileId}
-                          onClick={() => void handlePruneCaches([item.profileId])}
+                          size="sm"
+                          variant="primary"
+                          data-testid="v12-manual-path-submit"
+                          loading={migrating}
+                          onClick={() =>
+                            v12ManualPath.trim() && void handleMigrateV12(false, v12ManualPath.trim())
+                          }
                         >
-                          安全瘦身
+                          迁移
                         </Button>
-                      ),
-                    },
-                  ]}
-                />
-              )}
-            </div>
-          );
-        })()}
-      </div>
-
-      {/* Card 1: v1.2 Migration */}
-      <div className="luma-surface-card" style={{ padding: '16px 18px', marginBottom: 14 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <ArrowRightLeft size={16} color="var(--luma-accent)" />
-              <span>LumaBrowse v1.2 无损一键迁移</span>
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-              自动迁移旧版窗口、46 项指纹、代理库、账号与扩展，并将旧版 WebView2 运行时无缝升级为真实独立 Chromium 内核。
-            </div>
-          </div>
-          <Space size={8}>
-            <Button type="primary" loading={migrating} onClick={() => void handleMigrateV12(false)}>
-              自动检测并迁移
-            </Button>
-            <Button loading={migrating} onClick={() => void handleMigrateV12(true)}>
-              手动选择 v1.2 文件
-            </Button>
-            <Popover
-              open={v12PathPopover}
-              onOpenChange={setV12PathPopover}
-              trigger="click"
-              placement="bottomRight"
-              content={
-                <Space.Compact style={{ width: 340 }}>
-                  <Input
-                    size="small"
-                    data-testid="v12-manual-path-input"
-                    placeholder="粘贴 profiles.json 完整路径..."
-                    value={v12ManualPath}
-                    onChange={(e) => setV12ManualPath(e.target.value)}
-                    onPressEnter={() =>
-                      v12ManualPath.trim() && void handleMigrateV12(false, v12ManualPath.trim())
+                      </div>
                     }
                   />
-                  <Button
-                    size="small"
-                    type="primary"
-                    data-testid="v12-manual-path-submit"
-                    loading={migrating}
-                    onClick={() =>
-                      v12ManualPath.trim() && void handleMigrateV12(false, v12ManualPath.trim())
-                    }
-                  >
-                    迁移
-                  </Button>
-                </Space.Compact>
-              }
-            >
-              <Button data-testid="v12-path-popover-btn">指定路径</Button>
-            </Popover>
-          </Space>
-        </div>
+                </div>
+              </div>
 
-        {migrationReport && (
-          <Alert
-            type="success"
-            showIcon
-            data-testid="v12-migration-report"
-            style={{ marginTop: 12, borderRadius: 8 }}
-            message={`迁移完成：导入 ${migrationReport.importedProfiles} 个窗口、${migrationReport.importedRoutes} 条代理、${migrationReport.importedAccounts} 条账号、${migrationReport.importedExtensions} 个扩展`}
-            description={`来源：${migrationReport.sourcePath}；其中 ${migrationReport.migratedWebview2Count} 个旧版 WebView2 窗口已自动升级为真实 Chromium 独立内核。`}
-          />
+              {migrationReport && (
+                <div
+                  data-testid="v12-migration-report"
+                  className="rounded-[9px] border border-success/30 bg-success-soft px-3.5 py-2.5 text-[12.5px] text-ink"
+                >
+                  <div className="font-semibold">
+                    迁移完成：导入 {migrationReport.importedProfiles} 个窗口、
+                    {migrationReport.importedRoutes} 条代理、{migrationReport.importedAccounts} 条账号、
+                    {migrationReport.importedExtensions} 个扩展
+                  </div>
+                  <div className="mt-0.5 text-[12px] text-ink-secondary">
+                    来源：{migrationReport.sourcePath}；其中 {migrationReport.migratedWebview2Count}{' '}
+                    个旧版 WebView2 窗口已自动升级为真实 Chromium 独立内核。
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Global Export & Import */}
+            <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+                  <Database className="h-4 w-4 text-accent" />
+                  <span>全局配置导出与批量表格导入（JSON / CSV / TSV）</span>
+                </div>
+                <p className="m-0 mt-1 text-[12px] text-ink-muted">
+                  所有导出自动过滤代理与账号明文密钥；导入前提供字段解析预览，确保数据安全可控。
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button size="sm" variant="outline" onClick={() => void handleExportSettings()}>
+                  <Download className="h-3.5 w-3.5" />
+                  <span>导出脱敏 JSON</span>
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => setImportModalOpen(true)}>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>批量导入 (JSON / CSV / TSV)</span>
+                </Button>
+              </div>
+            </section>
+          </div>
         )}
       </div>
 
-      {/* Card 2: Global JSON / CSV / TSV Export & Import */}
-      <div className="luma-surface-card" style={{ padding: '16px 18px', marginBottom: 14 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Database size={16} color="var(--luma-accent)" />
-              <span>全局配置导出与批量表格导入（JSON / CSV / TSV）</span>
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-              所有导出自动过滤代理与账号明文密钥；导入前提供字段解析预览，确保数据安全可控。
-            </div>
-          </div>
-          <Space size={8}>
-            <Button icon={<Download size={14} />} onClick={() => void handleExportSettings()}>
-              导出脱敏 JSON
-            </Button>
-            <Button icon={<Upload size={14} />} onClick={() => setImportModalOpen(true)}>
-              批量导入 (JSON / CSV / TSV)
-            </Button>
-          </Space>
-        </div>
-      </div>
-
-      {/* Card 3: Per-Profile Encrypted Backup & Diff Restore */}
-      <div className="luma-surface-card" style={{ padding: '16px 18px' }}>
-        <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-          <ShieldCheck size={16} color="var(--luma-success)" />
-          <span>单窗口 DPAPI 加密备份与差异对比恢复</span>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <Select
-            style={{ width: 240 }}
-            placeholder="选择目标窗口"
-            value={backupProfileId}
-            onChange={setBackupProfileId}
-            options={profiles.map((p) => ({
-              value: p.id,
-              label: `${formatProfileCode(p.id)} · ${p.config.name}`,
-            }))}
-          />
-          <Space size={6}>
-            <Switch
-              size="small"
-              aria-label="DPAPI 加密导出"
-              checked={encryptBackup}
-              onChange={setEncryptBackup}
-            />
-            <span style={{ fontSize: 12.5 }}>DPAPI 加密导出</span>
-          </Space>
-          <Button icon={<Download size={14} />} onClick={() => void handleExportProfileBackup()}>
-            导出窗口备份
-          </Button>
-          <Button icon={<Upload size={14} />} onClick={() => void handlePreviewProfileRestore()}>
-            预览并恢复备份
-          </Button>
-          <Popover
-            open={backupPathPopover}
-            onOpenChange={setBackupPathPopover}
-            trigger="click"
-            placement="bottomRight"
-            content={
-              <Space.Compact style={{ width: 340 }}>
-                <Input
-                  size="small"
-                  data-testid="backup-manual-path-input"
-                  placeholder="粘贴 .lumabak.json 备份路径..."
-                  value={backupManualPath}
-                  onChange={(e) => setBackupManualPath(e.target.value)}
-                  onPressEnter={() =>
-                    backupManualPath.trim() && void handlePreviewProfileRestore(backupManualPath.trim())
-                  }
-                />
-                <Button
-                  size="small"
-                  type="primary"
-                  data-testid="backup-manual-path-submit"
-                  onClick={() =>
-                    backupManualPath.trim() && void handlePreviewProfileRestore(backupManualPath.trim())
-                  }
-                >
-                  对比差异
-                </Button>
-              </Space.Compact>
-            }
-          >
-            <Button data-testid="backup-path-popover-btn">按路径对比</Button>
-          </Popover>
-        </div>
-      </div>
-
-      <Modal
-        title="批量导入窗口配置（JSON / CSV / TSV）"
+      {/* Batch Import Dialog */}
+      <Dialog
         open={importModalOpen}
-        onCancel={() => setImportModalOpen(false)}
+        onOpenChange={setImportModalOpen}
         width={620}
-        footer={[
-          <Button key="cancel" onClick={() => setImportModalOpen(false)}>
-            取消
-          </Button>,
-          <Button key="preview" onClick={() => void handlePreviewSettingsImport()}>
-            解析预览
-          </Button>,
-          <Button
-            key="commit"
-            type="primary"
-            disabled={importPreview.length === 0}
-            onClick={() => void handleCommitSettingsImport()}
-          >
-            确认导入 ({importPreview.length})
-          </Button>,
-        ]}
+        title="批量导入窗口配置（JSON / CSV / TSV）"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setImportModalOpen(false)}>
+              取消
+            </Button>
+            <Button variant="outline" onClick={() => void handlePreviewSettingsImport()}>
+              解析预览
+            </Button>
+            <Button
+              variant="primary"
+              disabled={importPreview.length === 0}
+              onClick={() => void handleCommitSettingsImport()}
+            >
+              确认导入 ({importPreview.length})
+            </Button>
+          </>
+        }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
-          <Input.TextArea
+        <div className="flex flex-col gap-3">
+          <Textarea
             rows={7}
             placeholder="粘贴 LumaBrowse JSON 配置，或带表头的 CSV/TSV（如 name,group,proxy,note,tags）"
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
           />
           {importPreview.length > 0 && (
-            <div className="luma-subtle-box" style={{ padding: 10, maxHeight: 170, overflowY: 'auto' }}>
+            <div className="max-h-[170px] overflow-y-auto rounded-[9px] bg-subtle border border-hairline p-2.5 flex flex-col gap-1">
               {importPreview.map((item, idx) => (
-                <div key={idx} style={{ fontSize: 12.5, padding: '3px 0' }}>
-                  <Tag color="blue" style={{ marginRight: 6 }}>
-                    {item.runtime}
-                  </Tag>
-                  <strong>{item.name}</strong> · {item.group || '默认项目'} · {item.note || '无备注'}
+                <div key={idx} className="flex items-center gap-2 text-[12px]">
+                  <Badge variant="accent">{item.runtime}</Badge>
+                  <strong className="text-ink">{item.name}</strong>
+                  <span className="text-ink-muted">
+                    {item.group || '默认项目'} · {item.note || '无备注'}
+                  </span>
                 </div>
               ))}
             </div>
           )}
-        </Space>
-      </Modal>
+        </div>
+      </Dialog>
 
-      <Modal
-        title={`备份差异对比：${restorePreview?.preview.profileName || ''}`}
+      {/* Restore Diff Preview Dialog */}
+      <Dialog
         open={Boolean(restorePreview)}
-        onCancel={() => setRestorePreview(null)}
-        onOk={async () => {
-          if (!restorePreview) return;
-          await api.restoreProfileBackup(restorePreview.profileId, restorePreview.path);
-          setRestorePreview(null);
-          await refreshState();
-          message.success('已按备份文件恢复窗口配置');
+        onOpenChange={(open) => {
+          if (!open) setRestorePreview(null);
         }}
-        okText="确认覆盖恢复"
         width={640}
+        title={`备份差异对比：${restorePreview?.preview.profileName || ''}`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setRestorePreview(null)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              onClick={async () => {
+                if (!restorePreview) return;
+                await api.restoreProfileBackup(restorePreview.profileId, restorePreview.path);
+                setRestorePreview(null);
+                await refreshState();
+                toast.success('已按备份文件恢复窗口配置');
+              }}
+            >
+              确认覆盖恢复
+            </Button>
+          </>
+        }
       >
         {restorePreview && (
-          <div data-testid="backup-diff-modal">
-            <Space style={{ marginBottom: 10 }}>
-              <Tag color={restorePreview.preview.encrypted ? 'green' : 'default'} style={{ margin: 0 }}>
+          <div data-testid="backup-diff-modal" className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={restorePreview.preview.encrypted ? 'success' : 'default'}>
                 {restorePreview.preview.encrypted ? 'DPAPI 硬件加密信封已解密校验' : '普通 JSON 备份'}
-              </Tag>
-              <Tag color="blue" style={{ margin: 0 }}>
+              </Badge>
+              <Badge variant="accent">
                 共检测到 {restorePreview.preview.changes.length} 项字段差异
-              </Tag>
-            </Space>
-            <Table
-              rowKey="field"
-              size="small"
-              pagination={false}
-              dataSource={restorePreview.preview.changes}
-              columns={[
-                { title: '字段', dataIndex: 'label', width: 130 },
-                { title: '当前值', dataIndex: 'before' },
-                { title: '备份值', dataIndex: 'after' },
-              ]}
-            />
+              </Badge>
+            </div>
+            <div className="overflow-x-auto rounded-[9px] border border-hairline">
+              <table className="w-full border-collapse text-left text-[12px]">
+                <thead className="bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
+                  <tr>
+                    <th className="py-2 px-3 font-semibold w-[130px]">字段</th>
+                    <th className="py-2 px-3 font-semibold">当前值</th>
+                    <th className="py-2 px-3 font-semibold">备份值</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {restorePreview.preview.changes.map((ch) => (
+                    <tr key={ch.field} className="hover:bg-subtle/60">
+                      <td className="py-2 px-3 font-medium text-ink">{ch.label}</td>
+                      <td className="py-2 px-3 text-ink-secondary break-words">{ch.before}</td>
+                      <td className="py-2 px-3 text-ink break-words">{ch.after}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
-      </Modal>
+      </Dialog>
     </div>
   );
 };

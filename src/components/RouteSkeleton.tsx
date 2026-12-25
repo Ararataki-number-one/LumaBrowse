@@ -1,24 +1,27 @@
 import React from 'react';
 
 export const RouteSkeleton: React.FC = () => (
-  <div className="luma-route-skeleton" data-testid="route-skeleton" aria-busy="true">
-    <div className="luma-skel-kpi-row">
-      <div className="luma-skel-block" style={{ height: 64 }} />
-      <div className="luma-skel-block" style={{ height: 64 }} />
-      <div className="luma-skel-block" style={{ height: 64 }} />
-      <div className="luma-skel-block" style={{ height: 64 }} />
+  <div
+    data-testid="route-skeleton"
+    aria-busy="true"
+    className="flex flex-1 flex-col gap-3 p-5 animate-pulse"
+  >
+    <div className="grid grid-cols-4 gap-3">
+      <div className="h-16 rounded-[10px] bg-subtle" />
+      <div className="h-16 rounded-[10px] bg-subtle" />
+      <div className="h-16 rounded-[10px] bg-subtle" />
+      <div className="h-16 rounded-[10px] bg-subtle" />
     </div>
-    <div className="luma-skel-toolbar">
-      <div className="luma-skel-block" style={{ width: 112, height: 32 }} />
-      <div className="luma-skel-block" style={{ width: 210, height: 32 }} />
-      <div className="luma-skel-block" style={{ width: 120, height: 32 }} />
+    <div className="flex items-center gap-2">
+      <div className="h-8 w-28 rounded-[8px] bg-subtle" />
+      <div className="h-8 w-52 rounded-[8px] bg-subtle" />
+      <div className="h-8 w-32 rounded-[8px] bg-subtle" />
     </div>
-    <div className="luma-skel-table">
-      <div className="luma-skel-block" style={{ height: 38, borderRadius: 8 }} />
-      <div className="luma-skel-block" style={{ height: 48, borderRadius: 8 }} />
-      <div className="luma-skel-block" style={{ height: 48, borderRadius: 8 }} />
-      <div className="luma-skel-block" style={{ height: 48, borderRadius: 8 }} />
-      <div className="luma-skel-block" style={{ height: 48, borderRadius: 8 }} />
+    <div className="flex flex-col gap-2">
+      <div className="h-9 rounded-[8px] bg-subtle" />
+      <div className="h-12 rounded-[8px] bg-subtle/80" />
+      <div className="h-12 rounded-[8px] bg-subtle/60" />
+      <div className="h-12 rounded-[8px] bg-subtle/40" />
     </div>
   </div>
 );

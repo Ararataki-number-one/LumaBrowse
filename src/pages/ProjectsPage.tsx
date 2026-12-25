@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { App as AntApp, Button, Input, Modal, Popconfirm, Select, Space, Tag } from 'antd';
+import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
+  Check,
   Edit3,
   FolderKanban,
   LayoutGrid,
@@ -13,9 +14,12 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { LayoutMode, ProjectSummary } from '../api/types';
+import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
+import { findRouteForProfile } from '../theme/tokens';
 import { LumaEmptyState } from '../components/LumaEmptyState';
+import { Badge, Button, Dialog, Input, Popover, Select, toast } from '../components/ui';
 
 const LAYOUT_OPTIONS: Array<{ value: LayoutMode; label: string }> = [
   { value: 'grid', label: '智能网格' },
@@ -25,21 +29,44 @@ const LAYOUT_OPTIONS: Array<{ value: LayoutMode; label: string }> = [
 ];
 
 export const ProjectsPage: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const { bootstrap, setPage, setActiveProjectFilter, refreshState } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const setPage = useAppStore((s) => s.setPage);
+  const setActiveProjectFilter = useAppStore((s) => s.setActiveProjectFilter);
+  const refreshState = useAppStore((s) => s.refreshState);
+
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [renameTarget, setRenameTarget] = useState<ProjectSummary | null>(null);
   const [renameVal, setRenameVal] = useState('');
+  const [deleteConfirmName, setDeleteConfirmName] = useState<string | null>(null);
 
   const projects = bootstrap?.projects ?? [];
+  const profiles = bootstrap?.profiles ?? [];
+  const routes = bootstrap?.routes ?? [];
+
   const totalProfiles = projects.reduce((sum, p) => sum + p.count, 0);
   const totalRunning = projects.reduce((sum, p) => sum + p.running, 0);
+
+  // Per-project broken proxy alert counts
+  const proxyErrorByProject = useMemo(() => {
+    const counts = new Map<string, number>();
+    let totalErr = 0;
+    for (const p of profiles) {
+      if (p.trashed > 0 || p.archived || !p.proxyDisplay) continue;
+      const route = findRouteForProfile(p, routes);
+      if (route?.lastError) {
+        const key = p.config.group || '';
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        totalErr += 1;
+      }
+    }
+    return { counts, totalErr };
+  }, [profiles, routes]);
 
   const handleCreate = async () => {
     const trimmed = newName.trim();
     if (!trimmed) {
-      message.warning('请输入项目名称');
+      toast.warning('请输入项目名称');
       return;
     }
     try {
@@ -47,9 +74,9 @@ export const ProjectsPage: React.FC = () => {
       setCreateOpen(false);
       setNewName('');
       await refreshState();
-      message.success(`已创建项目「${trimmed}」`);
+      toast.success(`已创建项目「${trimmed}」`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -57,51 +84,61 @@ export const ProjectsPage: React.FC = () => {
     if (!renameTarget) return;
     const trimmed = renameVal.trim();
     if (!trimmed) {
-      message.warning('请输入新的项目名称');
+      toast.warning('请输入新的项目名称');
       return;
     }
     try {
       await api.renameProject(renameTarget.name, trimmed);
       setRenameTarget(null);
       await refreshState();
-      message.success(`已重命名为「${trimmed}」`);
+      toast.success(`已重命名为「${trimmed}」`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   return (
-    <div className="luma-page-scroll">
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 14,
-          gap: 10,
-        }}
-      >
-        <div style={{ fontSize: 13, color: 'var(--luma-text-secondary)' }}>
-          按店铺、渠道或业务线组织独立窗口，配置专属默认排列方式并一键批量启动。
-        </div>
-        <Button type="primary" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
-          新建项目
+    <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <p className="m-0 text-[12.5px] text-ink-secondary">
+          按店铺、渠道或业务线组织独立窗口，实时透视异常代理告警并配置专属排列方式。
+        </p>
+        <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+          <Plus className="h-3.5 w-3.5" />
+          <span>新建项目</span>
         </Button>
       </div>
 
-      <div className="luma-kpi-strip">
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">项目分组</span>
-          <span className="luma-kpi-value tabular-nums">{projects.length}</span>
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+        <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span className="text-[11.5px] text-ink-muted">项目分组</span>
+          <span className="text-[20px] font-bold text-ink tabular-nums leading-tight">
+            {projects.length}
+          </span>
         </div>
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">托管浏览器窗口</span>
-          <span className="luma-kpi-value tabular-nums">{totalProfiles}</span>
+        <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span className="text-[11.5px] text-ink-muted">托管浏览器窗口</span>
+          <span className="text-[20px] font-bold text-ink tabular-nums leading-tight">
+            {totalProfiles}
+          </span>
         </div>
-        <div className="luma-kpi-item">
-          <span className="luma-kpi-label">当前运行窗口</span>
-          <span className="luma-kpi-value tabular-nums" style={{ color: 'var(--luma-success)' }}>
+        <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span className="text-[11.5px] text-ink-muted">当前运行窗口</span>
+          <span className="text-[20px] font-bold text-success tabular-nums leading-tight">
             {totalRunning}
+          </span>
+        </div>
+        <div className="rounded-[10px] border border-hairline bg-subtle/50 px-3.5 py-2.5 flex flex-col gap-0.5">
+          <span className="text-[11.5px] text-ink-muted">代理异常窗口</span>
+          <span
+            data-testid="projects-total-proxy-err"
+            className={cn(
+              'text-[20px] font-bold tabular-nums leading-tight',
+              proxyErrorByProject.totalErr > 0 ? 'text-danger' : 'text-ink-muted'
+            )}
+          >
+            {proxyErrorByProject.totalErr}
           </span>
         </div>
       </div>
@@ -109,267 +146,292 @@ export const ProjectsPage: React.FC = () => {
       {projects.length === 0 ? (
         <LumaEmptyState
           testId="projects-empty-state"
-          icon={<FolderKanban size={22} />}
+          icon={<FolderKanban className="h-5 w-5" />}
           title="尚未创建业务项目"
           description="按店铺、地区或业务线组织隔离浏览器窗口，并配置专属默认排列方式。"
           ctaLabel="新建项目"
-          ctaIcon={<Plus size={14} />}
+          ctaIcon={<Plus className="h-3.5 w-3.5" />}
           onCta={() => setCreateOpen(true)}
         />
       ) : (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
-            gap: 14,
-          }}
-        >
-          {projects.map((pr) => (
-            <div
-              key={pr.name || '__default'}
-              className="luma-surface-card"
-              style={{
-                padding: '15px 16px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 12,
-              }}
-            >
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {projects.map((pr) => {
+            const errCnt = proxyErrorByProject.counts.get(pr.name || '') ?? 0;
+            return (
               <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
+                key={pr.name || '__default'}
+                data-testid={`project-card-${pr.name || 'default'}`}
+                className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3 hover:border-strong transition-colors"
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <FolderKanban size={17} color="var(--luma-accent)" />
-                  <span
-                    style={{
-                      fontWeight: 650,
-                      fontSize: 14.5,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {pr.label}
-                  </span>
-                  {pr.favorite && (
-                    <Tag color="gold" style={{ margin: 0, fontSize: 11, flexShrink: 0 }}>
-                      星标置顶
-                    </Tag>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FolderKanban className="h-4 w-4 text-accent shrink-0" />
+                    <span className="truncate text-[14px] font-semibold text-ink">{pr.label}</span>
+                    {pr.favorite && <Badge variant="warning">星标</Badge>}
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label="收藏项目"
+                      onClick={async () => {
+                        await api.toggleFavoriteProject(pr.name);
+                        await refreshState();
+                      }}
+                      className={cn(
+                        'inline-flex h-6 w-6 items-center justify-center rounded-[6px] hover:bg-hover cursor-pointer transition-colors',
+                        pr.favorite ? 'text-warning' : 'text-ink-muted hover:text-warning'
+                      )}
+                    >
+                      <Star className="h-3.5 w-3.5" fill={pr.favorite ? 'currentColor' : 'none'} />
+                    </button>
+                    {pr.name && (
+                      <>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`重命名项目 ${pr.label}`}
+                          onClick={() => {
+                            setRenameTarget(pr);
+                            setRenameVal(pr.name);
+                          }}
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </Button>
+                        <Popover
+                          open={deleteConfirmName === pr.name}
+                          onOpenChange={(open) => setDeleteConfirmName(open ? pr.name : null)}
+                          align="end"
+                          trigger={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              className="text-ink-muted hover:bg-danger-soft hover:text-danger focus-visible:text-danger"
+                              aria-label={`删除项目 ${pr.label}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          }
+                          content={
+                            <div className="w-[230px] flex flex-col gap-2">
+                              <div className="text-[12.5px] font-semibold text-ink">
+                                删除项目「{pr.label}」？
+                              </div>
+                              <div className="text-[11.5px] text-ink-secondary">
+                                项目下的窗口不会被删除，将自动归入「默认项目」。
+                              </div>
+                              <div className="flex justify-end gap-1.5 pt-1">
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  onClick={() => setDeleteConfirmName(null)}
+                                >
+                                  取消
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="danger"
+                                  onClick={async () => {
+                                    setDeleteConfirmName(null);
+                                    await api.deleteProject(pr.name);
+                                    await refreshState();
+                                    toast.success(`已删除项目「${pr.label}」`);
+                                  }}
+                                >
+                                  确认删除
+                                </Button>
+                              </div>
+                            </div>
+                          }
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge className="tabular-nums">共 {pr.count} 个窗口</Badge>
+                  <Badge variant={pr.running > 0 ? 'success' : 'default'} className="tabular-nums">
+                    {pr.running} 运行中
+                  </Badge>
+                  {errCnt > 0 && (
+                    <Badge
+                      variant="danger"
+                      data-testid={`project-proxy-err-badge-${pr.name || 'default'}`}
+                      className="tabular-nums"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>{errCnt} 代理异常</span>
+                    </Badge>
                   )}
                 </div>
-                <Space size={4}>
-                  <button
-                    type="button"
-                    aria-label="收藏项目"
-                    onClick={async () => {
-                      await api.toggleFavoriteProject(pr.name);
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] text-ink-muted">默认排列布局</span>
+                  <Select
+                    size="sm"
+                    aria-label="默认排列布局"
+                    className="w-[120px]"
+                    value={pr.layout}
+                    onValueChange={async (layout) => {
+                      if (!layout) return;
+                      await api.setProjectLayout(pr.name, layout as LayoutMode);
                       await refreshState();
+                      toast.success('已更新默认排列方式');
                     }}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      cursor: 'pointer',
-                      color: pr.favorite ? '#f59e0b' : 'var(--luma-text-muted)',
-                      display: 'inline-flex',
-                      padding: 4,
+                    options={LAYOUT_OPTIONS}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-hairline">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setActiveProjectFilter(pr.name);
+                      setPage('windows');
                     }}
                   >
-                    <Star size={15} fill={pr.favorite ? '#f59e0b' : 'none'} />
-                  </button>
-                  {pr.name && (
-                    <>
+                    <ArrowUpRight className="h-3 w-3" />
+                    <span>查看窗口</span>
+                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    {pr.running > 0 && (
                       <Button
-                        size="small"
-                        type="text"
-                        aria-label={`重命名项目 ${pr.label}`}
-                        icon={<Edit3 size={13} />}
-                        onClick={() => {
-                          setRenameTarget(pr);
-                          setRenameVal(pr.name);
-                        }}
-                      />
-                      <Popconfirm
-                        title={`删除项目「${pr.label}」？`}
-                        description="项目下的窗口不会被删除，将自动归入「默认项目」。"
-                        onConfirm={async () => {
-                          await api.deleteProject(pr.name);
-                          await refreshState();
-                          message.success(`已删除项目「${pr.label}」`);
+                        size="xs"
+                        variant="danger-outline"
+                        onClick={async () => {
+                          try {
+                            const closed = await api.closeProjectProfiles(pr.name);
+                            await refreshState();
+                            toast.success(`已关闭「${pr.label}」下 ${closed} 个运行窗口`);
+                          } catch (e) {
+                            toast.error(String(e));
+                          }
                         }}
                       >
-                        <Button
-                          size="small"
-                          type="text"
-                          danger
-                          aria-label={`删除项目 ${pr.label}`}
-                          icon={<Trash2 size={13} />}
-                        />
-                      </Popconfirm>
-                    </>
-                  )}
-                </Space>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Tag className="tabular-nums" style={{ margin: 0 }}>
-                  共 {pr.count} 个窗口
-                </Tag>
-                <Tag color={pr.running > 0 ? 'green' : 'default'} className="tabular-nums" style={{ margin: 0 }}>
-                  {pr.running} 运行中
-                </Tag>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
-              >
-                <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>默认排列布局</span>
-                <Select
-                  size="small"
-                  style={{ width: 118 }}
-                  value={pr.layout}
-                  onChange={async (layout) => {
-                    await api.setProjectLayout(pr.name, layout);
-                    await refreshState();
-                    message.success('已更新默认排列方式');
-                  }}
-                  options={LAYOUT_OPTIONS}
-                />
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 6,
-                  paddingTop: 6,
-                  borderTop: '1px solid var(--luma-border)',
-                }}
-              >
-                <Button
-                  size="small"
-                  icon={<ArrowUpRight size={13} />}
-                  onClick={() => {
-                    setActiveProjectFilter(pr.name);
-                    setPage('windows');
-                  }}
-                >
-                  查看窗口
-                </Button>
-                <Space size={6}>
-                  {pr.running > 0 && (
+                        <Square className="h-2.5 w-2.5" />
+                        <span>全部关闭</span>
+                      </Button>
+                    )}
                     <Button
-                      size="small"
-                      danger
-                      icon={<Square size={11} />}
+                      size="xs"
+                      variant="outline"
+                      disabled={pr.running === 0}
                       onClick={async () => {
+                        const n = await api.arrangeWindows(pr.layout, undefined, pr.name);
+                        toast.success(`已按 ${pr.layout} 排列 ${n} 个窗口`);
+                      }}
+                    >
+                      <LayoutGrid className="h-3 w-3" />
+                      <span>排列</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="soft"
+                      disabled={pr.count === 0 || pr.running >= pr.count}
+                      onClick={async () => {
+                        const taskId = `project-open-${Date.now()}`;
+                        const batch = useBatchTaskStore.getState();
+                        batch.startTask({
+                          id: taskId,
+                          title: `启动项目「${pr.label}」`,
+                          total: Math.max(1, pr.count),
+                          cancellable: false,
+                          detail: '批量拉起隔离浏览器并自动排布',
+                        });
                         try {
-                          const closed = await api.closeProjectProfiles(pr.name);
-                          await refreshState();
-                          message.success(`已关闭「${pr.label}」下 ${closed} 个运行窗口`);
+                          const opened = await api.openProjectProfiles(pr.name);
+                          batch.finishTask(taskId, {
+                            ok: opened.length,
+                            failed: Math.max(0, pr.count - opened.length),
+                            detail: `已启动 ${opened.length} 个窗口`,
+                          });
+                          toast.success(`已为「${pr.label}」发起启动 ${opened.length} 个窗口`);
                         } catch (e) {
-                          message.error(String(e));
+                          batch.finishTask(taskId, {
+                            ok: 0,
+                            failed: pr.count,
+                            cancelled: true,
+                            detail: String(e),
+                          });
+                          toast.error(String(e));
                         }
                       }}
                     >
-                      全部关闭
+                      {pr.count > 0 && pr.running >= pr.count ? (
+                        <>
+                          <Check className="h-3 w-3" />
+                          <span>已全部运行</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3 w-3" />
+                          <span>一键启动</span>
+                        </>
+                      )}
                     </Button>
-                  )}
-                  <Button
-                    size="small"
-                    icon={<LayoutGrid size={13} />}
-                    disabled={pr.running === 0}
-                    onClick={async () => {
-                      const n = await api.arrangeWindows(pr.layout, undefined, pr.name);
-                      message.success(`已按 ${pr.layout} 排列 ${n} 个窗口`);
-                    }}
-                  >
-                    排列
-                  </Button>
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    icon={<Play size={12} />}
-                    disabled={pr.count === 0}
-                    onClick={async () => {
-                      const taskId = `project-open-${Date.now()}`;
-                      const batch = useBatchTaskStore.getState();
-                      batch.startTask({
-                        id: taskId,
-                        title: `启动项目「${pr.label}」`,
-                        total: Math.max(1, pr.count),
-                        cancellable: false,
-                        detail: '批量拉起隔离浏览器并自动排布',
-                      });
-                      try {
-                        const opened = await api.openProjectProfiles(pr.name);
-                        batch.finishTask(taskId, {
-                          ok: opened.length,
-                          failed: Math.max(0, pr.count - opened.length),
-                          detail: `已启动 ${opened.length} 个窗口`,
-                        });
-                        message.success(`已为「${pr.label}」发起启动 ${opened.length} 个窗口`);
-                      } catch (e) {
-                        batch.finishTask(taskId, {
-                          ok: 0,
-                          failed: pr.count,
-                          cancelled: true,
-                          detail: String(e),
-                        });
-                        message.error(String(e));
-                      }
-                    }}
-                  >
-                    一键启动
-                  </Button>
-                </Space>
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      <Modal
-        title="新建项目分组"
+      <Dialog
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
-        onOk={() => void handleCreate()}
-        okText="创建"
+        onOpenChange={setCreateOpen}
+        width={420}
+        title="新建项目分组"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void handleCreate()}>
+              创建
+            </Button>
+          </>
+        }
       >
         <Input
           autoFocus
           placeholder="例如：北美 TikTok 店铺组"
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
-          onPressEnter={() => void handleCreate()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleCreate();
+          }}
         />
-      </Modal>
+      </Dialog>
 
-      <Modal
-        title={`重命名项目「${renameTarget?.label || ''}」`}
+      <Dialog
         open={Boolean(renameTarget)}
-        onCancel={() => setRenameTarget(null)}
-        onOk={() => void handleRename()}
-        okText="确认重命名"
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+        width={420}
+        title={`重命名项目「${renameTarget?.label || ''}」`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setRenameTarget(null)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void handleRename()}>
+              确认重命名
+            </Button>
+          </>
+        }
       >
         <Input
           autoFocus
           value={renameVal}
           onChange={(e) => setRenameVal(e.target.value)}
-          onPressEnter={() => void handleRename()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleRename();
+          }}
         />
-      </Modal>
+      </Dialog>
     </div>
   );
 };

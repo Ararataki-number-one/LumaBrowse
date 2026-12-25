@@ -243,7 +243,7 @@ async function main() {
       async () =>
         page.evaluate(() => {
           const text = document.body?.innerText || '';
-          return text.includes('全部窗口 (504)');
+          return text.includes('总计 504 个窗口') || /全部窗口\s*\(?504\)?/.test(text);
         }),
       15000,
       150,
@@ -378,23 +378,23 @@ async function main() {
     // 1E. Soft-delete Profile 3 to Trash & Restore optimistically (0 full bootstrap!)
     await page.locator('tr[data-row-profile-id="3"]').click({ button: 'right' });
     await page.locator('[data-testid="ctx-item-trash"]').click();
-    await page.locator('.ant-modal-confirm-btns .ant-btn-dangerous').click();
+    await page.locator('[data-testid="delete-confirm-ok-btn"]').click();
     await waitForCondition(
-      async () => page.evaluate(() => (document.body?.innerText || '').includes('回收站 (1)')),
+      async () => page.evaluate(() => (document.querySelector('[data-testid="tab-trash"]')?.textContent || '').includes('1')),
       5000,
       50,
       'trash count 1 optimistically'
     );
-    await page.locator('.ant-tabs-tab', { hasText: '回收站' }).click();
+    await page.locator('[data-testid="tab-trash"]').click();
     await page.locator('[data-testid="restore-profile-btn-3"]').waitFor({ state: 'visible', timeout: 5000 });
     await page.locator('[data-testid="restore-profile-btn-3"]').click();
     await waitForCondition(
-      async () => page.evaluate(() => (document.body?.innerText || '').includes('回收站 (0)')),
+      async () => page.evaluate(() => (document.querySelector('[data-testid="tab-trash"]')?.textContent || '').includes('0')),
       5000,
       50,
       'trash count 0 after restore'
     );
-    await page.locator('.ant-tabs-tab', { hasText: '全部窗口' }).click();
+    await page.locator('[data-testid="tab-all"]').click();
     await page.waitForTimeout(150);
 
     // 1F. Also measure Favorite Star toggle in 504-profile Virtual Scroll mode
@@ -598,7 +598,7 @@ async function main() {
     // Verify pill does NOT overlap table pagination bar
     const clearance = await page.evaluate(() => {
       const pill = document.querySelector('[data-testid="batch-progress-pill"]')?.getBoundingClientRect();
-      const pag = document.querySelector('.ant-pagination')?.getBoundingClientRect();
+      const pag = document.querySelector('.border-t.border-hairline')?.getBoundingClientRect();
       if (!pill || !pag) return { ok: true, pillBottom: pill?.bottom ?? 0, pagTop: pag?.top ?? 9999 };
       return {
         ok: pill.bottom <= pag.top + 2,

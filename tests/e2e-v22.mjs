@@ -390,14 +390,14 @@ async function main() {
 
     // 5. MULTI-SELECT FLOATING FROSTED BULK BAR + BATCH EDIT
     console.log('5/7 Testing floating frosted bulk bar & batch project/tag edit...');
-    await page.locator('tr[data-row-key="1"] .ant-checkbox-input').click();
-    await page.locator('tr[data-row-key="2"] .ant-checkbox-input').click();
+    await page.locator('[data-testid="row-checkbox-1"]').click();
+    await page.locator('[data-testid="row-checkbox-2"]').click();
     await page.waitForSelector('[data-testid="bulk-action-bar"]', { timeout: 5000 });
     await page.waitForTimeout(250);
     // Assert zero bounding-box overlap between bulk bar and table pagination!
     const bulkOverlapLight = await page.evaluate(() => {
       const bulk = document.querySelector('[data-testid="bulk-action-bar"]')?.getBoundingClientRect();
-      const pag = document.querySelector('.ant-table-pagination')?.getBoundingClientRect();
+      const pag = document.querySelector('[data-testid="windows-table"]')?.parentElement?.nextElementSibling?.getBoundingClientRect();
       if (!bulk || !pag) return { ok: true, bulk, pag };
       const overlap =
         bulk.left < pag.right && bulk.right > pag.left && bulk.top < pag.bottom && bulk.bottom > pag.top;
@@ -415,13 +415,11 @@ async function main() {
     await page.waitForSelector('[data-testid="batch-project-select"]', { timeout: 5000 });
     await page.click('[data-testid="batch-project-select"]');
     await page.waitForTimeout(200);
-    await page.locator('.ant-select-item-option-content', { hasText: '日本电商组' }).first().click();
-    await page.click('[data-testid="batch-tags-select"]');
-    await page.keyboard.type('Batch22');
-    await page.keyboard.press('Enter');
-    await page.click('.ant-modal-title');
+    await page.locator('[role="option"]', { hasText: '日本电商组' }).first().click();
+    await page.locator('[data-testid="batch-tags-select"] input').fill('Batch22');
+    await page.locator('[data-testid="batch-tags-select"] input').press('Enter');
     await page.waitForTimeout(150);
-    await page.click('.ant-modal-footer .ant-btn-primary');
+    await page.locator('[data-testid="batch-edit-modal"] button', { hasText: '应用修改' }).click();
     await page.waitForTimeout(550);
 
     const domAfterBatch = await page.evaluate(() => document.body.innerText);
@@ -549,7 +547,7 @@ async function main() {
     report.checks.remoteLiveTabs = { initialTabsCount, createdAndClosedExampleCom: true };
     console.log('Remote live CDP tab create & close passed!');
 
-    await page.click('.ant-drawer-close');
+    await page.click('[data-testid="sheet-close"]');
     await page.waitForTimeout(350);
 
     // Screenshot 02: Running rainbow wave console (Dark)
@@ -568,13 +566,13 @@ async function main() {
     await page.waitForTimeout(200);
 
     // Dark Mode Bulk Bar screenshot
-    await page.locator('tr[data-row-key="1"] .ant-checkbox-input').click();
-    await page.locator('tr[data-row-key="2"] .ant-checkbox-input').click();
+    await page.locator('[data-testid="row-checkbox-1"]').click();
+    await page.locator('[data-testid="row-checkbox-2"]').click();
     await page.waitForSelector('[data-testid="bulk-action-bar"]', { timeout: 5000 });
     await page.waitForTimeout(200);
     const bulkOverlapDark = await page.evaluate(() => {
       const bulk = document.querySelector('[data-testid="bulk-action-bar"]')?.getBoundingClientRect();
-      const pag = document.querySelector('.ant-table-pagination')?.getBoundingClientRect();
+      const pag = document.querySelector('[data-testid="windows-table"]')?.parentElement?.nextElementSibling?.getBoundingClientRect();
       if (!bulk || !pag) return { ok: true };
       const overlap =
         bulk.left < pag.right && bulk.right > pag.left && bulk.top < pag.bottom && bulk.bottom > pag.top;
@@ -610,6 +608,10 @@ async function main() {
     ];
     for (const item of darkNavs) {
       await page.click(item.clickSelector || `[data-nav="${item.key}"]`);
+      if (item.key === 'create') {
+        await page.waitForSelector('[data-testid="quick-create-advanced-link"]', { timeout: 5000 });
+        await page.click('[data-testid="quick-create-advanced-link"]');
+      }
       await page.waitForTimeout(450);
       const metrics = await assertNoOverflow(page, `dark-${item.key}`);
       const shotPath = path.join(OUT_DIR, item.file);

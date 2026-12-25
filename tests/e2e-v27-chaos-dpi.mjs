@@ -334,7 +334,7 @@ async function main() {
     await app.page.locator('[data-testid="proxy-retry-failed-btn"]').waitFor({ state: 'visible', timeout: 8000 });
     const retryBtnText = (await app.page.locator('[data-testid="proxy-retry-failed-btn"]').innerText()).trim();
     await app.page.locator('[data-testid="proxy-health-filter"]').click();
-    await app.page.locator('.ant-select-item-option', { hasText: '仅看异常 / 超时' }).click();
+    await app.page.locator('[role="option"]', { hasText: '仅看异常 / 超时' }).click();
     await app.page.waitForTimeout(250);
     await snap('01-proxies-failed-filter-retry.png');
 
@@ -456,6 +456,8 @@ async function main() {
 
     // Verify ProfileEditorPage right-hand sticky summary masks custom proxy credentials & rejects invalid preset JSON cleanly
     await app.page.locator('[data-testid="sidebar-create-btn"]').click();
+    await app.page.locator('[data-testid="quick-create-advanced-link"]').waitFor({ state: 'visible', timeout: 5000 });
+    await app.page.locator('[data-testid="quick-create-advanced-link"]').click();
     await app.page.locator('[data-testid="editor-custom-proxy-input"]').waitFor({ state: 'visible', timeout: 8000 });
     await app.page
       .locator('[data-testid="editor-custom-proxy-input"]')
@@ -512,6 +514,8 @@ async function main() {
     for (const nav of allNavPages) {
       if (nav === 'create') {
         await app.page.locator('[data-testid="sidebar-create-btn"]').click();
+        await app.page.locator('[data-testid="quick-create-advanced-link"]').waitFor({ state: 'visible', timeout: 5000 });
+        await app.page.locator('[data-testid="quick-create-advanced-link"]').click();
       } else {
         await app.page.locator(`[data-nav="${nav}"]`).click();
       }
@@ -533,13 +537,13 @@ async function main() {
     // Check WindowsPage at 860x620 with bulk action bar open: assert ZERO overlap with pagination!
     await app.page.locator('[data-nav="windows"]').click();
     await app.page.locator('tr[data-row-profile-id]').first().waitFor({ state: 'visible', timeout: 8000 });
-    await app.page.locator('tr[data-row-profile-id] .ant-checkbox-input').first().click();
+    await app.page.locator('[data-testid^="row-checkbox-"]').first().click();
     await app.page.locator('[data-testid="bulk-action-bar"]').waitFor({ state: 'visible', timeout: 5000 });
     await app.page.waitForTimeout(250);
 
     const bulkVsPag = await app.page.evaluate(() => {
       const bulk = document.querySelector('[data-testid="bulk-action-bar"]')?.getBoundingClientRect();
-      const pag = document.querySelector('.luma-table-wrap .ant-pagination')?.getBoundingClientRect();
+      const pag = document.querySelector('.luma-table-wrap .border-t')?.getBoundingClientRect();
       return {
         bulkBottom: bulk ? Math.round(bulk.bottom) : 0,
         bulkTop: bulk ? Math.round(bulk.top) : 0,
@@ -551,7 +555,7 @@ async function main() {
       throw new Error(`860x620 bulk bar overlapped pagination! ${JSON.stringify(bulkVsPag)}`);
     }
     await snap('04-min-860x620-windows-bulk.png');
-    await app.page.locator('tr[data-row-profile-id] .ant-checkbox-input').first().click();
+    await app.page.locator('[data-testid^="row-checkbox-"]').first().click();
     await app.page.waitForTimeout(150);
 
     // Check Modal viewport containment at 860x620 (ShortcutsHelpModal footer button MUST sit inside viewport <= 620px!)
@@ -559,8 +563,8 @@ async function main() {
     await app.page.locator('[data-testid="shortcuts-help-modal"]').waitFor({ state: 'visible', timeout: 5000 });
     await app.page.waitForTimeout(200);
     const modalRect = await app.page.evaluate(() => {
-      const okBtn = document.querySelector('.ant-modal-footer .ant-btn-primary')?.getBoundingClientRect();
-      const box = document.querySelector('.ant-modal-content')?.getBoundingClientRect();
+      const box = document.querySelector('[data-testid="shortcuts-help-modal"]')?.getBoundingClientRect();
+      const okBtn = document.querySelector('[data-testid="shortcuts-help-modal"] button:last-of-type')?.getBoundingClientRect();
       return {
         modalTop: box ? Math.round(box.top) : -1,
         modalBottom: box ? Math.round(box.bottom) : 9999,
@@ -591,7 +595,8 @@ async function main() {
     await app.page.mouse.move(10, 10);
     await app.page.waitForTimeout(400);
     const dpi150Metrics = await app.page.evaluate(() => {
-      const content = document.querySelector('.luma-table-wrap .ant-table-content');
+      const table = document.querySelector('[data-testid="windows-table"]');
+      const content = table?.parentElement;
       return {
         dpr: window.devicePixelRatio,
         w: window.innerWidth,
@@ -605,11 +610,11 @@ async function main() {
     }
     await snap('08-hidpi-150-windows-light.png');
 
-    await app.page.locator('[data-testid="topbar-theme-toggle"]').click();
+    await app.page.keyboard.press('Control+Shift+D');
     await app.page.mouse.move(10, 10);
     await app.page.waitForTimeout(450);
     await snap('09-hidpi-150-windows-dark.png');
-    await app.page.locator('[data-testid="topbar-theme-toggle"]').click();
+    await app.page.keyboard.press('Control+Shift+D');
     await cdpSession.send('Emulation.clearDeviceMetricsOverride');
 
     report.suites.suite6_minViewportAndHiDpi = {

@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   Database,
@@ -11,7 +13,6 @@ import {
   Keyboard,
   LayoutGrid,
   Minus,
-  Moon,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -20,9 +21,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  Sparkles,
   Square,
-  Sun,
   Terminal,
   X,
 } from 'lucide-react';
@@ -51,6 +50,20 @@ const PAGE_TITLES: Record<NavPage, string> = {
   settings: '软件设置',
 };
 
+const SYS_PAGES: NavPage[] = ['kernels', 'data', 'api', 'settings'];
+const SIDEBAR_SYS_OPEN_KEY = 'luma_sidebar_sys_open_v1';
+
+function loadSidebarSysOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_SYS_OPEN_KEY);
+    if (raw === '0') return false;
+    if (raw === '1') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 interface NavItemDef {
   key: NavPage;
   label: string;
@@ -73,14 +86,14 @@ const THEME_SWATCHES: Array<{
     desc: '云母浅灰 + 纯白画布',
     shellBg: '#ECEFF3',
     canvasBg: '#FFFFFF',
-    accentBg: '#1D4ED8',
+    accentBg: '#2563EB',
   },
   {
     mode: 'dark',
     label: '曜石深色',
     desc: '深邃曜石 + 折射高光',
     shellBg: '#090B10',
-    canvasBg: '#141923',
+    canvasBg: '#121620',
     accentBg: '#60A5FA',
   },
   {
@@ -95,8 +108,8 @@ const THEME_SWATCHES: Array<{
     mode: 'system',
     label: '跟随系统',
     desc: '自动匹配 Windows 明暗',
-    shellBg: 'linear-gradient(135deg, #ECEFF3 50%, #10131A 50%)',
-    canvasBg: 'linear-gradient(135deg, #FFFFFF 50%, #1B2230 50%)',
+    shellBg: 'linear-gradient(135deg, #ECEFF3 50%, #090B10 50%)',
+    canvasBg: 'linear-gradient(135deg, #FFFFFF 50%, #121620 50%)',
     accentBg: '#64748B',
   },
 ];
@@ -104,6 +117,7 @@ const THEME_SWATCHES: Array<{
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [quickRunOpen, setQuickRunOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [sysGroupOpen, setSysGroupOpen] = useState<boolean>(loadSidebarSysOpen);
 
   const page = useAppStore((s) => s.page);
   const editingProfileId = useAppStore((s) => s.editingProfileId);
@@ -133,7 +147,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const unreadActivities = useAppStore((s) => s.bootstrap?.unreadActivities ?? 0);
 
   const setPage = useAppStore((s) => s.setPage);
-  const openCreateProfile = useAppStore((s) => s.openCreateProfile);
+  const openQuickCreate = useAppStore((s) => s.openQuickCreate);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setActivityDrawerOpen = useAppStore((s) => s.setActivityDrawerOpen);
   const setShortcutsHelpOpen = useAppStore((s) => s.setShortcutsHelpOpen);
@@ -144,43 +158,29 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const shortcuts = useMemo(() => resolveShortcuts(prefsShortcuts), [prefsShortcuts]);
 
+  // Auto-expand "系统与工具" if user navigates to any of its 4 routes
+  useEffect(() => {
+    if (SYS_PAGES.includes(page) && !sysGroupOpen) {
+      setSysGroupOpen(true);
+    }
+  }, [page, sysGroupOpen]);
+
+  const toggleSysGroup = () => {
+    setSysGroupOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_SYS_OPEN_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.body.dataset.lumaRecordingShortcut === '1') return;
       const editable = isEditableElement(e.target);
-
-      if (e.key === 'Escape') {
-        const openPopup = document.querySelector(
-          '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden)'
-        );
-        if (openPopup) return;
-        const modals = Array.from(
-          document.querySelectorAll<HTMLElement>('.ant-modal-wrap')
-        ).filter((m) => window.getComputedStyle(m).display !== 'none');
-        if (modals.length > 0) {
-          const topModal = modals[modals.length - 1];
-          if (!topModal.contains(document.activeElement)) {
-            const closeBtn = topModal.querySelector<HTMLButtonElement>('.ant-modal-close');
-            if (closeBtn) {
-              e.preventDefault();
-              closeBtn.click();
-            }
-          }
-          return;
-        }
-        const drawers = Array.from(document.querySelectorAll<HTMLElement>('.ant-drawer-open'));
-        if (drawers.length > 0) {
-          const topDrawer = drawers[drawers.length - 1];
-          if (!topDrawer.contains(document.activeElement)) {
-            const closeBtn = topDrawer.querySelector<HTMLButtonElement>('.ant-drawer-close');
-            if (closeBtn) {
-              e.preventDefault();
-              closeBtn.click();
-            }
-          }
-          return;
-        }
-      }
 
       if (matchesShortcut(e, shortcuts.commandPalette)) {
         e.preventDefault();
@@ -193,17 +193,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         return;
       }
       if (editable) return;
-      const hasOpenOverlay =
-        Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap')).some(
-          (m) => window.getComputedStyle(m).display !== 'none'
-        ) ||
-        document.querySelector('.ant-drawer-open') !== null ||
-        document.querySelector('[role="dialog"]') !== null;
-      if (hasOpenOverlay) return;
+      if (document.querySelector('.luma-solid-dialog') !== null) return;
 
       if (matchesShortcut(e, shortcuts.newProfile)) {
         e.preventDefault();
-        openCreateProfile();
+        openQuickCreate();
       } else if (matchesShortcut(e, shortcuts.focusSearch)) {
         e.preventDefault();
         if (page !== 'windows') setPage('windows');
@@ -234,7 +228,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    openCreateProfile,
+    openQuickCreate,
     page,
     resolvedDark,
     setCommandPaletteOpen,
@@ -271,64 +265,63 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       ? `Camoucat ${detectedCamoucat.version}`
       : '未安装内核';
 
-  const navGroup1: NavItemDef[] = [
+  // Edge-inspired streamlined top 5 high-frequency workspaces
+  const primaryNav: NavItemDef[] = [
     {
       key: 'windows',
       label: '浏览器窗口',
-      icon: <LayoutGrid size={15} strokeWidth={1.7} />,
+      icon: <LayoutGrid size={15} strokeWidth={1.75} />,
       badge: runningCount > 0 ? `${runningCount}/${activeProfilesCount}` : activeProfilesCount,
       badgeRunning: runningCount > 0,
     },
     {
       key: 'projects',
       label: '项目管理',
-      icon: <FolderKanban size={15} strokeWidth={1.7} />,
+      icon: <FolderKanban size={15} strokeWidth={1.75} />,
     },
-  ];
-
-  const navGroup2: NavItemDef[] = [
     {
       key: 'proxies',
       label: '代理 IP',
-      icon: <Globe size={15} strokeWidth={1.7} />,
+      icon: <Globe size={15} strokeWidth={1.75} />,
       badge: routesCount > 0 ? routesCount : undefined,
     },
     {
       key: 'accounts',
       label: '平台账号',
-      icon: <KeyRound size={15} strokeWidth={1.7} />,
+      icon: <KeyRound size={15} strokeWidth={1.75} />,
       badge: accountsCount > 0 ? accountsCount : undefined,
     },
     {
       key: 'extensions',
       label: '扩展库',
-      icon: <Puzzle size={15} strokeWidth={1.7} />,
+      icon: <Puzzle size={15} strokeWidth={1.75} />,
       badge: extensionsCount > 0 ? extensionsCount : undefined,
     },
   ];
 
-  const navGroup3: NavItemDef[] = [
+  // Collapsible bottom "系统与工具" group
+  const systemNav: NavItemDef[] = [
     {
       key: 'kernels',
       label: '内核中心',
-      icon: <Cpu size={15} strokeWidth={1.7} />,
-    },
-    {
-      key: 'api',
-      label: 'API & AI MCP',
-      icon: <Terminal size={15} strokeWidth={1.7} />,
-      badge: controlApiRunning ? 'ON' : undefined,
-      badgeRunning: controlApiRunning,
+      icon: <Cpu size={15} strokeWidth={1.75} />,
     },
     {
       key: 'data',
       label: '数据管理',
-      icon: <Database size={15} strokeWidth={1.7} />,
+      icon: <Database size={15} strokeWidth={1.75} />,
+    },
+    {
+      key: 'api',
+      label: 'API & AI MCP',
+      icon: <Terminal size={15} strokeWidth={1.75} />,
+      badge: controlApiRunning ? 'ON' : undefined,
+      badgeRunning: controlApiRunning,
     },
     {
       key: 'settings',
       label: '软件设置',
-      icon: <Settings size={15} strokeWidth={1.7} />,
+      icon: <Settings size={15} strokeWidth={1.75} />,
     },
   ];
 
@@ -347,7 +340,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           'transition-[background-color,color] duration-140 ease-[var(--luma-ease)] cursor-pointer select-none',
           sidebarCollapsed ? 'h-9 justify-center px-0' : 'h-8 px-2.5',
           active
-            ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.05)] border border-hairline'
+            ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
             : 'text-ink-secondary border border-transparent hover:bg-hover/70 hover:text-ink'
         )}
       >
@@ -401,7 +394,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       : PAGE_TITLES[page];
 
   const appearanceContent = (
-    <div data-testid="appearance-popover" className="w-[262px] flex flex-col gap-3">
+    <div data-testid="appearance-popover" className="w-[264px] flex flex-col gap-3">
       <div>
         <div className="text-[12px] font-semibold text-ink">界面主题</div>
         <div className="text-[11px] text-ink-muted mt-0.5">
@@ -479,7 +472,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       data-testid="luma-shell"
       className="luma-shell flex h-screen w-screen overflow-hidden bg-shell text-ink"
     >
-      {/* Left Mica Alt Sidebar */}
+      {/* Left Mica Alt Sidebar (Edge Collapsible Hierarchy) */}
       <aside
         className={cn(
           'flex h-full shrink-0 flex-col bg-transparent overflow-hidden',
@@ -507,6 +500,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 aria-label="收起侧栏"
+                data-testid="sidebar-collapse-btn"
                 onClick={() => setSidebarCollapsed(true)}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
               >
@@ -516,14 +510,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           )}
         </div>
 
-        {/* Restrained Flagship Primary CTA */}
+        {/* Restrained Slate Cobalt Primary CTA */}
         <div className={cn('shrink-0 pb-2.5 pt-1', sidebarCollapsed ? 'px-2.5' : 'px-3')}>
           <Tooltip content={sidebarCollapsed ? '创建窗口 (Ctrl+N)' : undefined} side="right">
             <button
               type="button"
               aria-label="创建窗口"
               data-testid="sidebar-create-btn"
-              onClick={openCreateProfile}
+              onClick={openQuickCreate}
               className={cn(
                 'flex w-full items-center justify-center gap-1.5 rounded-[9px] bg-cta text-cta-fg font-medium',
                 'shadow-[var(--luma-inset-highlight)] transition-[background-color,transform] duration-140',
@@ -535,7 +529,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               {!sidebarCollapsed && (
                 <>
                   <span className="flex-1 text-left">创建窗口</span>
-                  <kbd className="rounded-[4px] bg-white/12 px-1 py-0 text-[10px] font-mono opacity-80">
+                  <kbd className="rounded-[4px] bg-white/16 px-1 py-0 text-[10px] font-mono opacity-90">
                     {shortcuts.newProfile}
                   </kbd>
                 </>
@@ -544,7 +538,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </Tooltip>
         </div>
 
-        {/* Nav Scroll Area */}
+        {/* Nav Scroll Area: Top 5 High-Frequency + Collapsible System & Tools */}
         <nav
           aria-label="主导航"
           className={cn(
@@ -552,38 +546,42 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             sidebarCollapsed ? 'px-2' : 'px-2.5'
           )}
         >
-          {navGroup1.map(renderNavItem)}
-          <div className="my-2 mx-1 h-px bg-hairline" />
-          {!sidebarCollapsed && (
-            <div className="px-2.5 pb-1 text-[10.5px] font-semibold tracking-wider text-ink-muted uppercase">
-              资产与隔离
-            </div>
-          )}
-          {navGroup2.map(renderNavItem)}
-          <div className="my-2 mx-1 h-px bg-hairline" />
-          {!sidebarCollapsed && (
-            <div className="px-2.5 pb-1 text-[10.5px] font-semibold tracking-wider text-ink-muted uppercase">
-              内核与自动化
-            </div>
-          )}
-          {navGroup3.map(renderNavItem)}
-        </nav>
+          {primaryNav.map(renderNavItem)}
 
-        {/* Sidebar Footer */}
-        <div className={cn('shrink-0 py-2.5', sidebarCollapsed ? 'px-2' : 'px-2.5')}>
+          <div className="my-2 mx-1 h-px bg-hairline" />
+
           {sidebarCollapsed ? (
-            <Tooltip content="展开侧栏" side="right">
+            systemNav.map(renderNavItem)
+          ) : (
+            <div className="flex flex-col gap-0.5">
               <button
                 type="button"
-                aria-label="展开侧栏"
-                onClick={() => setSidebarCollapsed(false)}
-                className="flex h-8 w-full items-center justify-center rounded-[8px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
+                data-testid="sidebar-sys-toggle"
+                aria-expanded={sysGroupOpen}
+                onClick={toggleSysGroup}
+                className="flex w-full items-center justify-between gap-1 rounded-[7px] px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted hover:bg-hover/60 hover:text-ink-secondary transition-colors cursor-pointer select-none"
               >
-                <PanelLeftOpen size={15} />
+                <span className="inline-flex items-center gap-1.5">
+                  {sysGroupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <span>系统与工具</span>
+                </span>
+                {!sysGroupOpen && controlApiRunning && (
+                  <span className="rounded bg-success-soft px-1 text-[9.5px] font-semibold text-success">
+                    API
+                  </span>
+                )}
               </button>
-            </Tooltip>
-          ) : (
-            <div className="rounded-[10px] bg-canvas/75 border border-hairline px-2.5 py-2 flex flex-col gap-1">
+              {sysGroupOpen && (
+                <div className="flex flex-col gap-0.5">{systemNav.map(renderNavItem)}</div>
+              )}
+            </div>
+          )}
+        </nav>
+
+        {/* Sidebar Footer (Single expand button lives in titlebar when collapsed — zero duplicates!) */}
+        {!sidebarCollapsed && (
+          <div className="shrink-0 py-2.5 px-2.5">
+            <div className="rounded-[10px] bg-canvas/80 border border-hairline px-2.5 py-2 flex flex-col gap-1">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
                   <ShieldCheck size={12.5} className="text-success shrink-0" />
@@ -593,18 +591,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   v{version}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 text-[11px] min-w-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-success shrink-0" />
                 <span className="truncate text-ink-muted">{readyKernelLabel}</span>
-                <span className="tabular-nums font-semibold text-ink shrink-0">
-                  {runningCount} 运行
-                </span>
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </aside>
 
-      {/* Right Main Column: Unified Frameless Titlebar + Floating Rounded Work Canvas */}
+      {/* Right Main Column: Trimmed Edge-like Frameless Titlebar + Floating Rounded Work Canvas */}
       <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
         <header
           data-tauri-drag-region
@@ -613,11 +609,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           }}
           className="flex h-[44px] shrink-0 items-center justify-between gap-2 pl-2 pr-0 select-none"
         >
-          <div className="flex items-center gap-2 min-w-0" data-tauri-drag-region>
+          <div className="flex items-center gap-2 min-w-0 flex-1" data-tauri-drag-region>
             {sidebarCollapsed && (
               <Tooltip content="展开侧栏">
                 <button
                   type="button"
+                  data-testid="sidebar-expand-btn"
                   aria-label="展开侧栏"
                   onClick={() => setSidebarCollapsed(false)}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
@@ -632,14 +629,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             >
               {pageTitle}
             </span>
-            {page === 'windows' && (
-              <span
-                data-tauri-drag-region
-                className="hidden sm:inline-flex items-center rounded-full bg-canvas/70 border border-hairline px-2 py-0.5 text-[11px] font-medium text-ink-secondary tabular-nums whitespace-nowrap"
-              >
-                {activeProfilesCount} 环境 · {runningCount} 运行
-              </span>
-            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -674,7 +663,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               data-testid="topbar-cmd-k"
               aria-label="打开命令面板"
               onClick={() => setCommandPaletteOpen(true)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-canvas/80 border border-hairline px-2 text-[11.5px] text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
+              className="inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-canvas/85 border border-hairline px-2 text-[11.5px] text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
             >
               <Search size={12.5} className="text-ink-muted shrink-0" />
               <span className="hidden md:inline">命令面板</span>
@@ -692,7 +681,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 data-testid="topbar-kernel-pill"
                 aria-label="内核中心状态"
                 onClick={() => setPage('kernels')}
-                className="hidden lg:inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-canvas/75 border border-hairline px-2 text-[11.5px] text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
+                className="hidden lg:inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-canvas/80 border border-hairline px-2 text-[11.5px] text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
               >
                 <span
                   className={cn(
@@ -704,7 +693,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </button>
             </Tooltip>
 
-            {/* 3-Theme & Reduce Transparency Appearance Switcher */}
+            {/* Single Unified Appearance Switcher (4 Themes + Reduce Transparency) */}
             <Popover
               open={appearanceOpen}
               onOpenChange={setAppearanceOpen}
@@ -716,7 +705,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   data-testid="topbar-appearance-btn"
                   aria-label="外观与主题设置"
                   className={cn(
-                    'inline-flex h-7 items-center gap-1 rounded-[7px] px-1.5 text-[11.5px] font-medium text-ink-secondary',
+                    'inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium text-ink-secondary',
                     'hover:bg-hover hover:text-ink transition-colors cursor-pointer',
                     appearanceOpen && 'bg-hover text-ink'
                   )}
@@ -733,24 +722,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               }
               content={appearanceContent}
             />
-
-            <Tooltip content={resolvedDark ? '快速切换浅色模式' : '快速切换曜石深色'}>
-              <button
-                type="button"
-                data-testid="topbar-theme-toggle"
-                aria-label="切换明暗主题"
-                onClick={() => void setThemeMode(resolvedDark ? 'light' : 'dark')}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
-              >
-                {resolvedDark ? (
-                  <Sun size={14} />
-                ) : resolvedTheme === 'warm' ? (
-                  <Sparkles size={14} />
-                ) : (
-                  <Moon size={14} />
-                )}
-              </button>
-            </Tooltip>
 
             <Tooltip content={`键盘快捷键速查 (${shortcuts.shortcutsHelp})`}>
               <button
@@ -801,10 +772,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </button>
               <button
                 type="button"
-                data-testid="win-close-btn"
-                aria-label="关闭"
+                aria-label="关闭窗口"
+                data-testid="topbar-close-btn"
                 onClick={() => void handleCloseButtonClick()}
-                className="inline-flex h-full w-10 items-center justify-center text-ink-secondary hover:bg-danger hover:text-white transition-colors cursor-pointer"
+                className="inline-flex h-full w-10 items-center justify-center text-ink-secondary hover:bg-[#E81123] hover:text-white transition-colors cursor-pointer"
               >
                 <X size={14} />
               </button>
@@ -812,8 +783,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </div>
         </header>
 
-        {/* Elevated Floating Rounded Work Canvas */}
-        <main className="flex-1 min-h-0 min-w-0 overflow-hidden rounded-tl-[12px] border-t border-l border-[var(--luma-border-canvas)] bg-canvas shadow-[var(--luma-shadow-canvas)] flex flex-col">
+        {/* Rounded Elevated Work Canvas Floating inside Mica Alt Shell */}
+        <main className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden mr-2 mb-2 rounded-[12px] bg-canvas border border-[var(--luma-border-canvas)] shadow-[var(--luma-shadow-canvas)] relative">
           {children}
         </main>
       </div>

@@ -62,15 +62,6 @@ export default defineConfig({
           if (norm.includes('node_modules/@tanstack/')) {
             return 'vendor-virtual';
           }
-          if (
-            norm.includes('node_modules/antd/') ||
-            norm.includes('node_modules/@ant-design/') ||
-            norm.includes('node_modules/rc-') ||
-            norm.includes('node_modules/@rc-component/') ||
-            norm.includes('node_modules/dayjs/')
-          ) {
-            return 'vendor-antd';
-          }
           return undefined;
         },
       },

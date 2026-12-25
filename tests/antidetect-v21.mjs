@@ -570,7 +570,7 @@ async function main() {
     const shotDrawer = path.join(OUT_DIR, 'ui-drawer-fp-chromium.png');
     await mgrPage.screenshot({ path: shotDrawer });
     report.uiScreenshots.push(shotDrawer);
-    await mgrPage.click('.ant-drawer-close');
+    await mgrPage.click('[data-testid="sheet-close"]');
     await mgrPage.waitForTimeout(250);
 
     // Step 2: Launch REAL headed Fingerprint-Chromium Profile A & Profile B via Rust open_profile!

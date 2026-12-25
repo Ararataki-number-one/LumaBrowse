@@ -610,9 +610,12 @@ async function main() {
     await app.page.locator('[data-testid="color-dot-opt-5"]').click();
     await app.page.waitForTimeout(250);
 
-    // Filter by red color dot (4) and assert only pFirst is shown
+    // Filter by red color dot (4) inside Filter Popover and assert only pFirst is shown
+    await app.page.locator('[data-testid="filter-popover-btn"]').click();
+    await app.page.locator('[data-testid="color-filter-select"]').waitFor({ state: 'visible', timeout: 5000 });
     await app.page.locator('[data-testid="color-filter-select"]').click();
-    await app.page.locator('.ant-select-item-option', { hasText: '红 · 观察' }).click();
+    await app.page.locator('[role="option"]', { hasText: '红 · 观察' }).click();
+    await app.page.keyboard.press('Escape');
     await app.page.waitForTimeout(200);
     const filteredIds = await app.page.evaluate(() =>
       Array.from(document.querySelectorAll('tr[data-row-profile-id]')).map((tr) =>
@@ -623,7 +626,7 @@ async function main() {
       throw new Error(`Color filter failed, expected [${pFirst}], got ${JSON.stringify(filteredIds)}`);
     }
     // Clear color filter
-    await app.page.locator('[data-testid="color-filter-select"] .ant-select-clear').click({ force: true });
+    await app.page.locator('[data-testid="reset-all-filters-btn"]').click();
     await app.page.waitForTimeout(200);
 
     // Perform real HTML5 drag-and-drop: drag pThird onto pFirst

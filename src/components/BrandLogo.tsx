@@ -244,14 +244,14 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
       <svg width="16" height="14" viewBox="0 0 22 16" fill="none">
         <defs>
           <linearGradient id="lumaRainbow1" x1="0" y1="8" x2="22" y2="8" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#1684ff" />
-            <stop offset="50%" stopColor="#a855f7" />
-            <stop offset="100%" stopColor="#ec4899" />
+            <stop offset="0%" stopColor="var(--luma-wave-1)" />
+            <stop offset="50%" stopColor="var(--luma-wave-2)" />
+            <stop offset="100%" stopColor="var(--luma-wave-3)" />
           </linearGradient>
           <linearGradient id="lumaRainbow2" x1="0" y1="8" x2="22" y2="8" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#06b6d4" />
-            <stop offset="50%" stopColor="#3b82f6" />
-            <stop offset="100%" stopColor="#22c55e" />
+            <stop offset="0%" stopColor="var(--luma-wave-2)" />
+            <stop offset="50%" stopColor="var(--luma-wave-1)" />
+            <stop offset="100%" stopColor="var(--luma-wave-3)" />
           </linearGradient>
         </defs>
         <path
@@ -289,8 +289,18 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
 
   const osTitle = `系统指纹：${os.toUpperCase()} ${osVersion || ''}`;
   const proxyTitle = hasProxy
-    ? `代理线路：${proxyLabel}${countryCode ? ` (${COUNTRY_NAMES[countryCode] || countryCode})` : ''}`
+    ? `代理线路：${proxyLabel}${countryCode ? ` (${COUNTRY_NAMES[countryCode] || countryCode})` : ''}${proxyHealthy === 'err' ? ' · 代理异常' : ''}`
     : '直连网络（未配置独立代理）';
+
+  const errBadge =
+    proxyHealthy === 'err' ? (
+      <span
+        data-testid={profileId ? `proxy-err-badge-${profileId}` : undefined}
+        className="ml-1 inline-flex items-center rounded-[4px] bg-danger-soft border border-danger/35 px-1 py-0 text-[9.5px] font-semibold leading-[15px] text-danger shrink-0"
+      >
+        异常
+      </span>
+    ) : null;
 
   if (lightweight) {
     return (
@@ -299,14 +309,20 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
           <OsIcon os={os} size={13} />
         </span>
         {linkSvg}
-        <span className={`luma-chain-node${running ? ' running-node' : ''}`} title={proxyTitle}>
+        <span
+          className={`luma-chain-node${running ? ' running-node' : ''}${proxyHealthy === 'err' ? ' border-danger/55' : ''}`}
+          title={proxyTitle}
+        >
           {hasProxy && countryCode ? (
             <CountryFlagCircle code={countryCode} size={15} />
           ) : (
             <Wifi size={13} strokeWidth={1.85} />
           )}
-          {proxyHealthy !== 'none' && <span className={`luma-chain-dot ${proxyHealthy}`} />}
+          {proxyHealthy !== 'none' && proxyHealthy !== 'err' && (
+            <span className={`luma-chain-dot ${proxyHealthy}`} />
+          )}
         </span>
+        {errBadge}
         {linkSvg}
         {quickProxySlot ?? (
           <button
@@ -336,15 +352,20 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
       </Tooltip>
       {linkSvg}
       <Tooltip content={proxyTitle}>
-        <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
+        <span
+          className={`luma-chain-node${running ? ' running-node' : ''}${proxyHealthy === 'err' ? ' border-danger/55' : ''}`}
+        >
           {hasProxy && countryCode ? (
             <CountryFlagCircle code={countryCode} size={15} />
           ) : (
             <Wifi size={13} strokeWidth={1.85} />
           )}
-          {proxyHealthy !== 'none' && <span className={`luma-chain-dot ${proxyHealthy}`} />}
+          {proxyHealthy !== 'none' && proxyHealthy !== 'err' && (
+            <span className={`luma-chain-dot ${proxyHealthy}`} />
+          )}
         </span>
       </Tooltip>
+      {errBadge}
       {linkSvg}
       {quickProxySlot ?? (
         <Tooltip content={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>

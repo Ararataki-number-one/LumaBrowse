@@ -277,7 +277,7 @@ async function main() {
     // Select proxy group "日本住宅"
     await page.locator('[data-testid="batch-clone-proxy-group"]').click();
     const jpOption = page
-      .locator('.ant-select-dropdown:visible .ant-select-item-option')
+      .locator('[role="option"]')
       .filter({ hasText: '日本住宅' })
       .first();
     await jpOption.waitFor({ state: 'visible', timeout: 5000 });
@@ -351,12 +351,8 @@ async function main() {
     const clone1 = clones[0];
 
     // Select mother + clone1 checkboxes
-    await page
-      .locator(`tr[data-row-profile-id="${motherId}"] .ant-checkbox-input`)
-      .check({ force: true });
-    await page
-      .locator(`tr[data-row-profile-id="${clone1.id}"] .ant-checkbox-input`)
-      .check({ force: true });
+    await page.locator(`[data-testid="row-checkbox-${motherId}"]`).click();
+    await page.locator(`[data-testid="row-checkbox-${clone1.id}"]`).click();
 
     const bulkBmBtn = page.locator('[data-testid="bulk-bookmarks-btn"]');
     await bulkBmBtn.waitFor({ state: 'visible', timeout: 5000 });
@@ -407,7 +403,7 @@ async function main() {
     report.screenshots.push(shot3);
 
     // Close drawer
-    await page.locator('.ant-drawer-close').click();
+    await page.locator('[data-testid="sheet-close"]').click();
     await page.waitForTimeout(250);
 
     // Pre-populate a user-created Chromium bookmark in sessions/<motherId>/Default/Bookmarks
@@ -589,7 +585,7 @@ async function main() {
     // Click named group pill "日本住宅" -> verify 5 visible rows
     await page.locator('[data-testid="proxy-group-pill-日本住宅"]').click();
     await waitForCondition(
-      async () => (await page.locator('.ant-table-tbody tr.ant-table-row').count()) === 5,
+      async () => (await page.locator('tr[data-proxy-row]').count()) === 5,
       6000,
       150,
       '5 rows visible in 日本住宅 proxy group'
@@ -622,7 +618,7 @@ async function main() {
       jumpedProfile && shownTitle.includes(jumpedProfile.config.name),
       `drawer opened for jumped profile ${jumpedProfile?.config.name}, got ${shownTitle}`
     );
-    await page.locator('.ant-drawer-close').click();
+    await page.locator('[data-testid="sheet-close"]').click();
     await page.waitForTimeout(250);
 
     report.suites.suite3_proxyPoolEnhancements = {
@@ -656,7 +652,7 @@ async function main() {
     assert(fs.existsSync(sessionDir1) && fs.existsSync(sessionDir2), 'synthetic cache dirs exist');
 
     // Switch to Trash tab
-    await page.locator('.ant-tabs-tab', { hasText: '回收站' }).click();
+    await page.locator('[data-testid="tab-trash"]').click();
     const emptyTrashBtn = page.locator('[data-testid="empty-trash-btn"]');
     await emptyTrashBtn.waitFor({ state: 'visible', timeout: 8000 });
     await page

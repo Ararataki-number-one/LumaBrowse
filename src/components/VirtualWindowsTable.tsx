@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Globe, GripVertical, Info, Layers, MoreVertical, Plus, Star } from 'lucide-react';
+import { Globe, GripVertical, Info, Layers, MoreVertical, Plus, Star, Wifi } from 'lucide-react';
 import type {
   DetectedEngine,
   ProfileView,
@@ -10,6 +10,7 @@ import type {
 } from '../api/types';
 import { cn } from '../lib/cn';
 import {
+  COUNTRY_NAMES,
   TAG_PALETTE,
   formatProfileCode,
   formatShortTime,
@@ -17,10 +18,10 @@ import {
   getProfileColorDot,
   inferCountryCode,
 } from '../theme/tokens';
-import { EnvChainBadge } from './BrandLogo';
+import { CountryFlagCircle, EnvChainBadge } from './BrandLogo';
 import { LumaEmptyState } from './LumaEmptyState';
-import { Button } from './ui';
-import { LiveKernelTrafficCell, MemoActionCell } from './WindowsCells';
+import { Badge, Button } from './ui';
+import { LiveKernelTrafficCell, LivePageCountPill, MemoActionCell } from './WindowsCells';
 
 export interface VirtualColumnDef {
   key: string;
@@ -31,11 +32,11 @@ export interface VirtualColumnDef {
 const WARM_TAG_PALETTE = [
   { bg: '#EFE7D8', text: '#5C4D3C' },
   { bg: '#F4E5CE', text: '#8C4A0B' },
-  { bg: '#E3EFE4', text: '#2B5E42' },
+  { bg: '#E6EDE3', text: '#355A3B' },
   { bg: '#F7E7CA', text: '#9A5A0A' },
   { bg: '#EFE4DF', text: '#7C443B' },
   { bg: '#F6E1DC', text: '#9F342A' },
-  { bg: '#E3ECEA', text: '#2D625E' },
+  { bg: '#E7ECE7', text: '#345E52' },
 ];
 
 function estimateTagWidth(tag: string): number {
@@ -71,6 +72,7 @@ interface VirtualProfileRowProps {
   checked: boolean;
   focused?: boolean;
   isTrash: boolean;
+  compactView: boolean;
   resolvedTheme: ResolvedTheme;
   needsHorizontalScroll: boolean;
   session: RunningSessionView | undefined;
@@ -103,6 +105,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     checked,
     focused = false,
     isTrash,
+    compactView,
     resolvedTheme,
     needsHorizontalScroll,
     session,
@@ -140,6 +143,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         : 'none';
     const dotMeta = getProfileColorDot(p.color);
     const { visible: visibleTags, extra: extraTags } = fitVirtualTags(p.config.tags, colWidths.tags);
+    const noteLines = p.config.note ? p.config.note.split('\n') : [];
     const fp = p.config.fingerprint;
 
     return (
@@ -150,6 +154,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         style={{
           height,
           transform: `translate3d(0, ${startY}px, 0)`,
+          contain: 'layout style paint',
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -158,7 +163,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         className={cn(
           'luma-vtable-row absolute top-0 left-0 right-0 flex items-center border-b border-hairline bg-canvas will-change-transform',
           'hover:bg-subtle/75 transition-colors duration-75',
-          checked && 'bg-accent-soft/45',
+          checked && 'bg-accent-soft/35',
           focused && 'ring-1 ring-inset ring-accent bg-accent-soft/35'
         )}
       >
@@ -269,6 +274,16 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             >
               {p.config.name}
             </span>
+            {running && (compactView || !showKernel) && (
+              <LivePageCountPill
+                profileId={p.id}
+                initialTabsCount={session?.tabsCount ?? 1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onInspect(p.id, 'tabs');
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -285,95 +300,134 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           />
         </div>
 
-        {showKernel && (
-          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.kernel }}>
-            <LiveKernelTrafficCell
-              profileId={p.id}
-              runtime={p.config.runtime}
-              browserVersion={fp.browserVersion}
-              timezone={fp.timezone}
-              screenWidth={fp.screenWidth}
-              screenHeight={fp.screenHeight}
-              isRunning={running}
-              initialTabsCount={session?.tabsCount ?? 0}
-              initialBridge={session?.bridge ?? null}
-              detectedEngines={detectedEngines}
-              onInspect={onInspect}
-              lightweight
-            />
-          </div>
-        )}
-
-        {showNote && (
-          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.note }}>
-            <span
-              title={p.config.note || '无备注'}
-              className={cn(
-                'truncate text-[12px]',
-                p.config.note ? 'text-ink-secondary' : 'text-ink-muted'
-              )}
-            >
-              {(p.config.note ? p.config.note.split('\n')[0] : '') || '添加备注...'}
-            </span>
-          </div>
-        )}
-
-        {showTags && (
-          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.tags }}>
-            <div className="flex items-center gap-1 overflow-hidden">
-              {visibleTags.map((t) => {
-                const idx = (tagColors?.[t] ?? 1) % 7;
-                const pal = TAG_PALETTE[idx] || TAG_PALETTE[1];
-                const warmPal = WARM_TAG_PALETTE[idx] || WARM_TAG_PALETTE[1];
-                return (
-                  <span
-                    key={t}
-                    style={{
-                      maxWidth: Math.max(48, colWidths.tags - 24),
-                      background: isWarm ? warmPal.bg : isDark ? pal.darkBg : pal.bg,
-                      color: isWarm ? warmPal.text : isDark ? pal.darkText : pal.text,
-                    }}
-                    className="inline-block shrink-0 truncate rounded-full px-1.5 py-[1px] text-[10.5px] font-medium"
-                  >
-                    {t}
-                  </span>
-                );
-              })}
-              {extraTags > 0 && (
-                <span
-                  title={p.config.tags.join(' / ')}
-                  className="tabular-nums rounded-full bg-subtle border border-hairline px-1.5 py-[1px] text-[10.5px] text-ink-secondary"
-                >
-                  +{extraTags}
+        {compactView ? (
+          <div className="flex shrink-0 items-center gap-2 px-2 overflow-hidden" style={{ width: 276 }}>
+            {p.proxyDisplay ? (
+              <>
+                {cc ? (
+                  <CountryFlagCircle code={cc} size={14} />
+                ) : (
+                  <Globe className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                )}
+                <span className="truncate text-[12px] text-ink-secondary">
+                  {matchedRoute?.name || p.proxyDisplay}
+                  {cc ? ` · ${COUNTRY_NAMES[cc] || cc}` : ''}
                 </span>
-              )}
-              {p.config.tags.length === 0 && (
-                <span className="text-[11.5px] text-ink-muted">+ 标签</span>
-              )}
-            </div>
+                {matchedRoute?.lastError ? (
+                  <Badge variant="danger" className="py-0 text-[10px] shrink-0">
+                    异常
+                  </Badge>
+                ) : matchedRoute?.lastLatencyMs ? (
+                  <span className="tabular-nums text-[11px] text-success shrink-0">
+                    {matchedRoute.lastLatencyMs}ms
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
+                <Wifi className="h-3.5 w-3.5 shrink-0" />
+                <span>本机直连</span>
+              </span>
+            )}
           </div>
-        )}
+        ) : (
+          <>
+            {showKernel && (
+              <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.kernel }}>
+                <LiveKernelTrafficCell
+                  profileId={p.id}
+                  runtime={p.config.runtime}
+                  browserVersion={fp.browserVersion}
+                  timezone={fp.timezone}
+                  screenWidth={fp.screenWidth}
+                  screenHeight={fp.screenHeight}
+                  isRunning={running}
+                  initialTabsCount={session?.tabsCount ?? 1}
+                  initialBridge={session?.bridge ?? null}
+                  detectedEngines={detectedEngines}
+                  onInspect={onInspect}
+                  lightweight
+                />
+              </div>
+            )}
 
-        {showProject && (
-          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.project }}>
-            <span
-              title={p.config.group || '默认项目'}
-              className="truncate rounded-[6px] bg-subtle border border-hairline px-1.5 py-0.5 text-[11px] text-ink-secondary"
-            >
-              {p.config.group || '默认项目'}
-            </span>
-          </div>
-        )}
+            {showNote && (
+              <div className="flex shrink-0 items-center gap-1 px-2 overflow-hidden" style={{ width: colWidths.note }}>
+                <span
+                  title={p.config.note || '无备注'}
+                  className={cn(
+                    'truncate flex-1 min-w-0 text-[12px]',
+                    p.config.note ? 'text-ink-secondary' : 'text-ink-muted'
+                  )}
+                >
+                  {noteLines[0] || '添加备注...'}
+                </span>
+                {noteLines.length > 1 && (
+                  <span className="tabular-nums shrink-0 rounded bg-subtle border border-hairline px-1 text-[10px] text-ink-muted">
+                    {noteLines.length}行
+                  </span>
+                )}
+              </div>
+            )}
 
-        {showLastUsed && (
-          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.lastUsed }}>
-            <span
-              title={formatTimestamp(p.lastUsed)}
-              className="tabular-nums whitespace-nowrap text-[11.5px] text-ink-secondary"
-            >
-              {formatShortTime(p.lastUsed)}
-            </span>
-          </div>
+            {showTags && (
+              <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.tags }}>
+                <div className="flex items-center gap-1 overflow-hidden">
+                  {visibleTags.map((t) => {
+                    const idx = (tagColors?.[t] ?? 1) % 7;
+                    const pal = TAG_PALETTE[idx] || TAG_PALETTE[1];
+                    const warmPal = WARM_TAG_PALETTE[idx] || WARM_TAG_PALETTE[1];
+                    return (
+                      <span
+                        key={t}
+                        style={{
+                          maxWidth: Math.max(48, colWidths.tags - 24),
+                          background: isWarm ? warmPal.bg : isDark ? pal.darkBg : pal.bg,
+                          color: isWarm ? warmPal.text : isDark ? pal.darkText : pal.text,
+                        }}
+                        className="inline-block shrink-0 truncate rounded-full px-1.5 py-[1px] text-[10.5px] font-medium"
+                      >
+                        {t}
+                      </span>
+                    );
+                  })}
+                  {extraTags > 0 && (
+                    <span
+                      title={p.config.tags.join(' / ')}
+                      className="tabular-nums rounded-full bg-subtle border border-hairline px-1.5 py-[1px] text-[10.5px] text-ink-secondary"
+                    >
+                      +{extraTags}
+                    </span>
+                  )}
+                  {p.config.tags.length === 0 && (
+                    <span className="text-[11.5px] text-ink-muted">+ 标签</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {showProject && (
+              <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.project }}>
+                <span
+                  title={p.config.group || '默认项目'}
+                  className="truncate rounded-[6px] bg-subtle border border-hairline px-1.5 py-0.5 text-[11px] text-ink-secondary"
+                >
+                  {p.config.group || '默认项目'}
+                </span>
+              </div>
+            )}
+
+            {showLastUsed && (
+              <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.lastUsed }}>
+                <span
+                  title={formatTimestamp(p.lastUsed)}
+                  className="tabular-nums whitespace-nowrap text-[11.5px] text-ink-secondary"
+                >
+                  {formatShortTime(p.lastUsed)}
+                </span>
+              </div>
+            )}
+          </>
         )}
 
         <div className="flex shrink-0 items-center gap-0.5 px-2" style={{ width: colWidths.other }}>
@@ -425,6 +479,7 @@ export interface VirtualWindowsTableProps {
   tableWrapWidth: number;
   needsHorizontalScroll: boolean;
   isTrash: boolean;
+  compactView: boolean;
   resolvedTheme: ResolvedTheme;
   selectedProfileIdsCount: number;
   selectedIdSet: Set<number>;
@@ -465,6 +520,7 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
     tableWrapWidth,
     needsHorizontalScroll,
     isTrash,
+    compactView,
     resolvedTheme,
     selectedProfileIdsCount,
     selectedIdSet,
@@ -591,6 +647,7 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
                     checked={selectedIdSet.has(record.id)}
                     focused={focusedProfileId === record.id}
                     isTrash={isTrash}
+                    compactView={compactView}
                     resolvedTheme={resolvedTheme}
                     needsHorizontalScroll={needsHorizontalScroll}
                     session={runningMap.get(record.id)}
@@ -619,9 +676,12 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
           </div>
         )}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-subtle/50 px-3 py-1.5 text-[11.5px] text-ink-secondary">
-          <span className="tabular-nums" data-testid="virtual-table-stats">
-            虚拟滚动模式 · 共 {filteredProfiles.length} 个窗口 · 当前 DOM 仅挂载{' '}
-            {virtualItems.length} 行
+          <span
+            className="tabular-nums"
+            data-testid="virtual-table-stats"
+            data-mounted-rows={virtualItems.length}
+          >
+            连续滚动 · 共 {filteredProfiles.length} 个窗口
           </span>
           <Button size="xs" variant="outline" onClick={onExitVirtualMode}>
             切回分页 (20 条/页)

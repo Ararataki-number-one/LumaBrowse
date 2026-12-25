@@ -1,9 +1,7 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { App as AntApp, ConfigProvider, Result, Spin, Table } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
+import React, { Suspense, lazy, useEffect } from 'react';
+import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useBatchTaskStore } from './store/useBatchTaskStore';
-import { getAntdTheme } from './theme/tokens';
 import { AppShell } from './components/AppShell';
 import { RouteSkeleton } from './components/RouteSkeleton';
 import { ToastProvider, TooltipProvider } from './components/ui';
@@ -32,7 +30,7 @@ function lazyPreloadable(loader: () => Promise<{ default: React.FC }>) {
   return Wrapper;
 }
 
-// Lazy-load non-initial routes & heavy overlays so cold start only parses the active workspace shell
+// Lazy-load non-initial routes & overlays so cold start only parses the active workspace shell
 const ProfileEditorPage = lazyPreloadable(() =>
   import('./pages/ProfileEditorPage').then((m) => ({ default: m.ProfileEditorPage }))
 );
@@ -59,6 +57,9 @@ const DataPage = lazyPreloadable(() =>
 );
 const SettingsPage = lazyPreloadable(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const QuickCreateModal = lazy(() =>
+  import('./components/QuickCreateModal').then((m) => ({ default: m.QuickCreateModal }))
 );
 const ProfileDetailDrawer = lazy(() =>
   import('./components/ProfileDetailDrawer').then((m) => ({ default: m.ProfileDetailDrawer }))
@@ -89,23 +90,23 @@ const PageRouter: React.FC = () => {
 
   if (loading && !hasBootstrap) {
     return (
-      <div
-        style={{
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Spin size="large" tip="正在初始化 LumaBrowse v3 隔离工作台..." />
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-ink-secondary">
+        <Loader2 className="h-6 w-6 animate-spin text-accent" />
+        <span className="text-[13px] font-medium">正在初始化 LumaBrowse v3 隔离工作台...</span>
       </div>
     );
   }
 
   if (error && !hasBootstrap) {
     return (
-      <div style={{ padding: 32 }}>
-        <Result status="error" title="状态初始化失败" subTitle={error} />
+      <div className="flex h-full items-center justify-center p-8">
+        <div className="max-w-md rounded-[12px] border border-danger/30 bg-danger-soft p-5 flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-danger shrink-0 mt-0.5" />
+          <div>
+            <div className="text-[14px] font-semibold text-ink">状态初始化失败</div>
+            <div className="mt-1 text-[12px] text-ink-secondary break-words">{error}</div>
+          </div>
+        </div>
       </div>
     );
   }
@@ -130,6 +131,7 @@ const PageRouter: React.FC = () => {
 };
 
 const LazyOverlays: React.FC = () => {
+  const quickCreateOpen = useAppStore((s) => s.quickCreateOpen);
   const inspectorOpen = useAppStore((s) => s.inspectorProfileId !== null);
   const commandOpen = useAppStore((s) => s.commandPaletteOpen);
   const activityOpen = useAppStore((s) => s.activityDrawerOpen);
@@ -139,6 +141,7 @@ const LazyOverlays: React.FC = () => {
 
   return (
     <Suspense fallback={null}>
+      {quickCreateOpen && <QuickCreateModal />}
       {inspectorOpen && <ProfileDetailDrawer />}
       {commandOpen && <CommandPalette />}
       {activityOpen && <ActivityDrawer />}
@@ -149,40 +152,7 @@ const LazyOverlays: React.FC = () => {
   );
 };
 
-// Wave-1 transitional pre-warmer: since Wave 1 removed AntD from AppShell & WindowsPage,
-// briefly warming AntD's Table CSS-in-JS cache once during idle keeps first-frame switch to
-// Wave-2 secondary AntD tables (ProxiesPage 300 routes / AccountsPage 120 rows) <= 100ms.
-// Mounted outside AppShell for 150ms then unmounted (0 startup cost, 0 resting DOM nodes).
-const Wave1AntTableStylePrewarmer: React.FC = () => {
-  const [phase, setPhase] = useState<'idle' | 'warm' | 'done'>('idle');
-  useEffect(() => {
-    const t1 = window.setTimeout(() => setPhase('warm'), 1450);
-    const t2 = window.setTimeout(() => setPhase('done'), 1650);
-    return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-    };
-  }, []);
-  if (phase !== 'warm') return null;
-  return (
-    <div
-      aria-hidden="true"
-      style={{
-        position: 'fixed',
-        width: 0,
-        height: 0,
-        overflow: 'hidden',
-        pointerEvents: 'none',
-        opacity: 0,
-      }}
-    >
-      <Table size="small" pagination={false} dataSource={[]} columns={[]} />
-    </div>
-  );
-};
-
 export const App: React.FC = () => {
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const init = useAppStore((s) => s.init);
 
   useEffect(() => {
@@ -198,6 +168,8 @@ export const App: React.FC = () => {
         ProjectsPage.preload();
         ExtensionsPage.preload();
         KernelsPage.preload();
+        SettingsPage.preload();
+        ApiMcpPage.preload();
         void import('./components/VirtualWindowsTable');
       }, 1400);
     });
@@ -208,18 +180,13 @@ export const App: React.FC = () => {
   }, [init]);
 
   return (
-    <ConfigProvider locale={zhCN} theme={getAntdTheme(resolvedTheme)}>
-      <AntApp message={{ top: 52, maxCount: 2, duration: 2 }}>
-        <TooltipProvider>
-          <ToastProvider>
-            <AppShell>
-              <PageRouter />
-            </AppShell>
-            <LazyOverlays />
-            <Wave1AntTableStylePrewarmer />
-          </ToastProvider>
-        </TooltipProvider>
-      </AntApp>
-    </ConfigProvider>
+    <TooltipProvider>
+      <ToastProvider>
+        <AppShell>
+          <PageRouter />
+        </AppShell>
+        <LazyOverlays />
+      </ToastProvider>
+    </TooltipProvider>
   );
 };

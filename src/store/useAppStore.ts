@@ -73,6 +73,39 @@ export type NavPage =
   | 'data'
   | 'settings';
 
+export const DEFAULT_START_PAGE_KEY = 'luma_default_start_page_v1';
+export const VALID_START_PAGES: NavPage[] = [
+  'windows',
+  'projects',
+  'proxies',
+  'accounts',
+  'extensions',
+  'kernels',
+  'api',
+  'data',
+  'settings',
+];
+
+export function loadDefaultStartPage(): NavPage {
+  if (typeof window === 'undefined') return 'windows';
+  try {
+    const saved = localStorage.getItem(DEFAULT_START_PAGE_KEY) as NavPage | null;
+    if (saved && VALID_START_PAGES.includes(saved)) return saved;
+  } catch {
+    // ignore
+  }
+  return 'windows';
+}
+
+export function saveDefaultStartPage(page: NavPage) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DEFAULT_START_PAGE_KEY, page);
+  } catch {
+    // ignore
+  }
+}
+
 export interface AppStoreState {
   bootstrap: BootstrapState | null;
   loading: boolean;
@@ -82,6 +115,7 @@ export interface AppStoreState {
   selectedProfileIds: number[];
   inspectorProfileId: number | null;
   inspectorTab: string;
+  quickCreateOpen: boolean;
   commandPaletteOpen: boolean;
   activityDrawerOpen: boolean;
   shortcutsHelpOpen: boolean;
@@ -101,6 +135,8 @@ export interface AppStoreState {
   setPage: (page: NavPage) => void;
   openCreateProfile: () => void;
   openEditProfile: (profileId: number) => void;
+  setQuickCreateOpen: (open: boolean) => void;
+  openQuickCreate: () => void;
   setSelectedProfileIds: (ids: number[]) => void;
   setInspectorProfileId: (id: number | null, tab?: string) => void;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -152,11 +188,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrap: null,
   loading: true,
   error: null,
-  page: 'windows',
+  page: loadDefaultStartPage(),
   editingProfileId: 0,
   selectedProfileIds: [],
   inspectorProfileId: null,
   inspectorTab: 'overview',
+  quickCreateOpen: false,
   commandPaletteOpen: false,
   activityDrawerOpen: false,
   shortcutsHelpOpen: false,
@@ -275,7 +312,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           batchStore.finishTask('proxy-probe', {
             ok: proxyProbeOkCount,
             failed: proxyProbeFailCount,
-            detail: `可用 ${proxyProbeOkCount} / 异常 ${proxyProbeFailCount}`,
+            detail: '全部线路检测完成',
           });
           set({ probeProgress: null });
         } else {
@@ -379,9 +416,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setPage: (page) => set({ page }),
 
-  openCreateProfile: () => set({ editingProfileId: 0, page: 'create' }),
+  openCreateProfile: () => set({ editingProfileId: 0, page: 'create', quickCreateOpen: false }),
 
-  openEditProfile: (profileId) => set({ editingProfileId: profileId, page: 'create' }),
+  openEditProfile: (profileId) =>
+    set({ editingProfileId: profileId, page: 'create', quickCreateOpen: false }),
+
+  setQuickCreateOpen: (open) => set({ quickCreateOpen: open }),
+
+  openQuickCreate: () => set({ quickCreateOpen: true }),
 
   setSelectedProfileIds: (ids) => set({ selectedProfileIds: ids }),
 

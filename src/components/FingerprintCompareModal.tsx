@@ -344,11 +344,12 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
       title={
         <div className="flex flex-wrap items-center gap-2 pr-4">
           <GitCompareArrows className="h-4 w-4 text-accent shrink-0" />
-          <span>双窗口 46 项指纹隔离度并排对比</span>
+          <span>双窗口指纹隔离度并排对比</span>
           <Badge className="tabular-nums">
             A: {formatProfileCode(profileA.id)} · {profileA.config.name}
           </Badge>
           <span className="text-[12px] font-normal text-ink-muted">vs</span>
+          <span className="text-[12px] font-semibold text-ink-secondary">B:</span>
           <Select
             size="sm"
             aria-label="选择对比窗口 B"
@@ -441,7 +442,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
               value={filterMode}
               onValueChange={(v) => setFilterMode(v as FilterMode)}
               items={[
-                { value: 'all', label: `全部参数 (${analysis.rows.length})` },
+                { value: 'all', label: `全部核心维度 (${analysis.rows.length} · 覆盖 46 项因子)` },
                 { value: 'collision', label: `仅看碰撞项 (${analysis.collisions.length})` },
                 { value: 'diff', label: `仅看差异项 (${analysis.diffs.length})` },
               ]}
@@ -454,21 +455,22 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
           </div>
         </div>
 
-        {/* Clean Semantic Comparison Table */}
-        <div className="max-h-[380px] overflow-auto rounded-[10px] border border-hairline bg-canvas">
-          <table className="luma-fp-compare-table w-full border-collapse text-left text-[12px]">
-            <thead className="sticky top-0 z-[1] bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
-              <tr>
-                <th className="py-2 px-3 font-semibold w-[150px]">维度</th>
-                <th className="py-2 px-3 font-semibold">
-                  窗口 A · {formatProfileCode(profileA.id)} {profileA.config.name}
-                </th>
-                <th className="py-2 px-3 font-semibold">
-                  窗口 B · {formatProfileCode(profileB.id)} {profileB.config.name}
-                </th>
-                <th className="py-2 px-3 font-semibold w-[82px] text-center">判定</th>
-              </tr>
-            </thead>
+        {/* Clean Semantic Comparison Table with bottom scroll-fade mask */}
+        <div className="relative overflow-hidden rounded-[10px] border border-hairline bg-canvas">
+          <div className="max-h-[372px] overflow-auto pb-5">
+            <table className="luma-fp-compare-table w-full border-collapse text-left text-[12px]">
+              <thead className="sticky top-0 z-[1] bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
+                <tr>
+                  <th className="py-2 px-3 font-semibold w-[150px]">维度</th>
+                  <th className="py-2 px-3 font-semibold">
+                    A: {formatProfileCode(profileA.id)} · {profileA.config.name}
+                  </th>
+                  <th className="py-2 px-3 font-semibold">
+                    B: {formatProfileCode(profileB.id)} · {profileB.config.name}
+                  </th>
+                  <th className="py-2 px-3 font-semibold w-[82px] text-center">判定</th>
+                </tr>
+              </thead>
             <tbody className="divide-y divide-hairline">
               {visibleRows.length === 0 ? (
                 <tr>
@@ -517,6 +519,11 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
               )}
             </tbody>
           </table>
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-[var(--luma-bg-modal-solid)] via-[var(--luma-bg-modal-solid)]/65 to-transparent"
+          />
         </div>
       </div>
     </Dialog>

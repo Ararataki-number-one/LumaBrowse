@@ -30,11 +30,22 @@ interface QuickCommand {
   group: string;
   title: string;
   subtitle: string;
+  shortcut?: string;
   badge?: string;
+  badgeVariant?: 'default' | 'accent' | 'success';
   liveTab?: RunningTabItem;
   icon: React.ReactNode;
   run: () => void | Promise<void>;
 }
+
+const GROUP_ORDER = [
+  '运行中跨窗标签页',
+  '快捷动作',
+  '浏览器窗口',
+  '项目分组',
+  '代理 IP',
+  '导航页面',
+];
 
 export const CommandPalette: React.FC = () => {
   const bootstrap = useAppStore((s) => s.bootstrap);
@@ -43,7 +54,7 @@ export const CommandPalette: React.FC = () => {
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setPage = useAppStore((s) => s.setPage);
   const setActiveProjectFilter = useAppStore((s) => s.setActiveProjectFilter);
-  const openCreateProfile = useAppStore((s) => s.openCreateProfile);
+  const openQuickCreate = useAppStore((s) => s.openQuickCreate);
   const openEditProfile = useAppStore((s) => s.openEditProfile);
   const setThemeMode = useAppStore((s) => s.setThemeMode);
 
@@ -114,10 +125,11 @@ export const CommandPalette: React.FC = () => {
     for (const tab of liveTabs) {
       items.push({
         id: `live-tab-${tab.profileId}-${tab.targetId}`,
-        group: '运行中标签页',
+        group: '运行中跨窗标签页',
         title: tab.title || tab.url || '新标签页',
         subtitle: `${tab.serial} · ${tab.profileName} · ${tab.url}`,
         badge: tab.serial,
+        badgeVariant: 'success',
         liveTab: tab,
         icon: <Globe size={14} className="text-success" />,
         run: async () => {
@@ -132,28 +144,16 @@ export const CommandPalette: React.FC = () => {
       });
     }
 
-    const navTargets: Array<{ page: NavPage; title: string; subtitle: string; icon: React.ReactNode }> = [
-      { page: 'windows', title: '前往：浏览器窗口', subtitle: '查看并管理所有指纹隔离环境', icon: <LayoutGrid size={14} /> },
-      { page: 'projects', title: '前往：项目管理', subtitle: '项目分组、默认排列布局与一键启动', icon: <FolderKanban size={14} /> },
-      { page: 'proxies', title: '前往：代理 IP', subtitle: '批量智能粘贴、高并发测速与地理同步', icon: <Globe size={14} /> },
-      { page: 'accounts', title: '前往：平台账号', subtitle: 'DPAPI 加密账密与 RFC 6238 TOTP 动态验证码', icon: <KeyRound size={14} /> },
-      { page: 'extensions', title: '前往：扩展库', subtitle: '目录导入与 CRX2/CRX3 纯 Rust 解包', icon: <Puzzle size={14} /> },
-      { page: 'kernels', title: '前往：内核中心', subtitle: 'Fingerprint-Chromium 与 Camoucat 在线安装', icon: <Cpu size={14} /> },
-      { page: 'api', title: '前往：API & AI MCP', subtitle: '本地 Control API 与 lumactl MCP 接入', icon: <Terminal size={14} /> },
-      { page: 'data', title: '前往：数据管理', subtitle: 'v1.2 一键迁移、加密备份与完整性自愈', icon: <Database size={14} /> },
-      { page: 'settings', title: '前往：软件设置', subtitle: '主题外观、表格密度与全局行为偏好', icon: <Settings size={14} /> },
-    ];
-
     items.push({
       id: 'act-create',
       group: '快捷动作',
       title: '创建新的浏览器窗口',
-      subtitle: '打开 3 秒极速创建与 46 项指纹配置页',
-      badge: 'Ctrl+N',
+      subtitle: '打开 3 秒极速创建面板或进入 46 项完整指纹配置',
+      shortcut: 'Ctrl+N',
       icon: <Plus size={14} />,
       run: () => {
         close();
-        openCreateProfile();
+        openQuickCreate();
       },
     });
 
@@ -162,7 +162,7 @@ export const CommandPalette: React.FC = () => {
       group: '快捷动作',
       title: resolvedDark ? '切换到纯净浅色主题' : '切换到曜石深色主题',
       subtitle: '同步切换工作台与 Windows 11 DWM Mica Alt 窗口外观',
-      badge: 'Ctrl+Shift+D',
+      shortcut: 'Ctrl+Shift+D',
       icon: resolvedDark ? <Sun size={14} /> : <Moon size={14} />,
       run: async () => {
         close();
@@ -175,7 +175,6 @@ export const CommandPalette: React.FC = () => {
       group: '快捷动作',
       title: '切换到暖砂纸感主题 (Warm Sand)',
       subtitle: '低蓝光温润米瓷画布 + 暖铜高对比点缀',
-      badge: 'Warm',
       icon: <Palette size={14} />,
       run: async () => {
         close();
@@ -208,6 +207,7 @@ export const CommandPalette: React.FC = () => {
         title: `${p.config.name} (${formatProfileCode(p.id)})`,
         subtitle: `${p.config.group || '默认项目'} · ${p.proxyDisplay || '直连网络'} · ${p.config.note || '无备注'}`,
         badge: running ? '运行中 · 定位' : '打开窗口',
+        badgeVariant: running ? 'success' : 'default',
         icon: <Play size={13} />,
         run: async () => {
           close();
@@ -226,7 +226,7 @@ export const CommandPalette: React.FC = () => {
       });
       items.push({
         id: `prof-edit-${p.id}`,
-        group: '编辑窗口',
+        group: '浏览器窗口',
         title: `编辑配置：${p.config.name}`,
         subtitle: `内核 ${p.config.runtime} · ${p.config.fingerprint.os.toUpperCase()} · ${p.config.fingerprint.timezone}`,
         icon: <Settings size={13} />,
@@ -268,6 +268,18 @@ export const CommandPalette: React.FC = () => {
       });
     }
 
+    const navTargets: Array<{ page: NavPage; title: string; subtitle: string; icon: React.ReactNode }> = [
+      { page: 'windows', title: '前往：浏览器窗口', subtitle: '查看并管理所有指纹隔离环境', icon: <LayoutGrid size={14} /> },
+      { page: 'projects', title: '前往：项目管理', subtitle: '项目分组、默认排列布局与一键启动', icon: <FolderKanban size={14} /> },
+      { page: 'proxies', title: '前往：代理 IP', subtitle: '批量智能粘贴、高并发测速与地理同步', icon: <Globe size={14} /> },
+      { page: 'accounts', title: '前往：平台账号', subtitle: 'DPAPI 加密账密与 RFC 6238 TOTP 动态验证码', icon: <KeyRound size={14} /> },
+      { page: 'extensions', title: '前往：扩展库', subtitle: '目录导入与 CRX2/CRX3 纯 Rust 解包', icon: <Puzzle size={14} /> },
+      { page: 'kernels', title: '前往：内核中心', subtitle: 'Fingerprint-Chromium 与 Camoucat 在线安装', icon: <Cpu size={14} /> },
+      { page: 'api', title: '前往：API & AI MCP', subtitle: '本地 Control API 与 lumactl MCP 接入', icon: <Terminal size={14} /> },
+      { page: 'data', title: '前往：数据管理', subtitle: '健康体检、加密备份与数据迁移', icon: <Database size={14} /> },
+      { page: 'settings', title: '前往：软件设置', subtitle: '主题外观、启动默认页与全局行为偏好', icon: <Settings size={14} /> },
+    ];
+
     for (const nav of navTargets) {
       items.push({
         id: `nav-${nav.page}`,
@@ -287,8 +299,8 @@ export const CommandPalette: React.FC = () => {
     bootstrap,
     close,
     liveTabs,
-    openCreateProfile,
     openEditProfile,
+    openQuickCreate,
     resolvedDark,
     setActiveProjectFilter,
     setPage,
@@ -297,16 +309,38 @@ export const CommandPalette: React.FC = () => {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return commands.slice(0, 16);
-    return commands
-      .filter(
-        (c) =>
-          c.title.toLowerCase().includes(q) ||
-          c.subtitle.toLowerCase().includes(q) ||
-          c.group.toLowerCase().includes(q)
-      )
-      .slice(0, 22);
+    const matched = !q
+      ? commands.slice(0, 16)
+      : commands
+          .filter(
+            (c) =>
+              c.title.toLowerCase().includes(q) ||
+              c.subtitle.toLowerCase().includes(q) ||
+              c.group.toLowerCase().includes(q)
+          )
+          .slice(0, 22);
+    // Keep stable grouped order
+    return [...matched].sort(
+      (a, b) =>
+        (GROUP_ORDER.indexOf(a.group) === -1 ? 99 : GROUP_ORDER.indexOf(a.group)) -
+        (GROUP_ORDER.indexOf(b.group) === -1 ? 99 : GROUP_ORDER.indexOf(b.group))
+    );
   }, [commands, query]);
+
+  const groupedSections = useMemo(() => {
+    const sections: Array<{ group: string; entries: Array<{ item: QuickCommand; flatIdx: number }> }> = [];
+    const map = new Map<string, Array<{ item: QuickCommand; flatIdx: number }>>();
+    filtered.forEach((item, flatIdx) => {
+      let arr = map.get(item.group);
+      if (!arr) {
+        arr = [];
+        map.set(item.group, arr);
+        sections.push({ group: item.group, entries: arr });
+      }
+      arr.push({ item, flatIdx });
+    });
+    return sections;
+  }, [filtered]);
 
   const filteredLiveTabsCount = useMemo(
     () => filtered.filter((c) => Boolean(c.liveTab)).length,
@@ -357,7 +391,7 @@ export const CommandPalette: React.FC = () => {
       data-testid="command-palette-dialog"
       bodyClassName="p-0 flex flex-col overflow-hidden"
     >
-      {/* Raycast Search Input Header */}
+      {/* Frameless Raycast Search Input Header (zero native blue focus outline) */}
       <div className="flex items-center gap-2.5 px-4 py-3 border-b border-hairline shrink-0">
         <Search className="h-4 w-4 text-ink-muted shrink-0" />
         <input
@@ -368,7 +402,7 @@ export const CommandPalette: React.FC = () => {
           placeholder="搜索运行中网页标签、窗口、代理 IP、项目或快捷命令..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="flex-1 min-w-0 bg-transparent text-[14px] text-ink placeholder:text-ink-muted outline-none focus:outline-none focus-visible:outline-none border-0"
+          className="flex-1 min-w-0 bg-transparent text-[14px] text-ink placeholder:text-ink-muted outline-none border-0 shadow-none"
         />
         {tabsLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />}
         <button
@@ -381,100 +415,123 @@ export const CommandPalette: React.FC = () => {
         </button>
       </div>
 
-      {/* Live Cross-Window Tabs Status Strip */}
-      {runningCount > 0 && (
-        <div
-          data-testid="cmd-live-tabs-header"
-          className="flex items-center justify-between gap-2 px-4 py-1.5 bg-subtle/80 border-b border-hairline text-[11.5px] text-ink-secondary shrink-0"
-        >
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <span className="h-1.5 w-1.5 rounded-full bg-success" />
-            <span className="tabular-nums">
-              运行中跨窗标签页（{tabsLoading ? '同步中...' : `${filteredLiveTabsCount}/${liveTabs.length}`}）
-            </span>
-          </span>
-          <span className="text-ink-muted text-[11px]">Enter 秒切标签 · 点击 × 直接关闭</span>
-        </div>
-      )}
-
-      {/* Results List */}
-      <div ref={listRef} className="max-h-[390px] overflow-y-auto p-2 flex flex-col gap-0.5">
-        {filtered.length === 0 ? (
+      {/* Grouped Results List with subtle bottom scroll fade (Live Cross-Window Tabs merged into its single section header) */}
+      <div className="relative overflow-hidden">
+        <div ref={listRef} className="max-h-[416px] overflow-y-auto p-2 pb-5 flex flex-col gap-2">
+        {groupedSections.length === 0 ? (
           <div className="py-10 text-center text-[12.5px] text-ink-muted">
             没有匹配的打开标签、窗口或命令
           </div>
         ) : (
-          filtered.map((item, idx) => {
-            const isActive = idx === activeIdx;
-            const lt = item.liveTab;
+          groupedSections.map((section) => {
+            const isLiveTabsGroup = section.group === '运行中跨窗标签页';
             return (
+            <div key={section.group} className="flex flex-col gap-0.5">
               <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                data-cmd-idx={idx}
-                data-testid={lt ? `cmd-live-tab-${lt.targetId}` : undefined}
-                onClick={() => void item.run()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    void item.run();
-                  }
-                }}
-                onMouseEnter={() => setActiveIdx(idx)}
-                className={cn(
-                  'flex items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 cursor-pointer transition-colors outline-none',
-                  isActive ? 'bg-accent-soft/80 text-ink' : 'hover:bg-hover/70 text-ink'
-                )}
+                data-testid={isLiveTabsGroup ? 'cmd-live-tabs-header' : `cmd-group-${section.group}`}
+                className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[10.5px] font-semibold tracking-wider text-ink-muted select-none"
               >
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <span
+                <span
+                  data-testid={isLiveTabsGroup ? `cmd-group-${section.group}` : undefined}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  {isLiveTabsGroup && <span className="h-1.5 w-1.5 rounded-full bg-success" />}
+                  <span>
+                    {section.group}
+                    {isLiveTabsGroup
+                      ? `（${tabsLoading ? '同步中...' : `${filteredLiveTabsCount}/${liveTabs.length}`}）`
+                      : ''}
+                  </span>
+                </span>
+                {isLiveTabsGroup && (
+                  <span className="font-normal tracking-normal text-[10.5px] text-ink-muted">
+                    Enter 秒切标签 · 点击 × 关闭
+                  </span>
+                )}
+              </div>
+              {section.entries.map(({ item, flatIdx }) => {
+                const isActive = flatIdx === activeIdx;
+                const lt = item.liveTab;
+                return (
+                  <div
+                    key={item.id}
+                    role="button"
+                    tabIndex={0}
+                    data-cmd-idx={flatIdx}
+                    data-testid={lt ? `cmd-live-tab-${lt.targetId}` : undefined}
+                    onClick={() => void item.run()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void item.run();
+                      }
+                    }}
+                    onMouseEnter={() => setActiveIdx(flatIdx)}
                     className={cn(
-                      'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
-                      isActive
-                        ? 'bg-canvas border-accent/30 text-accent'
-                        : 'bg-subtle border-hairline text-ink-secondary'
+                      'flex items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 cursor-pointer transition-colors outline-none',
+                      isActive ? 'bg-accent-soft/85 text-ink' : 'hover:bg-hover/70 text-ink'
                     )}
                   >
-                    {item.icon}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-medium text-ink leading-snug">
-                      {item.title}
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span
+                        className={cn(
+                          'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
+                          isActive
+                            ? 'bg-canvas border-accent/35 text-accent'
+                            : 'bg-subtle border-hairline text-ink-secondary'
+                        )}
+                      >
+                        {item.icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-medium text-ink leading-snug">
+                          {item.title}
+                        </div>
+                        <div className="truncate text-[11.5px] text-ink-muted leading-snug mt-0.5">
+                          {item.subtitle}
+                        </div>
+                      </div>
                     </div>
-                    <div className="truncate text-[11.5px] text-ink-muted leading-snug mt-0.5">
-                      {item.subtitle}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {item.shortcut && (
+                        <kbd className="rounded-[5px] bg-subtle border border-hairline px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary">
+                          {item.shortcut}
+                        </kbd>
+                      )}
+                      {item.badge && (
+                        <Badge variant={item.badgeVariant ?? 'default'} className="tabular-nums">
+                          {item.badge}
+                        </Badge>
+                      )}
+                      {lt && (
+                        <Tooltip content="关闭该标签页">
+                          <button
+                            type="button"
+                            data-testid={`cmd-close-tab-${lt.targetId}`}
+                            aria-label="关闭标签页"
+                            onClick={(e) => void handleCloseLiveTab(lt, e)}
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </Tooltip>
+                      )}
                     </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="hidden sm:inline text-[11px] text-ink-muted">{item.group}</span>
-                  {item.badge && (
-                    <Badge variant={lt ? 'success' : 'default'} className="tabular-nums">
-                      {item.badge}
-                    </Badge>
-                  )}
-                  {lt && (
-                    <Tooltip content="关闭该标签页">
-                      <button
-                        type="button"
-                        data-testid={`cmd-close-tab-${lt.targetId}`}
-                        aria-label="关闭标签页"
-                        onClick={(e) => void handleCloseLiveTab(lt, e)}
-                        className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-              </div>
+                );
+              })}
+            </div>
             );
           })
         )}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-[var(--luma-bg-modal-solid)] via-[var(--luma-bg-modal-solid)]/65 to-transparent"
+        />
       </div>
 
-      {/* Raycast-style Footer Hints */}
+      {/* Footer Hints */}
       <div className="flex items-center justify-between gap-3 px-4 py-2 border-t border-hairline bg-subtle/60 text-[11px] text-ink-muted shrink-0">
         <div className="flex items-center gap-3">
           <span>

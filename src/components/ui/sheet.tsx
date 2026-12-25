@@ -33,19 +33,20 @@ export const Sheet: React.FC<SheetProps> = ({
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal>
+        {/* Dock strictly below the 44px custom titlebar so Win11 - □ × and drag remain unobstructed */}
         <BaseDialog.Backdrop
           className={cn(
-            'fixed inset-0 z-[1150] bg-[var(--luma-bg-backdrop)]',
+            'fixed top-[44px] right-0 bottom-0 left-0 z-[1150] bg-[var(--luma-bg-backdrop)]',
             'transition-opacity duration-200 ease-[var(--luma-ease)]',
             'data-[starting-style]:opacity-0 data-[ending-style]:opacity-0'
           )}
         />
-        <BaseDialog.Viewport className="fixed inset-0 z-[1160] flex justify-end overflow-hidden">
+        <BaseDialog.Viewport className="fixed top-[44px] right-0 bottom-0 left-0 z-[1160] flex justify-end overflow-hidden">
           <BaseDialog.Popup
             data-testid={testId}
             style={{ width: `min(${width}px, 94vw)` }}
             className={cn(
-              'luma-glass-dialog relative flex h-full flex-col border-l border-strong text-ink outline-none',
+              'luma-solid-dialog relative flex h-full flex-col rounded-tl-[12px] border-t border-l border-strong text-ink outline-none',
               'transition-[transform,opacity] duration-220 ease-[var(--luma-ease)]',
               'data-[starting-style]:translate-x-full data-[starting-style]:opacity-60',
               'data-[ending-style]:translate-x-full data-[ending-style]:opacity-60',

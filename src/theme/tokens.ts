@@ -1,4 +1,3 @@
-import { theme, type ThemeConfig } from 'antd';
 import type { DetectedEngine, ProfileView, ResolvedTheme, RouteView, ThemeMode } from '../api/types';
 
 export const KEEP_PROXY_SENTINEL = '__LUMA_KEEP_PROXY__';
@@ -116,144 +115,6 @@ export function resolveThemeDark(mode: ThemeMode): boolean {
   return resolveThemeMode(mode) === 'dark';
 }
 
-export function getAntdTheme(resolved: ResolvedTheme | boolean): ThemeConfig {
-  const mode: ResolvedTheme =
-    typeof resolved === 'boolean' ? (resolved ? 'dark' : 'light') : resolved;
-  const isDark = mode === 'dark';
-  const isWarm = mode === 'warm';
-
-  return {
-    algorithm: isDark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-    token: {
-      colorPrimary: isWarm ? '#b45309' : isDark ? '#60a5fa' : '#1d4ed8',
-      colorInfo: isWarm ? '#b45309' : isDark ? '#60a5fa' : '#1d4ed8',
-      colorSuccess: isWarm ? '#2f6f4e' : isDark ? '#34d399' : '#15803d',
-      colorWarning: isWarm ? '#b45309' : isDark ? '#fbbf24' : '#b45309',
-      colorError: isWarm ? '#b9382c' : isDark ? '#fb7185' : '#dc2626',
-      borderRadius: 8,
-      borderRadiusLG: 10,
-      borderRadiusSM: 6,
-      fontFamily:
-        '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif',
-      fontSize: 13,
-      controlHeight: 34,
-      controlHeightSM: 28,
-      motionDurationFast: '0.08s',
-      motionDurationMid: '0.12s',
-      motionDurationSlow: '0.16s',
-      colorBgContainer: isDark ? '#10131a' : isWarm ? '#fbf8f2' : '#ffffff',
-      colorBgElevated: isDark ? '#161b26' : isWarm ? '#fdfbf7' : '#ffffff',
-      colorBgLayout: isDark ? '#090b10' : isWarm ? '#efe9dd' : '#f3f4f6',
-      colorFillAlter: isDark ? '#161b26' : isWarm ? '#f2ece0' : '#f4f5f7',
-      colorFillSecondary: isDark
-        ? 'rgba(255, 255, 255, 0.08)'
-        : isWarm
-          ? 'rgba(68, 52, 34, 0.06)'
-          : 'rgba(15, 23, 42, 0.05)',
-      colorBorderSecondary: isDark ? 'rgba(255,255,255,0.08)' : isWarm ? '#e5dccb' : '#ebedf0',
-      colorBorder: isDark ? 'rgba(255,255,255,0.14)' : isWarm ? '#d7cbb5' : '#dadde3',
-      colorText: isDark ? '#f1f5f9' : isWarm ? '#241e18' : '#111827',
-      colorTextSecondary: isDark ? '#a3b1c6' : isWarm ? '#6b5d4f' : '#4b5563',
-      colorTextTertiary: isDark ? '#74839b' : isWarm ? '#918272' : '#788294',
-      colorTextPlaceholder: isDark ? '#64748b' : isWarm ? '#9c8d7d' : '#94a3b8',
-      boxShadowSecondary: isDark
-        ? '0 14px 36px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.08)'
-        : isWarm
-          ? '0 10px 28px rgba(48, 34, 18, 0.10)'
-          : '0 8px 26px rgba(15, 23, 42, 0.08)',
-    },
-    components: {
-      Table: {
-        headerBg: isDark ? '#141923' : isWarm ? '#f4eee2' : '#f7f8fa',
-        headerColor: isDark ? '#a3b1c6' : isWarm ? '#6b5d4f' : '#525b6a',
-        rowHoverBg: isDark ? '#1a202e' : isWarm ? '#f3ece0' : '#f5f6f9',
-        rowSelectedBg: isDark
-          ? 'rgba(96, 165, 250, 0.14)'
-          : isWarm
-            ? 'rgba(180, 83, 9, 0.09)'
-            : 'rgba(29, 78, 216, 0.07)',
-        rowSelectedHoverBg: isDark
-          ? 'rgba(96, 165, 250, 0.2)'
-          : isWarm
-            ? 'rgba(180, 83, 9, 0.13)'
-            : 'rgba(29, 78, 216, 0.11)',
-        borderColor: isDark ? 'rgba(255,255,255,0.07)' : isWarm ? '#ebe3d4' : '#eef0f3',
-        footerBg: isDark ? '#10131a' : isWarm ? '#f8f4ec' : '#fafafa',
-        cellPaddingBlock: 10,
-        cellPaddingInline: 10,
-        cellPaddingBlockSM: 7,
-        cellPaddingInlineSM: 8,
-      },
-      Button: {
-        fontWeight: 500,
-        defaultBg: isDark ? '#161b26' : isWarm ? '#fbf8f2' : '#ffffff',
-        defaultBorderColor: isDark ? 'rgba(255,255,255,0.14)' : isWarm ? '#d7cbb5' : '#d8dce3',
-        defaultColor: isDark ? '#f1f5f9' : isWarm ? '#241e18' : '#111827',
-        defaultHoverBg: isDark ? '#1e2534' : isWarm ? '#f2ece0' : '#f4f5f7',
-        defaultHoverBorderColor: isDark ? 'rgba(255,255,255,0.22)' : isWarm ? '#b45309' : '#94a3b8',
-        primaryShadow: 'none',
-      },
-      Input: {
-        colorBgContainer: isDark ? '#131822' : isWarm ? '#f6f1e7' : '#f7f8fa',
-        activeBg: isDark ? '#161b26' : isWarm ? '#fbf8f2' : '#ffffff',
-        hoverBg: isDark ? '#161b26' : isWarm ? '#f2ece0' : '#f3f4f6',
-        activeShadow: isWarm
-          ? '0 0 0 2px rgba(180, 83, 9, 0.18)'
-          : '0 0 0 2px rgba(29, 78, 216, 0.18)',
-      },
-      Select: {
-        colorBgContainer: isDark ? '#131822' : isWarm ? '#f6f1e7' : '#f7f8fa',
-        colorBgElevated: isDark ? '#161b26' : isWarm ? '#fdfbf7' : '#ffffff',
-        optionSelectedBg: isDark
-          ? 'rgba(96, 165, 250, 0.18)'
-          : isWarm
-            ? 'rgba(180, 83, 9, 0.12)'
-            : 'rgba(29, 78, 216, 0.09)',
-        optionActiveBg: isDark ? '#1e2636' : isWarm ? '#f2ece0' : '#f4f5f7',
-      },
-      Tabs: {
-        itemColor: isDark ? '#98a6bc' : isWarm ? '#6b5d4f' : '#525b6a',
-        itemHoverColor: isDark ? '#f1f5f9' : isWarm ? '#241e18' : '#111827',
-        itemSelectedColor: isDark ? '#60a5fa' : isWarm ? '#b45309' : '#1d4ed8',
-        inkBarColor: isDark ? '#60a5fa' : isWarm ? '#b45309' : '#1d4ed8',
-        titleFontSize: 13.5,
-      },
-      Drawer: {
-        colorBgElevated: isDark ? '#121620' : isWarm ? '#fbf8f2' : '#ffffff',
-      },
-      Modal: {
-        borderRadiusLG: 12,
-        contentBg: isDark ? '#141924' : isWarm ? '#fbf8f2' : '#ffffff',
-        headerBg: isDark ? '#141924' : isWarm ? '#fbf8f2' : '#ffffff',
-      },
-      Popover: {
-        colorBgElevated: isDark ? '#192234' : '#ffffff',
-      },
-      Dropdown: {
-        colorBgElevated: isDark ? '#192234' : '#ffffff',
-        controlItemBgHover: isDark ? '#222e46' : '#f3f7ff',
-      },
-      Descriptions: {
-        labelBg: isDark ? '#161e2e' : '#f7f9fc',
-        contentColor: isDark ? '#e2eaf6' : '#1b2434',
-      },
-      Collapse: {
-        headerBg: isDark ? '#151d2d' : '#f7f9fc',
-        contentBg: isDark ? '#121825' : '#ffffff',
-      },
-      Alert: {
-        colorInfoBg: isDark ? 'rgba(22, 132, 255, 0.12)' : '#f0f7ff',
-        colorInfoBorder: isDark ? 'rgba(44, 143, 255, 0.32)' : '#bae0ff',
-        colorSuccessBg: isDark ? 'rgba(34, 197, 94, 0.12)' : '#f0fdf4',
-        colorSuccessBorder: isDark ? 'rgba(34, 197, 94, 0.32)' : '#bbf7d0',
-      },
-      Tooltip: {
-        colorBgSpotlight: isDark ? '#243047' : '#1b2434',
-      },
-    },
-  };
-}
-
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -277,7 +138,7 @@ export function formatTimestamp(unixSec: number): string {
   if (!unixSec) return '—';
   const d = new Date(unixSec * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function formatShortTime(unixSec: number): string {

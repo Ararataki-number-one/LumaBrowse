@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, InputNumber, Space, Switch, Table, Tag } from 'antd';
 import { Copy, KeyRound, RefreshCw, ShieldCheck, Terminal } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import { Badge, Button, Input, Switch, toast } from '../components/ui';
 
 const ENDPOINTS = [
   { method: 'GET', path: '/api/v1/health', desc: '检查本地 Control API 存活与版本状态' },
@@ -18,8 +18,8 @@ const ENDPOINTS = [
 ];
 
 export const ApiMcpPage: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const { bootstrap, refreshState } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const refreshState = useAppStore((s) => s.refreshState);
 
   const status = bootstrap?.controlApi;
   const [port, setPort] = useState<number>(status?.port || 17890);
@@ -44,224 +44,200 @@ export const ApiMcpPage: React.FC = () => {
     try {
       await api.setControlApiEnabled(enabled, port);
       await refreshState();
-      message.success(enabled ? `本地 Control API 已监听 127.0.0.1:${port}` : '已关闭本地 Control API');
+      toast.success(
+        enabled ? `本地 Control API 已监听 127.0.0.1:${port}` : '已关闭本地 Control API'
+      );
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="luma-page-scroll">
-      <Alert
-        type="info"
-        showIcon
-        icon={<ShieldCheck size={17} />}
-        style={{ marginBottom: 16, borderRadius: 10 }}
-        message="本地自动化安全基线：默认关闭 · 仅绑定 127.0.0.1 · 强制 Bearer Token"
-        description="本地 Control API 仅接受本机回环连接，强制恒定时间 Bearer Token 与 Host/Origin 校验；Bearer Token 由 Windows DPAPI 加密持久化，前端永不展示明文。"
-      />
-
-      <div
-        className="luma-surface-card"
-        style={{
-          padding: '16px 18px',
-          marginBottom: 16,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 12,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>本地 HTTP Control API</span>
-              <Tag color={status?.running ? 'green' : 'default'} style={{ margin: 0 }}>
-                {status?.running ? '运行中' : '已关闭'}
-              </Tag>
+    <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+      <div className="mx-auto flex max-w-[960px] flex-col gap-3.5 pb-6">
+        {/* Security Baseline Banner */}
+        <div className="flex items-start gap-3 rounded-[11px] border border-accent/25 bg-accent-soft/60 px-4 py-3">
+          <ShieldCheck className="h-4 w-4 text-accent mt-0.5 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-ink">
+              本地自动化安全基线：默认关闭 · 仅绑定 127.0.0.1 · 强制 Bearer Token
             </div>
-            <div className="tabular-nums" style={{ fontSize: 12.5, color: 'var(--luma-text-muted)', marginTop: 3 }}>
-              接口地址：{status?.endpoint || `http://127.0.0.1:${port}/api/v1`}
+            <div className="mt-0.5 text-[12px] text-ink-secondary leading-relaxed">
+              本地 Control API 仅接受本机回环连接，强制恒定时间 Bearer Token 与 Host/Origin 校验；Bearer Token 由 Windows DPAPI 加密持久化，前端永不展示明文。
             </div>
           </div>
-
-          <Space size={10}>
-            <InputNumber
-              addonBefore="端口"
-              min={1024}
-              max={65535}
-              style={{ width: 150 }}
-              value={port}
-              onChange={(v) => setPort(Number(v) || 17890)}
-            />
-            <Switch
-              data-testid="control-api-switch"
-              checked={Boolean(status?.enabled)}
-              loading={busy}
-              checkedChildren="开启"
-              unCheckedChildren="关闭"
-              onChange={(v) => void handleToggle(v)}
-            />
-          </Space>
         </div>
 
-        <div
-          className="luma-subtle-box"
-          style={{
-            padding: '10px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <KeyRound size={15} color="var(--luma-accent)" />
-            <span style={{ fontSize: 13 }}>
-              Bearer Token 状态：{status?.hasToken ? '••••••••••••••••••••（DPAPI 加密托管）' : '尚未生成'}
-            </span>
-          </div>
-          <Space size={8}>
-            <Button
-              size="small"
-              icon={<Copy size={13} />}
-              disabled={!status?.hasToken}
-              onClick={async () => {
-                try {
-                  await api.copyControlApiToken();
-                  message.success('Bearer Token 已通过安全通道复制到剪贴板');
-                } catch (e) {
-                  message.error(String(e));
-                }
-              }}
-            >
-              复制 Token
-            </Button>
-            <Button
-              size="small"
-              data-testid="control-api-rotate-btn"
-              icon={<RefreshCw size={13} />}
-              onClick={async () => {
-                await api.rotateControlApiToken();
-                await refreshState();
-                message.success('已轮换并重新加密生成新的 Bearer Token');
-              }}
-            >
-              轮换 Token
-            </Button>
-          </Space>
-        </div>
-      </div>
+        {/* Control API Switch & Token Card */}
+        <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+                <span>本地 HTTP Control API</span>
+                <Badge variant={status?.running ? 'success' : 'default'}>
+                  {status?.running ? '运行中' : '已关闭'}
+                </Badge>
+              </div>
+              <div className="mt-1 tabular-nums text-[12px] text-ink-muted">
+                接口地址：{status?.endpoint || `http://127.0.0.1:${port}/api/v1`}
+              </div>
+            </div>
 
-      {/* MCP Config Card */}
-      <div className="luma-surface-card" style={{ padding: '16px 18px', marginBottom: 16 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            marginBottom: 10,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Terminal size={16} color="var(--luma-accent)" />
-            <span style={{ fontSize: 14.5, fontWeight: 650 }}>AI Agent MCP 一键接入（lumactl.exe mcp）</span>
+            <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[12px] text-ink-secondary">端口</span>
+                <Input
+                  size="sm"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  className="w-[92px] tabular-nums"
+                  value={String(port)}
+                  onChange={(e) => setPort(Number(e.target.value) || 17890)}
+                />
+              </div>
+              <Switch
+                aria-label="开启本地 Control API"
+                data-testid="control-api-switch"
+                checked={Boolean(status?.enabled)}
+                disabled={busy}
+                onCheckedChange={(v) => void handleToggle(v)}
+              />
+            </div>
           </div>
-          <Button
-            size="small"
-            type="primary"
-            ghost
-            icon={<Copy size={13} />}
-            onClick={async () => {
-              const snippet =
-                mcpSnippet ||
-                JSON.stringify(
-                  {
-                    mcpServers: {
-                      lumabrowse: {
-                        command: 'lumactl.exe',
-                        args: ['mcp'],
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[9px] bg-subtle border border-hairline px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-[12.5px] text-ink">
+              <KeyRound className="h-3.5 w-3.5 text-accent shrink-0" />
+              <span>
+                Bearer Token 状态：
+                {status?.hasToken ? '••••••••••••••••••••（DPAPI 加密托管）' : '尚未生成'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!status?.hasToken}
+                onClick={async () => {
+                  try {
+                    await api.copyControlApiToken();
+                    toast.success('Bearer Token 已通过安全通道复制到剪贴板');
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+              >
+                <Copy className="h-3 w-3" />
+                <span>复制 Token</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="control-api-rotate-btn"
+                onClick={async () => {
+                  await api.rotateControlApiToken();
+                  await refreshState();
+                  toast.success('已轮换并重新加密生成新的 Bearer Token');
+                }}
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>轮换 Token</span>
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        {/* MCP Config Card */}
+        <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+              <Terminal className="h-4 w-4 text-accent" />
+              <span>AI Agent MCP 一键接入（lumactl.exe mcp）</span>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={async () => {
+                const snippet =
+                  mcpSnippet ||
+                  JSON.stringify(
+                    {
+                      mcpServers: {
+                        lumabrowse: {
+                          command: 'lumactl.exe',
+                          args: ['mcp'],
+                        },
+                      },
+                    },
+                    null,
+                    2
+                  );
+                await api
+                  .copyToClipboard(snippet)
+                  .catch(() => navigator.clipboard?.writeText(snippet));
+                toast.success('已复制 MCP 客户端配置 JSON');
+              }}
+            >
+              <Copy className="h-3 w-3" />
+              <span>复制 MCP JSON</span>
+            </Button>
+          </div>
+          <pre className="luma-selectable m-0 overflow-x-auto rounded-[9px] bg-subtle border border-hairline px-3.5 py-3 font-mono text-[12px] leading-relaxed text-ink">
+            {mcpSnippet ||
+              JSON.stringify(
+                {
+                  mcpServers: {
+                    lumabrowse: {
+                      command: 'lumactl.exe',
+                      args: ['mcp'],
+                      env: {
+                        LUMA_API_URL: `http://127.0.0.1:${port}/api/v1`,
+                        LUMA_API_TOKEN: '<从上方复制 Bearer Token>',
                       },
                     },
                   },
-                  null,
-                  2
-                );
-              await api.copyToClipboard(snippet).catch(() => navigator.clipboard?.writeText(snippet));
-              message.success('已复制 MCP 客户端配置 JSON');
-            }}
-          >
-            复制 MCP JSON
-          </Button>
-        </div>
-        <pre
-          className="luma-subtle-box luma-selectable"
-          style={{
-            margin: 0,
-            padding: '12px 14px',
-            fontSize: 12,
-            overflowX: 'auto',
-            lineHeight: 1.55,
-          }}
-        >
-          {mcpSnippet ||
-            JSON.stringify(
-              {
-                mcpServers: {
-                  lumabrowse: {
-                    command: 'lumactl.exe',
-                    args: ['mcp'],
-                    env: {
-                      LUMA_API_URL: `http://127.0.0.1:${port}/api/v1`,
-                      LUMA_API_TOKEN: '<从上方复制 Bearer Token>',
-                    },
-                  },
                 },
-              },
-              null,
-              2
-            )}
-        </pre>
-      </div>
+                null,
+                2
+              )}
+          </pre>
+        </section>
 
-      {/* REST API Cheat Sheet */}
-      <div className="luma-surface-card" style={{ padding: '14px 16px' }}>
-        <div style={{ fontSize: 14.5, fontWeight: 650, marginBottom: 10 }}>常用 REST 控制接口</div>
-        <Table
-          rowKey="path"
-          size="small"
-          pagination={false}
-          dataSource={ENDPOINTS}
-          columns={[
-            {
-              title: '方法',
-              dataIndex: 'method',
-              width: 80,
-              render: (m: string) => (
-                <Tag color={m === 'GET' ? 'green' : 'blue'} style={{ margin: 0 }}>
-                  {m}
-                </Tag>
-              ),
-            },
-            {
-              title: '接口路径',
-              dataIndex: 'path',
-              width: 260,
-              render: (p: string) => <code className="luma-selectable">{p}</code>,
-            },
-            { title: '说明', dataIndex: 'desc' },
-          ]}
-        />
+        {/* REST API Cheat Sheet */}
+        <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+          <h2 className="m-0 text-[14.5px] font-semibold text-ink">常用 REST 控制接口</h2>
+          <div className="overflow-x-auto rounded-[9px] border border-hairline">
+            <table className="w-full border-collapse text-left text-[12px]">
+              <thead className="bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
+                <tr>
+                  <th className="py-2 px-3 font-semibold w-[76px]">方法</th>
+                  <th className="py-2 px-3 font-semibold w-[264px]">接口路径</th>
+                  <th className="py-2 px-3 font-semibold">说明</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {ENDPOINTS.map((ep) => (
+                  <tr key={ep.path} className="hover:bg-subtle/60">
+                    <td className="py-2 px-3">
+                      <Badge variant={ep.method === 'GET' ? 'success' : 'accent'}>
+                        {ep.method}
+                      </Badge>
+                    </td>
+                    <td className="py-2 px-3">
+                      <code className="luma-selectable font-mono text-[11.5px] text-ink">
+                        {ep.path}
+                      </code>
+                    </td>
+                    <td className="py-2 px-3 text-ink-secondary">{ep.desc}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
     </div>
   );

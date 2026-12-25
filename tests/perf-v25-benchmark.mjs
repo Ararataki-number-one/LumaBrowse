@@ -674,12 +674,12 @@ async function main() {
     });
     await app.page.waitForTimeout(200);
 
-    // Toggle Dark Mode via real TopBar button so AntD ConfigProvider + CSS variables transition synchronously
-    await app.page.locator('[data-testid="topbar-theme-toggle"]').click();
+    // Toggle Dark Mode via global shortcut (Ctrl+Shift+D)
+    await app.page.keyboard.press('Control+Shift+D');
     await app.page.mouse.move(10, 10);
     await app.page.waitForTimeout(550);
     await snap('04-virtual-scroll-500-dark.png');
-    await app.page.locator('[data-testid="topbar-theme-toggle"]').click();
+    await app.page.keyboard.press('Control+Shift+D');
     await app.page.waitForTimeout(300);
 
     report.benchmarks.scale500VirtualScroll = {

@@ -338,7 +338,7 @@ async function main() {
     if (collisionFilterCount < 4 || nonCollisionInFilter !== 0) {
       throw new Error(`Collision filter mismatch: col=${collisionFilterCount} nonCol=${nonCollisionInFilter}`);
     }
-    await page.locator('[data-testid="fp-compare-filter"] [role="tab"]', { hasText: '全部参数' }).click();
+    await page.locator('[data-testid="fp-compare-filter"] [role="tab"]', { hasText: '全部核心维度' }).click();
     await page.waitForTimeout(100);
 
     // Click One-Click Re-Randomize Profile B Fingerprint!
@@ -392,7 +392,7 @@ async function main() {
     );
 
     // Dark mode screenshot of resolved comparison modal
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.mouse.move(10, 10);
     await page.waitForTimeout(250);
     await page.click('[data-testid="bulk-compare-fp-btn"]');
@@ -403,7 +403,7 @@ async function main() {
     report.screenshots.push(shot3);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
-    await page.click('[data-testid="topbar-theme-toggle"]');
+    await page.keyboard.press('Control+Shift+D');
     await page.waitForTimeout(200);
 
     // Clear bulk selection
@@ -423,7 +423,10 @@ async function main() {
     // SUITE 2: Single "重置筛选" Uniqueness Assertion (v2.14.0 P2 Closure)
     // =========================================================================
     console.log('[Suite 2] Verifying single unified "重置筛选" button with active Saved View...');
+    await page.click('[data-testid="filter-popover-btn"]');
+    await page.waitForSelector('[data-testid="qf-chip-favorite"]', { timeout: 5000 });
     await page.click('[data-testid="qf-chip-favorite"]');
+    await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
     await page.click('[data-testid="save-filter-btn"]');
     await page.fill('[data-testid="save-filter-name-input"]', '高优单重置视图');
@@ -446,6 +449,16 @@ async function main() {
     if (resetBtnCount !== 1) {
       throw new Error(`Expected exactly 1 visible "重置筛选" button, found ${resetBtnCount}`);
     }
+    // Dismiss all transient top-center stacked toasts before clicking top-row delete button
+    await page.mouse.move(10, 10);
+    for (let i = 0; i < 4; i++) {
+      const toastClose = page.locator('button[aria-label="关闭通知"]').first();
+      if (!(await toastClose.isVisible().catch(() => false))) break;
+      await toastClose.click().catch(() => {});
+      await page.waitForTimeout(160);
+    }
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(150);
     await page.click('[data-testid="saved-filter-delete-高优单重置视图"]');
     await page.click('[data-testid="reset-all-filters-btn"]');
     await page.waitForTimeout(150);

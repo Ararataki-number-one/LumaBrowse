@@ -8,7 +8,7 @@ export const buttonVariants = cva(
     'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] text-[12.5px] font-medium',
     'transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-[var(--luma-ease)]',
     'select-none cursor-pointer active:scale-[0.98]',
-    'disabled:pointer-events-none disabled:opacity-45',
+    'disabled:pointer-events-none disabled:opacity-100 disabled:bg-subtle disabled:text-ink-muted disabled:border-hairline disabled:shadow-none',
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
     '[&_svg]:pointer-events-none [&_svg]:shrink-0',
   ].join(' '),
@@ -19,6 +19,8 @@ export const buttonVariants = cva(
           'bg-cta text-cta-fg border border-transparent shadow-[var(--luma-inset-highlight)] hover:bg-cta-hover',
         accent:
           'bg-accent text-accent-fg border border-transparent hover:brightness-110',
+        soft:
+          'bg-accent-soft text-accent border border-accent/30 hover:bg-accent/18',
         secondary:
           'bg-subtle text-ink border border-hairline hover:bg-hover hover:border-strong',
         outline:

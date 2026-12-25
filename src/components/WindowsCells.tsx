@@ -52,6 +52,36 @@ export function recordTrafficCellRender(profileId: number) {
   perf.trafficCellRenders[profileId] = (perf.trafficCellRenders[profileId] ?? 0) + 1;
 }
 
+function formatShortTimezone(tz: string): string {
+  if (!tz) return '自动时区';
+  const parts = tz.split('/');
+  const city = parts[parts.length - 1] || tz;
+  return city.replace(/_/g, ' ');
+}
+
+/**
+ * Isolated live page count pill ("1 页") placed in Kernel row (or Compact Name cell) so it never truncates names or collides with Tags.
+ */
+export const LivePageCountPill: React.FC<{
+  profileId: number;
+  initialTabsCount: number;
+  onClick?: (e: React.MouseEvent) => void;
+}> = React.memo(({ profileId, initialTabsCount, onClick }) => {
+  const liveTabsCount = useTelemetryStore((s) => s.tabsCountByProfileId[profileId]);
+  const tabsCount = liveTabsCount ?? initialTabsCount;
+  return (
+    <span
+      data-testid={`live-tabs-badge-${profileId}`}
+      title={`当前运行中 · 已打开 ${tabsCount} 个网页`}
+      onClick={onClick}
+      className="inline-flex items-center gap-1 rounded-full bg-success-soft border border-success/25 px-1.5 py-0 text-[10px] font-semibold text-success tabular-nums shrink-0 leading-[16px] cursor-pointer hover:brightness-95"
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-success" />
+      <span>{tabsCount} 页</span>
+    </span>
+  );
+});
+
 interface LiveKernelTrafficCellProps {
   profileId: number;
   runtime: string;
@@ -60,7 +90,7 @@ interface LiveKernelTrafficCellProps {
   screenWidth: number;
   screenHeight: number;
   isRunning: boolean;
-  initialTabsCount: number;
+  initialTabsCount?: number;
   initialBridge: BridgeSnapshot | null;
   detectedEngines: DetectedEngine[] | undefined;
   onInspect: (profileId: number, tab: string) => void;
@@ -80,7 +110,7 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     screenWidth,
     screenHeight,
     isRunning,
-    initialTabsCount,
+    initialTabsCount = 1,
     initialBridge,
     detectedEngines,
     onInspect,
@@ -89,9 +119,6 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     const liveBridge = useTelemetryStore((s) =>
       isRunning ? s.trafficByProfileId[profileId] : undefined
     );
-    const liveTabsCount = useTelemetryStore((s) =>
-      isRunning ? s.tabsCountByProfileId[profileId] : undefined
-    );
     const liveTick = useTelemetryStore((s) =>
       isRunning ? (s.trafficTicksByProfileId[profileId] ?? 0) : 0
     );
@@ -99,7 +126,6 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     recordTrafficCellRender(profileId);
 
     const bridge = isRunning ? (liveBridge ?? initialBridge) : null;
-    const tabsCount = isRunning ? (liveTabsCount ?? initialTabsCount) : 0;
     const isCamoucat = runtime === 'camoucat';
     const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion);
     const badgeVariant = isCamoucat
@@ -107,12 +133,14 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
       : kmeta.isFingerprintPatched
         ? 'success'
         : 'accent';
-    const subTitle = bridge
-      ? `本地桥接 127.0.0.1:${bridge.port} · ${bridge.mode.toUpperCase()} · 连接 ${bridge.connections}`
-      : `${kmeta.title} (${kmeta.modeTag}) · ${timezone} · ${screenWidth}×${screenHeight}`;
-    const subText = bridge
+    const shortTz = formatShortTimezone(timezone);
+    const fpLineText = `${shortTz} · ${screenWidth}×${screenHeight}`;
+    const trafficSummary = bridge
       ? `${bridge.mode === 'direct' ? '直连' : bridge.mode.toUpperCase()} · 出 ${formatBytes(bridge.bytesUp)} / 入 ${formatBytes(bridge.bytesDown)}`
-      : `${timezone || '自动时区'} · ${screenWidth}×${screenHeight}`;
+      : '';
+    const subTitle = bridge
+      ? `${timezone || '自动时区'} · ${screenWidth}×${screenHeight} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
+      : `${kmeta.title} (${kmeta.modeTag}) · ${timezone || '自动时区'} · ${screenWidth}×${screenHeight}`;
 
     if (lightweight) {
       return (
@@ -121,34 +149,36 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
           onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
           className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
         >
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             <Badge
               variant={badgeVariant}
               title={`${kmeta.title} · ${kmeta.modeTag}`}
-              className="py-0 px-1.5 text-[10.5px]"
+              className="py-0 px-1.5 text-[10.5px] shrink-0"
             >
               {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
               <span>{kmeta.shortBadge}</span>
             </Badge>
             {isRunning && (
-              <span
-                data-testid={`live-tabs-badge-${profileId}`}
-                className="inline-flex items-center gap-1 rounded-full bg-success-soft border border-success/25 px-1.5 py-0 text-[10.5px] font-semibold text-success tabular-nums shrink-0"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                {tabsCount} 标签
-              </span>
+              <LivePageCountPill
+                profileId={profileId}
+                initialTabsCount={initialTabsCount}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onInspect(profileId, 'tabs');
+                }}
+              />
             )}
           </div>
           <span
             title={subTitle}
             data-testid={bridge ? `live-traffic-${profileId}` : undefined}
+            data-live-traffic={trafficSummary || undefined}
             className={cn(
               'tabular-nums truncate text-[11px] block',
-              bridge ? 'text-ink-secondary' : 'text-ink-muted'
+              isRunning ? 'text-ink-secondary' : 'text-ink-muted'
             )}
           >
-            {subText}
+            {fpLineText}
           </span>
         </div>
       );
@@ -160,32 +190,34 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
         onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
         className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
           <Tooltip content={`${kmeta.title} · ${kmeta.modeTag}`}>
-            <Badge variant={badgeVariant} className="py-0 px-1.5 text-[10.5px]">
+            <Badge variant={badgeVariant} className="py-0 px-1.5 text-[10.5px] shrink-0">
               {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
               <span>{kmeta.shortBadge}</span>
             </Badge>
           </Tooltip>
           {isRunning && (
-            <span
-              data-testid={`live-tabs-badge-${profileId}`}
-              className="inline-flex items-center gap-1 rounded-full bg-success-soft border border-success/25 px-1.5 py-0 text-[10.5px] font-semibold text-success tabular-nums shrink-0"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-success" />
-              {tabsCount} 标签
-            </span>
+            <LivePageCountPill
+              profileId={profileId}
+              initialTabsCount={initialTabsCount}
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspect(profileId, 'tabs');
+              }}
+            />
           )}
         </div>
         <Tooltip content={subTitle}>
           <span
             data-testid={bridge ? `live-traffic-${profileId}` : undefined}
+            data-live-traffic={trafficSummary || undefined}
             className={cn(
               'tabular-nums truncate text-[11px] block',
-              bridge ? 'text-ink-secondary' : 'text-ink-muted'
+              isRunning ? 'text-ink-secondary' : 'text-ink-muted'
             )}
           >
-            {subText}
+            {fpLineText}
           </span>
         </Tooltip>
       </div>
@@ -252,7 +284,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
             data-testid={`open-profile-btn-${profile.id}`}
             onClick={() => onOpenOrFocus(profile)}
             className={cn(
-              'inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap',
+              'inline-flex h-7 items-center gap-1 rounded-[7px] px-2.5 text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap',
               isRunning
                 ? 'bg-accent-soft border-accent/35 text-accent hover:bg-accent/15'
                 : 'bg-canvas border-strong text-ink hover:bg-subtle'
@@ -314,11 +346,12 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
           data-testid={`open-profile-btn-${profile.id}`}
           onClick={() => onOpenOrFocus(profile)}
           className={cn(
+            'px-2.5',
             isRunning && 'bg-accent-soft border-accent/35 text-accent hover:bg-accent/15'
           )}
         >
           <Play className="h-3 w-3" />
-          <span>{isRunning ? '查看' : '打开窗口'}</span>
+          <span>{isRunning ? '查看' : '打开'}</span>
         </Button>
         {isRunning && (
           <Tooltip content="安全关闭该浏览器窗口">
