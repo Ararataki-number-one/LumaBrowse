@@ -9,18 +9,66 @@ use crate::extensions::hub::ExtensionEntry;
 use redb::{Database, TableDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("luma_state");
 const KEY_LIBRARY: &str = "library_v2";
 const KEY_LIVE_SESSION: &str = "live_session_v2";
 
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawProfileConfigProxy {
+    proxy: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawProfileProxy {
+    config: RawProfileConfigProxy,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawRouteAddr {
+    address: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawAccountSecrets {
+    password: String,
+    totp_secret: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawPrefsSecrets {
+    quick: RawProfileConfigProxy,
+    api_token: String,
+}
+
+/// Lightweight serde projection for `verify_redb_dpapi_health`: skips deserializing
+/// 1,000+ full 46-field `FingerprintConfig` objects while auditing every DPAPI ciphertext.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawSecretsProjection {
+    profiles: Vec<RawProfileProxy>,
+    routes: Vec<RawRouteAddr>,
+    accounts: Vec<RawAccountSecrets>,
+    prefs: RawPrefsSecrets,
+}
+
 pub struct Storage {
     dir: PathBuf,
     db: Database,
+    /// In-memory plaintext -> genuine `dpapi:v1:...` ciphertext memoization cache
+    /// (RAM-only, never serialized or logged) eliminating redundant Win32 LSASS RPCs
+    /// on 1,000-profile + 300-proxy + 120-account saves.
+    dpapi_cache: Mutex<HashMap<String, String>>,
 }
 
 impl Storage {
@@ -37,6 +85,7 @@ impl Storage {
         Ok(Self {
             dir: dir.to_path_buf(),
             db,
+            dpapi_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -44,9 +93,9 @@ impl Storage {
         &self.dir
     }
 
-    /// Reads the raw on-disk `redb` `library_v2` record and live-verifies Windows DPAPI
-    /// decryption health for every encrypted proxy/account/TOTP/API-token ciphertext without
-    /// returning or logging any plaintext.
+    /// Reads the raw on-disk `redb` `library_v2` record via lightweight projection and
+    /// live-verifies Windows DPAPI decryption health for every encrypted proxy/account/TOTP/API-token
+    /// ciphertext without returning or logging any plaintext.
     pub fn verify_redb_dpapi_health(&self) -> (bool, usize, usize, usize) {
         let Ok(read_txn) = self.db.begin_read() else {
             return (false, 0, 0, 0);
@@ -57,17 +106,25 @@ impl Storage {
         let Ok(Some(guard)) = table.get(KEY_LIBRARY) else {
             return (false, 0, 0, 0);
         };
-        let Ok(raw_lib) = serde_json::from_slice::<Library>(guard.value()) else {
+        let Ok(raw_lib) = serde_json::from_slice::<RawSecretsProjection>(guard.value()) else {
             return (false, 0, 0, 0);
         };
 
         let mut checked = 0usize;
         let mut healthy = 0usize;
         let mut corrupted = 0usize;
+        let mut verified_unique: HashMap<String, bool> = HashMap::new();
         let mut check_cipher = |s: &str| {
             if vault::is_protected(s) {
                 checked += 1;
-                if vault::unprotect_string(s).is_ok() {
+                let ok = if let Some(&cached) = verified_unique.get(s) {
+                    cached
+                } else {
+                    let v = vault::unprotect_string(s).is_ok();
+                    verified_unique.insert(s.to_owned(), v);
+                    v
+                };
+                if ok {
                     healthy += 1;
                 } else {
                     corrupted += 1;
@@ -100,7 +157,31 @@ impl Storage {
         let table = read_txn.open_table(STATE_TABLE)?;
         if let Some(guard) = table.get(KEY_LIBRARY)? {
             let mut lib: Library = serde_json::from_slice(guard.value())?;
-            lib.map_secrets(vault::unprotect_proxy_if_secret, vault::unprotect_string)?;
+            let seed_pairs = std::cell::RefCell::new(Vec::<(String, String)>::new());
+            lib.map_secrets(
+                |s| {
+                    let plain = vault::unprotect_proxy_if_secret(s)?;
+                    if vault::is_protected(s) && !plain.is_empty() {
+                        seed_pairs.borrow_mut().push((plain.clone(), s.to_owned()));
+                    }
+                    Ok(plain)
+                },
+                |s| {
+                    let plain = vault::unprotect_string(s)?;
+                    if vault::is_protected(s) && !plain.is_empty() {
+                        seed_pairs.borrow_mut().push((plain.clone(), s.to_owned()));
+                    }
+                    Ok(plain)
+                },
+            )?;
+            let pairs = seed_pairs.into_inner();
+            if !pairs.is_empty()
+                && let Ok(mut cache) = self.dpapi_cache.lock()
+            {
+                for (plain, cipher) in pairs {
+                    cache.entry(plain).or_insert(cipher);
+                }
+            }
             return Ok(lib);
         }
         drop(table);
@@ -112,7 +193,57 @@ impl Storage {
 
     pub fn save_library(&self, lib: &Library) -> Result<()> {
         let mut encrypted = lib.clone();
-        encrypted.map_secrets(vault::protect_proxy_if_secret, vault::protect_string)?;
+        {
+            let mut cache = self.dpapi_cache.lock().unwrap();
+            let protect_secret_cached =
+                |s: &str, cache: &mut HashMap<String, String>| -> Result<String> {
+                    if s.is_empty() || vault::is_protected(s) {
+                        return Ok(s.to_owned());
+                    }
+                    if let Some(cached) = cache.get(s) {
+                        return Ok(cached.clone());
+                    }
+                    let cipher = vault::protect_string(s)?;
+                    if vault::is_protected(&cipher) {
+                        cache.insert(s.to_owned(), cipher.clone());
+                    }
+                    Ok(cipher)
+                };
+            let protect_proxy_cached =
+                |s: &str, cache: &mut HashMap<String, String>| -> Result<String> {
+                    if s.is_empty() || vault::is_protected(s) || !s.contains('@') {
+                        return Ok(s.to_owned());
+                    }
+                    if let Some(cached) = cache.get(s) {
+                        return Ok(cached.clone());
+                    }
+                    let cipher = vault::protect_proxy_if_secret(s)?;
+                    if vault::is_protected(&cipher) {
+                        cache.insert(s.to_owned(), cipher.clone());
+                    }
+                    Ok(cipher)
+                };
+            for p in &mut encrypted.profiles {
+                p.config.proxy = protect_proxy_cached(&p.config.proxy, &mut cache)?;
+            }
+            encrypted.prefs.quick.proxy =
+                protect_proxy_cached(&encrypted.prefs.quick.proxy, &mut cache)?;
+            encrypted.prefs.api_token =
+                protect_secret_cached(&encrypted.prefs.api_token, &mut cache)?;
+            for t in &mut encrypted.templates {
+                t.proxy = protect_proxy_cached(&t.proxy, &mut cache)?;
+            }
+            for r in &mut encrypted.routes {
+                r.address = protect_proxy_cached(&r.address, &mut cache)?;
+            }
+            for a in &mut encrypted.accounts {
+                a.password = protect_secret_cached(&a.password, &mut cache)?;
+                a.totp_secret = protect_secret_cached(&a.totp_secret, &mut cache)?;
+            }
+            if cache.len() > 8192 {
+                cache.clear();
+            }
+        }
         let bytes = serde_json::to_vec(&encrypted)?;
 
         let write_txn = self.db.begin_write()?;
@@ -828,6 +959,102 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "批量压测组" && s.count == 500)
         );
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn scale_1000_profiles_300_routes_120_accounts_redb_dpapi_integrity() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("luma-v213-scale1000-{}", now()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Storage::open(&dir)?;
+
+        let mut lib = Library::empty();
+        let batch1 = lib.save_profile(
+            0,
+            ProfileConfig {
+                name: "千窗矩阵A".into(),
+                group: "日本旗舰".into(),
+                ..Default::default()
+            },
+            500,
+        )?;
+        let batch2 = lib.save_profile(
+            0,
+            ProfileConfig {
+                name: "千窗矩阵B".into(),
+                group: "美西投放".into(),
+                ..Default::default()
+            },
+            500,
+        )?;
+        assert_eq!(batch1.len() + batch2.len(), 1000);
+
+        let route_lines: String = (0..300)
+            .map(|i| {
+                format!(
+                    "socks5://user{i}:ScalePass!{i}@10.20.{}.{}:{}",
+                    i / 200,
+                    (i % 200) + 1,
+                    10000 + i
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let imported_routes = lib.batch_import_routes(&route_lines, "千窗代理池")?;
+        assert_eq!(imported_routes, 300);
+
+        // Bind first 300 profiles to authenticated routes
+        for i in 0..300 {
+            lib.profiles[i].config.proxy = lib.routes[i].address.clone();
+        }
+
+        let accs: Vec<PlatformAccount> = (0..120)
+            .map(|i| PlatformAccount {
+                id: String::new(),
+                profile_id: (i as u32) + 1,
+                platform: if i % 2 == 0 {
+                    "Amazon JP".into()
+                } else {
+                    "TikTok Ads".into()
+                },
+                url: "https://seller.example.test/login".into(),
+                username: format!("scale-ops-{i}@luma.test"),
+                password: format!("AccScaleSecret#{i}"),
+                totp_secret: "JBSWY3DPEHPK3PXP".into(),
+                note: format!("千窗测试账号 {i}"),
+                updated: 0,
+            })
+            .collect();
+        let saved_accs = lib.batch_save_accounts(accs)?;
+        assert_eq!(saved_accs.len(), 120);
+
+        // First persist encrypts all secrets with Windows DPAPI; second persist hits RAM DPAPI cache
+        store.save_library(&lib)?;
+        store.save_library(&lib)?;
+
+        let (redb_ok, checked, healthy, corrupted) = store.verify_redb_dpapi_health();
+        assert!(redb_ok);
+        assert_eq!(corrupted, 0);
+        // 300 profile proxies + 300 routes + 120 passwords + 120 TOTP secrets = 840 ciphertexts
+        assert_eq!(checked, 840);
+        assert_eq!(healthy, 840);
+
+        let reloaded = store.load_library()?;
+        assert_eq!(reloaded.profiles.len(), 1000);
+        assert_eq!(reloaded.routes.len(), 300);
+        assert_eq!(reloaded.accounts.len(), 120);
+        assert_eq!(reloaded.accounts[119].password, "AccScaleSecret#119");
+
+        // Verify masked views & public snapshot leak zero plaintext secrets
+        let p0_view = reloaded.profiles[0].view();
+        assert!(p0_view.has_proxy_auth);
+        assert!(!p0_view.proxy_display.contains("ScalePass!"));
+        let pub_snap = fs::read_to_string(dir.join("public_snapshot.json"))?;
+        assert!(!pub_snap.contains("ScalePass!"));
+        assert!(!pub_snap.contains("AccScaleSecret#"));
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);

@@ -123,6 +123,17 @@ export interface AppStoreState {
   optimisticDeleteAccount: (id: string) => Promise<void>;
 }
 
+function prewarmTotpCache(accounts: PlatformAccountView[]) {
+  const ids = accounts.filter((a) => a.hasTotp).map((a) => a.id);
+  if (ids.length === 0) return;
+  void api
+    .batchPreviewTotp(ids)
+    .then((res) => {
+      if (res) useTelemetryStore.getState().setTotpBatch(res);
+    })
+    .catch(() => {});
+}
+
 function applyThemeAttr(isDark: boolean) {
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
@@ -171,6 +182,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const dark = resolveThemeDark(data.prefs.theme);
       applyThemeAttr(dark);
       useTelemetryStore.getState().syncFromRunning(data.running);
+      prewarmTotpCache(data.accounts);
       set({
         bootstrap: data,
         loading: false,
@@ -337,6 +349,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const dark = resolveThemeDark(data.prefs.theme);
       applyThemeAttr(dark);
       useTelemetryStore.getState().syncFromRunning(data.running);
+      prewarmTotpCache(data.accounts);
       set({ bootstrap: data, resolvedDark: dark, error: null });
     } catch (e) {
       set({ error: String(e) });

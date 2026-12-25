@@ -990,7 +990,7 @@ pub async fn run_integrity_health_check(
     tokio::task::spawn_blocking(move || {
         let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
             state_arc.storage.lock().unwrap().verify_redb_dpapi_health();
-        let lib = state_arc.library.read().unwrap().clone();
+        let lib = state_arc.library.read().unwrap();
         inspect_library_integrity(
             &lib,
             &state_arc.data_dir,
@@ -1100,7 +1100,7 @@ pub async fn repair_integrity_issues(
 
         let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
             state_arc.storage.lock().unwrap().verify_redb_dpapi_health();
-        let lib = state_arc.library.read().unwrap().clone();
+        let lib = state_arc.library.read().unwrap();
         let report_after = inspect_library_integrity(
             &lib,
             &state_arc.data_dir,

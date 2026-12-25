@@ -1617,9 +1617,15 @@ impl Library {
         }
         let ts = now();
         let mut staged = Vec::with_capacity(inputs.len());
+        let mut existing_index: std::collections::HashMap<String, usize> = self
+            .accounts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id.clone(), i))
+            .collect();
         let mut new_count = 0usize;
         for (idx, mut acc) in inputs.into_iter().enumerate() {
-            let is_existing = !acc.id.is_empty() && self.accounts.iter().any(|a| a.id == acc.id);
+            let is_existing = !acc.id.is_empty() && existing_index.contains_key(&acc.id);
             if !is_existing {
                 new_count += 1;
             }
@@ -1632,9 +1638,11 @@ impl Library {
             return Err(format!("最多保存 {MAX_ACCOUNTS} 个平台账号").into());
         }
         for acc in &staged {
-            if let Some(existing) = self.accounts.iter_mut().find(|a| a.id == acc.id) {
-                *existing = acc.clone();
+            if let Some(&pos) = existing_index.get(&acc.id) {
+                self.accounts[pos] = acc.clone();
             } else {
+                let pos = self.accounts.len();
+                existing_index.insert(acc.id.clone(), pos);
                 self.accounts.push(acc.clone());
             }
         }

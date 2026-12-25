@@ -37,8 +37,16 @@ import { useBatchTaskStore } from '../store/useBatchTaskStore';
 import { COUNTRY_NAMES, formatProfileCode } from '../theme/tokens';
 import { CountryFlagCircle } from '../components/BrandLogo';
 
+function extractProxyHostPort(display: string): string {
+  if (!display) return '';
+  const dotIdx = display.indexOf('·');
+  const rest = dotIdx >= 0 ? display.slice(dotIdx + 1).trim() : display.trim();
+  const spIdx = rest.indexOf(' ');
+  return (spIdx >= 0 ? rest.slice(0, spIdx) : rest).toLowerCase();
+}
+
 export const ProxiesPage: React.FC = () => {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const {
     bootstrap,
     probeProgress,
@@ -55,6 +63,9 @@ export const ProxiesPage: React.FC = () => {
   const [countryFilter, setCountryFilter] = useState<string>('');
   const [healthFilter, setHealthFilter] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [boundPopoverRouteId, setBoundPopoverRouteId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [dedupBusy, setDedupBusy] = useState(false);
   const [batchGroupOpen, setBatchGroupOpen] = useState(false);
@@ -190,10 +201,10 @@ export const ProxiesPage: React.FC = () => {
     return { valid, duplicate, invalid, annotated };
   }, [parsedPreview, routes]);
 
-  // O(profiles + routes) single-pass reverse lookup index for bidirectional proxy <-> profile inspection
+  // Strict O(profiles + routes) single-pass reverse lookup index (eliminates O(R*P) scans at 1,000 profiles × 300 routes)
   const boundProfilesMap = useMemo(() => {
     const byDisplay = new Map<string, ProfileView[]>();
-    const activeWithProxy: ProfileView[] = [];
+    const byHostPort = new Map<string, ProfileView[]>();
     for (const p of profiles) {
       if (p.trashed !== 0 || p.archived || !p.proxyDisplay) continue;
       let list = byDisplay.get(p.proxyDisplay);
@@ -202,22 +213,36 @@ export const ProxiesPage: React.FC = () => {
         byDisplay.set(p.proxyDisplay, list);
       }
       list.push(p);
-      activeWithProxy.push(p);
+      const hp = extractProxyHostPort(p.proxyDisplay);
+      if (hp) {
+        let hpList = byHostPort.get(hp);
+        if (!hpList) {
+          hpList = [];
+          byHostPort.set(hp, hpList);
+        }
+        hpList.push(p);
+      }
     }
+    const empty: ProfileView[] = [];
     const map = new Map<string, ProfileView[]>();
     for (const r of routes) {
       const exact = byDisplay.get(r.addressDisplay);
       if (exact && exact.length > 0) {
         map.set(r.id, exact);
       } else if (r.hostPort) {
-        const matched = activeWithProxy.filter((p) => p.proxyDisplay.includes(r.hostPort));
-        map.set(r.id, matched);
+        map.set(r.id, byHostPort.get(r.hostPort.toLowerCase()) ?? empty);
       } else {
-        map.set(r.id, []);
+        map.set(r.id, empty);
       }
     }
     return map;
   }, [profiles, routes]);
+
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(filteredRoutes.length / pageSize)));
+  const pagedRoutes = useMemo(
+    () => filteredRoutes.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredRoutes, pageSize, safePage]
+  );
 
   const handleDeduplicate = async () => {
     setDedupBusy(true);
@@ -436,11 +461,9 @@ export const ProxiesPage: React.FC = () => {
             : '';
 
         const statusBadge = r.lastError ? (
-          <Tooltip title={r.lastError}>
-            <Tag color="red" style={{ margin: 0 }}>
-              异常
-            </Tag>
-          </Tooltip>
+          <Tag color="red" title={r.lastError} style={{ margin: 0 }}>
+            异常
+          </Tag>
         ) : r.lastLatencyMs !== null ? (
           <Tag
             color={r.lastLatencyMs < 150 ? 'green' : r.lastLatencyMs <= 400 ? 'orange' : 'red'}
@@ -457,34 +480,33 @@ export const ProxiesPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             {statusBadge}
             {samples.length > 0 && (
-              <Tooltip title={sparkTip}>
-                <div
-                  className="luma-sparkline"
-                  data-testid={`route-sparkline-${r.id}`}
-                  aria-label={sparkTip}
-                >
-                  {samples.map((ms, idx) => {
-                    const isErr = ms < 0;
-                    const h = isErr
-                      ? 14
-                      : Math.max(4, Math.min(18, Math.round((ms / validMax) * 16) + 2));
-                    const tone = isErr
-                      ? 'err'
-                      : ms < 150
-                        ? 'ok'
-                        : ms <= 400
-                          ? 'warn'
-                          : 'err';
-                    return (
-                      <span
-                        key={idx}
-                        className={`luma-sparkline-bar ${tone}`}
-                        style={{ height: h }}
-                      />
-                    );
-                  })}
-                </div>
-              </Tooltip>
+              <div
+                className="luma-sparkline"
+                data-testid={`route-sparkline-${r.id}`}
+                title={sparkTip}
+                aria-label={sparkTip}
+              >
+                {samples.map((ms, idx) => {
+                  const isErr = ms < 0;
+                  const h = isErr
+                    ? 14
+                    : Math.max(4, Math.min(18, Math.round((ms / validMax) * 16) + 2));
+                  const tone = isErr
+                    ? 'err'
+                    : ms < 150
+                      ? 'ok'
+                      : ms <= 400
+                        ? 'warn'
+                        : 'err';
+                  return (
+                    <span
+                      key={idx}
+                      className={`luma-sparkline-bar ${tone}`}
+                      style={{ height: h }}
+                    />
+                  );
+                })}
+              </div>
             )}
           </div>
         );
@@ -503,8 +525,26 @@ export const ProxiesPage: React.FC = () => {
             </span>
           );
         }
+        const boundTag = (
+          <Tag
+            color="blue"
+            data-testid={`route-bound-btn-${r.id}`}
+            className="tabular-nums"
+            style={{ margin: 0, cursor: 'pointer', fontWeight: 600 }}
+            onClick={() =>
+              setBoundPopoverRouteId((cur) => (cur === r.id ? null : r.id))
+            }
+          >
+            {boundList.length} 个窗口
+          </Tag>
+        );
+        if (boundPopoverRouteId !== r.id) return boundTag;
         return (
           <Popover
+            open
+            onOpenChange={(open) => {
+              if (!open) setBoundPopoverRouteId(null);
+            }}
             trigger="click"
             placement="bottom"
             destroyOnHidden
@@ -515,7 +555,7 @@ export const ProxiesPage: React.FC = () => {
                 data-testid={`route-bound-popover-${r.id}`}
                 style={{ width: 256, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}
               >
-                {boundList.map((p) => (
+                {boundList.slice(0, 60).map((p) => (
                   <button
                     key={p.id}
                     type="button"
@@ -523,6 +563,7 @@ export const ProxiesPage: React.FC = () => {
                     className="luma-context-menu-item"
                     style={{ justifyContent: 'space-between', padding: '5px 8px' }}
                     onClick={() => {
+                      setBoundPopoverRouteId(null);
                       setPage('windows');
                       setInspectorProfileId(p.id, 'overview');
                     }}
@@ -539,14 +580,7 @@ export const ProxiesPage: React.FC = () => {
               </div>
             }
           >
-            <Tag
-              color="blue"
-              data-testid={`route-bound-btn-${r.id}`}
-              className="tabular-nums"
-              style={{ margin: 0, cursor: 'pointer', fontWeight: 600 }}
-            >
-              {boundList.length} 个窗口
-            </Tag>
+            {boundTag}
           </Popover>
         );
       },
@@ -565,37 +599,45 @@ export const ProxiesPage: React.FC = () => {
               测速
             </Button>
             {canSyncGeo && (
-              <Tooltip title={`一键同步地区时区与语言至已绑定的 ${boundCnt} 个窗口`}>
-                <Button
-                  size="small"
-                  type="primary"
-                  ghost
-                  data-testid={`sync-route-geo-${r.id}`}
-                  icon={<Compass size={12} />}
-                  onClick={async () => {
-                    try {
-                      const n = await api.syncRouteGeoToBoundProfiles(r.id);
-                      await refreshState();
-                      message.success(`已同步地区时区至 ${n} 个绑定窗口`);
-                    } catch (e) {
-                      message.error(String(e));
-                    }
-                  }}
-                >
-                  同步({boundCnt})
-                </Button>
-              </Tooltip>
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                title={`一键同步地区时区与语言至已绑定的 ${boundCnt} 个窗口`}
+                data-testid={`sync-route-geo-${r.id}`}
+                icon={<Compass size={12} />}
+                onClick={async () => {
+                  try {
+                    const n = await api.syncRouteGeoToBoundProfiles(r.id);
+                    await refreshState();
+                    message.success(`已同步地区时区至 ${n} 个绑定窗口`);
+                  } catch (e) {
+                    message.error(String(e));
+                  }
+                }}
+              >
+                同步({boundCnt})
+              </Button>
             )}
             <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openSingleModal(r)} />
-            <Popconfirm
-              title={`删除代理「${r.name}」？`}
-              onConfirm={async () => {
-                await optimisticDeleteRoutes([r.id]);
-                message.success('已删除代理线路');
+            <Button
+              size="small"
+              type="text"
+              danger
+              title={`删除代理「${r.name}」`}
+              icon={<Trash2 size={13} />}
+              onClick={() => {
+                modal.confirm({
+                  title: `删除代理「${r.name}」？`,
+                  okText: '删除',
+                  okButtonProps: { danger: true },
+                  onOk: async () => {
+                    await optimisticDeleteRoutes([r.id]);
+                    message.success('已删除代理线路');
+                  },
+                });
               }}
-            >
-              <Button size="small" type="text" danger icon={<Trash2 size={13} />} />
-            </Popconfirm>
+            />
           </Space>
         );
       },
@@ -781,17 +823,25 @@ export const ProxiesPage: React.FC = () => {
       <div className="luma-table-wrap">
         <Table<RouteView>
           rowKey="id"
-          dataSource={filteredRoutes}
+          dataSource={pagedRoutes}
           columns={columns}
           rowSelection={{
             selectedRowKeys: selectedIds,
             onChange: (keys) => setSelectedIds(keys.map(String)),
           }}
-          scroll={{
-            x: 'max-content',
-            y: filteredRoutes.length > 8 ? 'calc(100vh - 280px)' : undefined,
+          scroll={{ x: 'max-content' }}
+          pagination={{
+            current: safePage,
+            pageSize,
+            total: filteredRoutes.length,
+            showSizeChanger: true,
+            pageSizeOptions: ['20', '50', '100'],
+            showTotal: (t) => `共 ${t} 条代理 IP`,
+            onChange: (p, sz) => {
+              setCurrentPage(p);
+              if (sz && sz !== pageSize) setPageSize(sz);
+            },
           }}
-          pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条代理 IP` }}
           locale={{
             emptyText: (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="代理库为空，支持多格式一键粘贴导入" />
@@ -800,9 +850,10 @@ export const ProxiesPage: React.FC = () => {
         />
       </div>
 
+      {routeModalOpen && (
       <Modal
         title={editingRoute ? `编辑代理「${editingRoute.name}」` : '添加代理 IP'}
-        open={routeModalOpen}
+        open
         onCancel={() => setRouteModalOpen(false)}
         onOk={() => void handleSaveSingle()}
         okText="保存"
@@ -834,10 +885,12 @@ export const ProxiesPage: React.FC = () => {
           />
         </Space>
       </Modal>
+      )}
 
+      {batchOpen && (
       <Modal
         title="智能多格式批量导入代理 IP"
-        open={batchOpen}
+        open
         onCancel={() => setBatchOpen(false)}
         onOk={() => void handleBatchImport()}
         confirmLoading={batchBusy}
@@ -931,6 +984,7 @@ export const ProxiesPage: React.FC = () => {
           )}
         </Space>
       </Modal>
+      )}
 
       {selectedIds.length > 0 && (
         <div className="luma-bulk-bar" data-testid="proxy-bulk-bar">
@@ -973,9 +1027,10 @@ export const ProxiesPage: React.FC = () => {
         </div>
       )}
 
+      {batchGroupOpen && (
       <Modal
         title={`为已选 ${selectedIds.length} 条代理统一设置分组`}
-        open={batchGroupOpen}
+        open
         transitionName=""
         onCancel={() => setBatchGroupOpen(false)}
         footer={
@@ -1017,6 +1072,7 @@ export const ProxiesPage: React.FC = () => {
           )}
         </div>
       </Modal>
+      )}
     </div>
   );
 };

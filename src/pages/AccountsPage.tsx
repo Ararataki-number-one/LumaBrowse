@@ -5,8 +5,6 @@ import {
   Empty,
   Input,
   Modal,
-  Popconfirm,
-  Progress,
   Select,
   Space,
   Table,
@@ -25,12 +23,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { PlatformAccountInput, PlatformAccountView, TotpPreview } from '../api/types';
+import type { PlatformAccountInput, PlatformAccountView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
+import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatProfileCode } from '../theme/tokens';
 
 export const AccountsPage: React.FC = () => {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const {
     bootstrap,
     setInspectorProfileId,
@@ -38,10 +37,14 @@ export const AccountsPage: React.FC = () => {
     optimisticSaveAccount,
     optimisticDeleteAccount,
   } = useAppStore();
+  const totpMap = useTelemetryStore((s) => s.totpByAccountId);
+  const setTotpBatch = useTelemetryStore((s) => s.setTotpBatch);
+  const mergeTotpBatch = useTelemetryStore((s) => s.mergeTotpBatch);
 
   const [search, setSearch] = useState('');
   const [profileFilter, setProfileFilter] = useState<number | undefined>(undefined);
-  const [totpMap, setTotpMap] = useState<Record<string, TotpPreview>>({});
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // Create / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -70,18 +73,44 @@ export const AccountsPage: React.FC = () => {
     for (const p of profiles) m.set(p.id, p);
     return m;
   }, [profiles]);
+  const boundProfileFilterOptions = useMemo(() => {
+    const seen = new Set<number>();
+    const opts: Array<{ value: number; label: string }> = [];
+    for (const a of accounts) {
+      if (a.profileId > 0 && !seen.has(a.profileId)) {
+        seen.add(a.profileId);
+        const p = profileByIdMap.get(a.profileId);
+        opts.push({
+          value: a.profileId,
+          label: p ? `${formatProfileCode(p.id)} · ${p.config.name}` : formatProfileCode(a.profileId),
+        });
+      }
+    }
+    return opts;
+  }, [accounts, profileByIdMap]);
+
+  const profileSelectOptions = useMemo(
+    () =>
+      modalOpen
+        ? profiles.map((p) => ({
+            value: p.id,
+            label: `${formatProfileCode(p.id)} · ${p.config.name}`,
+          }))
+        : [],
+    [modalOpen, profiles]
+  );
 
   useEffect(() => {
     const withTotpIds = accounts.filter((a) => a.hasTotp).map((a) => a.id);
     if (withTotpIds.length === 0) {
-      setTotpMap({});
+      setTotpBatch({});
       return;
     }
     let cancelled = false;
     const tick = async () => {
       try {
         const res = await api.batchPreviewTotp(withTotpIds);
-        if (!cancelled && res) setTotpMap(res);
+        if (!cancelled && res) setTotpBatch(res);
       } catch {
         // ignore
       }
@@ -92,7 +121,7 @@ export const AccountsPage: React.FC = () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [accounts]);
+  }, [accounts, setTotpBatch]);
 
   const deferredSearch = useDeferredValue(search);
   const filtered = useMemo(() => {
@@ -105,6 +134,12 @@ export const AccountsPage: React.FC = () => {
       return true;
     });
   }, [accounts, deferredSearch, profileFilter]);
+
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(filtered.length / pageSize)));
+  const pagedAccounts = useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, pageSize, safePage]
+  );
 
   const batchParsed = useMemo(() => {
     const lines = batchText
@@ -165,7 +200,7 @@ export const AccountsPage: React.FC = () => {
       if (createdTotpIds.length > 0) {
         const freshTotp = await api.batchPreviewTotp(createdTotpIds).catch(() => null);
         if (freshTotp) {
-          setTotpMap((prev) => ({ ...prev, ...freshTotp }));
+          mergeTotpBatch(freshTotp);
         }
       }
       setBatchOpen(false);
@@ -215,7 +250,7 @@ export const AccountsPage: React.FC = () => {
       if (saved?.hasTotp) {
         const freshTotp = await api.batchPreviewTotp([saved.id]).catch(() => null);
         if (freshTotp) {
-          setTotpMap((prev) => ({ ...prev, ...freshTotp }));
+          mergeTotpBatch(freshTotp);
         }
       }
       setModalOpen(false);
@@ -295,13 +330,16 @@ export const AccountsPage: React.FC = () => {
             </span>
             {totp && (
               <div style={{ width: 58 }}>
-                <Progress
-                  percent={Math.round((totp.remaining / Math.max(1, totp.period)) * 100)}
-                  size="small"
-                  showInfo={false}
-                  strokeColor={totp.remaining <= 6 ? '#e11d48' : '#1684ff'}
-                />
-                <div className="tabular-nums" style={{ fontSize: 10.5, color: 'var(--luma-text-muted)', textAlign: 'center' }}>
+                <div className="luma-totp-track">
+                  <div
+                    className="luma-totp-fill"
+                    style={{
+                      width: `${Math.round((totp.remaining / Math.max(1, totp.period)) * 100)}%`,
+                      background: totp.remaining <= 6 ? '#e11d48' : '#1684ff',
+                    }}
+                  />
+                </div>
+                <div className="tabular-nums" style={{ fontSize: 10.5, color: 'var(--luma-text-muted)', textAlign: 'center', marginTop: 2 }}>
                   {totp.remaining}s
                 </div>
               </div>
@@ -359,15 +397,24 @@ export const AccountsPage: React.FC = () => {
             </Button>
           )}
           <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openModal(a)} />
-          <Popconfirm
-            title={`删除账号「${a.platform} · ${a.username}」？`}
-            onConfirm={async () => {
-              await optimisticDeleteAccount(a.id);
-              message.success('已删除平台账号');
+          <Button
+            size="small"
+            type="text"
+            danger
+            title={`删除账号「${a.platform} · ${a.username}」`}
+            icon={<Trash2 size={13} />}
+            onClick={() => {
+              modal.confirm({
+                title: `删除账号「${a.platform} · ${a.username}」？`,
+                okText: '删除',
+                okButtonProps: { danger: true },
+                onOk: async () => {
+                  await optimisticDeleteAccount(a.id);
+                  message.success('已删除平台账号');
+                },
+              });
             }}
-          >
-            <Button size="small" type="text" danger icon={<Trash2 size={13} />} />
-          </Popconfirm>
+          />
         </Space>
       ),
     },
@@ -425,14 +472,16 @@ export const AccountsPage: React.FC = () => {
           />
           <Select
             allowClear
+            showSearch
+            optionFilterProp="label"
             placeholder="按绑定窗口筛选"
             style={{ width: 190 }}
             value={profileFilter}
-            onChange={setProfileFilter}
-            options={profiles.map((p) => ({
-              value: p.id,
-              label: `${formatProfileCode(p.id)} · ${p.config.name}`,
-            }))}
+            onChange={(v) => {
+              setProfileFilter(v);
+              setCurrentPage(1);
+            }}
+            options={boundProfileFilterOptions}
           />
         </div>
       </div>
@@ -440,13 +489,21 @@ export const AccountsPage: React.FC = () => {
       <div className="luma-table-wrap">
         <Table<PlatformAccountView>
           rowKey="id"
-          dataSource={filtered}
+          dataSource={pagedAccounts}
           columns={columns}
-          scroll={{
-            x: 'max-content',
-            y: filtered.length > 8 ? 'calc(100vh - 280px)' : undefined,
+          scroll={{ x: 'max-content' }}
+          pagination={{
+            current: safePage,
+            pageSize,
+            total: filtered.length,
+            showSizeChanger: true,
+            pageSizeOptions: ['20', '50', '100'],
+            showTotal: (t) => `共 ${t} 条平台账号`,
+            onChange: (p, sz) => {
+              setCurrentPage(p);
+              if (sz && sz !== pageSize) setPageSize(sz);
+            },
           }}
-          pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条平台账号` }}
           locale={{
             emptyText: (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无平台账号，点击「新增平台账号」托管加密账密与 2FA" />
@@ -455,6 +512,7 @@ export const AccountsPage: React.FC = () => {
         />
       </div>
 
+      {modalOpen && (
       <Modal
         title={
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
@@ -462,7 +520,7 @@ export const AccountsPage: React.FC = () => {
             {editing ? '编辑平台账号' : '新增平台账号'}
           </span>
         }
-        open={modalOpen}
+        open
         onCancel={() => setModalOpen(false)}
         onOk={() => void handleSave()}
         confirmLoading={saving}
@@ -504,14 +562,13 @@ export const AccountsPage: React.FC = () => {
           />
           <Select
             style={{ width: '100%' }}
+            showSearch
+            optionFilterProp="label"
             placeholder="绑定到指定浏览器窗口"
             value={profileId || undefined}
             onChange={(v) => setProfileId(v || 0)}
             allowClear
-            options={profiles.map((p) => ({
-              value: p.id,
-              label: `${formatProfileCode(p.id)} · ${p.config.name}`,
-            }))}
+            options={modalOpen ? profileSelectOptions : []}
           />
           <Input
             placeholder="备注（可选）"
@@ -520,7 +577,9 @@ export const AccountsPage: React.FC = () => {
           />
         </Space>
       </Modal>
+      )}
 
+      {batchOpen && (
       <Modal
         title={
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
@@ -528,7 +587,7 @@ export const AccountsPage: React.FC = () => {
             <span>批量导入平台账号（单事务 DPAPI 硬件加密）</span>
           </span>
         }
-        open={batchOpen}
+        open
         transitionName=""
         width={640}
         onCancel={() => {
@@ -641,6 +700,7 @@ export const AccountsPage: React.FC = () => {
           </div>
         </div>
       </Modal>
+      )}
     </div>
   );
 };

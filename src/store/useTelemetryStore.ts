@@ -1,16 +1,19 @@
 import { create } from 'zustand';
-import type { BridgeSnapshot, CdpTarget, RunningSessionView } from '../api/types';
+import type { BridgeSnapshot, CdpTarget, RunningSessionView, TotpPreview } from '../api/types';
 
 export interface TelemetryState {
   trafficByProfileId: Record<number, BridgeSnapshot>;
   tabsByProfileId: Record<number, CdpTarget[]>;
   tabsCountByProfileId: Record<number, number>;
   trafficTicksByProfileId: Record<number, number>;
+  totpByAccountId: Record<string, TotpPreview>;
 
   syncFromRunning: (running: RunningSessionView[]) => void;
   setTraffic: (profileId: number, snapshot: BridgeSnapshot) => void;
   setTabs: (profileId: number, tabs: CdpTarget[]) => void;
   setTabsCount: (profileId: number, count: number) => void;
+  setTotpBatch: (map: Record<string, TotpPreview>) => void;
+  mergeTotpBatch: (map: Record<string, TotpPreview>) => void;
   clearProfile: (profileId: number) => void;
 }
 
@@ -19,6 +22,7 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   tabsByProfileId: {},
   tabsCountByProfileId: {},
   trafficTicksByProfileId: {},
+  totpByAccountId: {},
 
   syncFromRunning: (running) =>
     set((state) => {
@@ -94,6 +98,13 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
         },
       };
     }),
+
+  setTotpBatch: (map) => set({ totpByAccountId: map }),
+
+  mergeTotpBatch: (map) =>
+    set((state) => ({
+      totpByAccountId: { ...state.totpByAccountId, ...map },
+    })),
 
   clearProfile: (profileId) =>
     set((state) => {

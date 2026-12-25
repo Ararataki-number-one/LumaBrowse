@@ -8,7 +8,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Alert,
   App as AntApp,
@@ -82,10 +81,14 @@ import { EnvChainBadge } from '../components/BrandLogo';
 import {
   LiveKernelTrafficCell,
   MemoActionCell,
-  VirtualProfileRow,
   getPerfCounters,
 } from '../components/WindowsCells';
+import type { VirtualTableHandle } from '../components/VirtualWindowsTable';
 import { isEditableElement } from '../utils/shortcuts';
+
+const VirtualWindowsTable = lazy(() =>
+  import('../components/VirtualWindowsTable').then((m) => ({ default: m.VirtualWindowsTable }))
+);
 
 const BatchCloneModal = lazy(() =>
   import('../components/BatchCloneModal').then((m) => ({ default: m.BatchCloneModal }))
@@ -127,6 +130,42 @@ function getProfileSearchBlob(p: ProfileView): string {
     PROFILE_SEARCH_BLOB_CACHE.set(p, cached);
   }
   return cached;
+}
+
+function extractDisplayHostPort(display: string): string {
+  if (!display) return '';
+  const dotIdx = display.indexOf('·');
+  const rest = dotIdx >= 0 ? display.slice(dotIdx + 1).trim() : display.trim();
+  const spIdx = rest.indexOf(' ');
+  return (spIdx >= 0 ? rest.slice(0, spIdx) : rest).toLowerCase();
+}
+
+type SortField = 'default' | 'id' | 'name' | 'lastUsed' | 'created';
+type SortDir = 'asc' | 'desc';
+
+const SORT_STORAGE_KEY = 'luma_windows_sort_v1';
+const SORT_LABELS: Record<SortField, string> = {
+  default: '默认拖拽序',
+  id: '编号',
+  name: '窗口名称',
+  lastUsed: '最后打开',
+  created: '创建时间',
+};
+
+function loadInitialSort(): { field: SortField; dir: SortDir } {
+  try {
+    const raw = localStorage.getItem(SORT_STORAGE_KEY);
+    if (!raw) return { field: 'default', dir: 'asc' };
+    const parsed = JSON.parse(raw) as { field?: string; dir?: string };
+    const validFields: SortField[] = ['default', 'id', 'name', 'lastUsed', 'created'];
+    const field = validFields.includes(parsed.field as SortField)
+      ? (parsed.field as SortField)
+      : 'default';
+    const dir: SortDir = parsed.dir === 'desc' ? 'desc' : 'asc';
+    return { field, dir };
+  } catch {
+    return { field: 'default', dir: 'asc' };
+  }
 }
 
 type StatusTab = 'all' | 'favorite' | 'running' | 'trash';
@@ -309,6 +348,43 @@ export const WindowsPage: React.FC = () => {
   const [quickFilter, setQuickFilter] = useState<
     '' | 'running' | 'direct' | 'proxy_err' | 'today' | 'favorite'
   >('');
+  const [sortState, setSortState] = useState<{ field: SortField; dir: SortDir }>(loadInitialSort);
+  const { field: sortField, dir: sortDir } = sortState;
+
+  const updateSort = useCallback((next: { field: SortField; dir: SortDir }) => {
+    setSortState(next);
+    setCurrentPage(1);
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota
+    }
+  }, []);
+
+  const toggleColumnSort = useCallback(
+    (field: Exclude<SortField, 'default'>) => {
+      setSortState((cur) => {
+        let next: { field: SortField; dir: SortDir };
+        if (cur.field !== field) {
+          next = { field, dir: field === 'lastUsed' || field === 'created' ? 'desc' : 'asc' };
+        } else if (cur.dir === 'asc') {
+          next = { field, dir: 'desc' };
+        } else if (field === 'lastUsed' || field === 'created') {
+          next = cur.dir === 'desc' ? { field, dir: 'asc' } : { field: 'default', dir: 'asc' };
+        } else {
+          next = { field: 'default', dir: 'asc' };
+        }
+        try {
+          localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setCurrentPage(1);
+    },
+    []
+  );
 
   // Color dot inline popover & row drag-and-drop reordering
   const [colorPopoverId, setColorPopoverId] = useState<number | null>(null);
@@ -353,7 +429,7 @@ export const WindowsPage: React.FC = () => {
 
   // Column widths, container width observer & vertical drag guide
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
-  const virtualScrollRef = useRef<HTMLDivElement | null>(null);
+  const virtualTableHandleRef = useRef<VirtualTableHandle | null>(null);
   const [tableWrapWidth, setTableWrapWidth] = useState<number>(1132);
   const [guideLeft, setGuideLeft] = useState<number | null>(null);
   const [localWidths, setLocalWidths] = useState<Record<string, number>>({});
@@ -378,13 +454,13 @@ export const WindowsPage: React.FC = () => {
   const savedFilters = prefs?.filters ?? [];
   const virtualAllMode = (prefs?.perPage ?? 20) === 0;
 
-  // O(1) route lookup index (eliminates O(N*M) scans across 500+ profiles & 150+ routes)
+  // Strict O(1) route lookup index (eliminates O(1000 * 300) scans at enterprise scale)
   const routeLookup = useMemo(() => {
     const byDisplay = new Map<string, RouteView>();
-    const byHostPort: Array<[string, RouteView]> = [];
+    const byHostPort = new Map<string, RouteView>();
     for (const r of routes) {
       if (r.addressDisplay) byDisplay.set(r.addressDisplay, r);
-      if (r.hostPort) byHostPort.push([r.hostPort, r]);
+      if (r.hostPort) byHostPort.set(r.hostPort.toLowerCase(), r);
     }
     return { byDisplay, byHostPort };
   }, [routes]);
@@ -394,10 +470,8 @@ export const WindowsPage: React.FC = () => {
       if (!p.proxyDisplay) return null;
       const exact = routeLookup.byDisplay.get(p.proxyDisplay);
       if (exact) return exact;
-      for (const [hp, r] of routeLookup.byHostPort) {
-        if (p.proxyDisplay.includes(hp)) return r;
-      }
-      return null;
+      const hp = extractDisplayHostPort(p.proxyDisplay);
+      return hp ? (routeLookup.byHostPort.get(hp) ?? null) : null;
     },
     [routeLookup]
   );
@@ -467,7 +541,9 @@ export const WindowsPage: React.FC = () => {
     return Math.floor(d.getTime() / 1000);
   }, []);
 
-  const { counts, qfCounts } = useMemo(() => {
+  // Single-pass O(N) aggregation for status tabs, quick-filter counts & stable tag options
+  const prevTagsRef = useRef<{ key: string; list: string[] }>({ key: '', list: [] });
+  const { counts, qfCounts, allTagOptions } = useMemo(() => {
     let all = 0;
     let favorite = 0;
     let running = 0;
@@ -475,7 +551,9 @@ export const WindowsPage: React.FC = () => {
     let direct = 0;
     let proxyErr = 0;
     let today = 0;
+    const tagSet = new Set<string>(Object.keys(prefs?.tags ?? {}));
     for (const p of profiles) {
+      for (const t of p.config.tags) tagSet.add(t);
       if (p.trashed > 0) {
         trash += 1;
         continue;
@@ -491,15 +569,23 @@ export const WindowsPage: React.FC = () => {
       }
       if (p.lastUsed >= todayStartSec) today += 1;
     }
+    const arr = Array.from(tagSet);
+    const key = arr.join('\u0001');
+    let stableTags = prevTagsRef.current.list;
+    if (key !== prevTagsRef.current.key) {
+      prevTagsRef.current = { key, list: arr };
+      stableTags = arr;
+    }
     return {
       counts: { all, favorite, running, trash },
       qfCounts: { running, direct, proxy_err: proxyErr, today, favorite },
+      allTagOptions: stableTags,
     };
-  }, [lookupRoute, profiles, runningMap, todayStartSec]);
+  }, [lookupRoute, prefs?.tags, profiles, runningMap, todayStartSec]);
 
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return profiles.filter((p) => {
+    const list = profiles.filter((p) => {
       if (statusTab === 'trash') {
         if (p.trashed === 0) return false;
       } else {
@@ -523,6 +609,16 @@ export const WindowsPage: React.FC = () => {
       }
       return true;
     });
+    if (sortField === 'default' || list.length <= 1) return list;
+    const mul = sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (sortField === 'id') return (a.id - b.id) * mul;
+      if (sortField === 'lastUsed') return (a.lastUsed - b.lastUsed) * mul;
+      if (sortField === 'created') return (a.created - b.created) * mul;
+      const na = a.config.name;
+      const nb = b.config.name;
+      return (na < nb ? -1 : na > nb ? 1 : a.id - b.id) * mul;
+    });
   }, [
     activeProjectFilter,
     colorFilter,
@@ -532,6 +628,8 @@ export const WindowsPage: React.FC = () => {
     quickFilter,
     runningMap,
     search,
+    sortDir,
+    sortField,
     statusTab,
     tagFilter,
     todayStartSec,
@@ -549,12 +647,17 @@ export const WindowsPage: React.FC = () => {
   );
 
   const virtualRowHeight = prefs?.compact ? 46 : 58;
-  const rowVirtualizer = useVirtualizer({
-    count: virtualAllMode ? filteredProfiles.length : 0,
-    getScrollElement: () => virtualScrollRef.current,
-    estimateSize: () => virtualRowHeight,
-    overscan: 6,
-  });
+
+  const handleVirtualSelectAll = useCallback(
+    (checked: boolean) => {
+      setSelectedProfileIds(checked ? filteredProfiles.map((p) => p.id) : []);
+    },
+    [filteredProfiles, setSelectedProfileIds]
+  );
+
+  const handleExitVirtualMode = useCallback(() => {
+    void savePreferences({ perPage: 20 });
+  }, [savePreferences]);
 
   const selectedIdSet = useMemo(() => new Set(selectedProfileIds), [selectedProfileIds]);
 
@@ -589,22 +692,6 @@ export const WindowsPage: React.FC = () => {
     setQuickFilter('');
     setCurrentPage(1);
   }, [setActiveProjectFilter]);
-
-  // Stabilize tag options identity so single-row fav/color/note clicks NEVER rebuild AntD Table columns!
-  const prevTagsRef = useRef<{ key: string; list: string[] }>({ key: '', list: [] });
-  const allTagOptions = useMemo(() => {
-    const s = new Set<string>(Object.keys(prefs?.tags ?? {}));
-    for (const p of profiles) {
-      for (const t of p.config.tags) s.add(t);
-    }
-    const arr = Array.from(s);
-    const key = arr.join('\u0001');
-    if (key === prevTagsRef.current.key) {
-      return prevTagsRef.current.list;
-    }
-    prevTagsRef.current = { key, list: arr };
-    return arr;
-  }, [prefs?.tags, profiles]);
 
   const tagSelectOptions = useMemo(
     () => allTagOptions.map((t) => ({ value: t, label: t })),
@@ -806,16 +893,15 @@ export const WindowsPage: React.FC = () => {
     [message, optimisticInlineUpdate]
   );
 
-  const handleToggleVirtualSelect = useCallback(
-    (id: number, checked: boolean) => {
-      if (checked) {
-        setSelectedProfileIds([...selectedProfileIds, id]);
-      } else {
-        setSelectedProfileIds(selectedProfileIds.filter((x) => x !== id));
-      }
-    },
-    [selectedProfileIds, setSelectedProfileIds]
-  );
+  // Stable zero-dep virtual row selector (avoids invalidating React.memo on 1,000-row virtual selection)
+  const handleToggleVirtualSelect = useCallback((id: number, checked: boolean) => {
+    const cur = useAppStore.getState().selectedProfileIds;
+    if (checked) {
+      if (!cur.includes(id)) useAppStore.getState().setSelectedProfileIds([...cur, id]);
+    } else {
+      useAppStore.getState().setSelectedProfileIds(cur.filter((x) => x !== id));
+    }
+  }, []);
 
   const handleOpenProxyModalForProfile = useCallback(
     (p: ProfileView) => {
@@ -1346,7 +1432,7 @@ export const WindowsPage: React.FC = () => {
         if (!nextProfile) return;
         setFocusedProfileId(nextProfile.id);
         if (virtualAllMode) {
-          rowVirtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+          virtualTableHandleRef.current?.scrollToIndex(nextIdx);
         } else {
           const rowEl = document.querySelector<HTMLElement>(
             `tr[data-row-profile-id="${nextProfile.id}"]`
@@ -1410,7 +1496,6 @@ export const WindowsPage: React.FC = () => {
     openEditProfile,
     proxyModalIds,
     quickProxyId,
-    rowVirtualizer,
     saveFilterOpen,
     selectedProfileIds,
     setSelectedProfileIds,
@@ -1554,9 +1639,30 @@ export const WindowsPage: React.FC = () => {
         );
       };
 
+    const renderSortTitle = (field: Exclude<SortField, 'default'>, label: string) => {
+      const active = sortField === field;
+      const arrow = active ? (sortDir === 'asc' ? '↑' : '↓') : '↕';
+      return (
+        <button
+          type="button"
+          className={`luma-sort-th${active ? ' active' : ''}`}
+          data-testid={`sort-col-${field}`}
+          data-sort-dir={active ? sortDir : ''}
+          title={`按「${label}」排序（点击切换升序/降序/默认拖拽序）`}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleColumnSort(field);
+          }}
+        >
+          <span>{label}</span>
+          <span className="luma-sort-arrows">{arrow}</span>
+        </button>
+      );
+    };
+
     const list: TableColumnsType<ProfileView> = [
       {
-        title: '编号 / 环境链',
+        title: renderSortTitle('id', '编号 / 环境链'),
         key: 'code',
         width: colWidths.code,
         fixed: needsHorizontalScroll ? 'left' : undefined,
@@ -1697,12 +1803,23 @@ export const WindowsPage: React.FC = () => {
           return (
             <div style={{ display: 'flex', alignItems: 'center', gap: 3, overflow: 'hidden' }}>
               {statusTab !== 'trash' && (
-                <Tooltip title="拖拽调整窗口顺序">
+                <Tooltip
+                  title={
+                    sortField === 'default'
+                      ? '拖拽调整窗口顺序'
+                      : '当前已按列排序，恢复「默认拖拽序」后可拖动'
+                  }
+                >
                   <span
                     className="luma-drag-handle"
                     data-testid={`drag-handle-${p.id}`}
-                    draggable
+                    draggable={sortField === 'default'}
+                    style={sortField !== 'default' ? { opacity: 0.35, cursor: 'not-allowed' } : undefined}
                     onDragStart={(e) => {
+                      if (sortField !== 'default') {
+                        e.preventDefault();
+                        return;
+                      }
                       e.stopPropagation();
                       setDraggingProfileId(p.id);
                       e.dataTransfer.effectAllowed = 'move';
@@ -1746,7 +1863,7 @@ export const WindowsPage: React.FC = () => {
         },
       },
       {
-        title: '窗口名称',
+        title: renderSortTitle('name', '窗口名称'),
         key: 'name',
         width: colWidths.name,
         fixed: needsHorizontalScroll ? 'left' : undefined,
@@ -2310,7 +2427,7 @@ export const WindowsPage: React.FC = () => {
 
     if (!hiddenCols.has('lastUsed')) {
       list.push({
-        title: '最后打开',
+        title: renderSortTitle('lastUsed', '最后打开'),
         key: 'lastUsed',
         width: colWidths.lastUsed,
         onHeaderCell: () => headerProps('lastUsed'),
@@ -2484,8 +2601,11 @@ export const WindowsPage: React.FC = () => {
     routes,
     runningMap,
     setInspectorProfileId,
+    sortDir,
+    sortField,
     statusTab,
     tagPopoverId,
+    toggleColumnSort,
   ]);
 
   const totalTableScrollX = rawColsTotalWidth;
@@ -2819,6 +2939,42 @@ export const WindowsPage: React.FC = () => {
               </button>
             </>
           )}
+
+          <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {sortField !== 'default' && (
+              <button
+                type="button"
+                className="luma-qf-chip active"
+                data-testid="sort-reset-default-btn"
+                title="点击恢复自定义拖拽顺序"
+                onClick={() => updateSort({ field: 'default', dir: 'asc' })}
+              >
+                <span>
+                  排序:{SORT_LABELS[sortField]} {sortDir === 'asc' ? '↑' : '↓'}
+                </span>
+                <X size={11} />
+              </button>
+            )}
+            <Select
+              size="small"
+              data-testid="sort-field-select"
+              style={{ width: 112 }}
+              value={sortField}
+              onChange={(v) =>
+                updateSort({
+                  field: v as SortField,
+                  dir: v === 'lastUsed' || v === 'created' ? 'desc' : 'asc',
+                })
+              }
+              options={[
+                { value: 'default', label: '默认拖拽序' },
+                { value: 'id', label: '按编号排序' },
+                { value: 'name', label: '按名称排序' },
+                { value: 'lastUsed', label: '按最后打开' },
+                { value: 'created', label: '按创建时间' },
+              ]}
+            />
+          </div>
         </div>
       )}
 
@@ -2879,122 +3035,44 @@ export const WindowsPage: React.FC = () => {
           <div className="luma-col-resize-guide" style={{ left: guideLeft }} />
         )}
         {virtualAllMode ? (
-          <div className="luma-vtable-shell" data-testid="virtual-table-shell">
-            {filteredProfiles.length === 0 ? (
-              <div style={{ padding: 48 }}>
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={statusTab === 'trash' ? '回收站为空' : '暂无匹配的浏览器窗口'}
-                >
-                  {statusTab !== 'trash' && (
-                    <Button type="primary" icon={<Plus size={14} />} onClick={openCreateProfile}>
-                      创建第一个窗口
-                    </Button>
-                  )}
-                </Empty>
-              </div>
-            ) : (
-              <div
-                ref={virtualScrollRef}
-                className="luma-vtable-scroll"
-                data-testid="virtual-table-body"
-                data-virtual-total={filteredProfiles.length}
-              >
-                <div
-                  className="luma-vtable-header"
-                  style={{ width: Math.max(totalTableScrollX, tableWrapWidth) }}
-                >
-                  <div className="luma-vtable-hcell" style={{ width: 38, justifyContent: 'center' }}>
-                    <input
-                      type="checkbox"
-                      className="luma-vcheck"
-                      checked={
-                        filteredProfiles.length > 0 &&
-                        selectedProfileIds.length === filteredProfiles.length
-                      }
-                      onChange={(e) =>
-                        setSelectedProfileIds(
-                          e.target.checked ? filteredProfiles.map((p) => p.id) : []
-                        )
-                      }
-                    />
-                  </div>
-                  {columns.map((col) => (
-                    <div
-                      key={String(col.key)}
-                      className="luma-vtable-hcell"
-                      style={{
-                        width: typeof col.width === 'number' ? col.width : 100,
-                        flex:
-                          !needsHorizontalScroll && col.key === 'name'
-                            ? '1 1 auto'
-                            : '0 0 auto',
-                      }}
-                    >
-                      {typeof col.title === 'function' ? col.title({}) : col.title}
-                    </div>
-                  ))}
-                </div>
-                <div
-                  style={{
-                    height: rowVirtualizer.getTotalSize(),
-                    width: Math.max(totalTableScrollX, tableWrapWidth),
-                    position: 'relative',
-                  }}
-                >
-                  {rowVirtualizer.getVirtualItems().map((vRow) => {
-                    const record = filteredProfiles[vRow.index];
-                    if (!record) return null;
-                    return (
-                      <VirtualProfileRow
-                        key={record.id}
-                        profile={record}
-                        virtualIndex={vRow.index}
-                        startY={vRow.start}
-                        height={vRow.size}
-                        checked={selectedIdSet.has(record.id)}
-                        focused={focusedProfileId === record.id}
-                        isTrash={statusTab === 'trash'}
-                        resolvedDark={resolvedDark}
-                        needsHorizontalScroll={needsHorizontalScroll}
-                        session={runningMap.get(record.id)}
-                        matchedRoute={lookupRoute(record)}
-                        detectedEngines={bootstrap?.detectedEngines}
-                        tagColors={prefs?.tags}
-                        colWidths={colWidths}
-                        showKernel={!hiddenCols.has('kernel')}
-                        showNote={!hiddenCols.has('note') && !prefs?.hideNotes}
-                        showTags={!hiddenCols.has('tags')}
-                        showProject={!hiddenCols.has('project')}
-                        showLastUsed={!hiddenCols.has('lastUsed')}
-                        onToggleSelect={handleToggleVirtualSelect}
-                        onToggleFavorite={handleToggleFavorite}
-                        onOpenOrFocus={handleOpenOrFocus}
-                        onCloseProfile={handleCloseProfile}
-                        onRestoreProfile={handleRestoreSingleProfile}
-                        onPurgeProfile={handlePurgeSingleProfile}
-                        onInspect={handleInspectTab}
-                        onOpenProxyModal={handleOpenProxyModalForProfile}
-                        onOpenContextMenu={handleOpenContextMenuAt}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            <div className="luma-vtable-footer">
-              <span className="tabular-nums" data-testid="virtual-table-stats">
-                虚拟滚动模式 · 共 {filteredProfiles.length} 个窗口 · 当前 DOM 仅挂载{' '}
-                {rowVirtualizer.getVirtualItems().length} 行
-              </span>
-              <Button
-                size="small"
-                onClick={() => void savePreferences({ perPage: 20 })}
-              >
-                切回分页 (20 条/页)
-              </Button>
-            </div>
-          </div>
+          <Suspense fallback={<div className="luma-vtable-shell" style={{ minHeight: 320 }} />}>
+            <VirtualWindowsTable
+              filteredProfiles={filteredProfiles}
+              columns={columns}
+              rowHeight={virtualRowHeight}
+              totalTableScrollX={totalTableScrollX}
+              tableWrapWidth={tableWrapWidth}
+              needsHorizontalScroll={needsHorizontalScroll}
+              isTrash={statusTab === 'trash'}
+              resolvedDark={resolvedDark}
+              selectedProfileIdsCount={selectedProfileIds.length}
+              selectedIdSet={selectedIdSet}
+              focusedProfileId={focusedProfileId}
+              runningMap={runningMap}
+              lookupRoute={lookupRoute}
+              detectedEngines={bootstrap?.detectedEngines}
+              tagColors={prefs?.tags}
+              colWidths={colWidths}
+              showKernel={!hiddenCols.has('kernel')}
+              showNote={!hiddenCols.has('note') && !prefs?.hideNotes}
+              showTags={!hiddenCols.has('tags')}
+              showProject={!hiddenCols.has('project')}
+              showLastUsed={!hiddenCols.has('lastUsed')}
+              scrollHandleRef={virtualTableHandleRef}
+              onSelectAll={handleVirtualSelectAll}
+              onToggleSelect={handleToggleVirtualSelect}
+              onToggleFavorite={handleToggleFavorite}
+              onOpenOrFocus={handleOpenOrFocus}
+              onCloseProfile={handleCloseProfile}
+              onRestoreProfile={handleRestoreSingleProfile}
+              onPurgeProfile={handlePurgeSingleProfile}
+              onInspect={handleInspectTab}
+              onOpenProxyModal={handleOpenProxyModalForProfile}
+              onOpenContextMenu={handleOpenContextMenuAt}
+              onOpenCreateProfile={openCreateProfile}
+              onExitVirtualMode={handleExitVirtualMode}
+            />
+          </Suspense>
         ) : (
         <Table<ProfileView>
           rowKey="id"
