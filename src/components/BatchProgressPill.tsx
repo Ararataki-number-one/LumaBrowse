@@ -1,15 +1,50 @@
-import React from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { Button, Tooltip } from 'antd';
 import { AlertTriangle, CheckCircle2, Loader2, Square, X, XCircle } from 'lucide-react';
+import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
 
 export const BatchProgressPill: React.FC = () => {
   const task = useBatchTaskStore((s) => s.task);
   const hoverPaused = useBatchTaskStore((s) => s.hoverPaused);
+  const bulkBarCount = useBatchTaskStore((s) => s.bulkBarCount);
   const cancelActiveTask = useBatchTaskStore((s) => s.cancelActiveTask);
   const pauseAutoClear = useBatchTaskStore((s) => s.pauseAutoClear);
   const resumeAutoClear = useBatchTaskStore((s) => s.resumeAutoClear);
   const hideTask = useBatchTaskStore((s) => s.hideTask);
+  const winSelCount = useAppStore((s) =>
+    s.page === 'windows' ? s.selectedProfileIds.length : 0
+  );
+  const hasBulkBar = winSelCount > 0 || bulkBarCount > 0;
+  const [liftedBottom, setLiftedBottom] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (!task || task.hidden || !hasBulkBar) {
+      setLiftedBottom(null);
+      return;
+    }
+    const measure = () => {
+      const bulkEl = document.querySelector<HTMLElement>('.luma-bulk-bar');
+      if (!bulkEl) {
+        setLiftedBottom(null);
+        return;
+      }
+      const rect = bulkEl.getBoundingClientRect();
+      if (rect.height <= 0) {
+        setLiftedBottom(null);
+        return;
+      }
+      const nextBottom = Math.max(120, Math.ceil(window.innerHeight - rect.top) + 12);
+      setLiftedBottom(nextBottom);
+    };
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', measure);
+    };
+  }, [hasBulkBar, task, winSelCount, bulkBarCount]);
 
   if (!task || task.hidden) return null;
 
@@ -43,6 +78,8 @@ export const BatchProgressPill: React.FC = () => {
       data-batch-outcome={outcome}
       data-batch-percent={pct}
       data-batch-paused={hoverPaused ? '1' : '0'}
+      data-batch-lifted={liftedBottom !== null ? '1' : '0'}
+      style={liftedBottom !== null ? { bottom: liftedBottom } : undefined}
       role="status"
       aria-live="polite"
       onMouseEnter={pauseAutoClear}

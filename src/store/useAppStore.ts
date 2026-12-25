@@ -211,6 +211,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   bridge: existing?.bridge ?? null,
                   tabsCount: ev.tabsCount ?? existing?.tabsCount ?? 1,
                   startedAt: existing?.startedAt ?? Math.floor(Date.now() / 1000),
+                  launchMs: ev.launchMs ?? existing?.launchMs ?? null,
                 },
               ]
             : prev;

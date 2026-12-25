@@ -40,6 +40,8 @@ import type {
   PurgeTrashReport,
   RouteInput,
   RouteView,
+  RunningSessionView,
+  RunningTabItem,
   StorageUsageReport,
   ThemeMode,
   TotpPreview,
@@ -165,7 +167,7 @@ export const api = {
       scope,
       alignKernelMajor: alignKernelMajor ?? null,
     }),
-  openProfile: (id: number) => tauriInvoke<void>('open_profile', { id }),
+  openProfile: (id: number) => tauriInvoke<RunningSessionView>('open_profile', { id }),
   closeProfile: (id: number) => tauriInvoke<void>('close_profile', { id }),
   closeAllProfiles: () => tauriInvoke<number>('close_all_profiles'),
   focusProfile: (id: number) => tauriInvoke<boolean>('focus_profile', { id }),
@@ -177,6 +179,7 @@ export const api = {
       ids: ids ?? null,
       project: project ?? null,
     }),
+  listAllRunningTabs: () => tauriInvoke<RunningTabItem[]>('list_all_running_tabs'),
   listProfileTabs: (profileId: number) =>
     tauriInvoke<CdpTarget[]>('list_profile_tabs', { profileId }),
   createProfileTab: (profileId: number, url: string) =>

@@ -306,6 +306,9 @@ export const WindowsPage: React.FC = () => {
   const [tagFilter, setTagFilter] = useState<string>('');
   const [kernelFilter, setKernelFilter] = useState<string>('');
   const [colorFilter, setColorFilter] = useState<number | null>(null);
+  const [quickFilter, setQuickFilter] = useState<
+    '' | 'running' | 'direct' | 'proxy_err' | 'today' | 'favorite'
+  >('');
 
   // Color dot inline popover & row drag-and-drop reordering
   const [colorPopoverId, setColorPopoverId] = useState<number | null>(null);
@@ -458,15 +461,41 @@ export const WindowsPage: React.FC = () => {
     [message, prefs?.columnWidths, savePreferences]
   );
 
-  const counts = useMemo(() => {
-    const normal = profiles.filter((p) => p.trashed === 0 && !p.archived);
+  const todayStartSec = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return Math.floor(d.getTime() / 1000);
+  }, []);
+
+  const { counts, qfCounts } = useMemo(() => {
+    let all = 0;
+    let favorite = 0;
+    let running = 0;
+    let trash = 0;
+    let direct = 0;
+    let proxyErr = 0;
+    let today = 0;
+    for (const p of profiles) {
+      if (p.trashed > 0) {
+        trash += 1;
+        continue;
+      }
+      if (p.archived) continue;
+      all += 1;
+      if (p.favorite) favorite += 1;
+      if (runningMap.has(p.id)) running += 1;
+      if (!p.proxyDisplay) {
+        direct += 1;
+      } else if (lookupRoute(p)?.lastError) {
+        proxyErr += 1;
+      }
+      if (p.lastUsed >= todayStartSec) today += 1;
+    }
     return {
-      all: normal.length,
-      favorite: normal.filter((p) => p.favorite).length,
-      running: normal.filter((p) => runningMap.has(p.id)).length,
-      trash: profiles.filter((p) => p.trashed > 0).length,
+      counts: { all, favorite, running, trash },
+      qfCounts: { running, direct, proxy_err: proxyErr, today, favorite },
     };
-  }, [profiles, runningMap]);
+  }, [lookupRoute, profiles, runningMap, todayStartSec]);
 
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -477,6 +506,11 @@ export const WindowsPage: React.FC = () => {
         if (p.trashed > 0 || p.archived) return false;
         if (statusTab === 'favorite' && !p.favorite) return false;
         if (statusTab === 'running' && !runningMap.has(p.id)) return false;
+        if (quickFilter === 'running' && !runningMap.has(p.id)) return false;
+        if (quickFilter === 'direct' && Boolean(p.proxyDisplay)) return false;
+        if (quickFilter === 'proxy_err' && !lookupRoute(p)?.lastError) return false;
+        if (quickFilter === 'today' && p.lastUsed < todayStartSec) return false;
+        if (quickFilter === 'favorite' && !p.favorite) return false;
       }
       if (activeProjectFilter !== null) {
         if ((p.config.group || '') !== activeProjectFilter) return false;
@@ -493,11 +527,14 @@ export const WindowsPage: React.FC = () => {
     activeProjectFilter,
     colorFilter,
     kernelFilter,
+    lookupRoute,
     profiles,
+    quickFilter,
     runningMap,
     search,
     statusTab,
     tagFilter,
+    todayStartSec,
   ]);
 
   const pageSize = prefs?.perPage || 20;
@@ -538,8 +575,20 @@ export const WindowsPage: React.FC = () => {
       tagFilter ||
       kernelFilter ||
       colorFilter !== null ||
+      quickFilter ||
       statusTab !== 'all'
   );
+
+  const resetAllFilters = useCallback(() => {
+    setStatusTab('all');
+    setSearch('');
+    setActiveProjectFilter(null);
+    setTagFilter('');
+    setKernelFilter('');
+    setColorFilter(null);
+    setQuickFilter('');
+    setCurrentPage(1);
+  }, [setActiveProjectFilter]);
 
   // Stabilize tag options identity so single-row fav/color/note clicks NEVER rebuild AntD Table columns!
   const prevTagsRef = useRef<{ key: string; list: string[] }>({ key: '', list: [] });
@@ -2696,6 +2745,83 @@ export const WindowsPage: React.FC = () => {
         </div>
       </div>
 
+      {statusTab !== 'trash' && (
+        <div className="luma-qf-bar" data-testid="quick-filter-bar">
+          {(
+            [
+              { key: 'running', label: '运行中', count: qfCounts.running, dot: qfCounts.running > 0 },
+              { key: 'direct', label: '无代理直连', count: qfCounts.direct },
+              { key: 'proxy_err', label: '代理异常', count: qfCounts.proxy_err, danger: qfCounts.proxy_err > 0 },
+              { key: 'today', label: '今日打开', count: qfCounts.today },
+              { key: 'favorite', label: '已标星', count: qfCounts.favorite },
+            ] as const
+          ).map((chip) => {
+            const active = quickFilter === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                data-testid={`qf-chip-${chip.key}`}
+                data-active={active ? '1' : '0'}
+                className={`luma-qf-chip${active ? ' active' : ''}${'danger' in chip && chip.danger ? ' warn' : ''}`}
+                onClick={() => {
+                  setCurrentPage(1);
+                  setQuickFilter((cur) => (cur === chip.key ? '' : chip.key));
+                }}
+              >
+                {'dot' in chip && chip.dot && <span className="luma-live-dot" />}
+                <span>{chip.label}</span>
+                <span className="luma-qf-count tabular-nums">{chip.count}</span>
+              </button>
+            );
+          })}
+
+          {hasActiveFilters && (
+            <>
+              <span className="luma-qf-sep" />
+              {activeProjectFilter !== null && (
+                <span className="luma-qf-active-tag" data-testid="active-filter-project">
+                  项目:{activeProjectFilter || '默认项目'}
+                  <X size={11} onClick={() => setActiveProjectFilter(null)} />
+                </span>
+              )}
+              {tagFilter && (
+                <span className="luma-qf-active-tag" data-testid="active-filter-tag">
+                  标签:{tagFilter}
+                  <X size={11} onClick={() => setTagFilter('')} />
+                </span>
+              )}
+              {kernelFilter && (
+                <span className="luma-qf-active-tag" data-testid="active-filter-kernel">
+                  内核:{kernelFilter}
+                  <X size={11} onClick={() => setKernelFilter('')} />
+                </span>
+              )}
+              {colorFilter !== null && (
+                <span className="luma-qf-active-tag" data-testid="active-filter-color">
+                  色标:{getProfileColorDot(colorFilter).label}
+                  <X size={11} onClick={() => setColorFilter(null)} />
+                </span>
+              )}
+              {search.trim() && (
+                <span className="luma-qf-active-tag" data-testid="active-filter-search">
+                  搜:{search.trim()}
+                  <X size={11} onClick={() => setSearch('')} />
+                </span>
+              )}
+              <button
+                type="button"
+                className="luma-qf-reset"
+                data-testid="reset-all-filters-btn"
+                onClick={resetAllFilters}
+              >
+                重置筛选
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {savedFilters.length > 0 && (
         <div
           data-testid="saved-filters-bar"
@@ -2736,14 +2862,7 @@ export const WindowsPage: React.FC = () => {
               type="link"
               size="small"
               style={{ padding: '0 4px', height: 22, fontSize: 12 }}
-              onClick={() => {
-                setStatusTab('all');
-                setSearch('');
-                setActiveProjectFilter(null);
-                setTagFilter('');
-                setKernelFilter('');
-                setColorFilter(null);
-              }}
+              onClick={resetAllFilters}
             >
               重置筛选
             </Button>

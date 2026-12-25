@@ -28,12 +28,16 @@ pub struct CdpTarget {
     pub ws_url: String,
 }
 
-fn connect(port: u16) -> Result<BufReader<TcpStream>> {
-    let s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT)?;
-    s.set_read_timeout(Some(TIMEOUT))?;
-    s.set_write_timeout(Some(TIMEOUT))?;
+fn connect_with_timeout(port: u16, timeout: Duration) -> Result<BufReader<TcpStream>> {
+    let s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
     s.set_nodelay(true)?;
     Ok(BufReader::new(s))
+}
+
+fn connect(port: u16) -> Result<BufReader<TcpStream>> {
+    connect_with_timeout(port, TIMEOUT)
 }
 
 fn headers(reader: &mut impl BufRead, status: &str) -> Result<Vec<(String, String)>> {
@@ -59,8 +63,8 @@ fn headers(reader: &mut impl BufRead, status: &str) -> Result<Vec<(String, Strin
     Ok(fields)
 }
 
-fn discover(port: u16, path: &str) -> Result<Value> {
-    let mut s = connect(port)?;
+fn discover_with_timeout(port: u16, path: &str, timeout: Duration) -> Result<Value> {
+    let mut s = connect_with_timeout(port, timeout)?;
     write!(
         s.get_mut(),
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
@@ -104,8 +108,13 @@ fn endpoint(url: &str) -> Result<(u16, &str)> {
     Ok((port, path))
 }
 
-pub fn list_page_targets(port: u16) -> Result<Vec<CdpTarget>> {
-    let data = discover(port, "/json/list")?;
+pub fn is_user_visible_tab_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
+}
+
+pub fn list_page_targets_with_timeout(port: u16, timeout: Duration) -> Result<Vec<CdpTarget>> {
+    let data = discover_with_timeout(port, "/json/list", timeout)?;
     Ok(data
         .as_array()
         .ok_or("无效的 CDP 页面列表")?
@@ -124,13 +133,21 @@ pub fn list_page_targets(port: u16) -> Result<Vec<CdpTarget>> {
         .collect())
 }
 
-pub fn browser_ws_url(port: u16) -> Result<String> {
-    let data = discover(port, "/json/version")?;
+pub fn list_page_targets(port: u16) -> Result<Vec<CdpTarget>> {
+    list_page_targets_with_timeout(port, TIMEOUT)
+}
+
+pub fn browser_ws_url_with_timeout(port: u16, timeout: Duration) -> Result<String> {
+    let data = discover_with_timeout(port, "/json/version", timeout)?;
     let url = data["webSocketDebuggerUrl"]
         .as_str()
         .ok_or("缺少 CDP 调试地址")?;
     endpoint(url)?;
     Ok(url.into())
+}
+
+pub fn browser_ws_url(port: u16) -> Result<String> {
+    browser_ws_url_with_timeout(port, TIMEOUT)
 }
 
 fn accept_key(key: &str) -> String {
@@ -633,5 +650,13 @@ mod tests {
         assert!(endpoint("ws://127.0.0.1:9222/devtools/browser/abc").is_ok());
         assert!(endpoint("ws://192.168.1.5:9222/x").is_err());
         assert!(endpoint("wss://127.0.0.1:9222/x").is_err());
+        assert!(is_user_visible_tab_url("https://example.com/shop"));
+        assert!(is_user_visible_tab_url("http://127.0.0.1:8080/test"));
+        assert!(!is_user_visible_tab_url(
+            "devtools://devtools/bundled/inspector.html"
+        ));
+        assert!(!is_user_visible_tab_url(
+            "chrome-extension://abcdef/background.html"
+        ));
     }
 }

@@ -280,6 +280,16 @@ export interface RunningSessionView {
   bridge: BridgeSnapshot | null;
   tabsCount: number;
   startedAt: number;
+  launchMs?: number | null;
+}
+
+export interface RunningTabItem {
+  profileId: number;
+  profileName: string;
+  serial: string;
+  targetId: string;
+  title: string;
+  url: string;
 }
 
 export interface SavedFilter {
@@ -435,6 +445,7 @@ export interface ProfileStatusEvent {
   pid?: number;
   tabsCount?: number;
   engineLabel?: string;
+  launchMs?: number | null;
   error?: string;
 }
 

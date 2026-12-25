@@ -83,6 +83,13 @@ export const ProxiesPage: React.FC = () => {
   const profiles = bootstrap?.profiles ?? [];
 
   useEffect(() => {
+    useBatchTaskStore.getState().setBulkBarCount(selectedIds.length);
+    return () => {
+      useBatchTaskStore.getState().setBulkBarCount(0);
+    };
+  }, [selectedIds.length]);
+
+  useEffect(() => {
     if (!batchOpen) return;
     if (!batchRaw.trim()) {
       setParsedPreview([]);

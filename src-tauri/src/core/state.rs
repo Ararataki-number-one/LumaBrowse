@@ -45,6 +45,7 @@ pub struct RunningSessionView {
     pub bridge: Option<BridgeSnapshot>,
     pub tabs_count: usize,
     pub started_at: u64,
+    pub launch_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -91,12 +92,14 @@ pub struct LiveBrowser {
     pub control: Mutex<Option<ChromeControl>>,
     pub tabs: Mutex<Vec<CdpTarget>>,
     pub started_at: u64,
+    pub launch_ms: AtomicU64,
 }
 
 impl LiveBrowser {
     pub fn view(&self) -> RunningSessionView {
         let bridge_snap = self.bridge.as_ref().map(|b| b.snapshot());
         let tabs_count = self.tabs.lock().unwrap().len();
+        let ms = self.launch_ms.load(Ordering::Acquire);
         RunningSessionView {
             profile_id: self.profile_id,
             engine_family: self.engine_family.clone(),
@@ -107,6 +110,7 @@ impl LiveBrowser {
             bridge: bridge_snap,
             tabs_count,
             started_at: self.started_at,
+            launch_ms: (ms > 0).then_some(ms),
         }
     }
 }
@@ -444,6 +448,7 @@ impl AppState {
         profile_id: u32,
         override_urls: Option<Vec<String>>,
     ) -> Result<RunningSessionView> {
+        let launch_started = Instant::now();
         // Per-profile RAII concurrency guard: prevents duplicate SingletonLock races & orphan bridges
         let _opening_guard = {
             let deadline = Instant::now() + Duration::from_secs(8);
@@ -591,6 +596,11 @@ impl AppState {
         let (child, control) = engines::spawn_engine(&profile, &spec)?;
         let pid = child.id();
         let alive = Arc::new(AtomicBool::new(true));
+        let initial_launch_ms = if cdp_port.is_none() {
+            launch_started.elapsed().as_millis().max(1) as u64
+        } else {
+            0
+        };
         let session = Arc::new(LiveBrowser {
             profile_id,
             engine_family: resolved.kind.as_str().into(),
@@ -602,6 +612,7 @@ impl AppState {
             control: Mutex::new(control),
             tabs: Mutex::new(Vec::new()),
             started_at: now(),
+            launch_ms: AtomicU64::new(initial_launch_ms),
         });
 
         {
@@ -647,6 +658,7 @@ impl AppState {
             let pending = cookies::take_pending(&self.data_dir, profile_id);
             self.spawn_cdp_worker(
                 port,
+                launch_started,
                 profile,
                 resolved.is_fingerprint_patched,
                 session,
@@ -718,9 +730,11 @@ impl AppState {
             });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_cdp_worker(
         self: &Arc<Self>,
         port: u16,
+        launch_started: Instant,
         profile: crate::core::model::Profile,
         is_fingerprint_patched: bool,
         session: Arc<LiveBrowser>,
@@ -740,15 +754,42 @@ impl AppState {
         let _ = thread::Builder::new()
             .name(format!("cdp-{}", session.profile_id))
             .spawn(move || {
-                // Wait up to 8s for loopback CDP endpoint to become ready
-                for _ in 0..40 {
+                // Adaptive short-step backoff for fast loopback CDP readiness (eliminates 200ms fixed tail lag)
+                const BACKOFF_MS: &[u64] = &[20, 25, 30, 40, 50, 60, 80, 100];
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let mut attempt = 0usize;
+                let mut ready = false;
+                while Instant::now() < deadline {
                     if !session.alive.load(Ordering::Acquire) {
                         return;
                     }
-                    if cdp::browser_ws_url(port).is_ok() {
+                    if cdp::browser_ws_url_with_timeout(port, Duration::from_millis(220)).is_ok() {
+                        ready = true;
                         break;
                     }
-                    thread::sleep(Duration::from_millis(200));
+                    let delay = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+                    attempt += 1;
+                    thread::sleep(Duration::from_millis(delay));
+                }
+                if ready {
+                    let elapsed_ms = launch_started.elapsed().as_millis().max(1) as u64;
+                    session.launch_ms.store(elapsed_ms, Ordering::Release);
+                    if let Some(ref handle) = app {
+                        let view = session.view();
+                        let _ = handle.emit(
+                            "profile-status-changed",
+                            json!({
+                                "profileId": session.profile_id,
+                                "running": true,
+                                "cdpPort": view.cdp_port,
+                                "bridgePort": view.bridge_port,
+                                "pid": view.pid,
+                                "tabsCount": view.tabs_count,
+                                "engineLabel": view.engine_label,
+                                "launchMs": elapsed_ms,
+                            }),
+                        );
+                    }
                 }
                 if !pending_cookies.is_empty() {
                     let _ = cdp::set_cookies(port, &pending_cookies);

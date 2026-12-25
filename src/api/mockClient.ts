@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.11.0',
+  version: '2.12.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -296,6 +296,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return out as T;
     }
     case 'list_profile_bookmarks':
+      return [] as T;
+    case 'list_all_running_tabs':
       return [] as T;
     case 'deduplicate_routes':
       return { removed: 0, kept: mockState.routes.length, remappedProfiles: 0 } as T;

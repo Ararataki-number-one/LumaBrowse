@@ -591,6 +591,16 @@ export const ProfileDetailDrawer: React.FC = () => {
                         >
                           {kernelMeta.modeTag}
                         </Tag>
+                        {runningSession?.launchMs ? (
+                          <Tag
+                            color="cyan"
+                            data-testid="drawer-launch-ms"
+                            className="tabular-nums"
+                            style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
+                          >
+                            就绪耗时 {runningSession.launchMs} ms
+                          </Tag>
+                        ) : null}
                       </div>
                       {!kernelMeta.isFingerprintPatched && profile.config.runtime === 'chromium' && (
                         <div style={{ marginTop: 4 }}>

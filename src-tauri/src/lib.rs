@@ -289,6 +289,7 @@ pub fn run() {
             commands::profiles::focus_profile,
             commands::profiles::list_running_window_rects,
             commands::profiles::arrange_windows,
+            commands::profiles::list_all_running_tabs,
             commands::profiles::list_profile_tabs,
             commands::profiles::create_profile_tab,
             commands::profiles::activate_profile_tab,

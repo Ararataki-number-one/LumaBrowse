@@ -577,9 +577,8 @@ pub fn open_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: u32,
-) -> Result<(), String> {
-    state.open_profile(Some(&app), id).map_err(err)?;
-    Ok(())
+) -> Result<crate::core::state::RunningSessionView, String> {
+    state.open_profile(Some(&app), id).map_err(err)
 }
 
 #[tauri::command]
@@ -638,6 +637,73 @@ pub fn arrange_windows(
     win32_layout::arrange_process_windows(&pids, &mode)
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningTabItem {
+    pub profile_id: u32,
+    pub profile_name: String,
+    pub serial: String,
+    pub target_id: String,
+    pub title: String,
+    pub url: String,
+}
+
+#[tauri::command]
+pub async fn list_all_running_tabs(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<RunningTabItem>, String> {
+    let targets: Vec<(u32, String, String, u16)> = {
+        let sessions = state.sessions.lock().unwrap();
+        let lib = state.library.read().unwrap();
+        sessions
+            .values()
+            .filter_map(|s| {
+                let port = s.cdp_port?;
+                let name = lib
+                    .get(s.profile_id)
+                    .map(|p| p.config.name.clone())
+                    .unwrap_or_else(|_| format!("窗口 #{}", s.profile_id));
+                let serial = format!("LB-{:03}", s.profile_id);
+                Some((s.profile_id, name, serial, port))
+            })
+            .collect()
+    };
+
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let futs = targets
+        .into_iter()
+        .map(|(profile_id, profile_name, serial, port)| {
+            tokio::task::spawn_blocking(move || {
+                let timeout = std::time::Duration::from_millis(380);
+                let Ok(pages) = cdp::list_page_targets_with_timeout(port, timeout) else {
+                    return Vec::new();
+                };
+                pages
+                    .into_iter()
+                    .filter(|t| cdp::is_user_visible_tab_url(&t.url))
+                    .map(|t| RunningTabItem {
+                        profile_id,
+                        profile_name: profile_name.clone(),
+                        serial: serial.clone(),
+                        target_id: t.id,
+                        title: t.title,
+                        url: t.url,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+
+    let results = futures_util::future::join_all(futs).await;
+    let mut all = Vec::new();
+    for res in results.into_iter().flatten() {
+        all.extend(res);
+    }
+    Ok(all)
+}
+
 #[tauri::command]
 pub fn list_profile_tabs(
     state: State<'_, Arc<AppState>>,
@@ -678,14 +744,17 @@ pub fn activate_profile_tab(
     profile_id: u32,
     target_id: String,
 ) -> Result<(), String> {
-    let port = state
-        .sessions
-        .lock()
-        .unwrap()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port)
-        .ok_or("窗口未运行或不支持 CDP")?;
-    cdp::activate_tab(port, &target_id).map_err(err)
+    let (port, pid) = {
+        let sessions = state.sessions.lock().unwrap();
+        let s = sessions.get(&profile_id).ok_or("窗口未运行或不支持 CDP")?;
+        let port = s.cdp_port.ok_or("窗口未运行或不支持 CDP")?;
+        (port, s.pid)
+    };
+    cdp::activate_tab(port, &target_id).map_err(err)?;
+    if !win32_layout::background_test_mode() {
+        let _ = win32_layout::focus_process_window(pid);
+    }
+    Ok(())
 }
 
 #[tauri::command]

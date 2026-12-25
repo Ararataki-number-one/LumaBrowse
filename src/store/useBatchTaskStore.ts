@@ -16,6 +16,7 @@ export interface BatchTaskState {
 interface BatchTaskStore {
   task: BatchTaskState | null;
   hoverPaused: boolean;
+  bulkBarCount: number;
   cancelHandler: (() => void) | null;
   startTask: (params: {
     id: string;
@@ -36,6 +37,7 @@ interface BatchTaskStore {
   cancelActiveTask: () => void;
   pauseAutoClear: () => void;
   resumeAutoClear: () => void;
+  setBulkBarCount: (count: number) => void;
   hideTask: () => void;
   clearTask: () => void;
 }
@@ -65,6 +67,7 @@ function scheduleAutoClear(taskId: string) {
 export const useBatchTaskStore = create<BatchTaskStore>((set, get) => ({
   task: null,
   hoverPaused: false,
+  bulkBarCount: 0,
   cancelHandler: null,
 
   startTask: ({ id, title, total, cancellable = false, detail, onCancel }) => {
@@ -142,6 +145,8 @@ export const useBatchTaskStore = create<BatchTaskStore>((set, get) => ({
       scheduleAutoClear(cur.id);
     }
   },
+
+  setBulkBarCount: (count) => set({ bulkBarCount: count }),
 
   hideTask: () =>
     set((state) => (state.task ? { task: { ...state.task, hidden: true } } : state)),

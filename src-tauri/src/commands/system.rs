@@ -337,17 +337,16 @@ fn redact_log_field(raw: &str) -> String {
             .unwrap_or(out.len());
         out.replace_range(pos..end, "[REDACTED_DPAPI]");
     }
-    // Redact Bearer tokens
-    while let Some(pos) = out.find("Bearer ") {
-        let tok_start = pos + 7;
+    // Redact all Bearer tokens on the line via advancing cursor
+    let mut bearer_from = 0;
+    while let Some(rel) = out[bearer_from..].find("Bearer ") {
+        let tok_start = bearer_from + rel + 7;
         let end = out[tok_start..]
             .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
             .map(|o| tok_start + o)
             .unwrap_or(out.len());
-        if &out[tok_start..end] == "[REDACTED]" {
-            break;
-        }
         out.replace_range(tok_start..end, "[REDACTED]");
+        bearer_from = tok_start + "[REDACTED]".len();
     }
     // Redact scheme://user:pass@host credential segments
     for scheme in ["http://", "https://", "socks5://", "socks4://"] {
@@ -1331,11 +1330,13 @@ mod tests {
         assert_eq!(rep.orphan_session_bytes, 4096);
 
         let redacted = redact_log_field(
-            "http://secretUser:secretPass@1.2.3.4:8080 Bearer tok_abc123 dpapi:v1:AAA111",
+            "Bearer tok_first_111 http://secretUser:secretPass@1.2.3.4:8080 Bearer tok_second_222 dpapi:v1:AAA111",
         );
         assert!(!redacted.contains("secretPass"));
-        assert!(!redacted.contains("tok_abc123"));
+        assert!(!redacted.contains("tok_first_111"));
+        assert!(!redacted.contains("tok_second_222"));
         assert!(!redacted.contains("AAA111"));
+        assert_eq!(redacted.matches("Bearer [REDACTED]").count(), 2);
 
         let _ = fs::remove_dir_all(&dir);
     }
