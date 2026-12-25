@@ -1,9 +1,9 @@
 {
-  "version": "3.1.0",
-  "tag": "v3.1.0",
-  "publishedAt": "2026-12-25T13:17:03Z",
-  "notes": "LumaBrowse v3.1.0：独立模块化个人工作台（Bento 桌面小组件画布）、内置视频下载（yt-dlp / FFmpeg 隔离 Cookie 与代理复用）、17 家主流网盘解析与纯 Rust 断点续传直链下载、统一传输队列与全仓库开源脱敏。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.1.0/LumaBrowse-v3.1.0-Windows-x64.zip",
-  "sha256": "ce61882c6529c3166e3f42ff73ac2b2bd6d5465a2dd3289fcfd2d4e655a1bf00",
-  "sizeBytes": 5365259
+    "version":  "3.2.0",
+    "tag":  "v3.2.0",
+    "publishedAt":  "2026-12-25T17:23:45Z",
+    "notes":  "# LumaBrowse v3.2.0 发布说明（LumaPocket Sync v2.0 手机互联 · 应用内自动更新 · 隔离窗口启动体检首页）\n发布日期：2026-12-26  \n构建架构：Tauri v2（100% 纯 Rust，零 C/C++ 编译依赖）+ React 19 + TypeScript + `@base-ui/react` + Tailwind CSS v4 (OKLCH) + `redb` + Windows DPAPI + `iroh 1.7.0` + `age 0.13.0` + Win11 DWM Mica Alt  \n分发形态：Windows x64 便携版（开源 MIT，本地优先，零云端账号绑定，零远程遥测）\n## 本次版本核心升级\n### 1. LumaPocket Sync v2.0 Phase 1（纯 Rust 端到端加密手机互联）\n- **100% 纯 Rust `iroh 1.7.0` P2P 加密通道**：配备纯 Rust RFC 9001 / RFC 9369 / QUIC Multipath 密码适配层，零 C 编译器、零 GPL/AGPL 静态依赖；Ed25519 设备私钥经 Windows DPAPI (`dpapi:v1:`) 加密落盘，同时支持局域网毫秒直连与公网 N0 DNS/Pkarr/Relay 自动打洞，并持久化信任设备的中继与直连地址以便双向快速回拨。\n- **扫码信任配对与防撞号接力**：内置纯 Rust 矢量 SVG 二维码（四主题下均带纯白静区高对比度），5 分钟一次性 CSPRNG 配对码 + 桌面端 Ed25519 公钥弹窗人工确认；未信任设备在握手层即以 QUIC `403` 严格拦截。支持 `device.info` / `env.list` / `env.pull` / `env.push` / `env.handoff_acquire`（导出实时 CDP Cookie 与打开标签并可自动关闭桌面窗防撞号）/ `vault.sync`（Base32 2FA 归一化、墓碑防复活、冲突保留 `（冲突副本）` 绝不丢密码），且桌面 46 项硬件指纹保持 **0 字节改动**。\n- **同 IP 加密代理隧道（`/lumapocket/proxy/1`）**：受信任手机端「电脑互通」浏览器可经 Iroh 加密流直接复用对应电脑隔离窗口的 `ProxyBridge` 出口（双端 100% 同出口 IP），内置严格 SSRF 护栏拦截回环/RFC1918/元数据与未授权环境探测；原本地 `127.0.0.1:17890` Control API 严格保持仅本机监听。\n- **标准 `age` 跨端离线加密包（`.lpenv`）**：采用开源标准 `age-encryption.org/...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.2.0/LumaBrowse-v3.2.0-Windows-x64.zip",
+    "sha256":  "b6333a669fa6eba01d43ff2a98188fb9deb21cf7ea27b18f43b13c20be261678",
+    "sizeBytes":  10745405
 }
