@@ -2,6 +2,13 @@
 
 All notable local releases of **LumaBrowse v2.x** (Tauri v2 pure Rust + React 19 + Ant Design v5 + redb + Windows DPAPI) are documented here.
 
+## [v2.14.0] - 2026-12-25
+- Added Cross-Profile Domain-Filtered Cookie Transfer (`copy_cookies_between_profiles` + lazy `CookieTransferModal.tsx`): reads live CDP cookies or offline DPAPI queue, filters by comma-separated domains/suffixes/paths, injects live via CDP or stages offline via DPAPI with strict zero-plaintext hygiene across DOM, toasts, and activity logs.
+- Added Online `redb` Database Compaction (`Storage::compact_database` + `compact_database` command + `DataPage` UI): reclaims freed B-tree pages with automatic post-compact `redb` + DPAPI integrity verification (measured **`4.03 MB → 572.0 KB`**, `-86.1%` real physical shrinkage).
+- Upgraded Named Saved Views in `WindowsPage` to persist all 9 filter & sort dimensions (`status`, `search`, `project`, `tag`, `kernel`, `color`, `quickFilter`, `sortField`, `sortDir`) across both `redb` and `localStorage` (`luma_saved_views_v1`).
+- Aligned Local Control API, `lumactl` CLI, and MCP Server with Bearer-authenticated `GET /api/tabs` (`/api/v1/tabs`) and `GET /api/system/integrity` (`/api/v1/system/integrity`), `lumactl tabs` / `lumactl integrity`, and 2 new MCP online tools (`11` total).
+- Verified **27 / 27** Rust tests and **15 / 15** automated suites PASS on first sweep (Cold Start **P50 `992 ms`**, 8-round real Chromium **`handleDrift: 0`**, Chromium 148 launch **`452–454 ms`**, 1,000-row scroll **`143.3 FPS`**, `Observed foreground activations: 0`).
+
 ## [v2.13.0] - 2026-12-25
 - Scaled LumaBrowse end-to-end to **1,000 profiles + 300 DPAPI proxies + 120 DPAPI 2FA accounts (840 live DPAPI ciphertexts)** with zero `O(N²)` regressions.
 - Added RAM-only `dpapi_cache` in `Storage` (reusing unchanged ciphertexts across 1,000-profile saves while keeping genuine DPAPI ciphertexts on disk) and lightweight `RawSecretsProjection` in `verify_redb_dpapi_health` (`840/840` live DPAPI decryptions in **`187 ms`**), plus `O(A)` `HashMap` indexing in `batch_save_accounts` and Rust 1,000-scale integrity unit test (`25/25` PASS).
