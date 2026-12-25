@@ -332,7 +332,7 @@ export const CloudDriveView: React.FC = () => {
                       <Badge variant={item.supportsDirectDownload ? 'accent' : 'success'}>
                         {item.providerName}
                       </Badge>
-                      <span className="truncate text-[12px] font-mono text-ink max-w-[440px]">
+                      <span className="min-w-0 flex-1 truncate text-[12px] font-mono text-ink">
                         {item.cleanUrl}
                       </span>
                       {item.extractCode && (
@@ -355,7 +355,7 @@ export const CloudDriveView: React.FC = () => {
                       {item.supportsDirectDownload && (
                         <Button
                           size="xs"
-                          variant="primary"
+                          variant="soft"
                           onClick={() => {
                             setDirectUrl(item.cleanUrl);
                             setMode('direct');
@@ -369,7 +369,7 @@ export const CloudDriveView: React.FC = () => {
                       {item.linkKind !== 'magnet' && (
                         <Button
                           size="xs"
-                          variant={item.supportsDirectDownload ? 'outline' : 'primary'}
+                          variant={item.supportsDirectDownload ? 'outline' : 'soft'}
                           onClick={() =>
                             void handleOpenInIsolatedProfile(
                               item.cleanUrl,

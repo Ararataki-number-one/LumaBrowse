@@ -214,6 +214,7 @@ export const CommandPalette: React.FC = () => {
       group: '个人工作台',
       title: '统一传输队列 — 视频与网盘实时下载',
       subtitle: '查看全部下载进度、速度、取消/重试与打开所在目录',
+      badge: '传输队列',
       icon: <HardDrive size={14} />,
       run: () => {
         close();

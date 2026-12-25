@@ -291,7 +291,12 @@ export const VideoDownloaderView: React.FC = () => {
 
             <Button
               size="sm"
-              variant={engine?.ytDlp.installed ? 'outline' : 'primary'}
+              variant="outline"
+              className={
+                !engine?.ytDlp.installed
+                  ? 'border-warning/35 bg-warning-soft/75 text-warning hover:bg-warning-soft hover:border-warning/50'
+                  : undefined
+              }
               loading={isInstallingNow}
               data-testid="video-install-ytdlp-btn"
               onClick={() => void handleInstallYtDlp()}
@@ -319,7 +324,7 @@ export const VideoDownloaderView: React.FC = () => {
             />
             <Button
               size="lg"
-              variant="primary"
+              variant="soft"
               loading={parsing}
               data-testid="video-parse-btn"
               onClick={() => void handleParse()}
@@ -442,7 +447,7 @@ export const VideoDownloaderView: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[13px] font-semibold text-ink">下载画质与输出规格预设</span>
                 <span className="text-[11.5px] text-ink-muted">
-                  可先「解析链接」预览标题/分辨率，也可直接选择规格一键开下
+                  可先「解析链接」预览标题/分辨率，也可直接选择规格一键下载
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">

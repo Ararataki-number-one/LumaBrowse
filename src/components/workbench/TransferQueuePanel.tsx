@@ -17,6 +17,7 @@ import { Badge, Button, SegmentedTabs, Tooltip, toast } from '../ui';
 export interface TransferQueuePanelProps {
   defaultFilter?: 'all' | 'video' | 'cloud';
   compact?: boolean;
+  hideTitle?: boolean;
   className?: string;
 }
 
@@ -34,6 +35,7 @@ const STATUS_META: Record<
 export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
   defaultFilter = 'all',
   compact = false,
+  hideTitle = false,
   className,
 }) => {
   const overview = useWorkbenchStore((s) => s.overview);
@@ -239,10 +241,12 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <HardDrive className="h-4 w-4 text-accent" />
-            <h3 className="m-0 text-[13.5px] font-semibold text-ink">统一传输队列</h3>
-          </div>
+          {!hideTitle && (
+            <div className="flex items-center gap-1.5">
+              <HardDrive className="h-4 w-4 text-accent" />
+              <h3 className="m-0 text-[13.5px] font-semibold text-ink">统一传输队列</h3>
+            </div>
+          )}
           {counts.active > 0 && (
             <Badge variant="accent" className="tabular-nums">
               {counts.active} 进行中

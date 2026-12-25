@@ -1,16 +1,16 @@
 # LumaBrowse v2.0 架构重塑总契约（Tauri v2 + React + Ant Design + 真 C++ 指纹内核）
 
 > **生成时间**：2026-12-24 23:03 (+08:00)  
-> **参考存档（严格只读，绝不修改）**：`C:\Users\ZQY\Documents\Codex\2026-12-22\LumaBrowse-v0.4`（v1.2.0）  
-> **新项目仓库**：`C:\Users\ZQY\Documents\Codex\2026-12-22\LumaBrowse-v2`  
-> **本地发布目录**：`C:\Users\ZQY\Documents\Codex\2026-12-22\LumaBrowse-v2.X.Y-Windows-x64\` 与同名 `.zip`（不动 GitHub）
+> **参考存档（严格只读，绝不修改）**：`<WORKSPACE>\LumaBrowse-v0.4`（v1.2.0）  
+> **新项目仓库**：`<WORKSPACE>\LumaBrowse-v2`  
+> **本地发布目录**：`<WORKSPACE>\LumaBrowse-v2.X.Y-Windows-x64\` 与同名 `.zip`
 
 ---
 
 ## 1. 本机实测编译与运行环境（所有工作窗口必读）
 
 - **OS**：Windows 11 x64，C 盘可用空间 ~32 GB（**必须全程复用唯一构建目录 `LumaBrowse-v2\src-tauri\target`，禁止在外部新建多个 target 目录浪费磁盘！**）
-- **Rust**：`C:\Users\ZQY\.cargo\bin\cargo.exe` / `rustc.exe`（`1.100.1`，默认工具链为 **`stable-x86_64-pc-windows-gnu`**，使用 Rust 内置 `rust-lld` 链接器；**本机未安装外置 `gcc`/`g++`/`cl.exe`**！执行 Cargo 命令前务必把 `C:\Users\ZQY\.cargo\bin` 加入 `PATH`）。
+- **Rust**：`%USERPROFILE%\.cargo\bin\cargo.exe` / `rustc.exe`（默认工具链为 **`stable-x86_64-pc-windows-gnu`**，使用 Rust 内置 `rust-lld` 链接器；执行 Cargo 命令前请确保 `%USERPROFILE%\.cargo\bin` 在 `PATH` 中）。
   - **关键选型红线（Zero-C-Compiler 原则）**：所有新增 Rust crate **必须是 100% 纯 Rust（不需要 C/C++ 编译器）**：
     - 桌面框架：`tauri = "2"`、`tauri-build = "2"`、`tauri-plugin-dialog`（验证 `x86_64-pc-windows-gnu` 编译，若 `tauri-winres` 因无 `windres` 报错则检查其配置/特性或用纯 Rust 方案确保 0 报错编译）。
     - 本地存储：**`redb = "2"`**（100% 纯 Rust ACID 嵌入式数据库，零 C 依赖）或原子 WAL JSON；**禁止引入需要 C 编译的 `rusqlite(bundled)`**！
@@ -22,13 +22,13 @@
 - **本机已有浏览器**：
   - `C:\Program Files\Google\Chrome\Application\chrome.exe`（Chrome 159）
   - `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
-  - Playwright Chromium 缓存位于 `C:\Users\ZQY\AppData\Local\ms-playwright\`
+  - Playwright Chromium 缓存位于 `%LOCALAPPDATA%\ms-playwright\`
 - **实测真实上游 C++ 指纹内核 GitHub Releases**：
   - **`adryfish/fingerprint-chromium`**（主力默认推荐 C++ 指纹内核）：最新 `150.0.7871.186` → `ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip`（184.8 MB）
   - **`daijro/camoucat`**（原 Camoufox，高风控 Gecko C++ 指纹内核）：最新 `v159.0-beta.52` → `camoucat-159.0-beta.52-win.x86_64.zip`（1.67 GB），注意可执行文件兼容检测 `camoucat.exe` 与 `camoufox.exe`！
 - **Codex CLI 混合协作规则**：
   - 常规/明确任务由工作窗口直接高质实现；
-  - 特别复杂的算法/底层难题（如并发桥接/深度 CDP/复杂反检测调优）可尝试调用 `C:\Users\ZQY\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe exec ...`，但若遇到额度上限或失败，**立即无缝切回工作窗口自行完成，绝不阻塞**！
+  - 特别复杂的算法/底层难题（如并发桥接/深度 CDP/复杂反检测调优）可辅以专业工具分析验证，但遇到外部依赖受限时立即由主工作流独立完成，绝不阻塞！
 
 ---
 

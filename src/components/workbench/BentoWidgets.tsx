@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowUpRight,
   Blocks,
   Cloud,
   Copy,
@@ -64,7 +63,6 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
   const startMediaDownload = useWorkbenchStore((s) => s.startMediaDownload);
   const refreshMediaEngine = useWorkbenchStore((s) => s.refreshMediaEngine);
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
-  const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
   const [url, setUrl] = useState('');
   const [profileId, setProfileId] = useState('0');
@@ -144,7 +142,7 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
   };
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col gap-3">
+    <div className="flex flex-1 min-h-0 flex-col gap-2.5">
       {/* Compact Engine Status Pills */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -179,7 +177,8 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
         {!engine?.ytDlp.installed && (
           <Button
             size="xs"
-            variant="soft"
+            variant="outline"
+            className="border-warning/35 bg-warning-soft/70 text-warning hover:bg-warning-soft"
             loading={installing || Boolean(toolProgress)}
             onClick={() => void handleInstallYtDlp()}
           >
@@ -206,7 +205,7 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
           />
           <Button
             size="sm"
-            variant="primary"
+            variant="soft"
             loading={parsing}
             data-testid="widget-video-parse-btn"
             onClick={() => void handleParse()}
@@ -215,30 +214,19 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
           </Button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Select
-            size="sm"
-            aria-label="复用隔离环境"
-            className="flex-1 min-w-0"
-            value={profileId}
-            onValueChange={(v) => setProfileId(v || '0')}
-            options={profileOptions}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="widget-video-expand-btn"
-            onClick={() => setWorkbenchView('video-downloader')}
-          >
-            <span>完整面板</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          </Button>
-        </div>
+        <Select
+          size="sm"
+          aria-label="复用隔离环境"
+          className="w-full"
+          value={profileId}
+          onValueChange={(v) => setProfileId(v || '0')}
+          options={profileOptions}
+        />
       </div>
 
       {/* Quick Format Presets or Parsed Preview */}
       {parsed ? (
-        <div className="mt-auto rounded-[9px] border border-hairline bg-subtle/60 p-2.5 flex flex-col gap-2">
+        <div className="flex flex-1 flex-col justify-between gap-2 rounded-[9px] border border-hairline bg-subtle/60 p-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[12.5px] font-semibold text-ink">{parsed.title}</span>
             <Badge variant="accent">{parsed.extractor}</Badge>
@@ -266,23 +254,17 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
                 </span>
               ) : null}
             </div>
-            <Button size="xs" variant="primary" onClick={() => void handleQuickDownload()}>
+            <Button size="xs" variant="soft" onClick={() => void handleQuickDownload()}>
               <Download className="h-3 w-3" />
               <span>下载</span>
             </Button>
           </div>
         </div>
       ) : (
-        <div className="mt-auto flex flex-col gap-2 rounded-[9px] border border-hairline bg-subtle/40 p-2.5">
+        <div className="flex flex-1 flex-col justify-between gap-2 rounded-[9px] border border-hairline bg-subtle/40 p-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-ink-secondary">快速画质规格</span>
-            <button
-              type="button"
-              onClick={() => setWorkbenchView('video-downloader')}
-              className="text-[11px] text-accent hover:underline cursor-pointer"
-            >
-              全部规格 →
-            </button>
+            <span className="text-[11px] font-medium text-ink-secondary">画质与输出规格</span>
+            <span className="text-[11px] text-ink-muted">支持 4K / 音频 / 字幕</span>
           </div>
           <div className="grid grid-cols-4 gap-1.5">
             {[
@@ -325,7 +307,6 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
 export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
   const startDirectDownload = useWorkbenchStore((s) => s.startDirectDownload);
   const overview = useWorkbenchStore((s) => s.overview);
-  const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
   const [rawText, setRawText] = useState('');
   const [parsedLinks, setParsedLinks] = useState<ParsedCloudLink[]>([]);
@@ -383,22 +364,22 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
   const quickWorkspaces = (overview?.cloudWorkspaces ?? []).slice(0, 6);
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-1 min-h-0 flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
           <Badge variant="success">17 家主流网盘</Badge>
           <Badge variant="default">口令提取码</Badge>
           <Badge variant="default">HTTP 断点续传</Badge>
         </div>
-        <Button
-          size="xs"
-          variant="outline"
-          data-testid="widget-cloud-expand-btn"
-          onClick={() => setWorkbenchView('cloud-drive')}
-        >
-          <span>完整面板</span>
-          <ArrowUpRight className="h-3 w-3" />
-        </Button>
+        {rawText.trim().length > 0 && (
+          <button
+            type="button"
+            onClick={() => setRawText('')}
+            className="text-[11px] text-ink-muted hover:text-ink cursor-pointer"
+          >
+            清空
+          </button>
+        )}
       </div>
 
       <Textarea
@@ -407,13 +388,13 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
         placeholder="粘贴任意网盘分享文本（自动提取链接与提取码）或 HTTP/HTTPS 直链..."
         value={rawText}
         onChange={(e) => setRawText(e.target.value)}
-        className="min-h-[82px] text-[12px] resize-none"
+        className="flex-1 min-h-[82px] text-[12px] resize-none"
       />
 
       {firstLink ? (
         <div
           data-testid="widget-cloud-result"
-          className="mt-auto rounded-[9px] border border-hairline bg-subtle/60 px-2.5 py-2 flex items-center justify-between gap-2"
+          className="rounded-[9px] border border-hairline bg-subtle/60 px-2.5 py-2 flex items-center justify-between gap-2 shrink-0"
         >
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
@@ -444,7 +425,7 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
             {firstLink.supportsDirectDownload ? (
               <Button
                 size="xs"
-                variant="primary"
+                variant="soft"
                 onClick={() => void handleDirectDownload(firstLink)}
               >
                 <Download className="h-3 w-3" />
@@ -453,7 +434,7 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
             ) : (
               <Button
                 size="xs"
-                variant="primary"
+                variant="soft"
                 onClick={() => void handleOpenIsolated(firstLink)}
               >
                 <ExternalLink className="h-3 w-3" />
@@ -463,11 +444,11 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
           </div>
         </div>
       ) : (
-        <div className="mt-auto flex flex-col gap-2 rounded-[9px] border border-hairline bg-subtle/40 p-2.5">
+        <div className="flex flex-col gap-2 rounded-[9px] border border-hairline bg-subtle/40 p-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span className="font-medium text-ink-secondary">常用网盘隔离直达</span>
             <span className="text-ink-muted">
-              {parsing ? '正在智能识别...' : '多账号按环境独立隔离'}
+              {parsing ? '正在智能识别...' : '粘贴口令即自动提取密码'}
             </span>
           </div>
           <div className="grid grid-cols-3 gap-1.5">
@@ -508,7 +489,6 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
   const cancelTransfer = useWorkbenchStore((s) => s.cancelTransfer);
   const retryTransfer = useWorkbenchStore((s) => s.retryTransfer);
   const openTransferLocation = useWorkbenchStore((s) => s.openTransferLocation);
-  const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
   const transfers = overview?.transfers ?? [];
   const limit = widget.size === 'XL' || widget.size === 'L' ? 5 : 2;
@@ -520,20 +500,16 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
   return (
     <div className="flex flex-1 min-h-0 flex-col justify-between gap-2">
       {visible.length === 0 ? (
-        <div className="flex flex-1 items-center justify-between gap-3 rounded-[9px] border border-dashed border-hairline bg-subtle/35 px-3 py-3">
+        <div className="flex flex-1 items-center justify-between gap-3 rounded-[9px] border border-dashed border-hairline bg-subtle/35 px-3 py-2.5">
           <div className="min-w-0">
             <div className="text-[12.5px] font-medium text-ink">传输队列空闲</div>
             <div className="text-[11px] text-ink-muted mt-0.5 truncate">
-              保存目录：{formatDisplayPath(overview?.downloadDir)}
+              在上方视频或网盘模块发起下载，进度与历史将实时汇总于此
             </div>
           </div>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => setWorkbenchView('transfers')}
-          >
-            打开全部队列
-          </Button>
+          <Badge variant="default" className="shrink-0 font-mono">
+            {formatDisplayPath(overview?.downloadDir)}
+          </Badge>
         </div>
       ) : (
         <div className="flex flex-col gap-1.5 overflow-y-auto">
@@ -614,17 +590,13 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
         </div>
       )}
 
-      <div className="flex items-center justify-between text-[11px] text-ink-muted pt-0.5">
-        <span className="tabular-nums">
-          共 {transfers.length} 条{activeCount > 0 ? ` · ${activeCount} 进行中` : ''}
+      <div className="flex items-center justify-between text-[11px] text-ink-muted pt-0.5 tabular-nums">
+        <span>
+          共 {transfers.length} 条任务{activeCount > 0 ? ` · ${activeCount} 进行中` : ' · 已同步'}
         </span>
-        <button
-          type="button"
-          onClick={() => setWorkbenchView('transfers')}
-          className="text-accent hover:underline cursor-pointer font-medium"
-        >
-          查看完整队列 →
-        </button>
+        <span className="font-mono truncate max-w-[180px]">
+          {formatDisplayPath(overview?.downloadDir)}
+        </span>
       </div>
     </div>
   );

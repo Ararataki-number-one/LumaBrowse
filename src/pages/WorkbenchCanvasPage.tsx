@@ -189,7 +189,7 @@ export const WorkbenchCanvasPage: React.FC = () => {
                 {editMode && <Badge variant="accent">布局编辑中</Badge>}
               </div>
               <div className="text-[11.5px] text-ink-muted leading-tight mt-0.5">
-                独立于浏览器的个人模块化桌面 · 自由增删小组件、拖拽排序与 S/M/L/XL 缩放
+                自由组合、拖拽排序与缩放，打造专属个人效率桌面
               </div>
             </div>
           </div>
@@ -300,7 +300,7 @@ export const WorkbenchCanvasPage: React.FC = () => {
         ) : (
           <div
             data-testid="bento-grid"
-            className="mx-auto grid max-w-[1440px] grid-cols-1 md:grid-cols-2 xl:grid-cols-4 auto-rows-[minmax(176px,auto)] grid-flow-dense gap-3.5 pb-6"
+            className="mx-auto grid max-w-[1440px] grid-cols-1 md:grid-cols-2 xl:grid-cols-4 auto-rows-[minmax(146px,auto)] grid-flow-dense gap-3.5 pb-6"
           >
             {activeBoard.widgets.map((widget: CanvasWidgetItem, idx: number) => {
               const sizeMeta = WIDGET_SIZE_META[widget.size] ?? WIDGET_SIZE_META.M;
@@ -354,80 +354,29 @@ export const WorkbenchCanvasPage: React.FC = () => {
                     isDropTarget && 'ring-2 ring-accent shadow-[0_0_0_3px_var(--luma-accent-soft)]'
                   )}
                 >
-                  {/* Widget Header */}
-                  <div className="flex items-center justify-between gap-2 pb-2.5 shrink-0">
-                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                      {editMode && (
+                  {/* Widget Header (2 clean rows in Edit Mode so S/1x1 titles NEVER clip) */}
+                  {editMode ? (
+                    <div className="flex flex-col gap-1.5 pb-2.5 shrink-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           title="拖拽排序"
                           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted hover:text-ink cursor-grab active:cursor-grabbing"
                         >
                           <GripVertical className="h-3.5 w-3.5" />
                         </span>
-                      )}
-                      <span className="inline-flex shrink-0 items-center">
-                        {renderWidgetHeaderIcon(widget.type)}
-                      </span>
-                      {editMode ? (
+                        <span className="inline-flex shrink-0 items-center">
+                          {renderWidgetHeaderIcon(widget.type)}
+                        </span>
                         <input
                           type="text"
+                          data-testid={`widget-title-input-${widget.id}`}
                           value={widget.title}
                           onChange={(e) =>
                             updateWidget(widget.id, { title: e.target.value.slice(0, 28) })
                           }
                           aria-label="编辑小组件标题"
-                          className="min-w-0 flex-1 rounded-[5px] border border-hairline bg-subtle/70 px-1.5 py-0.5 text-[12.5px] font-semibold text-ink outline-none focus:border-accent"
+                          className="min-w-[116px] flex-1 rounded-[5px] border border-hairline bg-subtle/70 px-2 py-0.5 text-[12.5px] font-semibold text-ink outline-none focus:border-accent"
                         />
-                      ) : (
-                        <h2 className="m-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">
-                          {widget.title}
-                        </h2>
-                      )}
-                    </div>
-
-                    {/* Right Header Actions: Normal vs Edit Mode */}
-                    {editMode ? (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <div
-                          className="inline-flex items-center rounded-[6px] border border-hairline bg-subtle p-0.5"
-                          role="group"
-                          aria-label="切换尺寸"
-                        >
-                          {SIZES.map((sz) => (
-                            <button
-                              key={sz}
-                              type="button"
-                              data-testid={`widget-size-${widget.id}-${sz}`}
-                              onClick={() => setWidgetSize(widget.id, sz)}
-                              className={cn(
-                                'h-5 min-w-[22px] rounded-[4px] px-1 text-[10.5px] font-semibold cursor-pointer transition-colors',
-                                widget.size === sz
-                                  ? 'bg-accent text-accent-fg'
-                                  : 'text-ink-muted hover:text-ink'
-                              )}
-                            >
-                              {sz}
-                            </button>
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          aria-label="向前移动"
-                          disabled={idx === 0}
-                          onClick={() => moveWidgetByOffset(widget.id, -1)}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-30 cursor-pointer"
-                        >
-                          <ArrowLeft className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="向后移动"
-                          disabled={idx === activeBoard.widgets.length - 1}
-                          onClick={() => moveWidgetByOffset(widget.id, 1)}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-30 cursor-pointer"
-                        >
-                          <ArrowRight className="h-3 w-3" />
-                        </button>
                         <button
                           type="button"
                           aria-label="移除小组件"
@@ -436,52 +385,99 @@ export const WorkbenchCanvasPage: React.FC = () => {
                             removeWidget(widget.id);
                             toast.info(`已移除「${widget.title}」`);
                           }}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                    ) : (
-                      <div className="flex items-center gap-1 shrink-0">
-                        {targetView && (
-                          <Tooltip content="展开完整专业模块">
-                            <button
-                              type="button"
-                              data-testid={`widget-expand-${widget.id}`}
-                              aria-label={`展开${widget.title}`}
-                              onClick={() => setWorkbenchView(targetView)}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
-                            >
-                              <Maximize2 className="h-3.5 w-3.5" />
-                            </button>
-                          </Tooltip>
-                        )}
-                      </div>
-                    )}
-                  </div>
 
-                  {/* Subtle Tone Bar in Edit Mode */}
-                  {editMode && (
-                    <div className="mb-2 flex items-center justify-between gap-2 rounded-[7px] bg-subtle/60 px-2 py-1 text-[10.5px] text-ink-muted">
-                      <span>色卡点缀</span>
-                      <div className="flex items-center gap-1.5">
-                        {TONE_SWATCHES.map((sw) => (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-[7px] bg-subtle/60 px-2 py-1">
+                        <div className="flex items-center gap-1">
+                          <div
+                            className="inline-flex items-center rounded-[6px] border border-hairline bg-canvas p-0.5"
+                            role="group"
+                            aria-label="切换尺寸"
+                          >
+                            {SIZES.map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                data-testid={`widget-size-${widget.id}-${sz}`}
+                                onClick={() => setWidgetSize(widget.id, sz)}
+                                className={cn(
+                                  'h-[18px] min-w-[20px] rounded-[4px] px-1 text-[10px] font-semibold cursor-pointer transition-colors',
+                                  widget.size === sz
+                                    ? 'bg-accent text-accent-fg'
+                                    : 'text-ink-muted hover:text-ink'
+                                )}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                          </div>
                           <button
-                            key={sw.id}
                             type="button"
-                            title={sw.label}
-                            aria-label={`切换到${sw.label}色`}
-                            onClick={() => setWidgetTone(widget.id, sw.id)}
-                            className={cn(
-                              'h-3.5 w-3.5 rounded-full cursor-pointer transition-transform',
-                              sw.dotClass,
-                              widget.tone === sw.id
-                                ? 'ring-2 ring-offset-1 ring-accent scale-110'
-                                : 'opacity-65 hover:opacity-100'
-                            )}
-                          />
-                        ))}
+                            aria-label="向前移动"
+                            disabled={idx === 0}
+                            onClick={() => moveWidgetByOffset(widget.id, -1)}
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowLeft className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="向后移动"
+                            disabled={idx === activeBoard.widgets.length - 1}
+                            onClick={() => moveWidgetByOffset(widget.id, 1)}
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {TONE_SWATCHES.map((sw) => (
+                            <button
+                              key={sw.id}
+                              type="button"
+                              title={sw.label}
+                              aria-label={`切换到${sw.label}色`}
+                              onClick={() => setWidgetTone(widget.id, sw.id)}
+                              className={cn(
+                                'h-3 w-3 rounded-full cursor-pointer transition-transform',
+                                sw.dotClass,
+                                widget.tone === sw.id
+                                  ? 'ring-2 ring-offset-1 ring-accent scale-110'
+                                  : 'opacity-65 hover:opacity-100'
+                              )}
+                            />
+                          ))}
+                        </div>
                       </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 pb-2 shrink-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span className="inline-flex shrink-0 items-center">
+                          {renderWidgetHeaderIcon(widget.type)}
+                        </span>
+                        <h2 className="m-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">
+                          {widget.title}
+                        </h2>
+                      </div>
+                      {targetView && (
+                        <Tooltip content="展开完整专业面板">
+                          <button
+                            type="button"
+                            data-testid={`widget-expand-${widget.id}`}
+                            aria-label={`展开${widget.title}`}
+                            onClick={() => setWorkbenchView(targetView)}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
+                          >
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          </button>
+                        </Tooltip>
+                      )}
                     </div>
                   )}
 

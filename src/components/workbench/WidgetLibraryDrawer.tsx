@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import {
   Blocks,
+  Check,
   Clock,
   Cloud,
   Film,
@@ -136,16 +137,17 @@ export const WidgetLibraryDrawer: React.FC<WidgetLibraryDrawerProps> = ({
         </span>
       }
       subtitle={`一切皆可模块化 — 当前画布「${activeBoard?.name ?? '主桌面'}」共 ${activeBoard?.widgets.length ?? 0} 个组件`}
+      bodyClassName="px-4 py-3"
     >
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-3.5">
         {/* Section 1: Modular Widget Catalog */}
-        <section className="flex flex-col gap-2.5">
+        <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-semibold text-ink">添加桌面小组件</span>
             <span className="text-[11px] text-ink-muted">支持 S / M / L / XL 自由缩放与拖拽排序</span>
           </div>
 
-          <div className="grid grid-cols-1 gap-2">
+          <div className="grid grid-cols-1 gap-1.5">
             {WIDGET_CATALOG.map((entry) => {
               const alreadyAdded = !entry.allowMultiple && existingTypes.has(entry.type);
               const sizeMeta = WIDGET_SIZE_META[entry.defaultSize];
@@ -154,21 +156,21 @@ export const WidgetLibraryDrawer: React.FC<WidgetLibraryDrawerProps> = ({
                   key={entry.type}
                   data-testid={`widget-catalog-${entry.type}`}
                   className={cn(
-                    'flex items-center justify-between gap-3 rounded-[10px] border border-hairline bg-subtle/50 px-3 py-2.5',
+                    'flex items-center justify-between gap-2.5 rounded-[10px] border border-hairline bg-subtle/50 px-2.5 py-2',
                     'hover:border-strong hover:bg-subtle transition-colors'
                   )}
                 >
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-canvas border border-hairline">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-canvas border border-hairline">
                       {renderCatalogIcon(entry.type)}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[13px] font-semibold text-ink">{entry.title}</span>
+                        <span className="text-[12.5px] font-semibold text-ink">{entry.title}</span>
                         <Badge variant="default">{sizeMeta.gridHint}</Badge>
                         <Badge variant="accent">{entry.badge}</Badge>
                       </div>
-                      <p className="m-0 mt-0.5 text-[11.5px] text-ink-muted leading-snug">
+                      <p className="m-0 mt-0.5 text-[11px] text-ink-muted leading-snug truncate">
                         {entry.subtitle}
                       </p>
                     </div>
@@ -180,8 +182,17 @@ export const WidgetLibraryDrawer: React.FC<WidgetLibraryDrawerProps> = ({
                     data-testid={`add-widget-btn-${entry.type}`}
                     onClick={() => handleAddFromCatalog(entry.type)}
                   >
-                    <Plus className="h-3 w-3" />
-                    <span>{alreadyAdded ? '已添加' : '添加'}</span>
+                    {alreadyAdded ? (
+                      <>
+                        <Check className="h-3 w-3 text-success" />
+                        <span>已添加</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3 w-3" />
+                        <span>添加</span>
+                      </>
+                    )}
                   </Button>
                 </div>
               );

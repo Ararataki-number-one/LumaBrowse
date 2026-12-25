@@ -57,22 +57,22 @@ export const WIDGET_SIZE_META: Record<
   S: {
     label: 'S',
     gridHint: '1×1 小砖',
-    spanClass: 'col-span-1 row-span-1 min-h-[176px]',
+    spanClass: 'col-span-1 row-span-1 min-h-[146px]',
   },
   M: {
     label: 'M',
     gridHint: '2×1 横条',
-    spanClass: 'col-span-1 md:col-span-2 row-span-1 min-h-[176px]',
+    spanClass: 'col-span-1 md:col-span-2 row-span-1 min-h-[146px]',
   },
   L: {
     label: 'L',
     gridHint: '2×2 卡片',
-    spanClass: 'col-span-1 md:col-span-2 row-span-2 min-h-[320px]',
+    spanClass: 'col-span-1 md:col-span-2 row-span-2 min-h-[296px]',
   },
   XL: {
     label: 'XL',
     gridHint: '4×2 宽幅',
-    spanClass: 'col-span-1 md:col-span-2 xl:col-span-4 row-span-2 min-h-[340px]',
+    spanClass: 'col-span-1 md:col-span-2 xl:col-span-4 row-span-2 min-h-[296px]',
   },
 };
 

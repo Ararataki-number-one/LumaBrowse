@@ -14,18 +14,35 @@ fn has_command(name: &str) -> bool {
 }
 
 fn find_windres() -> Option<PathBuf> {
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            let candidate = dir.join("windres.exe");
+    let names = ["windres.exe", "x86_64-w64-mingw32-windres.exe"];
+    if let Some(custom_bin) = env::var_os("LUMA_MINGW_BIN") {
+        let dir = PathBuf::from(custom_bin);
+        for name in names {
+            let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
     }
-    let fallback = PathBuf::from(
-        r"C:\Users\ZQY\Documents\Codex\2026-12-22\roxy-rust-github\work\mingw64\bin\windres.exe",
-    );
-    fallback.is_file().then_some(fallback)
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    for dir in [r"C:\msys64\mingw64\bin", r"C:\mingw64\bin"] {
+        for name in names {
+            let candidate = Path::new(dir).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn setup_windres_shim() {

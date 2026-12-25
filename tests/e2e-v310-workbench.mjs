@@ -176,20 +176,29 @@ async function invoke(page, cmd, args = {}) {
   return page.evaluate(({ c, a }) => window.__TAURI_INTERNALS__.invoke(c, a), { c: cmd, a: args });
 }
 
+const USER_HOME_NORM = os.homedir().replace(/\\/g, '/').toLowerCase();
+const USER_NAME_LOW = os.userInfo().username.toLowerCase();
+
 async function assertCleanLayout(page, label, report) {
-  const audit = await page.evaluate(() => {
-    const antNodes = document.querySelectorAll('[class*="ant-"]').length;
-    const htmlOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
-    const bodyText = document.body?.innerText || '';
-    const leaksPersonalPath = /C:\\Users\\ZQY/i.test(bodyText);
-    return {
-      antNodes,
-      htmlOverflow,
-      scrollWidth: document.documentElement.scrollWidth,
-      clientWidth: document.documentElement.clientWidth,
-      leaksPersonalPath,
-    };
-  });
+  const audit = await page.evaluate(
+    ({ homeNorm, userLow }) => {
+      const antNodes = document.querySelectorAll('[class*="ant-"]').length;
+      const htmlOverflow =
+        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+      const bodyTextNorm = (document.body?.innerText || '').replace(/\\/g, '/').toLowerCase();
+      const leaksPersonalPath =
+        (homeNorm.length > 3 && bodyTextNorm.includes(homeNorm)) ||
+        (userLow.length > 1 && bodyTextNorm.includes(`/users/${userLow}`));
+      return {
+        antNodes,
+        htmlOverflow,
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        leaksPersonalPath,
+      };
+    },
+    { homeNorm: USER_HOME_NORM, userLow: USER_NAME_LOW }
+  );
   report.layoutAudits[label] = audit;
   if (audit.antNodes !== 0) {
     throw new Error(`Found ${audit.antNodes} .ant-* nodes on ${label}`);
@@ -200,7 +209,7 @@ async function assertCleanLayout(page, label, report) {
     );
   }
   if (audit.leaksPersonalPath) {
-    throw new Error(`Personal path C:\\Users\\ZQY leaked into visible DOM on ${label}!`);
+    throw new Error(`Personal user home path leaked into visible DOM on ${label}!`);
   }
 }
 
@@ -333,6 +342,8 @@ async function main() {
     const boot0 = await invoke(page, 'get_bootstrap_state');
     const fpJp = await invoke(page, 'generate_fingerprint', { os: 'windows', current: null, scope: 'all', alignKernelMajor: '148' });
     const fpUs = await invoke(page, 'generate_fingerprint', { os: 'macos', current: null, scope: 'all', alignKernelMajor: '148' });
+    fpJp.timezone = 'Asia/Tokyo';
+    fpUs.timezone = 'America/Los_Angeles';
     await invoke(page, 'save_profile', {
       id: 0,
       count: 1,

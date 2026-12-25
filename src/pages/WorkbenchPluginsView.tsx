@@ -87,7 +87,7 @@ export const WorkbenchTransfersView: React.FC = () => {
           </div>
         </div>
 
-        <TransferQueuePanel defaultFilter="all" />
+        <TransferQueuePanel defaultFilter="all" hideTitle />
       </div>
     </div>
   );

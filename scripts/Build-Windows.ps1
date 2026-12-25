@@ -8,11 +8,18 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $tauriDir = Join-Path $project 'src-tauri'
 
-# Ensure standard Rust toolchain + binutils are on PATH without touching external target directories
-$extraPaths = @(
-    "$env:USERPROFILE\.cargo\bin",
-    'C:\Users\ZQY\Documents\Codex\2026-12-22\roxy-rust-github\work\mingw64\bin'
-) | Where-Object { Test-Path $_ }
+# Ensure standard Rust toolchain + optional MinGW binutils are on PATH without touching external target directories
+$candidatePaths = @(
+    "$env:USERPROFILE\.cargo\bin"
+)
+if ($env:LUMA_MINGW_BIN) {
+    $candidatePaths += $env:LUMA_MINGW_BIN
+}
+$candidatePaths += @(
+    'C:\msys64\mingw64\bin',
+    'C:\mingw64\bin'
+)
+$extraPaths = $candidatePaths | Where-Object { $_ -and (Test-Path $_) }
 if ($extraPaths.Count -gt 0) {
     $env:PATH = ($extraPaths -join ';') + ';' + $env:PATH
 }

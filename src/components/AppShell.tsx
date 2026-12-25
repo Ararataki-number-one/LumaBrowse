@@ -186,7 +186,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const setActiveBoard = useWorkbenchCanvasStore((s) => s.setActiveBoard);
   const createBoard = useWorkbenchCanvasStore((s) => s.createBoard);
   const deleteBoard = useWorkbenchCanvasStore((s) => s.deleteBoard);
-  const setLibraryDrawerOpen = useWorkbenchCanvasStore((s) => s.setLibraryDrawerOpen);
 
   const activeTransfersCount = useMemo(
     () =>
@@ -449,12 +448,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     badge?: number;
     badgeActive?: boolean;
   }> = [
-    {
-      key: 'canvas',
-      label: '桌面画布',
-      icon: <LayoutDashboard size={15} strokeWidth={1.75} />,
-      badge: activeBoard?.widgets.length,
-    },
     {
       key: 'video-downloader',
       label: '视频下载',
@@ -776,37 +769,32 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </>
         ) : (
           <>
-            {/* Independent Personal Workbench Sidebar */}
-            <div className={cn('shrink-0 pb-2.5 pt-0.5', sidebarCollapsed ? 'px-2.5' : 'px-3')}>
-              <Tooltip content={sidebarCollapsed ? '添加桌面小组件' : undefined} side="right">
-                <button
-                  type="button"
-                  aria-label="添加小组件"
-                  data-testid="wb-sidebar-add-widget-btn"
-                  onClick={() => {
-                    setWorkbenchView('canvas');
-                    setLibraryDrawerOpen(true);
-                  }}
-                  className={cn(
-                    'flex w-full items-center justify-center gap-1.5 rounded-[9px] bg-cta text-cta-fg font-medium',
-                    'shadow-[var(--luma-inset-highlight)] transition-[background-color,transform] duration-140',
-                    'hover:bg-cta-hover active:scale-[0.98] cursor-pointer select-none',
-                    sidebarCollapsed ? 'h-8 px-0' : 'h-8 px-3 text-[12.5px]'
-                  )}
-                >
-                  <Plus size={15} strokeWidth={2.3} />
-                  {!sidebarCollapsed && <span className="flex-1 text-left">添加小组件</span>}
-                </button>
-              </Tooltip>
-            </div>
-
+            {/* Independent Personal Workbench Sidebar (single active highlight, zero duplicate primary CTA) */}
             <nav
               aria-label="工作台导航"
               className={cn(
-                'flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5',
+                'flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5 pt-0.5',
                 sidebarCollapsed ? 'px-2' : 'px-2.5'
               )}
             >
+              {sidebarCollapsed && (
+                <Tooltip content="桌面画布" side="right">
+                  <button
+                    type="button"
+                    data-wb-nav="canvas"
+                    aria-label="桌面画布"
+                    onClick={() => setWorkbenchView('canvas')}
+                    className={cn(
+                      'flex h-9 w-full items-center justify-center rounded-[8px] transition-colors cursor-pointer',
+                      workbenchView === 'canvas'
+                        ? 'bg-canvas text-accent shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
+                        : 'text-ink-muted border border-transparent hover:bg-hover/70 hover:text-ink'
+                    )}
+                  >
+                    <LayoutDashboard size={15} strokeWidth={1.75} />
+                  </button>
+                </Tooltip>
+              )}
               {/* Multi-Board Switcher */}
               {!sidebarCollapsed && (
                 <div className="flex flex-col gap-0.5 pb-1">
