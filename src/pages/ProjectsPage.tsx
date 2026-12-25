@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { App as AntApp, Button, Empty, Input, Modal, Popconfirm, Select, Space, Tag } from 'antd';
+import { App as AntApp, Button, Input, Modal, Popconfirm, Select, Space, Tag } from 'antd';
 import {
   ArrowUpRight,
   Edit3,
@@ -15,6 +15,7 @@ import { api } from '../api/client';
 import type { LayoutMode, ProjectSummary } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
+import { LumaEmptyState } from '../components/LumaEmptyState';
 
 const LAYOUT_OPTIONS: Array<{ value: LayoutMode; label: string }> = [
   { value: 'grid', label: '智能网格' },
@@ -106,7 +107,15 @@ export const ProjectsPage: React.FC = () => {
       </div>
 
       {projects.length === 0 ? (
-        <Empty description="暂无项目" />
+        <LumaEmptyState
+          testId="projects-empty-state"
+          icon={<FolderKanban size={22} />}
+          title="尚未创建业务项目"
+          description="按店铺、地区或业务线组织隔离浏览器窗口，并配置专属默认排列方式。"
+          ctaLabel="新建项目"
+          ctaIcon={<Plus size={14} />}
+          onCta={() => setCreateOpen(true)}
+        />
       ) : (
         <div
           style={{
@@ -177,6 +186,7 @@ export const ProjectsPage: React.FC = () => {
                       <Button
                         size="small"
                         type="text"
+                        aria-label={`重命名项目 ${pr.label}`}
                         icon={<Edit3 size={13} />}
                         onClick={() => {
                           setRenameTarget(pr);
@@ -192,7 +202,13 @@ export const ProjectsPage: React.FC = () => {
                           message.success(`已删除项目「${pr.label}」`);
                         }}
                       >
-                        <Button size="small" type="text" danger icon={<Trash2 size={13} />} />
+                        <Button
+                          size="small"
+                          type="text"
+                          danger
+                          aria-label={`删除项目 ${pr.label}`}
+                          icon={<Trash2 size={13} />}
+                        />
                       </Popconfirm>
                     </>
                   )}

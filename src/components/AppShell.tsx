@@ -99,6 +99,39 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       if (document.body.dataset.lumaRecordingShortcut === '1') return;
       const editable = isEditableElement(e.target);
 
+      if (e.key === 'Escape') {
+        const openPopup = document.querySelector(
+          '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden)'
+        );
+        if (openPopup) return;
+        const modals = Array.from(
+          document.querySelectorAll<HTMLElement>('.ant-modal-wrap')
+        ).filter((m) => window.getComputedStyle(m).display !== 'none');
+        if (modals.length > 0) {
+          const topModal = modals[modals.length - 1];
+          if (!topModal.contains(document.activeElement)) {
+            const closeBtn = topModal.querySelector<HTMLButtonElement>('.ant-modal-close');
+            if (closeBtn) {
+              e.preventDefault();
+              closeBtn.click();
+            }
+          }
+          return;
+        }
+        const drawers = Array.from(document.querySelectorAll<HTMLElement>('.ant-drawer-open'));
+        if (drawers.length > 0) {
+          const topDrawer = drawers[drawers.length - 1];
+          if (!topDrawer.contains(document.activeElement)) {
+            const closeBtn = topDrawer.querySelector<HTMLButtonElement>('.ant-drawer-close');
+            if (closeBtn) {
+              e.preventDefault();
+              closeBtn.click();
+            }
+          }
+          return;
+        }
+      }
+
       if (matchesShortcut(e, shortcuts.commandPalette)) {
         e.preventDefault();
         setCommandPaletteOpen(true);
@@ -110,6 +143,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         return;
       }
       if (editable) return;
+      const hasOpenOverlay =
+        Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap')).some(
+          (m) => window.getComputedStyle(m).display !== 'none'
+        ) || document.querySelector('.ant-drawer-open') !== null;
+      if (hasOpenOverlay) return;
 
       if (matchesShortcut(e, shortcuts.newProfile)) {
         e.preventDefault();
@@ -249,6 +287,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         key={item.key}
         type="button"
         data-nav={item.key}
+        aria-label={item.label}
         className={`luma-nav-item${active ? ' active' : ''}`}
         onClick={() => setPage(item.key)}
       >
@@ -310,6 +349,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <Button
               type="primary"
               className="luma-cta-btn"
+              aria-label="创建窗口"
               data-testid="sidebar-create-btn"
               onClick={openCreateProfile}
             >

@@ -209,6 +209,7 @@ export const ActivityDrawer: React.FC = () => {
                       <Button
                         type="text"
                         size="small"
+                        aria-label="复制日志详情"
                         data-testid={`activity-copy-${item.id}`}
                         icon={<Copy size={12} />}
                         style={{ width: 22, height: 22, padding: 0 }}

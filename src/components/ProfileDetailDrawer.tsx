@@ -1263,9 +1263,20 @@ export const ProfileDetailDrawer: React.FC = () => {
                         <Button size="small" onClick={() => void handleExportCookies('json')}>
                           导出 JSON
                         </Button>
-                        <Button size="small" icon={<RefreshCw size={12} />} loading={cookiesLoading} onClick={() => void loadCookies()} />
+                        <Button
+                          size="small"
+                          aria-label="刷新 Cookie 列表"
+                          icon={<RefreshCw size={12} />}
+                          loading={cookiesLoading}
+                          onClick={() => void loadCookies()}
+                        />
                         <Popconfirm title="清空全部 Cookie？" onConfirm={() => void handleClearCookies()}>
-                          <Button size="small" danger icon={<Trash2 size={12} />} />
+                          <Button
+                            size="small"
+                            danger
+                            aria-label="清空全部 Cookie"
+                            icon={<Trash2 size={12} />}
+                          />
                         </Popconfirm>
                       </Space>
                     </div>
@@ -1448,6 +1459,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                                 <Button
                                   size="small"
                                   type="text"
+                                  aria-label={`打开书签 ${bm.title}`}
                                   icon={<ExternalLink size={13} />}
                                   onClick={async () => {
                                     await api.createProfileTab(profile.id, bm.url);
@@ -1460,6 +1472,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                               size="small"
                               type="text"
                               danger
+                              aria-label={`删除书签 ${bm.title}`}
                               data-testid={`drawer-bm-del-${idx}`}
                               icon={<Trash2 size={13} />}
                               loading={bmSaving}

@@ -404,7 +404,12 @@ export const KernelsPage: React.FC = () => {
                         message.success('已删除托管内核');
                       }}
                     >
-                      <Button size="small" danger icon={<Trash2 size={13} />} />
+                      <Button
+                        size="small"
+                        danger
+                        aria-label={`卸载内核 ${k.name}`}
+                        icon={<Trash2 size={13} />}
+                      />
                     </Popconfirm>
                   </Space>
                 </div>

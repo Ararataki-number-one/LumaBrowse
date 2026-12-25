@@ -1113,7 +1113,9 @@ code,
 .luma-context-menu {
   position: fixed;
   z-index: 1200;
-  width: 218px;
+  width: 222px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: 11px;
   background: var(--luma-bg-elevated);
@@ -1151,7 +1153,7 @@ code,
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 7px 9px;
+  padding: 6px 9px;
   border-radius: 7px;
   border: none;
   background: transparent;
@@ -1921,4 +1923,138 @@ code,
   .luma-skel-kpi-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* v2.15.0: Commercial-Grade Empty State Card */
+.luma-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 28px 20px;
+  margin: 8px auto;
+  max-width: 440px;
+  border-radius: 14px;
+  background: var(--luma-bg-subtle);
+  border: 1px dashed var(--luma-border-strong);
+}
+
+.luma-empty-card.compact {
+  padding: 18px 16px;
+  gap: 6px;
+}
+
+.luma-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--luma-accent-soft);
+  color: var(--luma-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.luma-empty-title {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--luma-text-primary);
+  line-height: 1.35;
+}
+
+.luma-empty-desc {
+  font-size: 12.5px;
+  color: var(--luma-text-muted);
+  line-height: 1.55;
+  max-width: 360px;
+}
+
+/* v2.15.0: Side-by-Side 46-Item Fingerprint Compare Modal */
+.luma-fp-compare-banner {
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--luma-border);
+  background: var(--luma-bg-subtle);
+}
+
+.luma-fp-compare-banner.danger {
+  background: rgba(225, 29, 72, 0.06);
+  border-color: rgba(225, 29, 72, 0.34);
+}
+
+.luma-fp-compare-banner.ok {
+  background: rgba(22, 163, 74, 0.07);
+  border-color: rgba(22, 163, 74, 0.34);
+}
+
+.luma-fp-compare-banner.warn {
+  background: rgba(217, 119, 6, 0.07);
+  border-color: rgba(217, 119, 6, 0.34);
+}
+
+.luma-fp-compare-table-wrap {
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--luma-border);
+  border-radius: 10px;
+  background: var(--luma-bg-canvas);
+}
+
+.luma-fp-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.luma-fp-compare-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--luma-bg-subtle);
+  border-bottom: 1px solid var(--luma-border);
+  color: var(--luma-text-secondary);
+  font-weight: 600;
+}
+
+.luma-fp-compare-table tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--luma-border);
+  color: var(--luma-text-primary);
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.luma-fp-compare-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.luma-fp-compare-table tbody tr.is-collision td {
+  background: rgba(225, 29, 72, 0.055);
+}
+
+[data-theme='dark'] .luma-fp-compare-table tbody tr.is-collision td {
+  background: rgba(225, 29, 72, 0.14);
+}
+
+/* v2.15.0: Restrained Keyboard-Only A11y Focus Ring (:focus-visible) */
+.luma-shell button:focus-visible,
+.luma-shell [role='button']:focus-visible,
+.luma-shell a:focus-visible,
+.luma-shell input[type='checkbox']:focus-visible,
+.ant-modal button:focus-visible,
+.ant-drawer button:focus-visible {
+  outline: 2px solid var(--luma-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--luma-accent-soft);
+}
+
+.luma-shell button:focus:not(:focus-visible),
+.ant-modal button:focus:not(:focus-visible),
+.ant-drawer button:focus:not(:focus-visible) {
+  outline: none;
 }

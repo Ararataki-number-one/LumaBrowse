@@ -233,6 +233,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
               type="button"
               data-testid={`color-dot-btn-${p.id}`}
               data-color-id={p.color || 0}
+              aria-label={`色彩标记：${dotMeta.label}`}
               title={`色彩标记：${dotMeta.label}（右键可快速改色）`}
               className={`luma-color-dot-trigger${p.color > 0 ? ' has-color' : ''}`}
               onClick={(e) => {
@@ -396,6 +397,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           <button
             type="button"
             className="luma-vicon-btn"
+            aria-label={`查看 ${p.config.name} 详情`}
             title="查看实时详情 / 标签页 / Cookie"
             onClick={() => onInspect(p.id, 'overview')}
           >
@@ -404,6 +406,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           <button
             type="button"
             className="luma-vicon-btn"
+            aria-label={`切换 ${p.config.name} 代理`}
             title="快速切换代理"
             onClick={() => onOpenProxyModal(p)}
           >
@@ -412,6 +415,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           <button
             type="button"
             className="luma-vicon-btn"
+            aria-label={`更多操作 ${p.config.name}`}
             title="更多操作"
             onClick={(e) => {
               e.stopPropagation();

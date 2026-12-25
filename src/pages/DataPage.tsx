@@ -924,7 +924,12 @@ export const DataPage: React.FC = () => {
             }))}
           />
           <Space size={6}>
-            <Switch size="small" checked={encryptBackup} onChange={setEncryptBackup} />
+            <Switch
+              size="small"
+              aria-label="DPAPI 加密导出"
+              checked={encryptBackup}
+              onChange={setEncryptBackup}
+            />
             <span style={{ fontSize: 12.5 }}>DPAPI 加密导出</span>
           </Space>
           <Button icon={<Download size={14} />} onClick={() => void handleExportProfileBackup()}>

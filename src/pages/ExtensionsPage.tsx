@@ -19,6 +19,7 @@ import { api, isTauriRuntime } from '../api/client';
 import type { ExtensionEntry } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { formatProfileCode } from '../theme/tokens';
+import { LumaEmptyState } from '../components/LumaEmptyState';
 
 export const ExtensionsPage: React.FC = () => {
   const { message } = AntApp.useApp();
@@ -307,7 +308,13 @@ export const ExtensionsPage: React.FC = () => {
               message.success('已从扩展库移除');
             }}
           >
-            <Button size="small" type="text" danger icon={<Trash2 size={14} />} />
+            <Button
+              size="small"
+              type="text"
+              danger
+              aria-label={`移除扩展 ${e.name}`}
+              icon={<Trash2 size={14} />}
+            />
           </Popconfirm>
         </Space>
       ),
@@ -365,12 +372,36 @@ export const ExtensionsPage: React.FC = () => {
           }}
           pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 个扩展` }}
           locale={{
-            emptyText: (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="扩展库为空，支持纯 Rust 安全解包 .crx 或导入含 manifest.json 的扩展目录"
-              />
-            ),
+            emptyText:
+              extensions.length === 0 ? (
+                <LumaEmptyState
+                  testId="extensions-empty-state"
+                  compact
+                  icon={<Puzzle size={20} />}
+                  title="扩展中心为空"
+                  description="支持纯 Rust 防 ZipSlip 安全解包 .crx 扩展或导入本地解压目录，并一键批量挂载至多窗口。"
+                  ctaLabel="导入 .crx 扩展包"
+                  ctaIcon={<PackagePlus size={14} />}
+                  ctaTestId="extensions-empty-crx-btn"
+                  onCta={() => void handleImportCrx()}
+                  secondaryLabel="导入已解压目录"
+                  secondaryIcon={<FolderOpen size={14} />}
+                  onSecondary={() => void handleImportFolder()}
+                />
+              ) : (
+                <LumaEmptyState
+                  testId="extensions-empty-filtered"
+                  compact
+                  icon={<Search size={20} />}
+                  title="没有匹配的扩展"
+                  description="尝试清除搜索词或分组筛选。"
+                  ctaLabel="清空筛选条件"
+                  onCta={() => {
+                    setSearch('');
+                    setGroupFilter('');
+                  }}
+                />
+              ),
           }}
         />
       </div>

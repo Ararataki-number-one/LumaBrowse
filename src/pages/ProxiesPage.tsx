@@ -2,7 +2,6 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp,
   Button,
-  Empty,
   Input,
   Modal,
   Popconfirm,
@@ -36,6 +35,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
 import { COUNTRY_NAMES, formatProfileCode } from '../theme/tokens';
 import { CountryFlagCircle } from '../components/BrandLogo';
+import { LumaEmptyState } from '../components/LumaEmptyState';
 
 function extractProxyHostPort(display: string): string {
   if (!display) return '';
@@ -619,11 +619,18 @@ export const ProxiesPage: React.FC = () => {
                 同步({boundCnt})
               </Button>
             )}
-            <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openSingleModal(r)} />
+            <Button
+              size="small"
+              type="text"
+              aria-label={`编辑代理 ${r.name}`}
+              icon={<Edit3 size={13} />}
+              onClick={() => openSingleModal(r)}
+            />
             <Button
               size="small"
               type="text"
               danger
+              aria-label={`删除代理 ${r.name}`}
               title={`删除代理「${r.name}」`}
               icon={<Trash2 size={13} />}
               onClick={() => {
@@ -843,9 +850,38 @@ export const ProxiesPage: React.FC = () => {
             },
           }}
           locale={{
-            emptyText: (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="代理库为空，支持多格式一键粘贴导入" />
-            ),
+            emptyText:
+              routes.length === 0 ? (
+                <LumaEmptyState
+                  testId="proxies-empty-state"
+                  compact
+                  icon={<Globe size={20} />}
+                  title="代理池为空"
+                  description="支持 HTTP / SOCKS5 多格式一键粘贴批量导入，账密自动由 Windows DPAPI 硬件级加密存储。"
+                  ctaLabel="智能批量导入代理"
+                  ctaIcon={<Upload size={14} />}
+                  ctaTestId="proxies-empty-import-btn"
+                  onCta={() => setBatchOpen(true)}
+                  secondaryLabel="添加单条"
+                  secondaryIcon={<Plus size={14} />}
+                  onSecondary={() => openSingleModal()}
+                />
+              ) : (
+                <LumaEmptyState
+                  testId="proxies-empty-filtered"
+                  compact
+                  icon={<Search size={20} />}
+                  title="暂无匹配的代理线路"
+                  description="请尝试清除搜索词、分组、国家或连通状态筛选条件。"
+                  ctaLabel="清空筛选条件"
+                  onCta={() => {
+                    setSearch('');
+                    setGroupFilter('__all__');
+                    setCountryFilter('');
+                    setHealthFilter('');
+                  }}
+                />
+              ),
           }}
         />
       </div>

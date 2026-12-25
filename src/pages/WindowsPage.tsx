@@ -15,7 +15,6 @@ import {
   Checkbox,
   Divider,
   Dropdown,
-  Empty,
   Input,
   Modal,
   Popover,
@@ -40,6 +39,7 @@ import {
   CopyPlus,
   Download,
   Edit3,
+  GitCompareArrows,
   Globe,
   GripVertical,
   Info,
@@ -79,6 +79,7 @@ import {
   inferCountryCode,
 } from '../theme/tokens';
 import { EnvChainBadge } from '../components/BrandLogo';
+import { LumaEmptyState } from '../components/LumaEmptyState';
 import {
   LiveKernelTrafficCell,
   MemoActionCell,
@@ -89,6 +90,11 @@ import { isEditableElement } from '../utils/shortcuts';
 
 const VirtualWindowsTable = lazy(() =>
   import('../components/VirtualWindowsTable').then((m) => ({ default: m.VirtualWindowsTable }))
+);
+const FingerprintCompareModal = lazy(() =>
+  import('../components/FingerprintCompareModal').then((m) => ({
+    default: m.FingerprintCompareModal,
+  }))
 );
 
 const BatchCloneModal = lazy(() =>
@@ -448,9 +454,10 @@ export const WindowsPage: React.FC = () => {
   const [selectedRouteIds, setSelectedRouteIds] = useState<string[]>([]);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
 
-  // v2.8.0: Batch Clone, Bulk Bookmarks, Empty Trash & v2.14.0 Cookie Transfer
+  // v2.8.0: Batch Clone, Bulk Bookmarks, Empty Trash, v2.14.0 Cookie Transfer & v2.15.0 FP Compare
   const [batchCloneSource, setBatchCloneSource] = useState<ProfileView | null>(null);
   const [cookieTransferProfile, setCookieTransferProfile] = useState<ProfileView | null>(null);
+  const [comparePair, setComparePair] = useState<[number, number] | null>(null);
   const [bulkBookmarksOpen, setBulkBookmarksOpen] = useState(false);
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
   const [emptyTrashBusy, setEmptyTrashBusy] = useState(false);
@@ -985,7 +992,7 @@ export const WindowsPage: React.FC = () => {
   const handleOpenContextMenuAt = useCallback(
     (p: ProfileView, clientX: number, clientY: number) => {
       const menuW = 224;
-      const menuH = statusTab === 'trash' ? 96 : runningMap.has(p.id) ? 470 : 416;
+      const menuH = statusTab === 'trash' ? 96 : runningMap.has(p.id) ? 540 : 480;
       const x = Math.max(12, Math.min(clientX, window.innerWidth - menuW - 12));
       const y = Math.max(12, Math.min(clientY, window.innerHeight - menuH - 12));
       setCtxActiveIdx(0);
@@ -1387,6 +1394,19 @@ export const WindowsPage: React.FC = () => {
         label: '跨窗同步 Cookie',
         icon: <ArrowRightLeft size={14} />,
         run: () => setCookieTransferProfile(p),
+      },
+      {
+        key: 'compare-fp',
+        label: '与其他窗口对比指纹',
+        icon: <GitCompareArrows size={14} />,
+        run: () => {
+          const other = profiles.find((x) => x.trashed === 0 && !x.archived && x.id !== p.id);
+          if (!other) {
+            message.info('至少需要 2 个可用窗口才能进行指纹对比');
+            return;
+          }
+          setComparePair([p.id, other.id]);
+        },
       },
       {
         key: 'backup',
@@ -2613,6 +2633,7 @@ export const WindowsPage: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                aria-label={`查看 ${p.config.name} 详情`}
                 data-testid={`inspect-profile-btn-${p.id}`}
                 icon={<Info size={14} />}
                 onClick={() => setInspectorProfileId(p.id)}
@@ -2622,6 +2643,7 @@ export const WindowsPage: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                aria-label={`切换 ${p.config.name} 代理`}
                 icon={<Globe size={14} />}
                 onClick={() => {
                   const matched = lookupRoute(p);
@@ -2936,7 +2958,11 @@ export const WindowsPage: React.FC = () => {
             </Button>
           )}
           <Tooltip title="刷新实时状态">
-            <Button icon={<RefreshCw size={14} />} onClick={() => void refreshState()} />
+            <Button
+              aria-label="刷新实时状态"
+              icon={<RefreshCw size={14} />}
+              onClick={() => void refreshState()}
+            />
           </Tooltip>
         </div>
       </div>
@@ -3090,16 +3116,6 @@ export const WindowsPage: React.FC = () => {
               </span>
             );
           })}
-          {hasActiveFilters && (
-            <Button
-              type="link"
-              size="small"
-              style={{ padding: '0 4px', height: 22, fontSize: 12 }}
-              onClick={resetAllFilters}
-            >
-              重置筛选
-            </Button>
-          )}
         </div>
       )}
 
@@ -3225,18 +3241,38 @@ export const WindowsPage: React.FC = () => {
             },
           }}
           locale={{
-            emptyText: (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={statusTab === 'trash' ? '回收站为空' : '暂无匹配的浏览器窗口'}
-              >
-                {statusTab !== 'trash' && (
-                  <Button type="primary" icon={<Plus size={14} />} onClick={openCreateProfile}>
-                    创建第一个窗口
-                  </Button>
-                )}
-              </Empty>
-            ),
+            emptyText:
+              statusTab === 'trash' ? (
+                <LumaEmptyState
+                  testId="windows-empty-trash"
+                  compact
+                  icon={<Trash2 size={20} />}
+                  title="回收站暂无窗口"
+                  description="移入回收站的窗口可随时一键恢复，或在此彻底清理以回收磁盘缓存空间。"
+                />
+              ) : hasActiveFilters ? (
+                <LumaEmptyState
+                  testId="windows-empty-filtered"
+                  compact
+                  icon={<Search size={20} />}
+                  title="没有符合当前筛选条件的窗口"
+                  description="尝试放宽项目、标签、快捷筛选或搜索关键词，即可查看全部隔离环境。"
+                  ctaLabel="清空筛选条件"
+                  ctaTestId="empty-clear-filters-btn"
+                  onCta={resetAllFilters}
+                />
+              ) : (
+                <LumaEmptyState
+                  testId="windows-empty-initial"
+                  compact
+                  icon={<Layers size={20} />}
+                  title="创建你的第一个隔离浏览器窗口"
+                  description="每个窗口拥有独立 46 项硬件指纹、专属代理桥接与 DPAPI 加密会话目录。"
+                  ctaLabel="3 秒创建窗口"
+                  ctaIcon={<Plus size={14} />}
+                  onCta={openCreateProfile}
+                />
+              ),
           }}
         />
         )}
@@ -3357,6 +3393,18 @@ export const WindowsPage: React.FC = () => {
               <Button size="small" icon={<Square size={12} />} onClick={() => void handleBatchClose()}>
                 批量关闭
               </Button>
+              {selectedProfileIds.length === 2 && (
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  data-testid="bulk-compare-fp-btn"
+                  icon={<GitCompareArrows size={13} />}
+                  onClick={() => setComparePair([selectedProfileIds[0], selectedProfileIds[1]])}
+                >
+                  对比指纹
+                </Button>
+              )}
               <Button
                 size="small"
                 data-testid="bulk-assign-proxy-btn"
@@ -3474,6 +3522,20 @@ export const WindowsPage: React.FC = () => {
             runningMap={runningMap}
             onClose={() => setCookieTransferProfile(null)}
             onTransferred={() => void refreshState()}
+          />
+        </Suspense>
+      )}
+
+      {comparePair && (
+        <Suspense fallback={null}>
+          <FingerprintCompareModal
+            profileAId={comparePair[0]}
+            initialProfileBId={comparePair[1]}
+            allProfiles={profiles}
+            routes={routes}
+            detectedEngines={bootstrap?.detectedEngines}
+            onClose={() => setComparePair(null)}
+            onDifferentiated={refreshState}
           />
         </Suspense>
       )}

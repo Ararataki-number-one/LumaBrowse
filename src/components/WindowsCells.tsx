@@ -271,6 +271,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
             {onPurgeProfile && (
               <button
                 type="button"
+                aria-label={`彻底删除 ${profile.config.name}`}
                 title="彻底删除并释放磁盘缓存"
                 className="luma-vaction-btn danger icon-only"
                 data-testid={`purge-profile-btn-${profile.id}`}
@@ -296,6 +297,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
           {isRunning && (
             <button
               type="button"
+              aria-label={`关闭 ${profile.config.name}`}
               title="关闭该运行窗口"
               className="luma-vaction-btn danger icon-only"
               data-testid={`close-profile-btn-${profile.id}`}
@@ -323,6 +325,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
               <Button
                 size="small"
                 danger
+                aria-label={`彻底删除 ${profile.config.name}`}
                 data-testid={`purge-profile-btn-${profile.id}`}
                 icon={<Trash2 size={12} />}
                 onClick={() => onPurgeProfile(profile)}
@@ -356,6 +359,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
             <Button
               size="small"
               danger
+              aria-label={`关闭 ${profile.config.name}`}
               data-testid={`close-profile-btn-${profile.id}`}
               icon={<Square size={11} />}
               style={{ height: 28, width: 28, padding: 0 }}

@@ -2,7 +2,6 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp,
   Button,
-  Empty,
   Input,
   Modal,
   Select,
@@ -27,6 +26,7 @@ import type { PlatformAccountInput, PlatformAccountView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatProfileCode } from '../theme/tokens';
+import { LumaEmptyState } from '../components/LumaEmptyState';
 
 export const AccountsPage: React.FC = () => {
   const { message, modal } = AntApp.useApp();
@@ -396,11 +396,18 @@ export const AccountsPage: React.FC = () => {
               打开
             </Button>
           )}
-          <Button size="small" type="text" icon={<Edit3 size={13} />} onClick={() => openModal(a)} />
+          <Button
+            size="small"
+            type="text"
+            aria-label={`编辑账号 ${a.platform} ${a.username}`}
+            icon={<Edit3 size={13} />}
+            onClick={() => openModal(a)}
+          />
           <Button
             size="small"
             type="text"
             danger
+            aria-label={`删除账号 ${a.platform} ${a.username}`}
             title={`删除账号「${a.platform} · ${a.username}」`}
             icon={<Trash2 size={13} />}
             onClick={() => {
@@ -505,9 +512,36 @@ export const AccountsPage: React.FC = () => {
             },
           }}
           locale={{
-            emptyText: (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无平台账号，点击「新增平台账号」托管加密账密与 2FA" />
-            ),
+            emptyText:
+              accounts.length === 0 ? (
+                <LumaEmptyState
+                  testId="accounts-empty-state"
+                  compact
+                  icon={<KeyRound size={20} />}
+                  title="平台账号凭据库为空"
+                  description="安全托管各业务平台账密与 RFC 6238 TOTP 动态 2FA，全部凭据仅由本机 DPAPI 硬件加密。"
+                  ctaLabel="新增平台账号"
+                  ctaIcon={<Plus size={14} />}
+                  ctaTestId="accounts-empty-add-btn"
+                  onCta={() => openModal()}
+                  secondaryLabel="批量导入账号"
+                  secondaryIcon={<Upload size={14} />}
+                  onSecondary={() => setBatchOpen(true)}
+                />
+              ) : (
+                <LumaEmptyState
+                  testId="accounts-empty-filtered"
+                  compact
+                  icon={<Search size={20} />}
+                  title="没有匹配的平台账号"
+                  description="请清空搜索关键词或窗口筛选条件查看全部加密凭据。"
+                  ctaLabel="清空筛选条件"
+                  onCta={() => {
+                    setSearch('');
+                    setProfileFilter(undefined);
+                  }}
+                />
+              ),
           }}
         />
       </div>
