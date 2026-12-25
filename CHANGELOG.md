@@ -2,6 +2,13 @@
 
 All notable local releases of **LumaBrowse v2.x** (Tauri v2 pure Rust + React 19 + Ant Design v5 + redb + Windows DPAPI) are documented here.
 
+## [v2.12.0] - 2026-12-25
+- Added `Ctrl+K` Live Cross-Window Tab Search & Power Switcher (`list_all_running_tabs` concurrent <=380ms CDP aggregation, filtering `devtools://`/`chrome-extension://`, Enter instant activation with desktop-only window focus, inline close button).
+- Optimized Chromium launch pipeline with adaptive short-step CDP backoff (`20..100ms`) and real end-to-end `launchMs` telemetry surfaced in `ProfileDetailDrawer` (`569-668 ms` on real `Fingerprint-Chromium 148`).
+- Added compact one-click Quick-Filter Chips (`运行中`, `无代理直连`, `代理异常`, `今日打开`, `已标星`) with live counts, dismissible active-filter pills, and one-click reset in `WindowsPage`.
+- Closed v2.11.0 QA items: fixed multi-`Bearer ` cursor loop in `redact_log_field` (with unit test) and dynamic `BatchProgressPill` lift above bottom floating bulk bars (`gapPx=13`, zero overlap).
+- Achieved first sub-second cold start (**P50 `915 ms`**), **14.6 ms** 504-profile optimistic click P95 (`3.4 ms` virtual star), and **228.4 FPS** virtual scroll (`4.9 ms` search P95).
+
 ## [v2.11.0] - 2026-12-25
 - Fixed `BatchProgressPill` 3-state semantics (emerald success / amber partial / coral red error) with instant 100% completion bar and hover-pause auto-clear.
 - Added 6-sample proxy probe latency history (`recentLatencies`) with inline micro-sparklines in `ProxiesPage`, plus default `fastest_healthy` smart proxy assignment & batch clone routing with strict all-dead pool rejection.
