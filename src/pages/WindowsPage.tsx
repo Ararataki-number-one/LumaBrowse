@@ -3165,9 +3165,12 @@ export const WindowsPage: React.FC = () => {
                                     ) : null}
                                   </>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
+                                  <span
+                                    title="未绑定独立代理：自动跟随 Windows 系统代理（若已开启），否则直连本机网络"
+                                    className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted"
+                                  >
                                     <Wifi className="h-3.5 w-3.5 shrink-0" />
-                                    <span>本机直连</span>
+                                    <span>本机网络</span>
                                   </span>
                                 )}
                               </div>
@@ -3181,6 +3184,7 @@ export const WindowsPage: React.FC = () => {
                                 profileId={p.id}
                                 runtime={p.config.runtime}
                                 browserVersion={fp.browserVersion}
+                                userAgentMode={fp.userAgentMode}
                                 timezone={fp.timezone}
                                 screenWidth={fp.screenWidth}
                                 screenHeight={fp.screenHeight}

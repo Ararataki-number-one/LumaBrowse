@@ -359,8 +359,8 @@ export const QuickCreateModal: React.FC = () => {
               [
                 {
                   id: 'direct' as const,
-                  label: '本机直连',
-                  sub: '不绑定代理',
+                  label: '本机网络',
+                  sub: '自动跟随系统代理',
                   icon: <Wifi className="h-3.5 w-3.5" />,
                   disabled: false,
                 },

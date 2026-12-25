@@ -494,7 +494,8 @@ export const ProfileEditorPage: React.FC = () => {
   const kernelMeta = resolveActualKernelMeta(
     config.runtime,
     bootstrap?.detectedEngines,
-    fp.browserVersion
+    fp.browserVersion,
+    fp.userAgentMode
   );
   const allTagOptions = Object.keys(bootstrap?.prefs.tags ?? {});
 

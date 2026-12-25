@@ -290,7 +290,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
   const osTitle = `系统指纹：${os.toUpperCase()} ${osVersion || ''}`;
   const proxyTitle = hasProxy
     ? `代理线路：${proxyLabel}${countryCode ? ` (${COUNTRY_NAMES[countryCode] || countryCode})` : ''}${proxyHealthy === 'err' ? ' · 代理异常' : ''}`
-    : '直连网络（未配置独立代理）';
+    : '本机网络（自动跟随 Windows 系统代理）';
 
   const errBadge =
     proxyHealthy === 'err' ? (

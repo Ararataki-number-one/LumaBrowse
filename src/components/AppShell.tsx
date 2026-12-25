@@ -127,7 +127,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const resolvedDark = useAppStore((s) => s.resolvedDark);
   const reduceTransparency = useAppStore((s) => s.reduceTransparency);
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
-  const version = useAppStore((s) => s.bootstrap?.version ?? '3.0.0');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '3.0.1');
   const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
   const detectedEngines = useAppStore((s) => s.bootstrap?.detectedEngines);
   const controlApiRunning = useAppStore((s) => Boolean(s.bootstrap?.controlApi.running));

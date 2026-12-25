@@ -8,20 +8,408 @@ use std::{
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::{Host, Url};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_HEAD: usize = 64 * 1024;
+const SYS_PROXY_CACHE_TTL: Duration = Duration::from_secs(2);
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SystemProxyConfig {
+    http: Option<Upstream>,
+    https: Option<Upstream>,
+    socks: Option<Upstream>,
+    default_proxy: Option<Upstream>,
+    overrides: Vec<String>,
+}
+
+fn parse_sys_endpoint(val: &str, default_socks: bool) -> Option<Upstream> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = if trimmed.contains("://") {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("https://") {
+            format!("http://{}", &trimmed[trimmed.len() - rest.len()..])
+        } else if let Some(rest) = lower.strip_prefix("socks://") {
+            format!("socks5://{}", &trimmed[trimmed.len() - rest.len()..])
+        } else if let Some(rest) = lower.strip_prefix("socks4://") {
+            format!("socks5://{}", &trimmed[trimmed.len() - rest.len()..])
+        } else {
+            trimmed.to_owned()
+        }
+    } else if default_socks {
+        format!("socks5://{trimmed}")
+    } else {
+        format!("http://{trimmed}")
+    };
+    match address::proxy_parts(&normalized).ok()? {
+        Some(p) if p.scheme == "http" => Some(Upstream::Http {
+            host_port: p.host_port,
+            credentials: p.credentials,
+        }),
+        Some(p) => Some(Upstream::Socks5 {
+            host_port: p.host_port,
+            credentials: p.credentials,
+        }),
+        None => None,
+    }
+}
+
+fn parse_system_proxy_server(server_raw: &str, override_raw: &str) -> Option<SystemProxyConfig> {
+    let raw = server_raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let overrides: Vec<String> = override_raw
+        .split([';', ' ', '\t', '\r', '\n'])
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut cfg = SystemProxyConfig {
+        http: None,
+        https: None,
+        socks: None,
+        default_proxy: None,
+        overrides,
+    };
+
+    if raw.contains('=') {
+        for part in raw.split(';') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((proto, addr)) = part.split_once('=') {
+                match proto.trim().to_ascii_lowercase().as_str() {
+                    "http" => cfg.http = parse_sys_endpoint(addr, false),
+                    "https" => cfg.https = parse_sys_endpoint(addr, false),
+                    "socks" | "socks5" | "socks4" => cfg.socks = parse_sys_endpoint(addr, true),
+                    _ => {}
+                }
+            }
+        }
+    } else {
+        cfg.default_proxy = parse_sys_endpoint(raw, false);
+    }
+
+    if cfg.http.is_none()
+        && cfg.https.is_none()
+        && cfg.socks.is_none()
+        && cfg.default_proxy.is_none()
+    {
+        return None;
+    }
+    Some(cfg)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']);
+    if clean.eq_ignore_ascii_case("localhost") || clean == "::1" || clean == "0.0.0.0" {
+        return true;
+    }
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<u8> = pattern.bytes().map(|b| b.to_ascii_lowercase()).collect();
+    let t: Vec<u8> = text.bytes().map(|b| b.to_ascii_lowercase()).collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_idx, mut match_idx) = (None, 0usize);
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn host_matches_override(host: &str, port: u16, overrides: &[String]) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if is_loopback_host(&clean) {
+        return true;
+    }
+    let host_port = format!("{clean}:{port}");
+    for raw_pat in overrides {
+        if raw_pat == "<local>" {
+            if !clean.contains('.') && !clean.contains(':') {
+                return true;
+            }
+            continue;
+        }
+        let pat = raw_pat
+            .strip_prefix("http://")
+            .or_else(|| raw_pat.strip_prefix("https://"))
+            .unwrap_or(raw_pat);
+        if pat.is_empty() {
+            continue;
+        }
+        if pat.contains(':') && !pat.starts_with('[') {
+            if wildcard_match(pat, &host_port) {
+                return true;
+            }
+        } else if let Some(suffix) = pat.strip_prefix('.') {
+            if clean == suffix || clean.ends_with(pat) {
+                return true;
+            }
+        } else if wildcard_match(pat, &clean) {
+            return true;
+        }
+    }
+    false
+}
+
+fn upstream_endpoint(upstream: &Upstream) -> Option<&str> {
+    match upstream {
+        Upstream::Direct => None,
+        Upstream::Http { host_port, .. } | Upstream::Socks5 { host_port, .. } => Some(host_port),
+    }
+}
+
+fn is_self_proxy(upstream: &Upstream, self_port: u16) -> bool {
+    let Some(ep) = upstream_endpoint(upstream) else {
+        return false;
+    };
+    let Some((h, p_str)) = ep.rsplit_once(':') else {
+        return false;
+    };
+    p_str.parse::<u16>().ok() == Some(self_port) && is_loopback_host(h)
+}
+
+fn resolve_system_proxy_from_config(
+    cfg: &SystemProxyConfig,
+    host: &str,
+    port: u16,
+    is_connect: bool,
+    self_port: u16,
+) -> Option<Upstream> {
+    if host_matches_override(host, port, &cfg.overrides) {
+        return None;
+    }
+    let chosen = if is_connect {
+        cfg.https
+            .as_ref()
+            .or(cfg.default_proxy.as_ref())
+            .or(cfg.http.as_ref())
+            .or(cfg.socks.as_ref())
+    } else {
+        cfg.http
+            .as_ref()
+            .or(cfg.default_proxy.as_ref())
+            .or(cfg.https.as_ref())
+            .or(cfg.socks.as_ref())
+    }?;
+    if is_self_proxy(chosen, self_port) {
+        return None;
+    }
+    Some(chosen.clone())
+}
+
+#[cfg(windows)]
+fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::w;
+
+    let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut enabled: u32 = 0;
+    let mut enabled_len: u32 = size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            w!("ProxyEnable"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut enabled as *mut u32).cast()),
+            Some(&mut enabled_len),
+        )
+    };
+    if rc.is_err() || enabled == 0 {
+        return None;
+    }
+
+    let mut srv_buf = [0u16; 1024];
+    let mut srv_bytes: u32 = (srv_buf.len() * 2) as u32;
+    let rc_srv = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            w!("ProxyServer"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(srv_buf.as_mut_ptr().cast()),
+            Some(&mut srv_bytes),
+        )
+    };
+    if rc_srv.is_err() || srv_bytes < 2 {
+        return None;
+    }
+    let srv_slice = &srv_buf[..(srv_bytes as usize / 2).saturating_sub(1)];
+    let server_raw = String::from_utf16_lossy(srv_slice);
+
+    let mut ovr_buf = [0u16; 2048];
+    let mut ovr_bytes: u32 = (ovr_buf.len() * 2) as u32;
+    let override_raw = unsafe {
+        let rc_ovr = RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            w!("ProxyOverride"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(ovr_buf.as_mut_ptr().cast()),
+            Some(&mut ovr_bytes),
+        );
+        if rc_ovr.is_ok() && ovr_bytes >= 2 {
+            let ovr_slice = &ovr_buf[..(ovr_bytes as usize / 2).saturating_sub(1)];
+            String::from_utf16_lossy(ovr_slice)
+        } else {
+            String::new()
+        }
+    };
+
+    parse_system_proxy_server(&server_raw, &override_raw)
+}
+
+#[cfg(not(windows))]
+fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
+    None
+}
+
+type SystemProxyCache = Mutex<Option<(Instant, Option<SystemProxyConfig>)>>;
+
+#[cfg(test)]
+type TestSysProxyOverride = Mutex<Option<Option<SystemProxyConfig>>>;
+
+#[cfg(test)]
+static TEST_SYS_PROXY_OVERRIDE: OnceLock<TestSysProxyOverride> = OnceLock::new();
+
+fn read_system_proxy_cached() -> Option<SystemProxyConfig> {
+    #[cfg(test)]
+    if let Some(guard) = TEST_SYS_PROXY_OVERRIDE.get()
+        && let Some(overridden) = guard.lock().unwrap().clone()
+    {
+        return overridden;
+    }
+
+    static CACHE: OnceLock<SystemProxyCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap();
+        if let Some((ts, ref cfg)) = *guard
+            && ts.elapsed() < SYS_PROXY_CACHE_TTL
+        {
+            return cfg.clone();
+        }
+    }
+    let fresh = read_windows_system_proxy_raw();
+    *cache.lock().unwrap() = Some((Instant::now(), fresh.clone()));
+    fresh
+}
+
+fn resolve_system_proxy(
+    host: &str,
+    port: u16,
+    is_connect: bool,
+    self_port: u16,
+) -> Option<Upstream> {
+    let cfg = read_system_proxy_cached()?;
+    resolve_system_proxy_from_config(&cfg, host, port, is_connect, self_port)
+}
+
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn build_friendly_http_502(host: &str, reason: &str, is_direct: bool) -> Vec<u8> {
+    let safe_host = html_escape(host);
+    let safe_reason = html_escape(reason);
+    let single_word_hint = !host.is_empty() && !host.contains('.') && !is_loopback_host(host);
+    let (title, body_html) = if single_word_hint {
+        (
+            format!("「{safe_host}」不是完整网址"),
+            format!(
+                "<p>当前内核（Ungoogled-Chromium）默认关闭地址栏搜索引擎，直接输入关键词 <code>{safe_host}</code> 会被当作无后缀域名 <code>http://{safe_host}/</code> 访问，因此无法解析。</p>\
+                 <ul>\
+                   <li>请直接输入完整网址访问，例如 <code>https://{safe_host}.com</code></li>\
+                   <li>如需在地址栏直接搜索关键词，可在地址栏打开 <code>chrome://settings/search</code>，将默认搜索引擎设为 <b>Google</b> 或 <b>Bing</b></li>\
+                 </ul>"
+            ),
+        )
+    } else if is_direct {
+        (
+            format!("无法连接到 {safe_host}"),
+            format!(
+                "<p>当前窗口处于「本机网络（自动跟随 Windows 系统代理）」模式，但连接目标站点失败（{safe_reason}）。</p>\
+                 <ul>\
+                   <li>如访问海外站点，请确认本机代理软件（如 Clash / v2rayN）已开启系统代理且正常运行</li>\
+                   <li>也可在 LumaBrowse 窗口列表点击 <b>+</b> 按钮为本窗口绑定一条独立代理线路</li>\
+                 </ul>"
+            ),
+        )
+    } else {
+        (
+            format!("独立代理连接失败：{safe_host}"),
+            format!(
+                "<p>当前窗口绑定的独立代理无法完成连接（{safe_reason}）。为防止多号防关联 IP 泄漏，系统已严格拦截，不会回退至本机网络。</p>\
+                 <ul>\
+                   <li>请在 LumaBrowse「代理 IP」页面测速检查该线路是否可用</li>\
+                   <li>或点击窗口列表的 <b>+</b> 按钮零重启热切至其他健康线路</li>\
+                 </ul>"
+            ),
+        )
+    };
+    let html = format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{title} - LumaBrowse</title>\
+         <style>body{{font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;background:#f5f7fa;color:#1e293b;margin:0;padding:48px 20px;}}\
+         .card{{max-width:580px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px 30px;box-shadow:0 8px 28px rgba(15,23,42,.06);}}\
+         h1{{margin:0 0 12px;font-size:19px;color:#0f172a;}}p,li{{font-size:13.5px;line-height:1.7;color:#475569;}}\
+         ul{{padding-left:20px;margin:12px 0 0;}}code{{background:#f1f5f9;border:1px solid #e2e8f0;border-radius:5px;padding:1px 6px;font-size:12.5px;color:#1d4ed8;}}\
+         .foot{{margin-top:18px;padding-top:12px;border-top:1px solid #f1f5f9;font-size:12px;color:#94a3b8;}}</style></head>\
+         <body><div class=\"card\"><h1>{title}</h1>{body_html}<div class=\"foot\">LumaBrowse Local Proxy Bridge · HTTP 502</div></div></body></html>"
+    );
+    format!(
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        html.len(),
+        html
+    )
+    .into_bytes()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Upstream {
@@ -122,17 +510,25 @@ impl State {
                 .name("proxy-session".into())
                 .spawn(move || {
                     let mut replied = false;
-                    if let Err(e) = serve(&client, &state, &mut replied)
+                    let mut fail_ctx = FailContext::default();
+                    if let Err(e) = serve(&client, &state, &mut replied, &mut fail_ctx)
                         && !state.stopped.load(Relaxed)
                         && !replied
                     {
-                        *state.last_error.lock().unwrap() = match e.kind() {
+                        let reason = match e.kind() {
                             ErrorKind::PermissionDenied => "代理认证失败",
                             ErrorKind::TimedOut | ErrorKind::WouldBlock => "代理连接超时",
                             ErrorKind::InvalidData => "无效的代理请求或响应",
                             _ => "代理连接或握手失败",
                         };
-                        let _ = (&*client).write_all(BAD_GATEWAY);
+                        *state.last_error.lock().unwrap() = reason;
+                        if fail_ctx.is_plain_get && !fail_ctx.host.is_empty() {
+                            let body =
+                                build_friendly_http_502(&fail_ctx.host, reason, fail_ctx.is_direct);
+                            let _ = (&*client).write_all(&body);
+                        } else {
+                            let _ = (&*client).write_all(BAD_GATEWAY);
+                        }
                     }
                     state.traffic.active.fetch_sub(1, Relaxed);
                 });
@@ -701,7 +1097,19 @@ fn pipe(
     result
 }
 
-fn serve(mut client: &TcpStream, state: &State, replied: &mut bool) -> io::Result<()> {
+#[derive(Default)]
+struct FailContext {
+    host: String,
+    is_plain_get: bool,
+    is_direct: bool,
+}
+
+fn serve(
+    mut client: &TcpStream,
+    state: &State,
+    replied: &mut bool,
+    fail_ctx: &mut FailContext,
+) -> io::Result<()> {
     client.set_read_timeout(Some(Duration::from_secs(15)))?;
     client.set_write_timeout(Some(TIMEOUT))?;
     let mut input = BufReader::new(client);
@@ -710,20 +1118,51 @@ fn serve(mut client: &TcpStream, state: &State, replied: &mut bool) -> io::Resul
     }
     let request = Request::parse(Head::read(&mut input)?)?;
     let route = state.route.lock().unwrap().clone();
-    let upstream = &route.upstream;
-    let endpoint = match upstream {
-        Upstream::Direct => &request.authority,
-        Upstream::Http { host_port, .. } | Upstream::Socks5 { host_port, .. } => host_port,
-    };
+    let is_connect = request.method == "CONNECT";
+    fail_ctx.host = request.host().to_owned();
+    fail_ctx.is_plain_get = request.method == "GET";
+    fail_ctx.is_direct = route.upstream == Upstream::Direct;
+
     let body = request.head.body(true)?;
-    let remote = connect(endpoint, state)?;
+
+    // In Direct mode, automatically follow Windows System Proxy (with 2s cache, bypass & self-loop guards).
+    // When a profile binds an explicit proxy (Http/Socks5), NEVER consult or fall back to system proxy!
+    let (effective_upstream, remote) = match &route.upstream {
+        Upstream::Direct => {
+            if let Some(sys_upstream) =
+                resolve_system_proxy(request.host(), request.port, is_connect, state.port)
+                && let Some(sys_ep) = upstream_endpoint(&sys_upstream)
+            {
+                match connect(sys_ep, state) {
+                    Ok(stream) => (sys_upstream, stream),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable
+                        ) =>
+                    {
+                        // System proxy daemon is not running; fall back gracefully to direct connection.
+                        (Upstream::Direct, connect(&request.authority, state)?)
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                (Upstream::Direct, connect(&request.authority, state)?)
+            }
+        }
+        explicit @ (Upstream::Http { host_port, .. } | Upstream::Socks5 { host_port, .. }) => {
+            (explicit.clone(), connect(host_port, state)?)
+        }
+    };
+
+    let upstream = &effective_upstream;
     if let Upstream::Socks5 { credentials, .. } = upstream {
         socks_connect(&remote, credentials.as_ref(), request.host(), request.port)?;
     }
     let server = remote.as_ref();
     let mut output = BufReader::new(server);
     let t = &state.traffic;
-    if request.method == "CONNECT" {
+    if is_connect {
         if matches!(upstream, Upstream::Http { .. }) {
             http_connect(&mut output, &request.authority, upstream)?;
         }
@@ -838,5 +1277,170 @@ mod tests {
         assert!(snap.connections >= 2 && snap.bytes_up > 0 && snap.bytes_down > 0);
         assert!(!snap.target.contains("pass"));
         bridge.shutdown();
+    }
+
+    #[test]
+    fn parses_windows_proxy_server_overrides_and_blocks_self_loop() {
+        // 1. Simple Clash/Mihomo host:port format + standard Windows ProxyOverride
+        let cfg = parse_system_proxy_server(
+            "127.0.0.1:7897",
+            "localhost;127.*;10.*;192.168.*;*.local;<local>",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "chatgpt.com", 443, true, 19999),
+            Some(Upstream::Http {
+                host_port: "127.0.0.1:7897".into(),
+                credentials: None,
+            })
+        );
+        // Loopback, wildcard, and <local> must bypass system proxy
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "127.0.0.1", 8080, false, 19999),
+            None
+        );
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "localhost", 3000, false, 19999),
+            None
+        );
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "192.168.1.10", 80, false, 19999),
+            None
+        );
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "printer.local", 80, false, 19999),
+            None
+        );
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "intranet", 80, false, 19999),
+            None
+        );
+        // Self-loop prevention: if system proxy points at our own bridge port, MUST return None!
+        assert_eq!(
+            resolve_system_proxy_from_config(&cfg, "chatgpt.com", 443, true, 7897),
+            None
+        );
+
+        // 2. Per-protocol Windows format: http=...;https=...;socks=...
+        let multi = parse_system_proxy_server(
+            "http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892",
+            "*.cn",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_system_proxy_from_config(&multi, "example.com", 80, false, 19999),
+            Some(Upstream::Http {
+                host_port: "127.0.0.1:7890".into(),
+                credentials: None,
+            })
+        );
+        assert_eq!(
+            resolve_system_proxy_from_config(&multi, "example.com", 443, true, 19999),
+            Some(Upstream::Http {
+                host_port: "127.0.0.1:7891".into(),
+                credentials: None,
+            })
+        );
+        assert_eq!(
+            resolve_system_proxy_from_config(&multi, "baidu.cn", 443, true, 19999),
+            None
+        );
+
+        // 3. Explicit socks5:// system proxy
+        let s5 = parse_system_proxy_server("socks5://127.0.0.1:10808", "").unwrap();
+        assert_eq!(
+            resolve_system_proxy_from_config(&s5, "openai.com", 443, true, 19999),
+            Some(Upstream::Socks5 {
+                host_port: "127.0.0.1:10808".into(),
+                credentials: None,
+            })
+        );
+    }
+
+    #[test]
+    fn direct_mode_follows_system_proxy_and_explicit_proxy_stays_isolated() {
+        let _lock = TEST_SYS_PROXY_OVERRIDE.get_or_init(|| Mutex::new(None));
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                if let Some(m) = TEST_SYS_PROXY_OVERRIDE.get() {
+                    *m.lock().unwrap() = None;
+                }
+            }
+        }
+        let _reset = ResetGuard;
+
+        // 1. Mock system proxy (simulating Clash 127.0.0.1:7897)
+        let (sys_ep, sys_worker) = mock(|mut s| {
+            let mut r = BufReader::new(&s);
+            let h = Head::read(&mut r).unwrap();
+            assert_eq!(h.line, "GET http://chatgpt.com/test HTTP/1.1");
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nSYS_PROXY")
+                .unwrap();
+        });
+        *TEST_SYS_PROXY_OVERRIDE.get().unwrap().lock().unwrap() = Some(parse_system_proxy_server(
+            &sys_ep,
+            "localhost;127.*;<local>",
+        ));
+
+        // 2. Direct-mode ProxyBridge MUST automatically forward external host via system proxy
+        let direct_bridge = ProxyBridge::start("").unwrap();
+        let mut c1 = TcpStream::connect((LOCAL, direct_bridge.port())).unwrap();
+        c1.write_all(b"GET http://chatgpt.com/test HTTP/1.1\r\nHost: chatgpt.com\r\n\r\n")
+            .unwrap();
+        let mut resp1 = String::new();
+        c1.read_to_string(&mut resp1).unwrap();
+        assert!(resp1.ends_with("SYS_PROXY"), "got: {resp1}");
+        sys_worker.join().unwrap();
+
+        // 3. Direct-mode ProxyBridge MUST bypass system proxy for loopback targets
+        let (local_ep, local_worker) = mock(|mut s| {
+            let mut r = BufReader::new(&s);
+            let h = Head::read(&mut r).unwrap();
+            assert_eq!(h.line, "GET /local-hit HTTP/1.1");
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nLOCAL")
+                .unwrap();
+        });
+        let mut c2 = TcpStream::connect((LOCAL, direct_bridge.port())).unwrap();
+        c2.write_all(
+            format!("GET http://{local_ep}/local-hit HTTP/1.1\r\nHost: {local_ep}\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut resp2 = String::new();
+        c2.read_to_string(&mut resp2).unwrap();
+        assert!(resp2.ends_with("LOCAL"), "got: {resp2}");
+        local_worker.join().unwrap();
+
+        // 4. Profile with EXPLICIT independent proxy MUST strictly hit ONLY its own proxy (zero leak to system proxy!)
+        let (own_ep, own_worker) = mock(|mut s| {
+            let mut r = BufReader::new(&s);
+            let h = Head::read(&mut r).unwrap();
+            assert_eq!(h.line, "GET http://chatgpt.com/isolated HTTP/1.1");
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nOWN_PROXY")
+                .unwrap();
+        });
+        let isolated_bridge = ProxyBridge::start(&format!("http://{own_ep}")).unwrap();
+        let mut c3 = TcpStream::connect((LOCAL, isolated_bridge.port())).unwrap();
+        c3.write_all(b"GET http://chatgpt.com/isolated HTTP/1.1\r\nHost: chatgpt.com\r\n\r\n")
+            .unwrap();
+        let mut resp3 = String::new();
+        c3.read_to_string(&mut resp3).unwrap();
+        assert!(resp3.ends_with("OWN_PROXY"), "got: {resp3}");
+        own_worker.join().unwrap();
+
+        // 5. Bare single-label keyword HTTP GET returns friendly Chinese guidance HTML with status 502
+        let mut c4 = TcpStream::connect((LOCAL, direct_bridge.port())).unwrap();
+        c4.write_all(
+            b"GET http://nonexistentkeywordxyz/ HTTP/1.1\r\nHost: nonexistentkeywordxyz\r\n\r\n",
+        )
+        .unwrap();
+        let mut resp4 = String::new();
+        c4.read_to_string(&mut resp4).unwrap();
+        assert!(resp4.starts_with("HTTP/1.1 502 Bad Gateway"));
+        assert!(resp4.contains("chrome://settings/search"));
+
+        direct_bridge.shutdown();
+        isolated_bridge.shutdown();
     }
 }

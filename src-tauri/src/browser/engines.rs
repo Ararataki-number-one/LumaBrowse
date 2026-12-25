@@ -604,6 +604,7 @@ pub fn resolve_executable(
     Err("未检测到可用浏览器内核，请在「内核中心」一键下载 Fingerprint-Chromium 或 Camoucat".into())
 }
 
+#[derive(Clone)]
 pub struct LaunchSpec {
     pub profile_id: u32,
     pub kind: EngineKind,
@@ -700,9 +701,13 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         "--no-default-browser-check".into(),
         "--disable-sync".into(),
         "--disable-background-networking".into(),
-        "--disable-blink-features=AutomationControlled".into(),
         format!("--window-size={},{}", config.width, config.height),
     ];
+    // Fingerprint-Chromium natively suppresses webdriver without triggering the unsupported-flag infobar;
+    // keep the flag only for standard system Chrome/Edge fallback engines.
+    if !is_fp {
+        args.push("--disable-blink-features=AutomationControlled".into());
+    }
     if fp.language_mode != "system"
         && let Some(language) = fp.languages.first()
     {
@@ -1232,12 +1237,20 @@ mod tests {
         assert!(flags.contains(&"--fingerprint-brand=Chrome".into()));
         assert!(flags.contains(&"--fingerprint-brand-version=148.0.7778.215".into()));
         assert!(flags.contains(&"--accept-lang=ja-JP,ja,en-US".into()));
-        assert!(flags.contains(&"--disable-blink-features=AutomationControlled".into()));
+        assert!(!flags.contains(&"--disable-blink-features=AutomationControlled".into()));
         assert!(flags.contains(&"--timezone=Asia/Tokyo".into()));
         assert!(flags.contains(&"--proxy-server=http://127.0.0.1:19001".into()));
         assert!(!flags.iter().any(|a| a == "--headless=new"));
         assert!(!flags.iter().any(|a| a.starts_with("--user-agent=")));
         assert!(!flags.iter().any(|a| a.starts_with("--disable-spoofing=")));
+
+        // Non-FP system Chrome fallback keeps --disable-blink-features=AutomationControlled
+        let mut sys_spec = spec.clone();
+        sys_spec.is_fingerprint_patched = false;
+        sys_spec.executable =
+            PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+        let sys_flags = build_chromium_flags(&profile, &sys_spec).unwrap();
+        assert!(sys_flags.contains(&"--disable-blink-features=AutomationControlled".into()));
 
         // Verify automatic canvas crash guard for upstream regression 150.0.7871.186
         let mut reg_spec = spec;

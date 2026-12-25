@@ -86,6 +86,7 @@ interface LiveKernelTrafficCellProps {
   profileId: number;
   runtime: string;
   browserVersion: string;
+  userAgentMode?: string;
   timezone: string;
   screenWidth: number;
   screenHeight: number;
@@ -106,6 +107,7 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     profileId,
     runtime,
     browserVersion,
+    userAgentMode,
     timezone,
     screenWidth,
     screenHeight,
@@ -127,7 +129,7 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
 
     const bridge = isRunning ? (liveBridge ?? initialBridge) : null;
     const isCamoucat = runtime === 'camoucat';
-    const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion);
+    const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion, userAgentMode);
     const badgeVariant = isCamoucat
       ? 'warning'
       : kmeta.isFingerprintPatched

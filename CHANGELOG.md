@@ -2,6 +2,13 @@
 
 All notable local releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.0.1] - 2026-12-25 (System Proxy Auto-Follow & UX Hotfix)
+- Fixed Direct mode (`本机网络`) in `ProxyBridge` (`src-tauri/src/network/proxy_bridge.rs`) to automatically follow the Windows Registry system proxy (`HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`, 2s TTL cache, full `ProxyOverride` wildcard/`<local>` bypass, anti-self-loop protection, and graceful direct fallback when the system proxy daemon is offline), while keeping explicitly bound HTTP/SOCKS5 proxy profiles **100% strictly isolated** (zero fallback or leak to system proxy).
+- Removed `--disable-blink-features=AutomationControlled` when launching `Fingerprint-Chromium 148` (`is_fp == true`, kept for non-FP system Chrome/Edge), eliminating the top unsupported-flag infobar while preserving native `navigator.webdriver === false` and full 5-site anti-detect scores (Sannysoft `57/57`, CreepJS `0 lies`, IPHey `100%`, BrowserScan `100%`, Zero-Noise Pixelscan `5/5 ALL GREEN`).
+- Added a friendly UTF-8 Chinese HTML 502 guidance page in `ProxyBridge` for failed plain HTTP `GET` requests (guiding single-word Ungoogled-Chromium Omnibox input to `https://<word>.com` or `chrome://settings/search` without tampering with Chromium Tracked Prefs).
+- Fixed kernel badge version alignment (`resolveActualKernelMeta`) so legacy profiles with stale `browserVersion` under auto UA accurately display `FP-Cr 148`, and clarified direct-mode UI copy/tooltips across the workspace.
+- Verified **30 / 30** Rust release tests, `e2e-v301-sysproxy-hotfix.mjs` (5/5 PASS), `security-v29-audit.mjs` (4/4 PASS), `e2e-v30-wave2-full.mjs` (PASS), and `Test-Windows.ps1` (PASS), all with `Observed foreground activations: 0`.
+
 ## [v3.0.0] - 2026-12-25 (Zero-AntD Flagship Architecture)
 - Completely migrated all 10 pages, modals, sheets, and controls off Ant Design onto `@base-ui/react` + Tailwind CSS v4 (OKLCH) and uninstalled `antd` & `@ant-design/icons` (`0` bytes in `dist/assets/`, `0` `.ant-*` DOM nodes across 10/10 pages).
 - Added native Windows 11 DWM `Mica Alt` translucent shell with 3 calibrated OKLCH themes (**Pure Light / Obsidian Dark / Warm Sand**) plus a **Reduce Transparency (Solid Surface)** toggle.

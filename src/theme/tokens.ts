@@ -196,12 +196,16 @@ export interface ActualKernelMeta {
 export function resolveActualKernelMeta(
   runtime: string,
   detectedEngines: DetectedEngine[] | undefined,
-  fpBrowserVersion?: string
+  fpBrowserVersion?: string,
+  userAgentMode?: string
 ): ActualKernelMeta {
   const family = runtime === 'camoucat' ? 'camoucat' : 'chromium';
   const eng = (detectedEngines || []).find((e) => e.family === family);
   const detectedMajor = eng?.version ? eng.version.split('.')[0] : '';
-  const major = fpBrowserVersion || detectedMajor;
+  const preferDetectedMajor = Boolean(
+    eng?.available && eng.isFingerprintPatched && detectedMajor && userAgentMode !== 'custom'
+  );
+  const major = preferDetectedMajor ? detectedMajor : fpBrowserVersion || detectedMajor;
 
   if (family === 'camoucat') {
     return {

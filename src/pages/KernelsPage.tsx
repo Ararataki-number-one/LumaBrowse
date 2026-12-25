@@ -264,7 +264,12 @@ export const KernelsPage: React.FC = () => {
                 ok: Boolean(activeChromium?.isFingerprintPatched),
               },
               { label: '--disable-non-proxied-udp (WebRTC 防泄漏)', ok: true },
-              { label: '--disable-blink-features=AutomationControlled', ok: true },
+              {
+                label: activeChromium?.isFingerprintPatched
+                  ? '原生隐身（无 AutomationControlled 横幅）'
+                  : '--disable-blink-features=AutomationControlled',
+                ok: true,
+              },
             ].map((item) => (
               <Badge key={item.label} variant={item.ok ? 'success' : 'default'}>
                 {item.ok ? '✓ ' : '○ '}

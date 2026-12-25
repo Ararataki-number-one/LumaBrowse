@@ -950,7 +950,20 @@ async function main() {
       try {
         const p = await br.contexts()[0].newPage();
         await p.setViewportSize({ width: 1366, height: 900 });
-        const psZeroNav = await safeGoto(p, 'https://pixelscan.net/fingerprint-check', 14000);
+        const psZeroNav = await safeGoto(p, 'https://pixelscan.net/fingerprint-check', 10000);
+        if (psZeroNav.ok && !psZeroNav.gated) {
+          const psDeadline = Date.now() + 30000;
+          while (Date.now() < psDeadline) {
+            const done = await p
+              .evaluate(() => {
+                const txt = document.body?.innerText || '';
+                return /Your Browser Fingerprint is (consistent|inconsistent)|No masking detected|Masking detected/i.test(txt);
+              })
+              .catch(() => false);
+            if (done) break;
+            await p.waitForTimeout(1000);
+          }
+        }
         await p.mouse.move(10, 420);
         await p.waitForTimeout(400);
         const psZeroShot = path.join(OUT_DIR, 'antidetect-zeronoise-pixelscan-5of5.png');

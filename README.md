@@ -1,4 +1,4 @@
-# LumaBrowse v3.0.0
+# LumaBrowse v3.0.1
 
 **本地优先、零云端绑定、开源架构的 Windows 独立指纹多开浏览器工作台**。  
 基于 **Tauri v2（100% 纯 Rust）+ React 19 + `@base-ui/react` + Tailwind CSS v4 (OKLCH) + `redb` + Windows DPAPI + Win11 DWM Mica Alt** 构建，全部窗口拉起真实独立的外部浏览器内核（`Fingerprint-Chromium 148` C++ 底层指纹核 / `Camoucat` Gecko C++ / 本机 Chromium）。
@@ -16,12 +16,12 @@
 - **独立外部内核引擎**：每个窗口拥有独立进程、独立 User Data Dir 与独立本地 `ProxyBridge`，绝不使用 WebView2 壳体充当隔离浏览器。
 - **完整 46 项参数与冲突体检**：覆盖系统/UA/Client Hints、Canvas、WebGL、Audio、ClientRects、字体白名单、硬件并发、时区/语言/地理与 WebRTC 防泄漏；内置实时一致性冲突扫描、一键自动对齐、双窗口指纹碰撞并排对比与一键安全差异化。
 - **5 站实测验证**（真实 `Fingerprint-Chromium 148.0.7778.215`）：
-  - **均衡防追踪模式**：Sannysoft **`57 / 57`**、CreepJS **`0 lies`**（2,366 属性 0 破绽）、IPHey **`100% Trustworthy`**、BrowserScan `95%`；
+  - **均衡防追踪模式**：Sannysoft **`57 / 57`**、CreepJS **`0 lies`**（2,366 属性 0 破绽）、IPHey **`100% Trustworthy`**、BrowserScan **`100%`**；
   - **高兼容零噪点直通模式**：**Pixelscan 5/5 全绿**（`Consistent` / `No masking detected` / `No bot` / `No proxy`）+ **BrowserScan `100%`**。
 
 ### 3. 全链路运营工作台（RoxyBrowser 效率 × Edge 秩序）
 - **极速窗口管控**：`Ctrl+N` 3 秒极速创建面板（4 场景预设 + 最快健康代理择优）、简洁/详细视图与运行置顶、聚合多维筛选与命名视图持久化、1→N 智能衍生克隆（0 指纹与 IP 碰撞）、`Ctrl+K` 跨窗实时标签秒切与关闭。
-- **独立代理池与热切桥接**：HTTP / SOCKS5 认证账密由 Windows DPAPI 硬件级加密存储，支持 6 槽历史延迟微柱状图、并发测速、一键去重、反查绑定窗口与**运行中零重启热切代理**。
+- **独立代理池与热切桥接**：HTTP / SOCKS5 认证账密由 Windows DPAPI 硬件级加密存储，支持 6 槽历史延迟微柱状图、并发测速、一键去重、反查绑定窗口与**运行中零重启热切代理**；本机网络（直连模式）自动跟随 Windows 系统代理并完整支持绕过规则，而绑定独立代理的窗口严格隔离零回退。
 - **资产与生态闭环**：
   - 平台账号与 **RFC 6238 TOTP 动态 2FA**（大字等宽验证码 + 倒计时条 + 直开登录页）；
   - 离线 DPAPI / 实时 CDP 跨窗 Cookie 同步（按域名过滤，零明文暴露）；
@@ -56,13 +56,13 @@ cd ..
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip
 
 # 静默后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.0.0-Windows-x64\LumaBrowse.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.0.1-Windows-x64\LumaBrowse.exe
 ```
 
 ---
 
 ## 发布记录与设计文档
-- 完整发版说明：[docs/releases/v3.0.0.md](docs/releases/v3.0.0.md)
+- 完整发版说明：[docs/releases/v3.0.1.md](docs/releases/v3.0.1.md)（架构跃迁详录：[v3.0.0](docs/releases/v3.0.0.md)）
 - 历史变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)
 - 开源许可：[LICENSE](LICENSE)（MIT License）

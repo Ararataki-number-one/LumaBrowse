@@ -231,7 +231,8 @@ export const ProfileDetailDrawer: React.FC = () => {
   const kernelMeta = resolveActualKernelMeta(
     profile.config.runtime,
     bootstrap?.detectedEngines,
-    fp.browserVersion
+    fp.browserVersion,
+    fp.userAgentMode
   );
   const activeEngineMajor = (
     bootstrap?.detectedEngines.find(
@@ -834,7 +835,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                   <Globe className="h-4 w-4 text-ink-secondary" />
                 )}
                 <span className="text-[13px] font-semibold text-ink">
-                  {profile.proxyDisplay || '直连网络（使用本机出口）'}
+                  {profile.proxyDisplay || '本机网络（自动跟随 Windows 系统代理）'}
                 </span>
                 {countryCode && <Badge>{COUNTRY_NAMES[countryCode] || countryCode}</Badge>}
               </div>
