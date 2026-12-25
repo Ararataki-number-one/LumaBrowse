@@ -12,6 +12,8 @@ import type {
   CdpTarget,
   ControlApiStatus,
   CookieParsePreview,
+  CookieTransferReport,
+  CompactDatabaseReport,
   DeduplicateRoutesReport,
   DetectedEngine,
   EngineFamily,
@@ -124,6 +126,7 @@ export const api = {
   analyzeStorageUsage: () => tauriInvoke<StorageUsageReport>('analyze_storage_usage'),
   pruneProfileCaches: (ids?: number[]) =>
     tauriInvoke<PruneCachesReport>('prune_profile_caches', { ids: ids ?? null }),
+  compactDatabase: () => tauriInvoke<CompactDatabaseReport>('compact_database'),
   runIntegrityHealthCheck: () =>
     tauriInvoke<IntegrityHealthReport>('run_integrity_health_check'),
   repairIntegrityIssues: () =>
@@ -323,6 +326,16 @@ export const api = {
     tauriInvoke<number>('export_profile_cookies', { profileId, format, destPath }),
   clearProfileCookies: (profileId: number) =>
     tauriInvoke<void>('clear_profile_cookies', { profileId }),
+  copyCookiesBetweenProfiles: (
+    sourceId: number,
+    targetIds: number[],
+    domainFilter?: string
+  ) =>
+    tauriInvoke<CookieTransferReport>('copy_cookies_between_profiles', {
+      sourceId,
+      targetIds,
+      domainFilter: domainFilter ?? null,
+    }),
 
   // Local Control API & MCP
   getControlApiStatus: () => tauriInvoke<ControlApiStatus>('get_control_api_status'),

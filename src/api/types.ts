@@ -364,6 +364,28 @@ export interface CookieParsePreview {
   sampleNames: string[];
 }
 
+export interface CookieTransferReport {
+  sourceId: number;
+  sourceLive: boolean;
+  totalSourceCookies: number;
+  matchedCount: number;
+  liveSyncedTargets: number;
+  queuedOfflineTargets: number;
+  targetIds: number[];
+  domainFilters: string[];
+}
+
+export interface CompactDatabaseReport {
+  beforeBytes: number;
+  afterBytes: number;
+  freedBytes: number;
+  compacted: boolean;
+  redbOk: boolean;
+  dpapiChecked: number;
+  dpapiHealthy: number;
+  dpapiCorrupted: number;
+}
+
 export interface BackupDiffItem {
   field: string;
   label: string;

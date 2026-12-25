@@ -13,6 +13,8 @@ const ENDPOINTS = [
   { method: 'POST', path: '/api/v1/profiles/:id/clone', desc: '克隆指定窗口并生成全新噪声指纹' },
   { method: 'GET', path: '/api/v1/profiles/:id/cdp', desc: '获取运行中窗口本机 CDP WebSocket 调试地址' },
   { method: 'POST', path: '/api/v1/profiles/:id/hot-swap-proxy', desc: '运行中零重启热切代理线路或切为直连' },
+  { method: 'GET', path: '/api/v1/tabs', desc: '聚合列出全部运行中隔离窗口的实时打开标签页（兼容 /api/tabs）' },
+  { method: 'GET', path: '/api/v1/system/integrity', desc: '实时核验 redb 事务库与 DPAPI 密文完整性（兼容 /api/system/integrity，零明文）' },
 ];
 
 export const ApiMcpPage: React.FC = () => {

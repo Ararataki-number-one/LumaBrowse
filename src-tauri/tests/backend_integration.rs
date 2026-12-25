@@ -54,6 +54,29 @@ fn app_state_control_api_http_and_token_rotation() {
     let tok2 = rt2["token"].as_str().unwrap();
     assert_eq!(http_get(port, "/api/v1/profiles", tok2).0, 200);
 
+    // v2.14.0: Verify /api/tabs, /api/v1/tabs, /api/system/integrity & /api/v1/system/integrity
+    // enforce Bearer auth (401 without valid token) and leak zero secrets when authorized (200)
+    assert_eq!(http_get(port, "/api/tabs", "").0, 401);
+    assert_eq!(http_get(port, "/api/v1/tabs", "wrong-tok").0, 401);
+    assert_eq!(http_get(port, "/api/system/integrity", "").0, 401);
+    assert_eq!(http_get(port, "/api/v1/system/integrity", &tok1).0, 401);
+
+    let (code_tabs, body_tabs) = http_get(port, "/api/tabs", tok2);
+    assert_eq!(code_tabs, 200);
+    assert_eq!(body_tabs["count"], 0);
+    assert!(body_tabs["tabs"].is_array());
+    assert_eq!(http_get(port, "/api/v1/tabs", tok2).0, 200);
+
+    let (code_int, body_int) = http_get(port, "/api/system/integrity", tok2);
+    assert_eq!(code_int, 200);
+    assert_eq!(body_int["healthy"], true);
+    assert_eq!(body_int["redbOk"], true);
+    assert_eq!(body_int["dpapiCorrupted"], 0);
+    let raw_int = body_int.to_string();
+    assert!(!raw_int.contains(tok2));
+    assert!(!raw_int.contains("dpapi:v1:"));
+    assert_eq!(http_get(port, "/api/v1/system/integrity", tok2).0, 200);
+
     state.shutdown_all();
     assert!(!dir.join("control_api.json").exists());
     let _ = std::fs::remove_dir_all(&dir);

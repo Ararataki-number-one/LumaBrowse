@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import {
   ArrowDownUp,
+  ArrowRightLeft,
   Bookmark,
   Copy,
   ExternalLink,
@@ -51,6 +52,7 @@ import {
   resolveActualKernelMeta,
 } from '../theme/tokens';
 import { CountryFlagCircle, OsIcon } from './BrandLogo';
+import { CookieTransferModal } from './CookieTransferModal';
 
 export const ProfileDetailDrawer: React.FC = () => {
   const { message } = AntApp.useApp();
@@ -89,6 +91,7 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [cookiesLoading, setCookiesLoading] = useState(false);
   const [cookieDomainFilter, setCookieDomainFilter] = useState<string>('');
   const [cookieModalOpen, setCookieModalOpen] = useState(false);
+  const [cookieTransferOpen, setCookieTransferOpen] = useState(false);
   const [cookieRawText, setCookieRawText] = useState('');
   const [cookieDomain, setCookieDomain] = useState('');
   const [cookiePreview, setCookiePreview] = useState<CookieParsePreview | null>(null);
@@ -1249,6 +1252,14 @@ export const ProfileDetailDrawer: React.FC = () => {
                         >
                           导入 Cookie
                         </Button>
+                        <Button
+                          size="small"
+                          icon={<ArrowRightLeft size={12} />}
+                          data-testid="drawer-cookie-transfer-btn"
+                          onClick={() => setCookieTransferOpen(true)}
+                        >
+                          跨窗同步
+                        </Button>
                         <Button size="small" onClick={() => void handleExportCookies('json')}>
                           导出 JSON
                         </Button>
@@ -1516,6 +1527,19 @@ export const ProfileDetailDrawer: React.FC = () => {
           )}
         </Space>
       </Modal>
+
+      {cookieTransferOpen && (
+        <CookieTransferModal
+          sourceProfile={profile}
+          allProfiles={bootstrap?.profiles ?? []}
+          runningMap={
+            new Map((bootstrap?.running ?? []).map((r) => [r.profileId, r]))
+          }
+          initialDomainFilter={cookieDomainFilter}
+          onClose={() => setCookieTransferOpen(false)}
+          onTransferred={() => void refreshState()}
+        />
+      )}
     </>
   );
 };

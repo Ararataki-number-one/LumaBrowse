@@ -93,6 +93,23 @@ impl Storage {
         &self.dir
     }
 
+    /// Runs online `redb` B-tree compaction to reclaim free pages after bulk deletions/purges.
+    /// Returns `(before_bytes, after_bytes, compacted_any)`.
+    pub fn compact_database(&mut self) -> Result<(u64, u64, bool)> {
+        let db_path = self.dir.join("lumabrowse.redb");
+        let before = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+        let mut compacted_any = false;
+        for _ in 0..4 {
+            match self.db.compact() {
+                Ok(true) => compacted_any = true,
+                Ok(false) => break,
+                Err(e) => return Err(format!("redb 在线紧缩失败：{e}").into()),
+            }
+        }
+        let after = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(before);
+        Ok((before, after, compacted_any))
+    }
+
     /// Reads the raw on-disk `redb` `library_v2` record via lightweight projection and
     /// live-verifies Windows DPAPI decryption health for every encrypted proxy/account/TOTP/API-token
     /// ciphertext without returning or logging any plaintext.
@@ -1055,6 +1072,57 @@ mod tests {
         let pub_snap = fs::read_to_string(dir.join("public_snapshot.json"))?;
         assert!(!pub_snap.contains("ScalePass!"));
         assert!(!pub_snap.contains("AccScaleSecret#"));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn redb_online_compaction_reclaims_disk_and_preserves_dpapi() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("luma-v214-compact-{}", now()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = Storage::open(&dir)?;
+
+        let mut lib = Library::empty();
+        // Write 300 profiles across multiple transactions to grow redb pages
+        lib.save_profile(
+            0,
+            ProfileConfig {
+                name: "紧缩测试窗口".into(),
+                group: "临时批量组".into(),
+                note: "x".repeat(256),
+                ..Default::default()
+            },
+            300,
+        )?;
+        lib.batch_import_routes("socks5://cu:CompactSecret!99@10.90.0.1:1080", "紧缩组")?;
+        store.save_library(&lib)?;
+        // Second write with slightly different payload creates freed B-tree pages in redb
+        for p in &mut lib.profiles {
+            p.config.note.push_str("-v2");
+        }
+        store.save_library(&lib)?;
+
+        // Permanently delete 295 profiles, leaving 5 + 1 DPAPI route
+        let to_del: Vec<u32> = lib.profiles.iter().skip(5).map(|p| p.id).collect();
+        lib.delete_profiles(&to_del, true);
+        store.save_library(&lib)?;
+        // Extra save to commit freed transaction pages before compaction
+        store.save_library(&lib)?;
+
+        let (before, after, _compacted) = store.compact_database()?;
+        assert!(
+            before > 0 && after < before,
+            "expected redb compaction to shrink file: before={before} after={after}"
+        );
+
+        let (redb_ok, checked, healthy, corrupted) = store.verify_redb_dpapi_health();
+        assert!(redb_ok && checked >= 1 && healthy == checked && corrupted == 0);
+        let reloaded = store.load_library()?;
+        assert_eq!(reloaded.profiles.len(), 5);
+        assert_eq!(reloaded.routes.len(), 1);
+        assert!(reloaded.routes[0].address.contains("CompactSecret!99"));
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);

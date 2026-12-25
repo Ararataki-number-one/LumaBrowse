@@ -32,6 +32,7 @@ import {
 import {
   Activity,
   ArrowDownUp,
+  ArrowRightLeft,
   Bookmark,
   Check,
   Columns3,
@@ -96,6 +97,9 @@ const BatchCloneModal = lazy(() =>
 const BulkBookmarksModal = lazy(() =>
   import('../components/BulkBookmarksModal').then((m) => ({ default: m.BulkBookmarksModal }))
 );
+const CookieTransferModal = lazy(() =>
+  import('../components/CookieTransferModal').then((m) => ({ default: m.CookieTransferModal }))
+);
 const AssignProxyModal = lazy(() =>
   import('../components/WindowsBatchModals').then((m) => ({ default: m.AssignProxyModal }))
 );
@@ -144,6 +148,7 @@ type SortField = 'default' | 'id' | 'name' | 'lastUsed' | 'created';
 type SortDir = 'asc' | 'desc';
 
 const SORT_STORAGE_KEY = 'luma_windows_sort_v1';
+const SAVED_VIEWS_STORAGE_KEY = 'luma_saved_views_v1';
 const SORT_LABELS: Record<SortField, string> = {
   default: '默认拖拽序',
   id: '编号',
@@ -151,6 +156,27 @@ const SORT_LABELS: Record<SortField, string> = {
   lastUsed: '最后打开',
   created: '创建时间',
 };
+
+function loadLocalSavedViews(): SavedFilter[] {
+  try {
+    const raw = localStorage.getItem(SAVED_VIEWS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x) => x && typeof x.name === 'string' && x.fields && typeof x.fields === 'object')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalSavedViews(views: SavedFilter[]) {
+  try {
+    localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(views));
+  } catch {
+    // ignore storage quota
+  }
+}
 
 function loadInitialSort(): { field: SortField; dir: SortDir } {
   try {
@@ -393,9 +419,10 @@ export const WindowsPage: React.FC = () => {
   const [focusedProfileId, setFocusedProfileId] = useState<number | null>(null);
   const [bulkProbeBusy, setBulkProbeBusy] = useState(false);
 
-  // Saved filters popover
+  // Saved filters popover & localStorage mirror
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
   const [filterNameInput, setFilterNameInput] = useState('');
+  const [localSavedViews, setLocalSavedViews] = useState<SavedFilter[]>(loadLocalSavedViews);
 
   // Inline editing state
   const [editingNameId, setEditingNameId] = useState<number | null>(null);
@@ -421,8 +448,9 @@ export const WindowsPage: React.FC = () => {
   const [selectedRouteIds, setSelectedRouteIds] = useState<string[]>([]);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
 
-  // v2.8.0: Batch Clone, Bulk Bookmarks & Empty Trash Confirmation
+  // v2.8.0: Batch Clone, Bulk Bookmarks, Empty Trash & v2.14.0 Cookie Transfer
   const [batchCloneSource, setBatchCloneSource] = useState<ProfileView | null>(null);
+  const [cookieTransferProfile, setCookieTransferProfile] = useState<ProfileView | null>(null);
   const [bulkBookmarksOpen, setBulkBookmarksOpen] = useState(false);
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
   const [emptyTrashBusy, setEmptyTrashBusy] = useState(false);
@@ -451,7 +479,12 @@ export const WindowsPage: React.FC = () => {
   const profiles = bootstrap?.profiles ?? [];
   const routes = bootstrap?.routes ?? [];
   const prefs = bootstrap?.prefs;
-  const savedFilters = prefs?.filters ?? [];
+  const savedFilters = useMemo(() => {
+    const map = new Map<string, SavedFilter>();
+    for (const v of localSavedViews) map.set(v.name, v);
+    for (const v of prefs?.filters ?? []) map.set(v.name, v);
+    return Array.from(map.values());
+  }, [localSavedViews, prefs?.filters]);
   const virtualAllMode = (prefs?.perPage ?? 20) === 0;
 
   // Strict O(1) route lookup index (eliminates O(1000 * 300) scans at enterprise scale)
@@ -730,10 +763,17 @@ export const WindowsPage: React.FC = () => {
     if (tagFilter) fields.tag = tagFilter;
     if (kernelFilter) fields.kernel = kernelFilter;
     if (colorFilter !== null) fields.color = String(colorFilter);
+    if (quickFilter) fields.quickFilter = quickFilter;
+    if (sortField !== 'default') {
+      fields.sortField = sortField;
+      fields.sortDir = sortDir;
+    }
     const next: SavedFilter[] = [
       ...savedFilters.filter((f) => f.name !== name),
       { name, fields },
     ];
+    setLocalSavedViews(next);
+    writeLocalSavedViews(next);
     await savePreferences({ filters: next });
     setFilterNameInput('');
     setSaveFilterOpen(false);
@@ -747,11 +787,25 @@ export const WindowsPage: React.FC = () => {
     setTagFilter(f.fields.tag || '');
     setKernelFilter(f.fields.kernel || '');
     setColorFilter(f.fields.color !== undefined ? Number(f.fields.color) : null);
+    setQuickFilter(
+      (f.fields.quickFilter as '' | 'running' | 'direct' | 'proxy_err' | 'today' | 'favorite') ||
+        ''
+    );
+    const sf = f.fields.sortField as SortField | undefined;
+    const sd: SortDir = f.fields.sortDir === 'desc' ? 'desc' : 'asc';
+    if (sf && ['default', 'id', 'name', 'lastUsed', 'created'].includes(sf)) {
+      updateSort({ field: sf, dir: sd });
+    } else {
+      updateSort({ field: 'default', dir: 'asc' });
+    }
+    setCurrentPage(1);
     message.info(`已切换至筛选视图「${f.name}」`);
   };
 
   const handleDeleteSavedFilter = async (name: string) => {
     const next = savedFilters.filter((f) => f.name !== name);
+    setLocalSavedViews(next);
+    writeLocalSavedViews(next);
     await savePreferences({ filters: next });
   };
 
@@ -764,7 +818,23 @@ export const WindowsPage: React.FC = () => {
     const kernelMatch = (f.fields.kernel || '') === kernelFilter;
     const colorMatch =
       (f.fields.color !== undefined ? Number(f.fields.color) : null) === colorFilter;
-    return statusMatch && searchMatch && projMatch && tagMatch && kernelMatch && colorMatch;
+    const qfMatch = (f.fields.quickFilter || '') === quickFilter;
+    const wantSortField = (f.fields.sortField as SortField | undefined) || 'default';
+    const wantSortDir: SortDir = f.fields.sortDir === 'desc' ? 'desc' : 'asc';
+    const sortMatch =
+      wantSortField === 'default'
+        ? sortField === 'default'
+        : sortField === wantSortField && sortDir === wantSortDir;
+    return (
+      statusMatch &&
+      searchMatch &&
+      projMatch &&
+      tagMatch &&
+      kernelMatch &&
+      colorMatch &&
+      qfMatch &&
+      sortMatch
+    );
   };
 
   const handleQuickCreate = async () => {
@@ -1311,6 +1381,12 @@ export const WindowsPage: React.FC = () => {
         dividerBefore: true,
         icon: <Layers size={14} />,
         run: () => setInspectorProfileId(p.id, 'accounts'),
+      },
+      {
+        key: 'cookie-transfer',
+        label: '跨窗同步 Cookie',
+        icon: <ArrowRightLeft size={14} />,
+        run: () => setCookieTransferProfile(p),
       },
       {
         key: 'backup',
@@ -2789,7 +2865,7 @@ export const WindowsPage: React.FC = () => {
             options={COLOR_SELECT_OPTIONS}
           />
           {statusTab !== 'trash' &&
-            hasActiveFilters &&
+            (hasActiveFilters || sortField !== 'default') &&
             (saveFilterOpen ? (
               <Popover
                 open
@@ -3004,6 +3080,7 @@ export const WindowsPage: React.FC = () => {
                 <span>{sf.name}</span>
                 <X
                   size={11}
+                  data-testid={`saved-filter-delete-${sf.name}`}
                   style={{ opacity: 0.7 }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -3385,6 +3462,18 @@ export const WindowsPage: React.FC = () => {
             profiles={profiles}
             onClose={() => setBatchCloneSource(null)}
             onSuccess={refreshState}
+          />
+        </Suspense>
+      )}
+
+      {cookieTransferProfile && (
+        <Suspense fallback={null}>
+          <CookieTransferModal
+            sourceProfile={cookieTransferProfile}
+            allProfiles={profiles}
+            runningMap={runningMap}
+            onClose={() => setCookieTransferProfile(null)}
+            onTransferred={() => void refreshState()}
           />
         </Suspense>
       )}

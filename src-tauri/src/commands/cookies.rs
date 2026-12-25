@@ -1,13 +1,85 @@
 use crate::browser::{
     cdp,
-    cookies::{self, ProfileCookiesView},
+    cookies::{self, CookieItem, ProfileCookiesView},
 };
 use crate::commands::err;
 use crate::core::state::AppState;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieTransferReport {
+    pub source_id: u32,
+    pub source_live: bool,
+    pub total_source_cookies: usize,
+    pub matched_count: usize,
+    pub live_synced_targets: usize,
+    pub queued_offline_targets: usize,
+    pub target_ids: Vec<u32>,
+    pub domain_filters: Vec<String>,
+}
+
+fn parse_domain_filters(raw: Option<&str>) -> Vec<String> {
+    let Some(text) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for token in text.split([',', '，', ';', '；', '\n', '\r', ' ', '\t']) {
+        let mut s = token.trim().to_ascii_lowercase();
+        if s.is_empty() {
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("https://") {
+            s = rest.to_owned();
+        } else if let Some(rest) = s.strip_prefix("http://") {
+            s = rest.to_owned();
+        }
+        let s = s.trim_start_matches('.').trim_end_matches('/').to_owned();
+        if !s.is_empty() && seen.insert(s.clone()) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn cookie_matches_filters(cookie: &CookieItem, filters: &[String]) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    let dom = cookie
+        .domain
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let path = if cookie.path.is_empty() {
+        "/"
+    } else {
+        cookie.path.as_str()
+    };
+    filters.iter().any(|f| {
+        if let Some((host_part, path_part)) = f.split_once('/') {
+            let host_part = host_part.trim_start_matches('.');
+            let want_path = format!("/{path_part}");
+            let host_ok = host_part.is_empty()
+                || dom == host_part
+                || dom.ends_with(&format!(".{host_part}"))
+                || (!host_part.contains('.') && dom.contains(host_part));
+            let path_ok = path == want_path
+                || path.starts_with(&format!("{want_path}/"))
+                || path.starts_with(&want_path);
+            host_ok && path_ok
+        } else if f.contains('.') {
+            dom == *f || dom.ends_with(&format!(".{f}"))
+        } else {
+            dom.contains(f.as_str())
+        }
+    })
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,4 +231,172 @@ pub fn clear_profile_cookies(
         "",
     );
     Ok(())
+}
+
+/// Transfers cookies from `source_id` (live CDP or offline DPAPI staged queue) to one or more
+/// `target_ids` (live CDP injection when running, DPAPI pending staging when offline), with
+/// optional comma-separated domain/path filtering. Cookie plaintext values NEVER leave Rust
+/// memory/loopback CDP and are NEVER written to logs or returned to the frontend.
+#[tauri::command]
+pub fn copy_cookies_between_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    source_id: u32,
+    target_ids: Vec<u32>,
+    domain_filter: Option<String>,
+) -> Result<CookieTransferReport, String> {
+    let mut clean_targets = Vec::new();
+    let mut seen_targets = HashSet::new();
+    {
+        let lib = state.library.read().unwrap();
+        lib.get(source_id).map_err(err)?;
+        for tid in target_ids {
+            if tid == source_id || !seen_targets.insert(tid) {
+                continue;
+            }
+            let target = lib.get(tid).map_err(err)?;
+            if target.trashed > 0 || target.archived {
+                continue;
+            }
+            clean_targets.push(tid);
+        }
+    }
+    if clean_targets.is_empty() {
+        return Err("请至少选择一个有效的目标窗口（不能仅包含源窗口本身）".into());
+    }
+
+    let source_port = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&source_id)
+        .and_then(|s| s.cdp_port);
+    let (source_live, all_items) = if let Some(port) = source_port {
+        (true, cdp::get_cookies(port).map_err(err)?)
+    } else {
+        let pending = cookies::read_pending(&state.data_dir, source_id).unwrap_or_default();
+        if pending.is_empty() {
+            return Err(
+                "源窗口当前未运行且无离线暂存 Cookie；请先打开源窗口（实时读取 CDP）或先导入 Cookie 后再跨窗同步"
+                    .into(),
+            );
+        }
+        (false, pending)
+    };
+
+    if all_items.is_empty() {
+        return Err("源窗口当前没有任何可同步的 Cookie".into());
+    }
+
+    let filters = parse_domain_filters(domain_filter.as_deref());
+    let matched: Vec<CookieItem> = all_items
+        .iter()
+        .filter(|c| cookie_matches_filters(c, &filters))
+        .cloned()
+        .collect();
+    if matched.is_empty() {
+        return Err(format!(
+            "未匹配到符合域名筛选条件的 Cookie（源窗口共 {} 条）",
+            all_items.len()
+        ));
+    }
+
+    let mut live_synced_targets = 0usize;
+    let mut queued_offline_targets = 0usize;
+    for &tid in &clean_targets {
+        let tport = state
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&tid)
+            .and_then(|s| s.cdp_port);
+        if let Some(port) = tport {
+            cdp::set_cookies(port, &matched).map_err(err)?;
+            live_synced_targets += 1;
+        } else {
+            cookies::stage_pending(&state.data_dir, tid, &matched).map_err(err)?;
+            queued_offline_targets += 1;
+        }
+    }
+
+    let filter_note = if filters.is_empty() {
+        "全域名".to_owned()
+    } else {
+        format!("筛选：{}", filters.join(", "))
+    };
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!(
+            "已从窗口 #{source_id} 跨窗同步 {} 条 Cookie 至 {} 个窗口",
+            matched.len(),
+            clean_targets.len()
+        ),
+        format!(
+            "{filter_note} · 实时 CDP 注入 {live_synced_targets} 个 / 离线 DPAPI 暂存 {queued_offline_targets} 个"
+        ),
+    );
+
+    Ok(CookieTransferReport {
+        source_id,
+        source_live,
+        total_source_cookies: all_items.len(),
+        matched_count: matched.len(),
+        live_synced_targets,
+        queued_offline_targets,
+        target_ids: clean_targets,
+        domain_filters: filters,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_cookie(name: &str, domain: &str, path: &str, value: &str) -> CookieItem {
+        CookieItem {
+            name: name.into(),
+            value: value.into(),
+            domain: domain.into(),
+            path: path.into(),
+            expires: None,
+            http_only: true,
+            secure: false,
+            same_site: "Lax".into(),
+        }
+    }
+
+    #[test]
+    fn cookie_domain_filter_matching_and_zero_plaintext() {
+        let filters = parse_domain_filters(Some(".shop.test, https://127.0.0.1/vip , amazon"));
+        assert_eq!(filters, vec!["shop.test", "127.0.0.1/vip", "amazon"]);
+
+        let c_shop = mk_cookie("sid", ".sub.shop.test", "/", "SUPER_SECRET_SHOP_VAL");
+        let c_evil = mk_cookie("sid", "evil-shop.test", "/", "EVIL_VAL");
+        let c_vip = mk_cookie("vip", "127.0.0.1", "/vip/cart", "VIP_SECRET_TOKEN");
+        let c_root = mk_cookie("pub", "127.0.0.1", "/public", "PUB_VAL");
+        let c_amz = mk_cookie("amz", ".sellercentral.amazon.co.jp", "/", "AMZ_SECRET");
+
+        assert!(cookie_matches_filters(&c_shop, &filters));
+        assert!(!cookie_matches_filters(&c_evil, &filters));
+        assert!(cookie_matches_filters(&c_vip, &filters));
+        assert!(!cookie_matches_filters(&c_root, &filters));
+        assert!(cookie_matches_filters(&c_amz, &filters));
+
+        // Verify report serialization contains zero cookie value fields
+        let report = CookieTransferReport {
+            source_id: 1,
+            source_live: true,
+            total_source_cookies: 5,
+            matched_count: 3,
+            live_synced_targets: 1,
+            queued_offline_targets: 0,
+            target_ids: vec![2],
+            domain_filters: filters,
+        };
+        let serialized = serde_json::to_string(&report).unwrap();
+        assert!(!serialized.contains("SUPER_SECRET"));
+        assert!(!serialized.contains("VIP_SECRET"));
+        assert!(!serialized.contains("AMZ_SECRET"));
+    }
 }

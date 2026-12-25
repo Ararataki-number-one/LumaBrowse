@@ -146,7 +146,20 @@ pub struct IntegrityRepairReport {
     pub report_after: IntegrityHealthReport,
 }
 
-fn inspect_library_integrity(
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactDatabaseReport {
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub freed_bytes: u64,
+    pub compacted: bool,
+    pub redb_ok: bool,
+    pub dpapi_checked: usize,
+    pub dpapi_healthy: usize,
+    pub dpapi_corrupted: usize,
+}
+
+pub(crate) fn inspect_library_integrity(
     lib: &crate::core::model::Library,
     data_dir: &Path,
     redb_ok: bool,
@@ -979,6 +992,50 @@ pub async fn prune_profile_caches(
             ),
         );
     }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn compact_database(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CompactDatabaseReport, String> {
+    let state_arc = Arc::clone(&state);
+    let report = tokio::task::spawn_blocking(move || -> Result<CompactDatabaseReport, String> {
+        let mut storage = state_arc.storage.lock().unwrap();
+        let (before_bytes, after_bytes, compacted) = storage.compact_database().map_err(err)?;
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
+            storage.verify_redb_dpapi_health();
+        drop(storage);
+        if !redb_ok {
+            return Err("数据库紧缩后完整性校验失败".into());
+        }
+        Ok(CompactDatabaseReport {
+            before_bytes,
+            after_bytes,
+            freed_bytes: before_bytes.saturating_sub(after_bytes),
+            compacted,
+            redb_ok,
+            dpapi_checked,
+            dpapi_healthy,
+            dpapi_corrupted,
+        })
+    })
+    .await
+    .map_err(|e| format!("数据库紧缩任务异常：{e}"))??;
+
+    let before_mb = (report.before_bytes as f64) / (1024.0 * 1024.0);
+    let after_mb = (report.after_bytes as f64) / (1024.0 * 1024.0);
+    let freed_mb = (report.freed_bytes as f64) / (1024.0 * 1024.0);
+    state.log_activity(
+        Some(&app),
+        "success",
+        "已完成 redb 核心数据库在线紧缩",
+        format!(
+            "{before_mb:.2} MB → {after_mb:.2} MB（释放 {freed_mb:.2} MB · DPAPI {}/{} 正常）",
+            report.dpapi_healthy, report.dpapi_checked
+        ),
+    );
     Ok(report)
 }
 

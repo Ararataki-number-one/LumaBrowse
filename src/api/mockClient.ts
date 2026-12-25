@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.13.0',
+  version: '2.14.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -378,6 +378,28 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           orphanSessionBytes: 0,
           issues: [],
         },
+      } as T;
+    case 'compact_database':
+      return {
+        beforeBytes: 2_621_440,
+        afterBytes: 1_048_576,
+        freedBytes: 1_572_864,
+        compacted: true,
+        redbOk: true,
+        dpapiChecked: 5,
+        dpapiHealthy: 5,
+        dpapiCorrupted: 0,
+      } as T;
+    case 'copy_cookies_between_profiles':
+      return {
+        sourceId: Number(args?.sourceId || 1),
+        sourceLive: true,
+        totalSourceCookies: 4,
+        matchedCount: 2,
+        liveSyncedTargets: 1,
+        queuedOfflineTargets: 0,
+        targetIds: Array.isArray(args?.targetIds) ? args.targetIds : [2],
+        domainFilters: args?.domainFilter ? [String(args.domainFilter)] : [],
       } as T;
     case 'export_activity_logs':
       return JSON.stringify(

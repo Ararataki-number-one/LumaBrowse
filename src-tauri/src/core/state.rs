@@ -1054,6 +1054,59 @@ impl AppState {
                     None => Err((404, "该窗口未运行或不支持 CDP".into())),
                 }
             }
+            ApiAction::ListRunningTabs => {
+                let targets: Vec<(u32, String, String, u16)> = {
+                    let sessions = self.sessions.lock().unwrap();
+                    let lib = self.library.read().unwrap();
+                    sessions
+                        .values()
+                        .filter_map(|s| {
+                            let port = s.cdp_port?;
+                            let name = lib
+                                .get(s.profile_id)
+                                .map(|p| p.config.name.clone())
+                                .unwrap_or_else(|_| format!("窗口 #{}", s.profile_id));
+                            let serial = format!("LB-{:03}", s.profile_id);
+                            Some((s.profile_id, name, serial, port))
+                        })
+                        .collect()
+                };
+                let mut tabs = Vec::new();
+                let timeout = Duration::from_millis(380);
+                for (profile_id, profile_name, serial, port) in targets {
+                    if let Ok(pages) = cdp::list_page_targets_with_timeout(port, timeout) {
+                        for t in pages
+                            .into_iter()
+                            .filter(|t| cdp::is_user_visible_tab_url(&t.url))
+                        {
+                            tabs.push(json!({
+                                "profileId": profile_id,
+                                "profileName": profile_name,
+                                "serial": serial,
+                                "targetId": t.id,
+                                "title": t.title,
+                                "url": t.url,
+                            }));
+                        }
+                    }
+                }
+                let count = tabs.len();
+                Ok(json!({ "count": count, "tabs": tabs }))
+            }
+            ApiAction::SystemIntegrity => {
+                let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
+                    self.storage.lock().unwrap().verify_redb_dpapi_health();
+                let lib = self.library.read().unwrap();
+                let report = crate::commands::system::inspect_library_integrity(
+                    &lib,
+                    &self.data_dir,
+                    redb_ok,
+                    dpapi_checked,
+                    dpapi_healthy,
+                    dpapi_corrupted,
+                );
+                serde_json::to_value(report).map_err(|e| (500, e.to_string()))
+            }
         };
         let _ = req.reply.send(resp);
     }

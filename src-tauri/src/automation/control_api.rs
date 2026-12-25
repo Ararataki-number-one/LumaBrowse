@@ -47,6 +47,8 @@ pub enum ApiAction {
     GetCdp {
         id: u32,
     },
+    ListRunningTabs,
+    SystemIntegrity,
 }
 
 pub type Reply = std::result::Result<Value, (u16, String)>;
@@ -417,6 +419,10 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
     match (method, path) {
         ("GET", "/api/v1/health") => Ok(Health),
         ("GET", "/api/v1/profiles") => Ok(ListProfiles),
+        ("GET", "/api/v1/tabs") | ("GET", "/api/tabs") => Ok(ListRunningTabs),
+        ("GET", "/api/v1/system/integrity") | ("GET", "/api/system/integrity") => {
+            Ok(SystemIntegrity)
+        }
         ("POST", "/api/v1/profiles") => {
             let Create {
                 name,

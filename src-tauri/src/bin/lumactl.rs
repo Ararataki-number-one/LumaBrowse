@@ -182,6 +182,20 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 false,
                 true,
             ),
+            tool_schema(
+                "list_running_tabs",
+                "聚合列出所有运行中隔离窗口的实时标签页",
+                false,
+                false,
+                true,
+            ),
+            tool_schema(
+                "check_system_integrity",
+                "执行 redb 事务库与 Windows DPAPI 密文实时完整性体检",
+                false,
+                false,
+                true,
+            ),
         ]);
     }
     tools
@@ -203,6 +217,10 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                     .and_then(|arr| arr.iter_mut().find(|v| v["id"] == id).map(Value::take))
                     .ok_or_else(|| "找不到指定窗口".into())
             })
+        }
+        "list_running_tabs" => Control::load(dir).and_then(|api| api.request("GET", "tabs", "")),
+        "check_system_integrity" => {
+            Control::load(dir).and_then(|api| api.request("GET", "system/integrity", ""))
         }
         "open_profile" | "close_profile" | "clone_profile" | "get_cdp_endpoint"
         | "hot_swap_proxy" => {
@@ -313,6 +331,8 @@ fn main() {
     }
     let res = match mode.as_str() {
         "profiles" | "windows" | "projects" | "status" | "summary" => query_snapshot(&dir, &mode),
+        "tabs" => Control::load(&dir).and_then(|c| c.request("GET", "tabs", "")),
+        "integrity" => Control::load(&dir).and_then(|c| c.request("GET", "system/integrity", "")),
         "open" | "close" | "clone" | "cdp" => {
             let id = rest
                 .first()
@@ -358,7 +378,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary) | mcp | (open | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | integrity) | mcp | (open | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

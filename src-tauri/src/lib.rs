@@ -265,6 +265,7 @@ pub fn run() {
             commands::system::clear_profile_data,
             commands::system::analyze_storage_usage,
             commands::system::prune_profile_caches,
+            commands::system::compact_database,
             commands::system::run_integrity_health_check,
             commands::system::repair_integrity_issues,
             commands::system::export_activity_logs,
@@ -356,6 +357,7 @@ pub fn run() {
             commands::cookies::import_profile_cookies,
             commands::cookies::export_profile_cookies,
             commands::cookies::clear_profile_cookies,
+            commands::cookies::copy_cookies_between_profiles,
             // Local Control API & MCP
             commands::api::get_control_api_status,
             commands::api::set_control_api_enabled,

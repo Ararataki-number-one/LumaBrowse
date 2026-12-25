@@ -32,6 +32,7 @@ import {
 import { api, isTauriRuntime } from '../api/client';
 import type {
   BackupPreview,
+  CompactDatabaseReport,
   IntegrityHealthReport,
   MigrationReport,
   ProfileConfig,
@@ -74,10 +75,12 @@ export const DataPage: React.FC = () => {
   const [pruningAll, setPruningAll] = useState(false);
   const [pruningId, setPruningId] = useState<number | null>(null);
 
-  // Data integrity health check & safe self-repair + sanitized log export
+  // Data integrity health check & safe self-repair + online redb compaction + sanitized log export
   const [integrityReport, setIntegrityReport] = useState<IntegrityHealthReport | null>(null);
   const [integrityChecking, setIntegrityChecking] = useState(false);
   const [integrityRepairing, setIntegrityRepairing] = useState(false);
+  const [compactingDb, setCompactingDb] = useState(false);
+  const [compactReport, setCompactReport] = useState<CompactDatabaseReport | null>(null);
   const [exportingLogs, setExportingLogs] = useState<string | null>(null);
 
   const loadStorageUsage = useCallback(async () => {
@@ -130,6 +133,26 @@ export const DataPage: React.FC = () => {
       message.error(String(e));
     } finally {
       setIntegrityRepairing(false);
+    }
+  };
+
+  const handleCompactDatabase = async () => {
+    setCompactingDb(true);
+    try {
+      const rep = await api.compactDatabase();
+      setCompactReport(rep || null);
+      await loadStorageUsage();
+      await runIntegrityCheck(true);
+      await refreshState();
+      if (rep) {
+        message.success(
+          `数据库紧缩完成：${formatBytes(rep.beforeBytes)} → ${formatBytes(rep.afterBytes)}（释放 ${formatBytes(rep.freedBytes)}）`
+        );
+      }
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      setCompactingDb(false);
     }
   };
 
@@ -399,6 +422,14 @@ export const DataPage: React.FC = () => {
             >
               立即体检
             </Button>
+            <Button
+              icon={<Database size={13} />}
+              data-testid="compact-database-btn"
+              loading={compactingDb}
+              onClick={() => void handleCompactDatabase()}
+            >
+              紧缩数据库
+            </Button>
             {integrityReport && integrityReport.issues.some((i) => i.repairable) && (
               <Button
                 type="primary"
@@ -467,6 +498,22 @@ export const DataPage: React.FC = () => {
                   ? ` (${formatBytes(integrityReport.orphanSessionBytes)})`
                   : ''}
               </Tag>
+              {compactReport && (
+                <Tag
+                  color="cyan"
+                  className="tabular-nums"
+                  data-testid="compact-database-result"
+                  data-before-bytes={compactReport.beforeBytes}
+                  data-after-bytes={compactReport.afterBytes}
+                  style={{ margin: 0, fontWeight: 600 }}
+                >
+                  redb 紧缩：{formatBytes(compactReport.beforeBytes)} →{' '}
+                  {formatBytes(compactReport.afterBytes)}
+                  {compactReport.freedBytes > 0
+                    ? `（释放 ${formatBytes(compactReport.freedBytes)}）`
+                    : '（已最紧凑）'}
+                </Tag>
+              )}
             </div>
 
             {integrityReport.healthy ? (
