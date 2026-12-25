@@ -150,13 +150,20 @@ export interface ProbeResult {
   ip: string;
   country: string;
   countryCode: string;
+  region?: string;
   city: string;
+  postal?: string;
   timezone: string;
   isp: string;
+  org?: string;
   asn: string;
   latitude: number | null;
   longitude: number | null;
   languages: string[];
+  isDatacenter?: boolean;
+  riskScore?: number;
+  ipTypeLabel?: string;
+  source?: string;
   ms: number;
   at: number;
   error: string;
@@ -329,6 +336,7 @@ export interface Preferences {
   autoCheckUpdates?: boolean;
   skippedUpdateVersion?: string;
   lastUpdateCheckAt?: number;
+  showStartupDashboard?: boolean;
 }
 
 export interface ProjectSummary {

@@ -95,7 +95,11 @@ pub fn harvest_profile_cookies_and_tabs(
             .map(|targets| {
                 targets
                     .into_iter()
-                    .filter(|t| cdp::is_user_visible_tab_url(&t.url) && !t.url.trim().is_empty())
+                    .filter(|t| {
+                        cdp::is_user_visible_tab_url(&t.url)
+                            && !t.url.trim().is_empty()
+                            && !crate::browser::dashboard::is_dashboard_url(&t.url)
+                    })
                     .map(|t| t.url)
                     .collect::<Vec<_>>()
             })
@@ -190,7 +194,11 @@ fn handle_env_list(state: &AppState, id: String) -> RpcResponse {
                     .lock()
                     .map(|tabs| {
                         tabs.iter()
-                            .filter(|t| cdp::is_user_visible_tab_url(&t.url) && !t.url.is_empty())
+                            .filter(|t| {
+                                cdp::is_user_visible_tab_url(&t.url)
+                                    && !t.url.is_empty()
+                                    && !crate::browser::dashboard::is_dashboard_url(&t.url)
+                            })
                             .map(|t| t.url.clone())
                             .collect()
                     })

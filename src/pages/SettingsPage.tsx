@@ -753,6 +753,23 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
 
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-[13px] font-medium text-ink">
+                  打开隔离窗口时自动显示环境体检首页（工作台）
+                </div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  启动隔离浏览器时自动在首个标签页展示窗口信息、实时出口 IP 风险与本地浏览器指纹体检
+                </div>
+              </div>
+              <Switch
+                aria-label="打开隔离窗口时自动显示环境体检首页（工作台）"
+                data-testid="settings-startup-dashboard-switch"
+                checked={prefs.showStartupDashboard !== false}
+                onCheckedChange={(v) => void savePreferences({ showStartupDashboard: v })}
+              />
+            </div>
+
             <div className="flex items-center justify-between gap-4 pt-3">
               <div>
                 <div className="text-[13px] font-medium text-ink">打开窗口前先检测代理连通性</div>

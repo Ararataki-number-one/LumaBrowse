@@ -1,0 +1,1677 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>工作台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%230ea5e9'/%3E%3Cstop offset='100%25' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M9 21.5L14.2 10.5L17.4 17.2L20.1 13.4L23.2 21.5H9Z' fill='%23fff'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg-base: #f4f8ff;
+      --card-bg: #ffffff;
+      --sub-bg: #f6f8fc;
+      --border: #e7eef8;
+      --border-soft: #eef3fa;
+      --ink: #1e293b;
+      --ink-2: #475569;
+      --ink-3: #8392a7;
+      --accent: #18a0fb;
+      --accent-dark: #0284c7;
+      --accent-soft: #eaf6ff;
+      --green: #16a34a;
+      --green-soft: #e9f9ef;
+      --amber: #d97706;
+      --amber-soft: #fff6e5;
+      --red: #e11d48;
+      --red-soft: #ffeef2;
+      --shadow: 0 8px 30px rgba(30, 64, 130, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--ink);
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(ellipse 68% 48% at 6% 96%, rgba(125, 211, 252, 0.34), transparent 62%),
+        radial-gradient(ellipse 56% 44% at 66% 100%, rgba(196, 181, 253, 0.32), transparent 64%),
+        radial-gradient(ellipse 52% 42% at 96% 88%, rgba(165, 243, 252, 0.28), transparent 62%),
+        radial-gradient(ellipse 58% 36% at 14% 4%, rgba(224, 242, 254, 0.55), transparent 62%),
+        radial-gradient(ellipse 50% 34% at 90% 6%, rgba(237, 233, 254, 0.35), transparent 60%);
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 20px 20px 30px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Top Status Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 2px 2px 4px;
+    }
+
+    .profile-ident {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .code-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 22px;
+      padding: 0 9px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #22b2ff 0%, #168cff 100%);
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
+      box-shadow: 0 2px 8px rgba(22, 140, 255, 0.25);
+      flex-shrink: 0;
+    }
+
+    .profile-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 440px;
+    }
+
+    .clock-text {
+      font-size: 12px;
+      color: #52627a;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+
+    /* Cards */
+    .card {
+      position: relative;
+      background: var(--card-bg);
+      border: 1px solid rgba(226, 236, 249, 0.95);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    /* Top Window Info Card */
+    .window-card {
+      padding: 18px 22px 15px;
+    }
+
+    .wave-bg {
+      position: absolute;
+      top: -6px;
+      right: -8px;
+      width: 390px;
+      height: 178px;
+      pointer-events: none;
+      opacity: 0.85;
+    }
+
+    .window-card-inner {
+      position: relative;
+      z-index: 1;
+    }
+
+    .card-section-title {
+      margin: 0 0 13px;
+      font-size: 15.5px;
+      font-weight: 700;
+      color: #0f172a;
+      letter-spacing: -0.01em;
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 10px 28px;
+      margin-bottom: 14px;
+    }
+
+    .meta-col {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      min-width: 0;
+    }
+
+    .meta-label {
+      width: 68px;
+      flex-shrink: 0;
+      color: var(--ink-3);
+    }
+
+    .meta-val {
+      color: var(--ink-2);
+      font-weight: 500;
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .note-block {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12.5px;
+    }
+
+    .note-text {
+      color: var(--ink-2);
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .tag-list {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .tag-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 8px;
+      border-radius: 6px;
+      background: #eff6ff;
+      border: 1px solid #dbeafe;
+      color: #1d4ed8;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+
+    .window-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-soft);
+    }
+
+    .quick-links {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .quick-label {
+      font-size: 12px;
+      color: var(--ink-3);
+      margin-right: 2px;
+    }
+
+    .link-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 27px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 1px solid #bae6fd;
+      background: rgba(255, 255, 255, 0.92);
+      color: #0284c7;
+      font-size: 12px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+
+    .link-pill:hover {
+      background: #f0f9ff;
+      border-color: #38bdf8;
+      transform: translateY(-0.5px);
+    }
+
+    .link-pill svg {
+      width: 12px;
+      height: 12px;
+      opacity: 0.85;
+    }
+
+    .probe-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 13px;
+      border-radius: 7px;
+      border: 1px solid #93d5fd;
+      background: rgba(255, 255, 255, 0.96);
+      color: #0284c7;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .probe-btn:hover:not(:disabled) {
+      background: #f0f9ff;
+      border-color: #38bdf8;
+      box-shadow: 0 2px 8px rgba(14, 165, 233, 0.14);
+    }
+
+    .probe-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .probe-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .spin {
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    /* Two-Column Main Cards */
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+
+    .panel-card {
+      padding: 16px 20px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .panel-head-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      letter-spacing: -0.01em;
+    }
+
+    .panel-head-badge {
+      position: absolute;
+      right: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #0284c7;
+      background: #eff8ff;
+      border: 1px solid #d7ecff;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .hero-block {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 66px;
+    }
+
+    .hero-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .hero-value {
+      font-size: 19px;
+      font-weight: 700;
+      color: #1698f5;
+      letter-spacing: -0.015em;
+      font-variant-numeric: tabular-nums;
+      word-break: break-all;
+    }
+
+    .hero-sub {
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+    }
+
+    .hero-status {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--green);
+    }
+
+    .hero-status.warn {
+      color: var(--amber);
+    }
+
+    .hero-status.danger {
+      color: var(--red);
+    }
+
+    .flag-wrap {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      overflow: hidden;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+      flex-shrink: 0;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 4px;
+    }
+
+    /* Score Card Box */
+    .score-box {
+      background: var(--sub-bg);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .score-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .score-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+    }
+
+    .risk-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1.5px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .risk-pill.warn {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .risk-pill.danger {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    .score-num-row {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .score-big {
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.1;
+      color: var(--green);
+    }
+
+    .score-big.warn {
+      color: var(--amber);
+    }
+
+    .score-big.danger {
+      color: var(--red);
+    }
+
+    .score-den {
+      font-size: 12px;
+      color: var(--ink-3);
+      font-weight: 500;
+    }
+
+    .risk-bar-wrap {
+      position: relative;
+      height: 6px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #22c55e 0%, #84cc16 32%, #f59e0b 65%, #ef4444 100%);
+      margin: 2px 0;
+    }
+
+    .risk-dot {
+      position: absolute;
+      top: 50%;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2.5px solid #22c55e;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.2);
+      transform: translate(-50%, -50%);
+      transition: left 0.35s ease, border-color 0.25s ease;
+    }
+
+    .bar-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--ink-3);
+    }
+
+    .env-bar-track {
+      height: 5px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+
+    .env-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: #22c55e;
+      transition: width 0.35s ease, background 0.25s ease;
+    }
+
+    .deduction-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 2px;
+    }
+
+    .deduction-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: #dc2626;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .deduction-row.ok {
+      color: var(--green);
+    }
+
+    /* Section Groups & Key-Value Rows */
+    .sec-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .sec-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+
+    .recheck-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      color: #0ea5e9;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 6px;
+      transition: background 0.15s ease;
+    }
+
+    .recheck-btn:hover {
+      background: #eff8ff;
+    }
+
+    .kv-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 0;
+      font-size: 12.5px;
+      border-bottom: 1px solid #f4f7fb;
+    }
+
+    .kv-row:last-child {
+      border-bottom: none;
+    }
+
+    .kv-k {
+      color: var(--ink-2);
+      flex-shrink: 0;
+    }
+
+    .kv-v {
+      color: var(--ink);
+      font-weight: 500;
+      text-align: right;
+      word-break: break-word;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kv-v.ok {
+      color: var(--green);
+    }
+
+    .kv-v.warn {
+      color: var(--amber);
+    }
+
+    .kv-v.danger {
+      color: var(--red);
+    }
+
+    .kv-v.muted {
+      color: var(--ink-3);
+    }
+
+    /* Accordions */
+    .acc-list {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--border-soft);
+    }
+
+    .acc-item {
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .acc-item:last-child {
+      border-bottom: none;
+    }
+
+    .acc-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 0;
+      border: none;
+      background: transparent;
+      color: #334155;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .acc-trigger:hover {
+      color: #0284c7;
+    }
+
+    .acc-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-3);
+      transition: transform 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    .acc-item.open .acc-chevron {
+      transform: rotate(180deg);
+    }
+
+    .acc-body {
+      display: none;
+      padding: 2px 0 10px;
+    }
+
+    .acc-item.open .acc-body {
+      display: block;
+    }
+
+    .mono-box {
+      font-family: "Cascadia Code", "Consolas", monospace;
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: #334155;
+      background: #f8fafc;
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 8px 10px;
+      word-break: break-all;
+    }
+
+    .footer-note {
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--ink-3);
+      padding-top: 4px;
+    }
+
+    .footer-note span {
+      color: #0284c7;
+      font-weight: 500;
+    }
+
+    @media (max-width: 720px) {
+      .two-col {
+        grid-template-columns: 1fr;
+      }
+      .meta-grid {
+        grid-template-columns: 1fr;
+      }
+      .page {
+        padding: 14px 12px 24px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page" data-testid="startup-dashboard">
+    <!-- Top Header Strip -->
+    <header class="topbar">
+      <div class="profile-ident">
+        <span class="code-pill" id="el-code" data-testid="dash-profile-code">LB-001</span>
+        <span class="profile-title" id="el-name" data-testid="dash-profile-name">正在载入环境信息...</span>
+      </div>
+      <div class="clock-text" id="el-clock" data-testid="dash-clock">--</div>
+    </header>
+
+    <!-- Card 1: Window Information -->
+    <section class="card window-card" data-testid="dash-window-card">
+      <svg class="wave-bg" viewBox="0 0 420 190" fill="none" aria-hidden="true">
+        <g stroke="#38bdf8" stroke-opacity="0.16" stroke-width="1">
+          <path d="M50 185 C 120 120, 210 175, 430 60" />
+          <path d="M40 165 C 118 98, 218 156, 430 42" />
+          <path d="M34 146 C 122 76, 224 138, 430 24" />
+          <path d="M32 126 C 126 56, 232 120, 430 8" />
+          <path d="M36 105 C 132 36, 240 102, 430 -8" />
+          <path d="M46 84 C 142 18, 250 86, 430 -24" />
+          <path d="M64 62 C 156 2, 264 70, 430 -38" />
+          <path d="M90 42 C 176 -12, 278 56, 430 -50" />
+        </g>
+        <g stroke="#60a5fa" stroke-opacity="0.12" stroke-width="1">
+          <ellipse cx="265" cy="95" rx="145" ry="62" transform="rotate(-14 265 95)" />
+          <ellipse cx="275" cy="92" rx="125" ry="52" transform="rotate(-10 275 92)" />
+          <ellipse cx="285" cy="90" rx="102" ry="42" transform="rotate(-6 285 90)" />
+        </g>
+      </svg>
+
+      <div class="window-card-inner">
+        <h1 class="card-section-title">窗口信息</h1>
+        <div class="meta-grid">
+          <div class="meta-col">
+            <div class="meta-row">
+              <span class="meta-label">项目:</span>
+              <span class="meta-val" id="el-project">默认项目</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">标签:</span>
+              <span class="meta-val" id="el-tags">--</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">系统/内核:</span>
+              <span class="meta-val" id="el-os-kernel">--</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">网络通道:</span>
+              <span class="meta-val" id="el-proxy-masked">--</span>
+            </div>
+          </div>
+          <div class="meta-col">
+            <div class="note-block">
+              <span class="meta-label">备注:</span>
+              <div class="note-text" id="el-note">--</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="window-footer">
+          <div class="quick-links">
+            <span class="quick-label">AI / 风控检测:</span>
+            <a class="link-pill" href="https://claude.ai/" target="_blank" rel="noopener noreferrer">
+              <span>Claude</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h7v7M13 3L6 10M3 6v7h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="link-pill" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">
+              <span>ChatGPT</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h7v7M13 3L6 10M3 6v7h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="link-pill" href="https://pixelscan.net/" target="_blank" rel="noopener noreferrer">
+              <span>Pixelscan</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h7v7M13 3L6 10M3 6v7h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="link-pill" href="https://www.browserscan.net/" target="_blank" rel="noopener noreferrer">
+              <span>BrowserScan</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h7v7M13 3L6 10M3 6v7h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </div>
+
+          <button type="button" class="probe-btn" id="btn-probe" data-testid="dash-probe-btn">
+            <svg id="ico-probe" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M2.5 6.2a7.8 7.8 0 0 1 11 0M4.8 8.7a4.6 4.6 0 0 1 6.4 0M7.2 11.4a1.2 1.2 0 0 1 1.6 0" stroke-linecap="round"/>
+              <circle cx="8" cy="12.6" r="0.9" fill="currentColor"/>
+            </svg>
+            <span id="txt-probe">测试代理 IP</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Two-Column Cards -->
+    <div class="two-col">
+      <!-- Left Card: IP Information -->
+      <section class="card panel-card" data-testid="dash-ip-card">
+        <div class="panel-head">
+          <span class="panel-head-title">IP 信息</span>
+          <span class="panel-head-badge" id="el-ip-source-badge">LumaProbe</span>
+        </div>
+
+        <div class="hero-block">
+          <div class="hero-main">
+            <div class="hero-value" id="el-ip" data-testid="dash-ip-value">IP: 检测中...</div>
+            <div class="hero-sub" id="el-geo">正在通过隔离通道查询出口地区...</div>
+            <div class="hero-status" id="el-ip-type">请稍候，正在核验实时出口</div>
+          </div>
+          <div class="flag-wrap" id="el-flag" aria-label="出口国家旗帜"></div>
+        </div>
+
+        <div class="score-box">
+          <div class="score-top">
+            <span class="score-title">风险评分</span>
+            <span class="risk-pill" id="el-ip-risk-pill">检测中</span>
+          </div>
+          <div class="score-num-row">
+            <span class="score-big" id="el-ip-risk-num">--</span>
+            <span class="score-den">/ 100</span>
+          </div>
+          <div class="risk-bar-wrap">
+            <div class="risk-dot" id="el-ip-risk-dot" style="left: 5%;"></div>
+          </div>
+          <div class="bar-labels">
+            <span>低风险</span>
+            <span>高风险</span>
+          </div>
+        </div>
+
+        <div class="sec-group">
+          <div class="sec-head">
+            <span class="sec-title">风险评估</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">代理 IP / 隔离通道</span>
+            <span class="kv-v" id="el-eval-channel">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">数据中心风险</span>
+            <span class="kv-v" id="el-eval-dc">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">连接延迟</span>
+            <span class="kv-v" id="el-eval-ms">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">系统代理隔离状态</span>
+            <span class="kv-v" id="el-eval-iso">--</span>
+          </div>
+        </div>
+
+        <div class="sec-group">
+          <div class="sec-head">
+            <span class="sec-title">网络信息</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">ASN</span>
+            <span class="kv-v" id="el-net-asn">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">网络提供商</span>
+            <span class="kv-v" id="el-net-isp">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">时区</span>
+            <span class="kv-v" id="el-net-tz">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">邮政编码</span>
+            <span class="kv-v" id="el-net-postal">--</span>
+          </div>
+        </div>
+
+        <div class="acc-list">
+          <div class="acc-item" data-acc="ip-more">
+            <button type="button" class="acc-trigger" data-testid="acc-ip-more">
+              <span>更多 IP 信息</span>
+              <svg class="acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="acc-body">
+              <div class="kv-row">
+                <span class="kv-k">国家代码</span>
+                <span class="kv-v" id="el-more-cc">--</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-k">经度</span>
+                <span class="kv-v" id="el-more-lon">--</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-k">纬度</span>
+                <span class="kv-v" id="el-more-lat">--</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-k">探测来源</span>
+                <span class="kv-v" id="el-more-source">--</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Card: Fingerprint Information -->
+      <section class="card panel-card" data-testid="dash-fp-card">
+        <div class="panel-head">
+          <span class="panel-head-title">指纹信息</span>
+          <span class="panel-head-badge" id="el-fp-mode-badge">C++ 原生核</span>
+        </div>
+
+        <div class="hero-block">
+          <div class="hero-main">
+            <div class="hero-value" id="el-fp-browser" data-testid="dash-fp-browser">Chromium</div>
+            <div class="hero-sub" id="el-fp-os">Windows</div>
+            <div class="hero-status" id="el-fp-verdict" data-testid="dash-fp-verdict">浏览器实际检测结果: 安全</div>
+          </div>
+        </div>
+
+        <div class="score-box">
+          <div class="score-top">
+            <span class="score-title">浏览器环境评分</span>
+            <span class="risk-pill" id="el-env-pill">低风险</span>
+          </div>
+          <div class="score-num-row">
+            <span class="score-big" id="el-env-score" data-testid="dash-env-score">100</span>
+            <span class="score-den">/ 100</span>
+          </div>
+          <div class="env-bar-track">
+            <div class="env-bar-fill" id="el-env-bar" style="width: 100%;"></div>
+          </div>
+          <div class="deduction-list" id="el-env-deductions">
+            <div class="deduction-row ok"><span>全部核心环境项一致</span><span>100%</span></div>
+          </div>
+        </div>
+
+        <div class="sec-group">
+          <div class="sec-head">
+            <span class="sec-title">环境检测</span>
+            <button type="button" class="recheck-btn" id="btn-recheck" data-testid="dash-recheck-btn">
+              <svg id="ico-recheck" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v3h-3" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>重新检测</span>
+            </button>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">时区一致性</span>
+            <span class="kv-v" id="el-chk-tz">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">语言与 IP 地区</span>
+            <span class="kv-v" id="el-chk-lang">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">WebRTC 泄漏</span>
+            <span class="kv-v" id="el-chk-webrtc" data-testid="dash-chk-webrtc">检测中...</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">自动化特征</span>
+            <span class="kv-v ok" id="el-chk-auto" data-testid="dash-chk-auto">未检测到</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">User-Agent 一致性</span>
+            <span class="kv-v ok" id="el-chk-ua">一致</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">指纹防护模式</span>
+            <span class="kv-v" id="el-chk-mode">--</span>
+          </div>
+        </div>
+
+        <div class="sec-group">
+          <div class="sec-head">
+            <span class="sec-title">浏览器基础信息</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">内核版本</span>
+            <span class="kv-v" id="el-base-ver">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">浏览器语言</span>
+            <span class="kv-v" id="el-base-lang">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">本地时区</span>
+            <span class="kv-v" id="el-base-tz">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">屏幕分辨率</span>
+            <span class="kv-v" id="el-base-screen">--</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">硬件并发 / 内存</span>
+            <span class="kv-v" id="el-base-hw">--</span>
+          </div>
+        </div>
+
+        <div class="acc-list">
+          <div class="acc-item" data-acc="ua">
+            <button type="button" class="acc-trigger" data-testid="acc-ua">
+              <span>User-Agent</span>
+              <svg class="acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="acc-body">
+              <div class="mono-box" id="el-acc-ua" data-testid="acc-ua-body">--</div>
+            </div>
+          </div>
+
+          <div class="acc-item" data-acc="hw">
+            <button type="button" class="acc-trigger" data-testid="acc-hw">
+              <span>硬件及指纹信息</span>
+              <svg class="acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="acc-body" id="el-acc-hw" data-testid="acc-hw-body"></div>
+          </div>
+
+          <div class="acc-item" data-acc="features">
+            <button type="button" class="acc-trigger" data-testid="acc-features">
+              <span>设备与浏览器功能</span>
+              <svg class="acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="acc-body" id="el-acc-features"></div>
+          </div>
+
+          <div class="acc-item" data-acc="sys">
+            <button type="button" class="acc-trigger" data-testid="acc-sys">
+              <span>浏览器与系统信息</span>
+              <svg class="acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="acc-body" id="el-acc-sys"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="footer-note">
+      LumaBrowse 本地隔离环境体检工作台 · 全程经由本机加密回环桥运行（<span>零外部脚本依赖 · 零代理凭据暴露</span>）
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const TOKEN = "__LUMA_DASHBOARD_TOKEN__";
+      const $ = (id) => document.getElementById(id);
+
+      let currentSnapshot = null;
+      let currentProbe = null;
+      let webrtcCheckResult = { done: false, leakedIps: [], supported: true };
+
+      const COUNTRY_LANG_MAP = {
+        JP: ["ja"],
+        US: ["en"],
+        GB: ["en"],
+        CA: ["en", "fr"],
+        AU: ["en"],
+        NZ: ["en"],
+        SG: ["en", "zh"],
+        HK: ["zh", "en"],
+        TW: ["zh"],
+        CN: ["zh"],
+        KR: ["ko"],
+        DE: ["de"],
+        FR: ["fr"],
+        NL: ["nl"],
+        ES: ["es"],
+        IT: ["it"],
+        BR: ["pt"],
+        MX: ["es"],
+        IN: ["en", "hi"],
+      };
+
+      function escHtml(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function renderFlagSvg(code) {
+        const cc = String(code || "").toUpperCase();
+        switch (cc) {
+          case "JP":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#fff"/><circle cx="18" cy="18" r="8.4" fill="#bc002d"/></svg>';
+          case "US":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#fff"/><g fill="#b22234"><rect y="0" width="36" height="3"/><rect y="6" width="36" height="3"/><rect y="12" width="36" height="3"/><rect y="18" width="36" height="3"/><rect y="24" width="36" height="3"/><rect y="30" width="36" height="3"/></g><rect width="17" height="19" fill="#3c3b6e"/><g fill="#fff"><circle cx="4" cy="4" r="1"/><circle cx="8.5" cy="4" r="1"/><circle cx="13" cy="4" r="1"/><circle cx="6.2" cy="7.5" r="1"/><circle cx="10.8" cy="7.5" r="1"/><circle cx="4" cy="11" r="1"/><circle cx="8.5" cy="11" r="1"/><circle cx="13" cy="11" r="1"/><circle cx="6.2" cy="14.5" r="1"/><circle cx="10.8" cy="14.5" r="1"/></g></svg>';
+          case "GB":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#012169"/><path d="M0 0L36 36M36 0L0 36" stroke="#fff" stroke-width="6"/><path d="M0 0L36 36M36 0L0 36" stroke="#c8102e" stroke-width="2.5"/><path d="M18 0v36M0 18h36" stroke="#fff" stroke-width="9"/><path d="M18 0v36M0 18h36" stroke="#c8102e" stroke-width="5"/></svg>';
+          case "DE":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="12" fill="#111"/><rect y="12" width="36" height="12" fill="#dd0000"/><rect y="24" width="36" height="12" fill="#ffce00"/></svg>';
+          case "FR":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="12" height="36" fill="#002395"/><rect x="12" width="12" height="36" fill="#fff"/><rect x="24" width="12" height="36" fill="#ed2939"/></svg>';
+          case "NL":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="12" fill="#ae1c28"/><rect y="12" width="36" height="12" fill="#fff"/><rect y="24" width="36" height="12" fill="#21468b"/></svg>';
+          case "SG":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="18" fill="#ef3340"/><rect y="18" width="36" height="18" fill="#fff"/><circle cx="11.5" cy="9.5" r="5" fill="#fff"/><circle cx="13.5" cy="9.5" r="4.2" fill="#ef3340"/><g fill="#fff"><circle cx="16.5" cy="7.5" r="1"/><circle cx="19.5" cy="8.5" r="1"/><circle cx="18.2" cy="11.5" r="1"/><circle cx="15.2" cy="11.5" r="1"/></g></svg>';
+          case "HK":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#de2910"/><g fill="#fff" transform="translate(18 18)"><ellipse cx="0" cy="-6" rx="2.4" ry="5"/><ellipse cx="0" cy="-6" rx="2.4" ry="5" transform="rotate(72)"/><ellipse cx="0" cy="-6" rx="2.4" ry="5" transform="rotate(144)"/><ellipse cx="0" cy="-6" rx="2.4" ry="5" transform="rotate(216)"/><ellipse cx="0" cy="-6" rx="2.4" ry="5" transform="rotate(288)"/></g></svg>';
+          case "TW":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#fe0000"/><rect width="19" height="18" fill="#000095"/><circle cx="9.5" cy="9" r="4.2" fill="#fff"/></svg>';
+          case "CN":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#de2910"/><polygon points="10,7 11.4,11.2 15.8,11.2 12.2,13.8 13.6,18 10,15.4 6.4,18 7.8,13.8 4.2,11.2 8.6,11.2" fill="#ffde00"/></svg>';
+          case "KR":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#fff"/><path d="M18 10a8 8 0 0 1 0 16a4 4 0 0 1 0-8a4 4 0 0 0 0-8Z" fill="#cd2e3a"/><path d="M18 26a8 8 0 0 1 0-16a4 4 0 0 0 0 8a4 4 0 0 1 0 8Z" fill="#0047a0"/></svg>';
+          case "CA":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="9" height="36" fill="#d80621"/><rect x="9" width="18" height="36" fill="#fff"/><rect x="27" width="9" height="36" fill="#d80621"/><path d="M18 10l1.6 4.2 3.2-.8-1.4 3.4 2.4 1.4-2.6 1.2.4 2.4-2.8-.6V26h-1.6v-4.8l-2.8.6.4-2.4-2.6-1.2 2.4-1.4-1.4-3.4 3.2.8Z" fill="#d80621"/></svg>';
+          case "AU":
+            return '<svg viewBox="0 0 36 36" width="34" height="34"><rect width="36" height="36" fill="#00008b"/><rect width="17" height="16" fill="#012169"/><path d="M8.5 0v16M0 8h17" stroke="#fff" stroke-width="4"/><path d="M8.5 0v16M0 8h17" stroke="#c8102e" stroke-width="2"/><g fill="#fff"><circle cx="26" cy="11" r="1.6"/><circle cx="29" cy="18" r="1.4"/><circle cx="24" cy="23" r="1.4"/><circle cx="11" cy="25" r="2.2"/></g></svg>';
+          default:
+            return '<svg viewBox="0 0 36 36" width="34" height="34" fill="none"><rect width="36" height="36" fill="#eff6ff"/><circle cx="18" cy="18" r="10.5" stroke="#38bdf8" stroke-width="1.6"/><ellipse cx="18" cy="18" rx="5" ry="10.5" stroke="#38bdf8" stroke-width="1.4"/><path d="M8 18h20M10.5 12.5h15M10.5 23.5h15" stroke="#38bdf8" stroke-width="1.3"/></svg>';
+        }
+      }
+
+      function updateClock() {
+        const now = new Date();
+        let tz = "Local";
+        try {
+          tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz;
+        } catch (_) {}
+        const offMin = -now.getTimezoneOffset();
+        const sign = offMin >= 0 ? "+" : "-";
+        const absMin = Math.abs(offMin);
+        const oh = String(Math.floor(absMin / 60)).padStart(2, "0");
+        const om = String(absMin % 60).padStart(2, "0");
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp =
+          now.getFullYear() + "-" +
+          pad(now.getMonth() + 1) + "-" +
+          pad(now.getDate()) + " " +
+          pad(now.getHours()) + ":" +
+          pad(now.getMinutes()) + ":" +
+          pad(now.getSeconds());
+        $("el-clock").textContent = tz + " (GMT" + sign + oh + ":" + om + ") " + stamp;
+      }
+
+      function setKvClass(el, cls, text) {
+        el.className = "kv-v" + (cls ? " " + cls : "");
+        el.textContent = text;
+      }
+
+      function renderWindowCard(snap) {
+        $("el-code").textContent = snap.profileCode || ("LB-" + String(snap.profileId || 0).padStart(3, "0"));
+        $("el-name").textContent = snap.name || "隔离浏览器窗口";
+        $("el-project").textContent = snap.project || "默认项目";
+        $("el-os-kernel").textContent = [snap.osLabel, snap.kernelLabel].filter(Boolean).join(" / ") || "--";
+        $("el-proxy-masked").textContent = snap.proxyMasked || "本机网络 · 自动跟随系统代理";
+        $("el-note").textContent = snap.note && snap.note.trim() ? snap.note : "--";
+
+        const tagsEl = $("el-tags");
+        if (Array.isArray(snap.tags) && snap.tags.length > 0) {
+          tagsEl.innerHTML =
+            '<span class="tag-list">' +
+            snap.tags.map((t) => '<span class="tag-chip">' + escHtml(t) + "</span>").join("") +
+            "</span>";
+        } else {
+          tagsEl.textContent = "--";
+        }
+
+        $("el-fp-mode-badge").textContent =
+          snap.fingerprintMode === "passthrough" ? "C++ 原生指纹核" : "平衡防护模式";
+      }
+
+      function renderIpCard(probe, snap) {
+        const proxyMode = (snap && snap.proxyMode) || "direct";
+        const proxyMasked = (snap && snap.proxyMasked) || "本机网络 · 自动跟随系统代理";
+
+        setKvClass(
+          $("el-eval-channel"),
+          proxyMode === "direct" ? "" : "ok",
+          proxyMode === "direct" ? "本机通道 (跟随系统代理)" : proxyMasked
+        );
+        setKvClass(
+          $("el-eval-iso"),
+          proxyMode === "direct" ? "ok" : "ok",
+          proxyMode === "direct" ? "回环桥就绪 (支持热切独立代理)" : "严格隔离 (禁止回退本机)"
+        );
+
+        if (!probe) {
+          $("el-ip").textContent = "IP: 检测中...";
+          $("el-geo").textContent = "正在通过当前窗口隔离通道查询...";
+          $("el-ip-type").textContent = "请稍候...";
+          $("el-ip-type").className = "hero-status";
+          $("el-flag").innerHTML = renderFlagSvg("");
+          return;
+        }
+
+        if (!probe.ok || !probe.ip) {
+          $("el-ip").textContent = "IP: 暂不可达";
+          $("el-geo").textContent = probe.error || "出口探测失败，请检查代理连通性";
+          $("el-ip-type").textContent = "点击上方「测试代理 IP」重试";
+          $("el-ip-type").className = "hero-status warn";
+          $("el-flag").innerHTML = renderFlagSvg("");
+          $("el-ip-risk-pill").textContent = "待检测";
+          $("el-ip-risk-pill").className = "risk-pill warn";
+          $("el-ip-risk-num").textContent = "--";
+          $("el-ip-risk-num").className = "score-big warn";
+          setKvClass($("el-eval-dc"), "muted", "--");
+          setKvClass($("el-eval-ms"), "warn", probe.ms ? probe.ms + " ms (失败)" : "超时");
+          $("el-net-asn").textContent = "--";
+          $("el-net-isp").textContent = "--";
+          $("el-net-tz").textContent = "--";
+          $("el-net-postal").textContent = "--";
+          $("el-more-cc").textContent = "--";
+          $("el-more-lon").textContent = "--";
+          $("el-more-lat").textContent = "--";
+          $("el-more-source").textContent = probe.source || "--";
+          return;
+        }
+
+        $("el-ip").textContent = "IP: " + probe.ip;
+        const geoParts = [probe.country, probe.region, probe.city].filter((x, i, arr) => x && arr.indexOf(x) === i);
+        $("el-geo").textContent = geoParts.length ? geoParts.join(" / ") : "已连通出口";
+
+        const typeLabel =
+          probe.ipTypeLabel ||
+          (probe.isDatacenter ? "数据中心 / 机房 IP" : "原生 IP · 家庭宽带");
+        $("el-ip-type").textContent = typeLabel;
+        $("el-ip-type").className = "hero-status" + (probe.isDatacenter ? " warn" : "");
+        $("el-flag").innerHTML = renderFlagSvg(probe.countryCode);
+
+        const risk = typeof probe.riskScore === "number" ? Math.max(0, Math.min(100, probe.riskScore)) : (probe.isDatacenter ? 42 : 4);
+        const riskLevel = risk <= 25 ? "ok" : risk <= 60 ? "warn" : "danger";
+        const riskLabel = risk <= 25 ? "低风险" : risk <= 60 ? "中风险" : "高风险";
+
+        $("el-ip-risk-pill").textContent = riskLabel;
+        $("el-ip-risk-pill").className = "risk-pill" + (riskLevel === "ok" ? "" : " " + riskLevel);
+        $("el-ip-risk-num").textContent = String(risk);
+        $("el-ip-risk-num").className = "score-big" + (riskLevel === "ok" ? "" : " " + riskLevel);
+
+        const dot = $("el-ip-risk-dot");
+        dot.style.left = Math.max(3, Math.min(97, risk)) + "%";
+        dot.style.borderColor = riskLevel === "ok" ? "#22c55e" : riskLevel === "warn" ? "#f59e0b" : "#ef4444";
+
+        setKvClass(
+          $("el-eval-dc"),
+          probe.isDatacenter ? "warn" : "ok",
+          probe.isDatacenter ? "检测到机房 / 云主机段" : "低风险 (非典型机房)"
+        );
+        const msVal = Number(probe.ms || 0);
+        setKvClass(
+          $("el-eval-ms"),
+          msVal === 0 ? "muted" : msVal < 450 ? "ok" : msVal < 1100 ? "warn" : "danger",
+          msVal > 0 ? msVal + " ms" : "缓存命中"
+        );
+
+        $("el-net-asn").textContent = probe.asn || "--";
+        $("el-net-isp").textContent = probe.isp || probe.org || "--";
+        $("el-net-tz").textContent = probe.timezone || "--";
+        $("el-net-postal").textContent = probe.postal || "--";
+        $("el-more-cc").textContent = probe.countryCode || "--";
+        $("el-more-lon").textContent =
+          typeof probe.longitude === "number" ? probe.longitude.toFixed(4) : "--";
+        $("el-more-lat").textContent =
+          typeof probe.latitude === "number" ? probe.latitude.toFixed(4) : "--";
+        $("el-more-source").textContent = probe.source || "ipwho.is";
+        $("el-ip-source-badge").textContent = probe.source || "LumaProbe";
+      }
+
+      function detectWebGlInfo() {
+        try {
+          const canvas = document.createElement("canvas");
+          const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+          if (!gl) return { vendor: "不可用", renderer: "不可用" };
+          const ext = gl.getExtension("WEBGL_debug_renderer_info");
+          const vendor = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+          const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+          return {
+            vendor: String(vendor || "--"),
+            renderer: String(renderer || "--"),
+          };
+        } catch (_) {
+          return { vendor: "已保护", renderer: "已保护" };
+        }
+      }
+
+      function computeCanvasHash() {
+        try {
+          const c = document.createElement("canvas");
+          c.width = 180;
+          c.height = 36;
+          const ctx = c.getContext("2d");
+          if (!ctx) return "不可用";
+          ctx.textBaseline = "top";
+          ctx.font = "14px 'Segoe UI', Arial, sans-serif";
+          ctx.fillStyle = "#18a0fb";
+          ctx.fillRect(6, 4, 48, 22);
+          ctx.fillStyle = "#0f172a";
+          ctx.fillText("LumaBrowse v3.2", 12, 10);
+          const data = c.toDataURL();
+          let h = 2166136261;
+          for (let i = 0; i < data.length; i++) {
+            h ^= data.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+          }
+          return (h >>> 0).toString(16).padStart(8, "0").toUpperCase();
+        } catch (_) {
+          return "已拦截";
+        }
+      }
+
+      function probeWebRtc() {
+        return new Promise((resolve) => {
+          const RTCP = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+          if (!RTCP) {
+            resolve({ done: true, leakedIps: [], supported: false });
+            return;
+          }
+          const ips = new Set();
+          let finished = false;
+          let pc = null;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            try { if (pc) pc.close(); } catch (_) {}
+            resolve({ done: true, leakedIps: Array.from(ips), supported: true });
+          };
+          try {
+            pc = new RTCP({ iceServers: [] });
+            pc.createDataChannel("luma-probe");
+            pc.onicecandidate = (ev) => {
+              if (!ev || !ev.candidate || !ev.candidate.candidate) {
+                finish();
+                return;
+              }
+              const cand = ev.candidate.candidate;
+              const matches = cand.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
+              for (const ip of matches) {
+                if (
+                  !ip.startsWith("0.") &&
+                  !ip.startsWith("127.") &&
+                  !ip.startsWith("10.") &&
+                  !ip.startsWith("192.168.") &&
+                  !/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)
+                ) {
+                  ips.add(ip);
+                }
+              }
+            };
+            pc.createOffer()
+              .then((offer) => pc.setLocalDescription(offer))
+              .catch(finish);
+            setTimeout(finish, 900);
+          } catch (_) {
+            finish();
+          }
+        });
+      }
+
+      function kvRowsHtml(rows) {
+        return rows
+          .map(
+            ([k, v]) =>
+              '<div class="kv-row"><span class="kv-k">' +
+              escHtml(k) +
+              '</span><span class="kv-v">' +
+              escHtml(v) +
+              "</span></div>"
+          )
+          .join("");
+      }
+
+      function runFingerprintAudit() {
+        const ua = navigator.userAgent || "";
+        const mChrome = ua.match(/(?:Chrome|Edg|Chromium)\/(\d+)\.(\d+\.\d+\.\d+)/);
+        const mFf = ua.match(/Firefox\/(\d+(?:\.\d+)?)/);
+        const major = mChrome ? mChrome[1] : mFf ? mFf[1] : "";
+        const fullVer = mChrome ? mChrome[1] + "." + mChrome[2] : mFf ? mFf[1] : (currentSnapshot && currentSnapshot.kernelVersion) || "--";
+        const browserTitle = mChrome
+          ? (ua.includes("Edg/") ? "Edge " : "Chrome ") + major
+          : mFf
+            ? "Firefox " + major
+            : (currentSnapshot && currentSnapshot.kernelLabel) || "Chromium";
+
+        let osDisplay = (currentSnapshot && currentSnapshot.osLabel) || navigator.platform || "Windows";
+        if (ua.includes("Windows NT 10.0")) osDisplay = "Windows 10 / 11";
+        else if (ua.includes("Mac OS X")) osDisplay = "macOS";
+        else if (ua.includes("Linux")) osDisplay = "Linux";
+
+        $("el-fp-browser").textContent = browserTitle;
+        $("el-fp-os").textContent = osDisplay;
+
+        const browserTz = (() => {
+          try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) { return ""; }
+        })();
+        const langs = Array.isArray(navigator.languages) && navigator.languages.length
+          ? Array.from(navigator.languages)
+          : [navigator.language || "en-US"];
+        const primaryLang = (langs[0] || "").toLowerCase();
+        const primaryLangBase = primaryLang.split("-")[0];
+
+        // 1. Automation check
+        const cdcKeys = Object.keys(window).filter((k) => /^cdc_|^__webdriver|^__selenium|^__driver/i.test(k));
+        const isWebdriver = Boolean(navigator.webdriver) || cdcKeys.length > 0;
+
+        // 2. UA vs userAgentData consistency
+        let uaConsistent = true;
+        if (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands) && major) {
+          const brandMatches = navigator.userAgentData.brands.some((b) => String(b.version || "").startsWith(major));
+          if (!brandMatches && navigator.userAgentData.brands.length > 0) {
+            uaConsistent = false;
+          }
+        }
+
+        // 3. Timezone vs IP timezone
+        const ipTz = currentProbe && currentProbe.ok ? currentProbe.timezone || "" : "";
+        const tzKnown = Boolean(ipTz && browserTz);
+        const tzMatch = !tzKnown || ipTz === browserTz;
+
+        // 4. Language vs IP country
+        const ipCc = currentProbe && currentProbe.ok ? String(currentProbe.countryCode || "").toUpperCase() : "";
+        const expectedLangs = ipCc ? COUNTRY_LANG_MAP[ipCc] : null;
+        const langMatch = !expectedLangs || expectedLangs.includes(primaryLangBase);
+
+        // 5. WebRTC leak check
+        const webrtcLeaked = webrtcCheckResult.done && webrtcCheckResult.leakedIps.length > 0;
+
+        // Compute real live browser score
+        let score = 100;
+        const deductions = [];
+        if (isWebdriver) {
+          score -= 35;
+          deductions.push(["检测到自动化特征 (webdriver / cdc)", "-35%"]);
+        }
+        if (webrtcLeaked) {
+          score -= 20;
+          deductions.push(["WebRTC 暴露公网候选地址 (" + webrtcCheckResult.leakedIps[0] + ")", "-20%"]);
+        }
+        if (!tzMatch) {
+          score -= 15;
+          deductions.push(["本地时区与 IP 所在时区不一致", "-15%"]);
+        }
+        if (!langMatch) {
+          score -= 10;
+          deductions.push(["语言与 IP 所在地区不匹配", "-10%"]);
+        }
+        if (!uaConsistent) {
+          score -= 10;
+          deductions.push(["UA 与 Client Hints 版本不一致", "-10%"]);
+        }
+        score = Math.max(0, score);
+
+        const level = score >= 85 ? "ok" : score >= 65 ? "warn" : "danger";
+        const levelText = level === "ok" ? "低风险" : level === "warn" ? "中风险" : "高风险";
+        const verdictText = level === "ok" ? "安全" : level === "warn" ? "存在轻微差异" : "建议修正配置";
+
+        $("el-fp-verdict").textContent = "浏览器实际检测结果: " + verdictText;
+        $("el-fp-verdict").className = "hero-status" + (level === "ok" ? "" : " " + level);
+        $("el-env-pill").textContent = levelText;
+        $("el-env-pill").className = "risk-pill" + (level === "ok" ? "" : " " + level);
+        $("el-env-score").textContent = String(score);
+        $("el-env-score").className = "score-big" + (level === "ok" ? "" : " " + level);
+        $("el-env-bar").style.width = score + "%";
+        $("el-env-bar").style.background =
+          level === "ok" ? "#22c55e" : level === "warn" ? "#f59e0b" : "#ef4444";
+
+        const dedEl = $("el-env-deductions");
+        if (deductions.length === 0) {
+          dedEl.innerHTML =
+            '<div class="deduction-row ok"><span>全部核心环境项一致</span><span>100%</span></div>';
+        } else {
+          dedEl.innerHTML = deductions
+            .map(
+              ([msg, pen]) =>
+                '<div class="deduction-row"><span>' +
+                escHtml(msg) +
+                "</span><span>" +
+                escHtml(pen) +
+                "</span></div>"
+            )
+            .join("");
+        }
+
+        // Update Environment Check rows
+        if (!tzKnown) {
+          setKvClass($("el-chk-tz"), "ok", browserTz || "跟随系统");
+        } else if (tzMatch) {
+          setKvClass($("el-chk-tz"), "ok", "一致 (" + browserTz + ")");
+        } else {
+          setKvClass($("el-chk-tz"), "warn", browserTz + " ≠ " + ipTz);
+        }
+
+        if (!expectedLangs) {
+          setKvClass($("el-chk-lang"), "ok", langs[0] || "--");
+        } else if (langMatch) {
+          setKvClass($("el-chk-lang"), "ok", "一致 (" + langs[0] + ")");
+        } else {
+          setKvClass($("el-chk-lang"), "warn", langs[0] + " 与 " + ipCc + " 不同");
+        }
+
+        if (!webrtcCheckResult.done) {
+          setKvClass($("el-chk-webrtc"), "muted", "检测中...");
+        } else if (!webrtcCheckResult.supported) {
+          setKvClass($("el-chk-webrtc"), "ok", "已禁用 WebRTC");
+        } else if (webrtcCheckResult.leakedIps.length === 0) {
+          setKvClass($("el-chk-webrtc"), "ok", "未检测到公网地址");
+        } else {
+          setKvClass($("el-chk-webrtc"), "danger", "检测到 " + webrtcCheckResult.leakedIps[0]);
+        }
+
+        setKvClass(
+          $("el-chk-auto"),
+          isWebdriver ? "danger" : "ok",
+          isWebdriver ? "检测到自动化标志" : "未检测到"
+        );
+        setKvClass(
+          $("el-chk-ua"),
+          uaConsistent ? "ok" : "warn",
+          uaConsistent ? "一致" : "Client Hints 存在差异"
+        );
+
+        const fpModeText =
+          currentSnapshot && currentSnapshot.fingerprintMode === "passthrough"
+            ? "C++ 原生指纹直通 (零 JS 污染)"
+            : "平衡指纹防护";
+        setKvClass($("el-chk-mode"), "ok", fpModeText);
+
+        // Base info
+        $("el-base-ver").textContent = fullVer;
+        $("el-base-lang").textContent = langs.slice(0, 3).join(", ");
+        $("el-base-tz").textContent = browserTz || "--";
+        const dprNum = Number(window.devicePixelRatio || 1);
+        const dprClean = Math.abs(dprNum - Math.round(dprNum)) < 0.01 ? String(Math.round(dprNum)) : Number(dprNum.toFixed(2)).toString();
+        $("el-base-screen").textContent =
+          window.screen.width + "×" + window.screen.height + " (" + dprClean + "x)";
+        const cores = navigator.hardwareConcurrency || "--";
+        const mem = navigator.deviceMemory ? navigator.deviceMemory + " GB" : "--";
+        $("el-base-hw").textContent = cores + " 核 / " + mem;
+
+        // Accordions populated with live browser telemetry
+        $("el-acc-ua").textContent = ua || "--";
+
+        const webgl = detectWebGlInfo();
+        const canvasHash = computeCanvasHash();
+        const fpSum = (currentSnapshot && currentSnapshot.fpSummary) || {};
+        $("el-acc-hw").innerHTML = kvRowsHtml([
+          ["WebGL Vendor", webgl.vendor],
+          ["WebGL Renderer", webgl.renderer],
+          ["Canvas 哈希", "#" + canvasHash + " (" + (fpSum.canvas || "noise") + ")"],
+          ["WebGL / Audio 策略", (fpSum.webgl || "noise") + " / " + (fpSum.audio || "noise")],
+          ["ClientRects / WebRTC", (fpSum.clientRects || "noise") + " / " + (fpSum.webrtc || "disabled")],
+        ]);
+
+        const hasAudio = Boolean(window.AudioContext || window.webkitAudioContext);
+        $("el-acc-features").innerHTML = kvRowsHtml([
+          ["Cookie 启用", navigator.cookieEnabled ? "是" : "否"],
+          ["Do Not Track", navigator.doNotTrack || "未设置"],
+          ["最大触控点", String(navigator.maxTouchPoints || 0)],
+          ["WebAudio / PDF", (hasAudio ? "支持" : "不支持") + " / " + (navigator.pdfViewerEnabled ? "支持" : "关闭")],
+          ["色深 / 像素比", window.screen.colorDepth + "-bit / DPR " + dprClean],
+        ]);
+
+        $("el-acc-sys").innerHTML = kvRowsHtml([
+          ["navigator.platform", navigator.platform || "--"],
+          ["可用视口尺寸", window.innerWidth + "×" + window.innerHeight],
+          ["配置语言列表", ((currentSnapshot && currentSnapshot.configuredLanguages) || langs).join(", ")],
+          ["配置时区", (currentSnapshot && currentSnapshot.configuredTimezone) || browserTz || "--"],
+          ["浏览器在线态", navigator.onLine ? "在线" : "离线"],
+        ]);
+      }
+
+      async function triggerLiveProbe() {
+        const btn = $("btn-probe");
+        const ico = $("ico-probe");
+        const txt = $("txt-probe");
+        btn.disabled = true;
+        ico.classList.add("spin");
+        txt.textContent = "检测中...";
+        try {
+          const res = await fetch("/dashboard/api/probe?t=" + encodeURIComponent(TOKEN), {
+            method: "POST",
+            cache: "no-store",
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.snapshot) {
+              currentSnapshot = data.snapshot;
+              renderWindowCard(currentSnapshot);
+            }
+            if (data && data.probe) {
+              currentProbe = data.probe;
+              renderIpCard(currentProbe, currentSnapshot);
+            } else if (data && typeof data.ok === "boolean") {
+              currentProbe = data;
+              renderIpCard(currentProbe, currentSnapshot);
+            }
+            runFingerprintAudit();
+          }
+        } catch (_) {
+          if (!currentProbe) {
+            renderIpCard({ ok: false, error: "本地回环请求中断，请重试" }, currentSnapshot);
+          }
+        } finally {
+          btn.disabled = false;
+          ico.classList.remove("spin");
+          txt.textContent = "测试代理 IP";
+        }
+      }
+
+      async function loadInitialInfo() {
+        try {
+          const res = await fetch("/dashboard/api/info?t=" + encodeURIComponent(TOKEN), {
+            cache: "no-store",
+          });
+          if (res.ok) {
+            currentSnapshot = await res.json();
+            renderWindowCard(currentSnapshot);
+            if (currentSnapshot.cachedProbe && currentSnapshot.cachedProbe.ok) {
+              currentProbe = currentSnapshot.cachedProbe;
+              renderIpCard(currentProbe, currentSnapshot);
+            } else {
+              renderIpCard(null, currentSnapshot);
+            }
+          }
+        } catch (_) {}
+
+        runFingerprintAudit();
+        probeWebRtc().then((res) => {
+          webrtcCheckResult = res;
+          runFingerprintAudit();
+        });
+        // Trigger live exit IP probe asynchronously right after initial paint
+        triggerLiveProbe();
+      }
+
+      // Wire accordions
+      document.querySelectorAll(".acc-trigger").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = btn.closest(".acc-item");
+          if (item) item.classList.toggle("open");
+        });
+      });
+
+      $("btn-probe").addEventListener("click", () => {
+        triggerLiveProbe();
+      });
+
+      $("btn-recheck").addEventListener("click", () => {
+        const ico = $("ico-recheck");
+        ico.classList.add("spin");
+        probeWebRtc().then((res) => {
+          webrtcCheckResult = res;
+          runFingerprintAudit();
+          setTimeout(() => ico.classList.remove("spin"), 280);
+        });
+      });
+
+      updateClock();
+      setInterval(updateClock, 1000);
+      loadInitialInfo();
+    })();
+  </script>
+</body>
+</html>

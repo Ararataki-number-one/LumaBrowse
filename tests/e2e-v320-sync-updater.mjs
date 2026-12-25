@@ -5,7 +5,7 @@
  * enforcing Observed foreground activations: 0, zero .ant-* nodes, zero horizontal overflow
  * at 1380px & 1440px, zero personal home path leaks, and 0 console/page errors.
  *
- * Captures 8 clean 1440x900 screenshots into artifacts/v3.2.0-qa/ + artifacts/v3.2.0-qa/report.json.
+ * Captures 9 clean 1440x900 screenshots into artifacts/v3.2.0-qa/ + artifacts/v3.2.0-qa/report.json.
  */
 
 import crypto from 'node:crypto';
@@ -796,6 +796,154 @@ async function main() {
     await snap('08-workbench-regression-check.png');
     report.checks.workbenchRegressionCheck = true;
 
+    // ------------------------------------------------------------------------
+    // CHECK 6: Real Isolated Browser Startup Dashboard Homepage (工作台)
+    // Launch a real isolated Chromium profile in background mode (LUMA_TEST_BACKGROUND=1),
+    // connect via its CDP port, verify 工作台 tab loaded 窗口信息 + IP 信息 + 指纹信息 +
+    // live fingerprint checks (自动化特征: 未检测到, accordion toggle, zero console errors,
+    // zero password leaks) and capture 09-browser-startup-dashboard.png (1440x900)!
+    // ------------------------------------------------------------------------
+    const fpDash = await invoke(page, 'generate_fingerprint', {
+      os: 'windows',
+      current: null,
+      scope: 'all',
+      alignKernelMajor: '148',
+    });
+    fpDash.timezone = 'Asia/Tokyo';
+    const [dashProfileId] = await invoke(page, 'save_profile', {
+      id: 0,
+      count: 1,
+      config: {
+        ...boot0.prefs.quick,
+        name: '工作台体检演示 · 03',
+        group: '跨境主力',
+        note: '自动展示本地隔离工作台与指纹实时检测',
+        tags: ['JP', '工作台'],
+        proxy: '',
+        fingerprint: fpDash,
+      },
+    });
+
+    const openSess = await invoke(page, 'open_profile', { id: dashProfileId });
+    if (!openSess || !openSess.cdpPort || !openSess.bridgePort) {
+      throw new Error(`Expected open_profile to return cdpPort & bridgePort, got: ${JSON.stringify(openSess)}`);
+    }
+    if (openSess.pid) trackedPids.add(openSess.pid);
+
+    await waitForHttp(`http://127.0.0.1:${openSess.cdpPort}/json/version`, 25000);
+    const isoBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${openSess.cdpPort}`);
+    try {
+      const dashPage = await waitForCondition(
+        async () => {
+          for (const ctx of isoBrowser.contexts()) {
+            for (const pg of ctx.pages()) {
+              if (pg.url().includes('/dashboard.html')) return pg;
+            }
+          }
+          return null;
+        },
+        15000,
+        200,
+        'isolated browser dashboard.html tab'
+      );
+
+      const dashConsoleErrors = [];
+      const dashPageErrors = [];
+      dashPage.on('console', (m) => {
+        if (m.type() === 'error') dashConsoleErrors.push(m.text());
+      });
+      dashPage.on('pageerror', (e) => dashPageErrors.push(String(e)));
+
+      await dashPage.setViewportSize({ width: 1440, height: 900 });
+      await dashPage.waitForSelector('[data-testid="startup-dashboard"]', { timeout: 15000 });
+
+      // Wait for initial /dashboard/api/info + live fingerprint + probe completion
+      await waitForCondition(
+        async () => {
+          const nameTxt = await dashPage.locator('[data-testid="dash-profile-name"]').innerText();
+          const btnDisabled = await dashPage.locator('[data-testid="dash-probe-btn"]').isDisabled();
+          const webrtcTxt = await dashPage.locator('[data-testid="dash-chk-webrtc"]').innerText();
+          return (
+            nameTxt.includes('工作台体检演示') &&
+            !btnDisabled &&
+            !webrtcTxt.includes('检测中')
+          );
+        },
+        15000,
+        250,
+        'dashboard info + probe + WebRTC check settled'
+      );
+
+      // Expand User-Agent and Hardware accordions briefly to verify live telemetry, then verify content
+      await dashPage.click('[data-testid="acc-ua"]');
+      await dashPage.waitForTimeout(140);
+      const uaExpandedText = await dashPage.locator('[data-testid="acc-ua-body"]').innerText();
+      if (!uaExpandedText.includes('Mozilla/5.0')) {
+        throw new Error(`Expected real live User-Agent in accordion, got: ${uaExpandedText}`);
+      }
+      // Collapse UA back, expand 更多 IP 信息 like the reference screenshot, and scroll cleanly to top before fullPage capture!
+      await dashPage.click('[data-testid="acc-ua"]');
+      await dashPage.click('[data-testid="acc-ip-more"]');
+      await dashPage.evaluate(() => window.scrollTo(0, 0));
+      await dashPage.waitForTimeout(240);
+
+      const dashAudit = await dashPage.evaluate(() => {
+        const title = document.title;
+        const text = document.body?.innerText || '';
+        const autoTxt = document.querySelector('[data-testid="dash-chk-auto"]')?.textContent?.trim() || '';
+        const envScore = document.querySelector('[data-testid="dash-env-score"]')?.textContent?.trim() || '';
+        const ipTxt = document.querySelector('[data-testid="dash-ip-value"]')?.textContent?.trim() || '';
+        const hasOverflow =
+          document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+        return {
+          title,
+          hasWindowCard: text.includes('窗口信息'),
+          hasIpCard: text.includes('IP 信息'),
+          hasFpCard: text.includes('指纹信息'),
+          autoTxt,
+          envScore,
+          ipTxt,
+          hasOverflow,
+          leaksPassword: text.includes('DemoPassword!2026'),
+        };
+      });
+
+      if (dashAudit.title !== '工作台') {
+        throw new Error(`Expected dashboard title 工作台, got: ${dashAudit.title}`);
+      }
+      if (!dashAudit.hasWindowCard || !dashAudit.hasIpCard || !dashAudit.hasFpCard) {
+        throw new Error(`Dashboard missing core sections: ${JSON.stringify(dashAudit)}`);
+      }
+      if (dashAudit.autoTxt !== '未检测到') {
+        throw new Error(`Expected 自动化特征: 未检测到, got: ${dashAudit.autoTxt}`);
+      }
+      if (dashAudit.hasOverflow) {
+        throw new Error('Dashboard has horizontal overflow at 1440x900!');
+      }
+      if (dashAudit.leaksPassword) {
+        throw new Error('Dashboard leaked password into DOM!');
+      }
+      if (dashConsoleErrors.length > 0 || dashPageErrors.length > 0) {
+        throw new Error(
+          `Dashboard runtime errors: console=${JSON.stringify(dashConsoleErrors)} page=${JSON.stringify(dashPageErrors)}`
+        );
+      }
+
+      const dashOut = path.join(OUT_DIR, '09-browser-startup-dashboard.png');
+      await dashPage.screenshot({ path: dashOut, fullPage: true });
+      report.screenshots.push(dashOut);
+      console.log('[Screenshot] 09-browser-startup-dashboard.png');
+      report.checks.browserStartupDashboard = {
+        ...dashAudit,
+        bridgePort: openSess.bridgePort,
+        cdpPort: openSess.cdpPort,
+        consoleErrors: 0,
+      };
+    } finally {
+      await isoBrowser.close().catch(() => {});
+      await invoke(page, 'close_profile', { id: dashProfileId }).catch(() => {});
+    }
+
     // Also verify 1380px on SettingsPage & DataPage had zero overflow
     await page.click('[data-testid="space-browser-btn"]');
     await page.click('[data-nav="settings"]');
@@ -847,7 +995,7 @@ async function main() {
     throw new Error('LumaBrowse v3.2.0 E2E suite failed');
   }
   console.log(
-    'ALL LumaBrowse v3.2.0 SYNC + UPDATER E2E + 8-SCREENSHOT CHECKS PASSED (0 errors, 0 foreground activations)!'
+    'ALL LumaBrowse v3.2.0 SYNC + UPDATER + STARTUP DASHBOARD E2E + 9-SCREENSHOT CHECKS PASSED (0 errors, 0 foreground activations)!'
   );
 }
 

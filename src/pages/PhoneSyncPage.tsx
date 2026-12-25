@@ -409,15 +409,30 @@ export const PhoneSyncPage: React.FC = () => {
                 </code>
               </div>
 
-              <ol className="m-0 pl-4 flex flex-col gap-1.5 text-[12.5px] text-ink-secondary leading-relaxed">
-                <li>
-                  打开手机端 <strong className="text-ink">PocketChat → 环境 → 电脑互通</strong>
+              <ol className="m-0 p-0 list-none flex flex-col gap-1.5 text-[12.5px] text-ink-secondary leading-relaxed">
+                <li className="flex items-start gap-2">
+                  <span className="mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent tabular-nums">
+                    1
+                  </span>
+                  <span>
+                    打开手机端 <strong className="text-ink">PocketChat → 环境 → 电脑互通</strong>
+                  </span>
                 </li>
-                <li>
-                  点击 <strong className="text-ink">「扫码连接电脑」</strong> 对准左侧二维码扫描
+                <li className="flex items-start gap-2">
+                  <span className="mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent tabular-nums">
+                    2
+                  </span>
+                  <span>
+                    点击<strong className="text-ink">「扫码连接电脑」</strong>对准左侧二维码扫描
+                  </span>
                 </li>
-                <li>
-                  本机将弹出 <strong className="text-ink">Ed25519 公钥确认弹窗</strong>，点击「信任并配对」即永久完成授权
+                <li className="flex items-start gap-2">
+                  <span className="mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent tabular-nums">
+                    3
+                  </span>
+                  <span>
+                    本机将弹出 <strong className="text-ink">Ed25519 公钥确认弹窗</strong>，点击「信任并配对」即永久完成授权
+                  </span>
                 </li>
               </ol>
 
@@ -456,7 +471,9 @@ export const PhoneSyncPage: React.FC = () => {
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium text-ink">尚未配对手机设备</div>
                   <div className="text-[11.5px] text-ink-muted">
-                    点击上方「生成配对二维码」，使用 PocketChat 扫码即可在手机端「电脑互通」访问勾选环境与同 IP 出口
+                    {activePairing
+                      ? '使用上方二维码在手机端 PocketChat 扫码即可建立信任，配对后将显示在此处'
+                      : '点击上方「生成配对二维码」，使用 PocketChat 扫码即可在手机端「电脑互通」访问勾选环境与同 IP 出口'}
                   </div>
                 </div>
               </div>

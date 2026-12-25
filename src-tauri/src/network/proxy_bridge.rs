@@ -1,5 +1,6 @@
 //! Local per-profile loopback proxy bridge supporting Direct, HTTP Auth, and RFC 1928/1929 SOCKS5 Auth
-//! with zero-restart upstream hot-swapping and live traffic counters.
+//! with zero-restart upstream hot-swapping, live traffic counters, and token-gated local startup dashboard.
+use crate::browser::dashboard::{self, DashboardServerContext};
 use crate::core::vault::Result;
 use crate::network::address;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -483,6 +484,7 @@ struct Traffic {
 struct State {
     port: u16,
     route: Mutex<Arc<Route>>,
+    dashboard: Mutex<Option<DashboardServerContext>>,
     stopped: AtomicBool,
     traffic: Traffic,
     last_error: Mutex<&'static str>,
@@ -562,6 +564,7 @@ impl ProxyBridge {
         let state = Arc::new(State {
             port: listener.local_addr()?.port(),
             route: Mutex::new(route),
+            dashboard: Mutex::new(None),
             stopped: AtomicBool::new(false),
             traffic: Traffic::default(),
             last_error: Mutex::new(""),
@@ -590,7 +593,19 @@ impl ProxyBridge {
         let mut current = self.state.route.lock().unwrap();
         *current = route;
         *self.state.last_error.lock().unwrap() = "";
+        if let Some(ref ctx) = *self.state.dashboard.lock().unwrap() {
+            let (mode, masked) = dashboard::masked_proxy_summary(proxy_str);
+            ctx.update_proxy_summary(mode, masked);
+        }
         Ok(())
+    }
+
+    /// Attaches a per-launch token-gated startup dashboard (`工作台`) served strictly on this
+    /// bridge's own loopback port, returning its full launch URL.
+    pub fn attach_dashboard(&self, ctx: DashboardServerContext) -> String {
+        let token = ctx.token.clone();
+        *self.state.dashboard.lock().unwrap() = Some(ctx);
+        format!("http://127.0.0.1:{}/dashboard.html?t={token}", self.port())
     }
 
     pub fn snapshot(&self) -> BridgeSnapshot {
@@ -1125,6 +1140,190 @@ struct FailContext {
     is_direct: bool,
 }
 
+fn header_host(head: &Head) -> Option<String> {
+    for field in &head.headers {
+        if let Ok((name, value)) = field_parts(field)
+            && name.eq_ignore_ascii_case("host")
+        {
+            return std::str::from_utf8(value).ok().map(str::to_owned);
+        }
+    }
+    None
+}
+
+fn host_header_is_own_bridge(host_val: &str, own_port: u16) -> bool {
+    let trimmed = host_val.trim();
+    if let Some((h, p)) = trimmed.rsplit_once(':') {
+        p.parse::<u16>().ok() == Some(own_port) && is_loopback_host(h)
+    } else {
+        false
+    }
+}
+
+/// If the incoming HTTP request targets this bridge's own loopback dashboard endpoints
+/// (`/dashboard.html`, `/dashboard/api/info`, `/dashboard/api/probe`) — either in origin-form
+/// or absolute-form `http://127.0.0.1:<own_port>/dashboard...` — returns `(method, path_and_query)`.
+fn match_local_dashboard_request(head: &Head, own_port: u16) -> Option<(String, String)> {
+    let mut words = head.line.split_ascii_whitespace();
+    let method = words.next()?;
+    let target = words.next()?;
+    let version = words.next()?;
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") || words.next().is_some() {
+        return None;
+    }
+    if !matches!(method, "GET" | "HEAD" | "POST") {
+        return None;
+    }
+    let path_and_query = if target.starts_with('/') {
+        // Origin-form request directly against 127.0.0.1:<own_port>
+        if let Some(h) = header_host(head)
+            && !host_header_is_own_bridge(&h, own_port)
+        {
+            return None;
+        }
+        target.to_owned()
+    } else if target.to_ascii_lowercase().starts_with("http://") {
+        // Absolute-form proxy request targeting 127.0.0.1:<own_port>/dashboard...
+        let url = Url::parse(target).ok()?;
+        let host = url.host_str()?;
+        let port = url.port().unwrap_or(80);
+        if port != own_port || !is_loopback_host(host) {
+            return None;
+        }
+        url[url::Position::BeforePath..].to_owned()
+    } else {
+        return None;
+    };
+
+    let path_only = path_and_query
+        .split_once('?')
+        .map(|(p, _)| p)
+        .unwrap_or(&path_and_query);
+    if matches!(
+        path_only,
+        "/dashboard.html" | "/dashboard/api/info" | "/dashboard/api/probe"
+    ) {
+        Some((method.to_owned(), path_and_query))
+    } else {
+        None
+    }
+}
+
+fn extract_query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn write_local_http_response(
+    mut client: &TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    is_head: bool,
+) -> io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    client.write_all(header.as_bytes())?;
+    if !is_head && !body.is_empty() {
+        client.write_all(body)?;
+    }
+    Ok(())
+}
+
+fn serve_local_dashboard(
+    client: &TcpStream,
+    state: &State,
+    method: &str,
+    path_and_query: &str,
+    replied: &mut bool,
+) -> io::Result<()> {
+    let is_head = method == "HEAD";
+    let ctx_opt = state.dashboard.lock().unwrap().clone();
+    let Some(ctx) = ctx_opt else {
+        *replied = true;
+        return write_local_http_response(
+            client,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"Dashboard not attached",
+            is_head,
+        );
+    };
+
+    let (path, query) = path_and_query
+        .split_once('?')
+        .unwrap_or((path_and_query, ""));
+    let token = extract_query_param(query, "t").unwrap_or("");
+    if !ctx.verify_token(token) {
+        *replied = true;
+        return write_local_http_response(
+            client,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"Forbidden",
+            is_head,
+        );
+    }
+
+    match (method, path) {
+        ("GET" | "HEAD", "/dashboard.html") => {
+            let html = dashboard::render_dashboard_html(&ctx.token);
+            *replied = true;
+            write_local_http_response(
+                client,
+                "200 OK",
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+                is_head,
+            )
+        }
+        ("GET" | "HEAD", "/dashboard/api/info") => {
+            let json = ctx.snapshot_json();
+            *replied = true;
+            write_local_http_response(
+                client,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+                is_head,
+            )
+        }
+        ("GET" | "POST" | "HEAD", "/dashboard/api/probe") => {
+            let json = if is_head {
+                String::new()
+            } else {
+                ctx.run_live_probe_json()
+            };
+            *replied = true;
+            write_local_http_response(
+                client,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+                is_head,
+            )
+        }
+        _ => {
+            *replied = true;
+            write_local_http_response(
+                client,
+                "405 Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"Method Not Allowed",
+                is_head,
+            )
+        }
+    }
+}
+
 fn serve(
     mut client: &TcpStream,
     state: &State,
@@ -1137,7 +1336,11 @@ fn serve(
     if input.fill_buf()?.is_empty() {
         return Ok(());
     }
-    let request = Request::parse(Head::read(&mut input)?)?;
+    let head = Head::read(&mut input)?;
+    if let Some((method, path_and_query)) = match_local_dashboard_request(&head, state.port) {
+        return serve_local_dashboard(client, state, &method, &path_and_query, replied);
+    }
+    let request = Request::parse(head)?;
     let route = state.route.lock().unwrap().clone();
     let is_connect = request.method == "CONNECT";
     fail_ctx.host = request.host().to_owned();
@@ -1463,5 +1666,170 @@ mod tests {
 
         direct_bridge.shutdown();
         isolated_bridge.shutdown();
+    }
+
+    #[test]
+    fn dashboard_routes_enforce_token_hide_secrets_and_preserve_proxying() {
+        use crate::browser::dashboard::{DashboardServerContext, build_dashboard_snapshot};
+        use crate::core::model::{Profile, ProfileConfig};
+        use crate::network::probe::ProbeResult;
+
+        let (http_ep, http_worker) = mock(|mut s| {
+            let mut r = BufReader::new(&s);
+            let h = Head::read(&mut r).unwrap();
+            assert_eq!(h.line, "GET http://example.test/still-proxied HTTP/1.1");
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nPROXIED")
+                .unwrap();
+        });
+
+        let secret_pass = "UltraSecretBridgePass!42";
+        let bridge = ProxyBridge::start(&format!("http://alice:{secret_pass}@{http_ep}")).unwrap();
+
+        let profile = Profile {
+            id: 3,
+            config: ProfileConfig {
+                name: "东京旗舰店铺".into(),
+                group: "跨境主力".into(),
+                note: "高优运营窗口".into(),
+                tags: vec!["JP".into(), "核心".into()],
+                proxy: format!("http://alice:{secret_pass}@{http_ep}"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let snap = build_dashboard_snapshot(
+            &profile,
+            "Fingerprint-Chromium 148",
+            "148.0.6778.0",
+            true,
+            None,
+        );
+        let ctx = DashboardServerContext::new(
+            snap,
+            Arc::new(|| {
+                (
+                    ProbeResult {
+                        ok: true,
+                        ip: "203.0.113.88".into(),
+                        country: "Japan".into(),
+                        country_code: "JP".into(),
+                        region: "Tokyo".into(),
+                        city: "Tokyo".into(),
+                        timezone: "Asia/Tokyo".into(),
+                        isp: "KDDI Corporation".into(),
+                        asn: "AS2516".into(),
+                        risk_score: 4,
+                        ip_type_label: "原生 IP · 家庭宽带".into(),
+                        source: "mock-test".into(),
+                        ms: 82,
+                        ..Default::default()
+                    },
+                    None,
+                )
+            }),
+        );
+        let dash_url = bridge.attach_dashboard(ctx);
+        let parsed = Url::parse(&dash_url).unwrap();
+        let token = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "t")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+        let port = bridge.port();
+
+        // 1. Missing token -> 403 Forbidden
+        let mut c_no_tok = TcpStream::connect((LOCAL, port)).unwrap();
+        c_no_tok
+            .write_all(
+                format!("GET /dashboard.html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut r_no_tok = String::new();
+        c_no_tok.read_to_string(&mut r_no_tok).unwrap();
+        assert!(
+            r_no_tok.starts_with("HTTP/1.1 403 Forbidden"),
+            "got: {r_no_tok}"
+        );
+
+        // 2. Wrong token -> 403 Forbidden
+        let mut c_bad_tok = TcpStream::connect((LOCAL, port)).unwrap();
+        c_bad_tok
+            .write_all(
+                format!(
+                    "GET /dashboard/api/info?t=wrongtoken HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut r_bad_tok = String::new();
+        c_bad_tok.read_to_string(&mut r_bad_tok).unwrap();
+        assert!(r_bad_tok.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 3. Valid token (origin-form) -> 200 text/html with Chinese dashboard sections & zero secret leakage
+        let mut c_html = TcpStream::connect((LOCAL, port)).unwrap();
+        c_html
+            .write_all(
+                format!("GET /dashboard.html?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut r_html = String::new();
+        c_html.read_to_string(&mut r_html).unwrap();
+        assert!(r_html.starts_with("HTTP/1.1 200 OK"));
+        assert!(r_html.contains("Content-Type: text/html; charset=utf-8"));
+        assert!(r_html.contains("窗口信息"));
+        assert!(r_html.contains("IP 信息"));
+        assert!(r_html.contains("指纹信息"));
+        assert!(!r_html.contains(secret_pass));
+
+        // 4. Valid token (absolute-form proxy request) on /dashboard/api/info -> 200 JSON, zero password leak
+        let mut c_info = TcpStream::connect((LOCAL, port)).unwrap();
+        c_info
+            .write_all(
+                format!(
+                    "GET http://127.0.0.1:{port}/dashboard/api/info?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut r_info = String::new();
+        c_info.read_to_string(&mut r_info).unwrap();
+        assert!(r_info.starts_with("HTTP/1.1 200 OK"));
+        assert!(r_info.contains("application/json"));
+        assert!(r_info.contains("LB-003"));
+        assert!(r_info.contains("东京旗舰店铺"));
+        assert!(!r_info.contains(secret_pass));
+        assert!(!r_info.contains("alice:"));
+
+        // 5. POST /dashboard/api/probe -> 200 JSON with probe IP
+        let mut c_probe = TcpStream::connect((LOCAL, port)).unwrap();
+        c_probe
+            .write_all(
+                format!(
+                    "POST /dashboard/api/probe?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut r_probe = String::new();
+        c_probe.read_to_string(&mut r_probe).unwrap();
+        assert!(r_probe.starts_with("HTTP/1.1 200 OK"));
+        assert!(r_probe.contains("203.0.113.88"));
+        assert!(!r_probe.contains(secret_pass));
+
+        // 6. Normal external HTTP proxy request still works cleanly!
+        let mut c_ext = TcpStream::connect((LOCAL, port)).unwrap();
+        c_ext
+            .write_all(
+                b"GET http://example.test/still-proxied HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            )
+            .unwrap();
+        let mut r_ext = String::new();
+        c_ext.read_to_string(&mut r_ext).unwrap();
+        assert!(r_ext.ends_with("PROXIED"), "got: {r_ext}");
+        http_worker.join().unwrap();
+
+        bridge.shutdown();
     }
 }

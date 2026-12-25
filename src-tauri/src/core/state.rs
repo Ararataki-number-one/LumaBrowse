@@ -5,6 +5,7 @@ use crate::automation::control_api::{
 use crate::browser::{
     cdp::{self, CdpTarget},
     cookies,
+    dashboard::{self, DashboardServerContext},
     engine_manager::{self, CatalogKernel, InstalledKernel},
     engines::{self, ChromeControl, DetectedEngine, EngineKind, LaunchSpec},
     fingerprint_script, win32_layout,
@@ -15,7 +16,7 @@ use crate::core::{
     vault::Result,
 };
 use crate::network::{
-    address,
+    address, probe,
     proxy_bridge::{BridgeSnapshot, ProxyBridge},
 };
 use crate::plugins::{
@@ -441,7 +442,9 @@ impl AppState {
                     .unwrap()
                     .iter()
                     .map(|t| t.url.clone())
-                    .filter(|u| !u.is_empty() && u != "about:blank")
+                    .filter(|u| {
+                        !u.is_empty() && u != "about:blank" && !dashboard::is_dashboard_url(u)
+                    })
                     .collect();
                 Some(LiveWindow {
                     id: s.profile_id,
@@ -498,7 +501,15 @@ impl AppState {
             return Ok(existing.view());
         }
 
-        let (mut profile, active_kernels, ext_paths, dark, check_proxy_before_open) = {
+        let (
+            mut profile,
+            active_kernels,
+            ext_paths,
+            dark,
+            check_proxy_before_open,
+            show_startup_dashboard,
+            matched_route,
+        ) = {
             let lib = self.library.read().unwrap();
             let p = lib.get(profile_id)?.clone();
             if p.archived {
@@ -515,12 +526,26 @@ impl AppState {
             }
             let dark = p.config.theme == "dark"
                 || (p.config.theme == "system" && lib.prefs.theme == "dark");
+            let p_disp = address::proxy_display(&p.config.proxy);
+            let matched_route = if p.config.proxy.is_empty() {
+                None
+            } else {
+                lib.routes
+                    .iter()
+                    .find(|r| {
+                        r.address == p.config.proxy
+                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
+                    })
+                    .cloned()
+            };
             (
                 p,
                 lib.prefs.active_kernels.clone(),
                 ext_paths,
                 dark,
                 lib.prefs.check_proxy_before_open,
+                lib.prefs.show_startup_dashboard,
+                matched_route,
             )
         };
 
@@ -582,8 +607,54 @@ impl AppState {
         }
 
         // Start per-profile local loopback ProxyBridge (supports Direct / HTTP Auth / SOCKS5 Auth + hot swap)
-        let bridge = if profile.config.bridge_always || !profile.config.proxy.is_empty() {
+        let bridge = if profile.config.bridge_always
+            || !profile.config.proxy.is_empty()
+            || show_startup_dashboard
+        {
             Some(Arc::new(ProxyBridge::start(&profile.config.proxy)?))
+        } else {
+            None
+        };
+
+        // Always attach the per-launch token-gated startup dashboard (`工作台`) onto the loopback bridge
+        let dashboard_url = if let Some(ref b) = bridge {
+            let snap = dashboard::build_dashboard_snapshot(
+                &profile,
+                &resolved.label,
+                &resolved.version,
+                resolved.is_fingerprint_patched,
+                matched_route.as_ref(),
+            );
+            let state_weak = Arc::downgrade(self);
+            let pid_for_probe = profile_id;
+            let initial_proxy = profile.config.proxy.clone();
+            let ctx = DashboardServerContext::new(
+                snap,
+                Arc::new(move || {
+                    let live_proxy = state_weak
+                        .upgrade()
+                        .and_then(|st| {
+                            st.library.read().ok().and_then(|lib| {
+                                lib.get(pid_for_probe).ok().map(|p| p.config.proxy.clone())
+                            })
+                        })
+                        .unwrap_or_else(|| initial_proxy.clone());
+                    let summary = dashboard::masked_proxy_summary(&live_proxy);
+                    let res = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt.block_on(probe::probe_proxy(&live_proxy, 8)),
+                        Err(e) => probe::ProbeResult {
+                            ok: false,
+                            error: format!("探针运行时初始化失败: {e}"),
+                            ..Default::default()
+                        },
+                    };
+                    (res, Some(summary))
+                }),
+            );
+            Some(b.attach_dashboard(ctx))
         } else {
             None
         };
@@ -600,7 +671,13 @@ impl AppState {
 
         let startup_urls = match override_urls {
             Some(urls) if !urls.is_empty() => urls,
-            _ => profile.startup_urls(),
+            _ => {
+                let mut urls = dashboard::filter_dashboard_urls(profile.startup_urls());
+                if show_startup_dashboard && let Some(ref dash) = dashboard_url {
+                    urls.insert(0, dash.clone());
+                }
+                urls
+            }
         };
         let spec = LaunchSpec {
             profile_id,

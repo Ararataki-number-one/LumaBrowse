@@ -1018,8 +1018,8 @@ export const DataPage: React.FC = () => {
               data-testid="lpenv-card"
               className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3.5"
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
+              <div className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex flex-wrap items-center gap-2 text-[14.5px] font-semibold text-ink">
                     <FileLock2 className="h-4 w-4 text-accent shrink-0" />
                     <span>跨端加密包（.lpenv · 兼容手机端 PocketChat）</span>
@@ -1027,28 +1027,28 @@ export const DataPage: React.FC = () => {
                       age-encryption.org/v1
                     </Badge>
                   </div>
-                  <p className="m-0 mt-1 text-[12px] text-ink-muted leading-relaxed">
-                    采用标准开源 <code>age</code> 格式（scrypt 口令或 X25519 公钥）与 gzip 压缩打包环境、Cookie、2FA 账号及代理配置，离线无损在电脑与手机间互导；导入时自动保留电脑 46 项硬件指纹原样不动。
-                  </p>
-                </div>
 
-                <SegmentedTabs
-                  aria-label=".lpenv 操作模式"
-                  value={lpenvMode}
-                  onValueChange={(v) => setLpenvMode(v as 'export' | 'import')}
-                  items={[
-                    {
-                      value: 'export',
-                      label: '导出 .lpenv',
-                      'data-testid': 'lpenv-mode-export',
-                    },
-                    {
-                      value: 'import',
-                      label: '导入 .lpenv',
-                      'data-testid': 'lpenv-mode-import',
-                    },
-                  ]}
-                />
+                  <SegmentedTabs
+                    aria-label=".lpenv 操作模式"
+                    value={lpenvMode}
+                    onValueChange={(v) => setLpenvMode(v as 'export' | 'import')}
+                    items={[
+                      {
+                        value: 'export',
+                        label: '导出 .lpenv',
+                        'data-testid': 'lpenv-mode-export',
+                      },
+                      {
+                        value: 'import',
+                        label: '导入 .lpenv',
+                        'data-testid': 'lpenv-mode-import',
+                      },
+                    ]}
+                  />
+                </div>
+                <p className="m-0 text-[12px] text-ink-muted leading-relaxed">
+                  采用标准开源 <code>age</code> 格式（scrypt 口令或 X25519 公钥）与 gzip 压缩打包环境、Cookie、2FA 账号及代理配置，离线无损在电脑与手机间互导；导入时自动保留电脑 46 项硬件指纹原样不动。
+                </p>
               </div>
 
               {lpenvMode === 'export' ? (
@@ -1392,7 +1392,7 @@ export const DataPage: React.FC = () => {
                               <th className="py-2 px-2.5 font-semibold w-[84px]">同步动作</th>
                               <th className="py-2 px-2.5 font-semibold w-[90px]">Cookie</th>
                               <th className="py-2 px-2.5 font-semibold w-[96px]">2FA / 账号</th>
-                              <th className="py-2 px-2.5 font-semibold w-[166px]">桌面指纹保护</th>
+                              <th className="py-2 px-2.5 font-semibold w-[124px]">桌面指纹保护</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-hairline">
@@ -1438,11 +1438,8 @@ export const DataPage: React.FC = () => {
                                   <td className="py-2 px-2.5 tabular-nums text-ink-secondary">
                                     {env.vaultCount} 条
                                   </td>
-                                  <td className="py-2 px-2.5">
-                                    <Badge variant="success" className="text-[10.5px]">
-                                      <ShieldCheck className="h-3 w-3" />
-                                      <span>46 项指纹保持原样</span>
-                                    </Badge>
+                                  <td className="py-2 px-2.5 text-[12px] font-medium text-success whitespace-nowrap">
+                                    46 项保持原样
                                   </td>
                                 </tr>
                               );

@@ -241,10 +241,10 @@ function loadInitialSort(): { field: SortField; dir: SortDir } {
 
 const DEFAULT_COL_WIDTHS: Record<string, number> = {
   code: 188,
-  name: 190,
+  name: 134,
   action: 102,
   kernel: 150,
-  note: 84,
+  note: 140,
   tags: 114,
   project: 78,
   lastUsed: 78,
@@ -1917,7 +1917,7 @@ export const WindowsPage: React.FC = () => {
                   ? `等 ${handoffPendingProfiles.length} 个环境`
                   : ''}
               </span>
-              <span className="text-ink-secondary ml-1">
+              <span className="text-ink-secondary">
                 刚在手机端使用，建议先拉取最新 Cookie 与标签后再打开，避免同 Cookie 撞号
               </span>
             </div>

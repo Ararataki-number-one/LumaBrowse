@@ -4,10 +4,10 @@
 - **总控指挥窗口**：`ccc9def1-b364-473b-b253-dd7da21eb123`（负责协议治理、双端派单、联调验收与发版放行）
 - **双端执行窗口与基线**：
   - **电脑端（主机总库）**：`LumaBrowse`（Windows 11，Tauri v2 + Rust 2024 + React 19 + Base UI + Tailwind v4，开源许可 **MIT**，基线 **`v3.1.0`**）
-    - 仓库：`C:\Users\ZQY\Documents\Codex\2026-12-22\LumaBrowse-v2`
+    - 仓库：`<WORKSPACE>\LumaBrowse-v2`
     - 负责窗口：`d06f91b7-8b1e-4005-ba3f-7432a7f9ce5c`
   - **手机端（随身工作台）**：`PocketChat / 元婴期院士`（Android minSdk 31，Kotlin Compose + Glasmio + Chromium 158 Cefrium + Go Mihomo v1.19.31 + Rust Core 2.0 + `.pcplugin` Bento 工作台，开源许可 **GPL-3.0**，基线 **`v4.4.0 / v4.4.1`**）
-    - 仓库：`C:\Users\ZQY\Documents\Codex\2026-09-29\new-chat\work\pocketchat-antigravity-handoff-20261129\PocketChat`
+    - 仓库：`<WORKSPACE>\PocketChat`
     - 负责窗口：`f711d3ce-b55f-4b07-81c4-5b090791a682`（主力开发：`161b4efc-f3ff-4506-abde-d59625c85901`）
 
 ---

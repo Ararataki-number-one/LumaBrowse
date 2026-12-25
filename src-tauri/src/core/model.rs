@@ -460,14 +460,16 @@ impl Profile {
 
     pub fn startup_urls(&self) -> Vec<String> {
         if self.config.restore && !self.last_tabs.is_empty() {
-            return self.last_tabs.clone();
+            return crate::browser::dashboard::filter_dashboard_urls(
+                self.last_tabs.iter().cloned(),
+            );
         }
         let mut urls = Vec::new();
         if !self.config.home.is_empty() {
             urls.push(self.config.home.clone());
         }
         urls.extend(self.config.pages.iter().cloned());
-        urls
+        crate::browser::dashboard::filter_dashboard_urls(urls)
     }
 }
 
@@ -620,6 +622,8 @@ pub struct Preferences {
     pub skipped_update_version: String,
     #[serde(default)]
     pub last_update_check_at: u64,
+    #[serde(default = "default_true")]
+    pub show_startup_dashboard: bool,
 }
 
 fn default_close_behavior() -> String {
@@ -627,6 +631,10 @@ fn default_close_behavior() -> String {
 }
 
 fn default_auto_check_updates() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -673,6 +681,7 @@ impl Default for Preferences {
             auto_check_updates: default_auto_check_updates(),
             skipped_update_version: String::new(),
             last_update_check_at: 0,
+            show_startup_dashboard: default_true(),
         }
     }
 }
