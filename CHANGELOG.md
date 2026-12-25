@@ -2,6 +2,13 @@
 
 All notable local releases of **LumaBrowse v2.x** (Tauri v2 pure Rust + React 19 + Ant Design v5 + redb + Windows DPAPI) are documented here.
 
+## [v2.13.0] - 2026-12-25
+- Scaled LumaBrowse end-to-end to **1,000 profiles + 300 DPAPI proxies + 120 DPAPI 2FA accounts (840 live DPAPI ciphertexts)** with zero `O(N²)` regressions.
+- Added RAM-only `dpapi_cache` in `Storage` (reusing unchanged ciphertexts across 1,000-profile saves while keeping genuine DPAPI ciphertexts on disk) and lightweight `RawSecretsProjection` in `verify_redb_dpapi_health` (`840/840` live DPAPI decryptions in **`187 ms`**), plus `O(A)` `HashMap` indexing in `batch_save_accounts` and Rust 1,000-scale integrity unit test (`25/25` PASS).
+- Extracted lazy-loaded `VirtualWindowsTable` (`React.memo` + 32-slot stateless DOM recycling): achieved **`165.2 FPS`** (`p95FrameMs: 8.5 ms`, `0` long frames, `20` DOM rows) across 1,000 rows while shrinking main entry bundle to **`117.45 KiB`** and moving `vendor-virtual` (`46.66 kB`) off cold start.
+- Added `lazyPreloadable` + 1.4s post-startup idle warm-up eliminating React 19's 300ms Suspense reveal throttle, cutting 300-proxy `ProxiesPage` mount to **`88.2 ms`** and 120-TOTP `AccountsPage` mount to **`60.6 ms`** (`0` `--- ---` blank flashes via pre-warmed `totpByAccountId` & native CSS countdown bars).
+- Added persistent multi-column header sorting (`default / id / name / lastUsed / created`, `localStorage`-persisted, `6.4–6.9 ms` at 1,000 rows) across both standard and virtual tables; manager footprint at 1,000 scale only **`42.45 MB` RSS / `331` Handles**; `14/14` suites PASS (`Observed foreground activations: 0`).
+
 ## [v2.12.0] - 2026-12-25
 - Added `Ctrl+K` Live Cross-Window Tab Search & Power Switcher (`list_all_running_tabs` concurrent <=380ms CDP aggregation, filtering `devtools://`/`chrome-extension://`, Enter instant activation with desktop-only window focus, inline close button).
 - Optimized Chromium launch pipeline with adaptive short-step CDP backoff (`20..100ms`) and real end-to-end `launchMs` telemetry surfaced in `ProfileDetailDrawer` (`569-668 ms` on real `Fingerprint-Chromium 148`).
