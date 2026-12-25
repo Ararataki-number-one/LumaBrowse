@@ -140,6 +140,7 @@ pub fn run() {
             .inner_size(1380.0, 860.0)
             .min_inner_size(860.0, 620.0)
             .decorations(false)
+            .transparent(true)
             .resizable(true)
             .visible(false)
             .data_directory(state_for_setup.data_dir.join("manager_webview"));
@@ -169,10 +170,13 @@ pub fn run() {
             }
 
             let win = builder.build()?;
-            let dark = state_for_setup.library.read().unwrap().prefs.theme == "dark";
+            let (theme, reduce_transparency) = {
+                let lib = state_for_setup.library.read().unwrap();
+                (lib.prefs.theme.clone(), lib.prefs.reduce_transparency)
+            };
             if let Ok(hwnd) = win.hwnd() {
                 let raw = hwnd.0 as isize;
-                win32_layout::apply_win11_style(raw, dark);
+                win32_layout::apply_window_appearance(raw, &theme, reduce_transparency);
                 let _ = win32_layout::show_manager_window(raw);
                 last_maximized_setup.store(win32_layout::is_maximized(raw), Ordering::SeqCst);
             }
@@ -250,6 +254,7 @@ pub fn run() {
             commands::system::window_start_dragging,
             commands::system::window_is_maximized,
             commands::system::window_set_theme,
+            commands::system::set_window_appearance,
             commands::system::copy_to_clipboard,
             commands::system::list_activities,
             commands::system::clear_activities,

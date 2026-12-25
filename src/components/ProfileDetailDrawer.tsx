@@ -1,20 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  App as AntApp,
-  Button,
-  Descriptions,
-  Drawer,
-  Empty,
-  Input,
-  Modal,
-  Popconfirm,
-  Select,
-  Space,
-  Tabs,
-  Tag,
-  Tooltip,
-} from 'antd';
-import {
   ArrowDownUp,
   ArrowRightLeft,
   Bookmark,
@@ -40,6 +25,7 @@ import type {
   ProfileCookiesView,
   TotpPreview,
 } from '../api/types';
+import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import {
@@ -53,19 +39,31 @@ import {
 } from '../theme/tokens';
 import { CountryFlagCircle, OsIcon } from './BrandLogo';
 import { CookieTransferModal } from './CookieTransferModal';
+import { LumaEmptyState } from './LumaEmptyState';
+import {
+  Badge,
+  Button,
+  Dialog,
+  Input,
+  Popover,
+  SegmentedTabs,
+  Select,
+  Sheet,
+  Textarea,
+  Tooltip,
+  toast,
+} from './ui';
 
 export const ProfileDetailDrawer: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const {
-    bootstrap,
-    inspectorProfileId,
-    inspectorTab,
-    setInspectorProfileId,
-    setPage,
-    openEditProfile,
-    refreshState,
-    setProfileTabs,
-  } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const inspectorProfileId = useAppStore((s) => s.inspectorProfileId);
+  const inspectorTab = useAppStore((s) => s.inspectorTab);
+  const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
+  const setPage = useAppStore((s) => s.setPage);
+  const openEditProfile = useAppStore((s) => s.openEditProfile);
+  const refreshState = useAppStore((s) => s.refreshState);
+  const setProfileTabs = useAppStore((s) => s.setProfileTabs);
+
   const liveBridge = useTelemetryStore((s) =>
     inspectorProfileId ? s.trafficByProfileId[inspectorProfileId] : undefined
   );
@@ -74,12 +72,12 @@ export const ProfileDetailDrawer: React.FC = () => {
   );
 
   const [activeTab, setActiveTab] = useState('overview');
-
   useEffect(() => {
     if (inspectorProfileId) {
       setActiveTab(inspectorTab || 'overview');
     }
   }, [inspectorProfileId, inspectorTab]);
+
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
   const [customProxy, setCustomProxy] = useState('');
   const [swapping, setSwapping] = useState(false);
@@ -96,6 +94,8 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [cookieDomain, setCookieDomain] = useState('');
   const [cookiePreview, setCookiePreview] = useState<CookieParsePreview | null>(null);
   const [cookiePreviewErr, setCookiePreviewErr] = useState<string>('');
+  const [clearCacheConfirmOpen, setClearCacheConfirmOpen] = useState(false);
+  const [clearCookiesConfirmOpen, setClearCookiesConfirmOpen] = useState(false);
 
   const [totpMap, setTotpMap] = useState<Record<string, TotpPreview>>({});
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
@@ -105,12 +105,7 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [bmSaving, setBmSaving] = useState(false);
 
   useEffect(() => {
-    if (!cookieModalOpen || !inspectorProfileId) {
-      setCookiePreview(null);
-      setCookiePreviewErr('');
-      return;
-    }
-    if (!cookieRawText.trim()) {
+    if (!cookieModalOpen || !inspectorProfileId || !cookieRawText.trim()) {
       setCookiePreview(null);
       setCookiePreviewErr('');
       return;
@@ -160,11 +155,11 @@ export const ProfileDetailDrawer: React.FC = () => {
       const list = await api.listProfileTabs(inspectorProfileId);
       setProfileTabs(inspectorProfileId, list || []);
     } catch (e) {
-      message.error(`拉取实时标签页失败：${String(e)}`);
+      toast.error(`拉取实时标签页失败：${String(e)}`);
     } finally {
       setTabsLoading(false);
     }
-  }, [inspectorProfileId, message, runningSession, setProfileTabs]);
+  }, [inspectorProfileId, runningSession, setProfileTabs]);
 
   const loadCookies = useCallback(async () => {
     if (!inspectorProfileId) return;
@@ -173,11 +168,11 @@ export const ProfileDetailDrawer: React.FC = () => {
       const res = await api.listProfileCookies(inspectorProfileId);
       setCookies(res || null);
     } catch (e) {
-      message.error(`读取 Cookie 失败：${String(e)}`);
+      toast.error(`读取 Cookie 失败：${String(e)}`);
     } finally {
       setCookiesLoading(false);
     }
-  }, [inspectorProfileId, message]);
+  }, [inspectorProfileId]);
 
   const loadBookmarks = useCallback(async () => {
     if (!inspectorProfileId) return;
@@ -203,49 +198,6 @@ export const ProfileDetailDrawer: React.FC = () => {
     }
   }, [activeTab, inspectorProfileId, loadBookmarks, loadCookies, loadLiveTabs, runningSession]);
 
-  const handleAddBookmark = async () => {
-    if (!inspectorProfileId) return;
-    const rawUrl = bmUrl.trim();
-    if (!rawUrl) {
-      message.warning('请输入书签网址（https:// 或 http:// 开头）');
-      return;
-    }
-    const nextUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-    const nextItems: BookmarkItem[] = [
-      ...bookmarks.filter((b) => b.url !== nextUrl),
-      { title: bmTitle.trim() || nextUrl, url: nextUrl },
-    ];
-    setBmSaving(true);
-    try {
-      const saved = await api.saveProfileBookmarks(inspectorProfileId, nextItems);
-      setBookmarks(saved || nextItems);
-      setBmTitle('');
-      setBmUrl('');
-      await refreshState();
-      message.success('已保存书签（下次启动 Chromium 自动同步至书签栏）');
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setBmSaving(false);
-    }
-  };
-
-  const handleDeleteBookmark = async (urlToRemove: string) => {
-    if (!inspectorProfileId) return;
-    const nextItems = bookmarks.filter((b) => b.url !== urlToRemove);
-    setBmSaving(true);
-    try {
-      const saved = await api.saveProfileBookmarks(inspectorProfileId, nextItems);
-      setBookmarks(saved || nextItems);
-      await refreshState();
-      message.success('已移除书签');
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setBmSaving(false);
-    }
-  };
-
   useEffect(() => {
     if (!inspectorProfileId || activeTab !== 'accounts') return;
     const totpAccounts = linkedAccounts.filter((a) => a.hasTotp);
@@ -270,14 +222,7 @@ export const ProfileDetailDrawer: React.FC = () => {
   }, [activeTab, inspectorProfileId, linkedAccounts]);
 
   if (!profile) {
-    return (
-      <Drawer
-        open={false}
-        onClose={() => setInspectorProfileId(null)}
-        width={600}
-        title="窗口详情"
-      />
-    );
+    return null;
   }
 
   const fp = profile.config.fingerprint;
@@ -299,15 +244,51 @@ export const ProfileDetailDrawer: React.FC = () => {
       profile.config.runtime === 'chromium'
   );
 
+  const handleAddBookmark = async () => {
+    const rawUrl = bmUrl.trim();
+    if (!rawUrl) {
+      toast.warning('请输入书签网址（https:// 或 http:// 开头）');
+      return;
+    }
+    const nextUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const nextItems: BookmarkItem[] = [
+      ...bookmarks.filter((b) => b.url !== nextUrl),
+      { title: bmTitle.trim() || nextUrl, url: nextUrl },
+    ];
+    setBmSaving(true);
+    try {
+      const saved = await api.saveProfileBookmarks(profile.id, nextItems);
+      setBookmarks(saved || nextItems);
+      setBmTitle('');
+      setBmUrl('');
+      await refreshState();
+      toast.success('已保存书签（下次启动 Chromium 自动同步至书签栏）');
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setBmSaving(false);
+    }
+  };
+
+  const handleDeleteBookmark = async (urlToRemove: string) => {
+    const nextItems = bookmarks.filter((b) => b.url !== urlToRemove);
+    setBmSaving(true);
+    try {
+      const saved = await api.saveProfileBookmarks(profile.id, nextItems);
+      setBookmarks(saved || nextItems);
+      await refreshState();
+      toast.success('已移除书签');
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setBmSaving(false);
+    }
+  };
+
   const handleAlignKernelVersion = async () => {
     if (!activeEngineMajor) return;
     try {
-      const alignedFp = await api.generateFingerprint(
-        fp.os,
-        fp,
-        'ua',
-        activeEngineMajor
-      );
+      const alignedFp = await api.generateFingerprint(fp.os, fp, 'ua', activeEngineMajor);
       await api.saveProfile(
         profile.id,
         {
@@ -321,9 +302,9 @@ export const ProfileDetailDrawer: React.FC = () => {
         1
       );
       await refreshState();
-      message.success(`已将窗口内核主版本与 UA 对齐至 v${activeEngineMajor}`);
+      toast.success(`已将窗口内核主版本与 UA 对齐至 v${activeEngineMajor}`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -331,22 +312,22 @@ export const ProfileDetailDrawer: React.FC = () => {
     try {
       if (runningSession) {
         await api.focusProfile(profile.id);
-        message.success('已前置定位该浏览器窗口');
+        toast.success('已前置定位该浏览器窗口');
       } else {
         await api.openProfile(profile.id);
-        message.success(`正在启动 ${profile.config.name}`);
+        toast.success(`正在启动 ${profile.config.name}`);
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handleCloseProfile = async () => {
     try {
       await api.closeProfile(profile.id);
-      message.success(`已关闭 ${profile.config.name}`);
+      toast.success(`已关闭 ${profile.config.name}`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -356,37 +337,37 @@ export const ProfileDetailDrawer: React.FC = () => {
       if (runningSession) {
         if (directMode) {
           await api.hotSwapProxy(profile.id, '', false);
-          message.success('运行中已零重启切换为直连网络');
+          toast.success('运行中已零重启切换为直连网络');
         } else if (selectedRouteId) {
           await api.hotSwapProxy(profile.id, selectedRouteId, true);
-          message.success('运行中已零重启热切代理线路');
+          toast.success('运行中已零重启热切代理线路');
         } else if (customProxy.trim()) {
           await api.hotSwapProxy(profile.id, customProxy.trim(), false);
           setCustomProxy('');
-          message.success('运行中已零重启切换自定义代理');
+          toast.success('运行中已零重启切换自定义代理');
         } else {
-          message.warning('请选择代理库线路或输入新代理地址');
+          toast.warning('请选择代理库线路或输入新代理地址');
           return;
         }
       } else {
         if (directMode) {
           await api.saveProfile(profile.id, { ...profile.config, proxy: '' }, 1);
-          message.success('已切换为直连网络');
+          toast.success('已切换为直连网络');
         } else if (selectedRouteId) {
           await api.assignProxiesToProfiles([profile.id], [selectedRouteId], false, false);
-          message.success('已绑定所选代理线路');
+          toast.success('已绑定所选代理线路');
         } else if (customProxy.trim()) {
           await api.saveProfile(profile.id, { ...profile.config, proxy: customProxy.trim() }, 1);
           setCustomProxy('');
-          message.success('已更新自定义代理');
+          toast.success('已更新自定义代理');
         } else {
-          message.warning('请选择代理库线路或输入新代理地址');
+          toast.warning('请选择代理库线路或输入新代理地址');
           return;
         }
       }
       await refreshState();
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setSwapping(false);
     }
@@ -396,9 +377,9 @@ export const ProfileDetailDrawer: React.FC = () => {
     try {
       await api.syncProfileGeoFromProxy(profile.id);
       await refreshState();
-      message.success('已根据代理出口 IP 同步时区、语言与经纬度');
+      toast.success('已根据代理出口 IP 同步时区、语言与经纬度');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -408,15 +389,15 @@ export const ProfileDetailDrawer: React.FC = () => {
       await api.createProfileTab(profile.id, url);
       setNewTabUrl('');
       await loadLiveTabs();
-      message.success('已在新标签页打开链接');
+      toast.success('已在新标签页打开链接');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handleImportCookies = async () => {
     if (!cookieRawText.trim()) {
-      message.warning('请粘贴 JSON、Netscape 或 Cookie Header 文本');
+      toast.warning('请粘贴 JSON、Netscape 或 Cookie Header 文本');
       return;
     }
     try {
@@ -429,20 +410,20 @@ export const ProfileDetailDrawer: React.FC = () => {
       setCookieRawText('');
       setCookieDomain('');
       await loadCookies();
-      message.success(
+      toast.success(
         runningSession
           ? `已向运行中的内核实时写入 ${count} 条 Cookie`
           : `已 DPAPI 加密暂存 ${count} 条 Cookie，下次启动窗口自动注入`
       );
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handleExportCookies = async (format: 'json' | 'netscape') => {
     try {
       if (!isTauriRuntime()) {
-        message.info('桌面运行态下将弹出系统文件保存框导出 Cookie');
+        toast.info('桌面运行态下将弹出系统文件保存框导出 Cookie');
         return;
       }
       const { save } = await import('@tauri-apps/plugin-dialog');
@@ -452,1059 +433,917 @@ export const ProfileDetailDrawer: React.FC = () => {
       });
       if (!dest) return;
       const n = await api.exportProfileCookies(profile.id, format, dest);
-      message.success(`已导出 ${n} 条 Cookie`);
+      toast.success(`已导出 ${n} 条 Cookie`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
   const handleClearCookies = async () => {
     try {
       await api.clearProfileCookies(profile.id);
+      setClearCookiesConfirmOpen(false);
       await loadCookies();
-      message.success('已清理该窗口 Cookie');
+      toast.success('已清理该窗口 Cookie');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
+  const specRows: Array<{ label: string; value: React.ReactNode; full?: boolean }> = [
+    { label: '操作系统', value: `${fp.os.toUpperCase()} ${fp.osVersion}` },
+    { label: '内核主版本', value: `v${fp.browserVersion}` },
+    { label: '时区', value: fp.timezone || fp.timezoneMode },
+    { label: '语言', value: fp.languages.join(', ') || fp.languageMode },
+    {
+      label: '屏幕分辨率',
+      value: (
+        <span className="tabular-nums">
+          {fp.screenWidth} × {fp.screenHeight} ({fp.devicePixelRatio}x)
+        </span>
+      ),
+    },
+    {
+      label: '硬件规格',
+      value: (
+        <span className="tabular-nums">
+          {fp.cpuCores} 核 / {fp.deviceMemory} GB
+        </span>
+      ),
+    },
+    { label: 'WebRTC 策略', value: fp.webrtc },
+    {
+      label: '抗检测噪点',
+      value: `Canvas:${fp.canvas} · Audio:${fp.audio} · Rects:${fp.clientRects}`,
+    },
+    {
+      label: 'WebGL 显卡',
+      full: true,
+      value: kernelMeta.isFingerprintPatched
+        ? fp.webglImage === 'real' && fp.webglMetadata === 'real'
+          ? '宿主机真实 GPU 直通（C++ 未开启 WebGL 噪点）'
+          : `C++ 底层真实硬件 GPU + 确定性噪点（seed ${fp.seed}，杜绝假显卡字符串与扩展参数矛盾）`
+        : `${fp.webglVendor} / ${fp.webglRenderer}`,
+    },
+    {
+      label: 'User-Agent',
+      full: true,
+      value: (
+        <span className="luma-selectable text-[11.5px] text-ink-secondary break-all">
+          {fp.userAgent}
+        </span>
+      ),
+    },
+    {
+      label: '设备名 / MAC',
+      full: true,
+      value: (
+        <span className="tabular-nums">
+          {fp.deviceName || '—'} · {fp.macAddress || '—'} · 端口扫描保护：
+          {fp.portScanProtection ? '开启' : '关闭'}
+        </span>
+      ),
+    },
+    {
+      label: '最后打开 / 创建',
+      full: true,
+      value: (
+        <span className="tabular-nums">
+          {formatTimestamp(profile.lastUsed)} / {formatTimestamp(profile.created)}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <>
-      <Drawer
+      <Sheet
         open={Boolean(inspectorProfileId)}
-        onClose={() => setInspectorProfileId(null)}
-        width={600}
-        destroyOnHidden
+        onOpenChange={(open) => {
+          if (!open) setInspectorProfileId(null);
+        }}
+        width={604}
+        data-testid="profile-detail-drawer"
         title={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-            <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex shrink-0">
               <OsIcon os={fp.os} size={16} />
             </span>
-            <Tooltip title={profile.config.name}>
+            <Tooltip content={profile.config.name}>
               <span
                 data-testid="drawer-profile-title"
-                style={{
-                  fontWeight: 650,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  minWidth: 0,
-                }}
+                className="truncate font-semibold text-ink min-w-0"
               >
                 {profile.config.name}
               </span>
             </Tooltip>
-            <Tag className="tabular-nums" style={{ margin: 0, flexShrink: 0, fontSize: 11.5 }}>
-              {formatProfileCode(profile.id)}
-            </Tag>
+            <Badge className="tabular-nums shrink-0">{formatProfileCode(profile.id)}</Badge>
             {runningSession ? (
-              <Tag
-                color="green"
-                className="tabular-nums"
-                style={{
-                  margin: 0,
-                  flexShrink: 0,
-                  fontSize: 11.5,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <span className="luma-live-dot" />
-                PID {runningSession.pid}
-              </Tag>
+              <Badge variant="success" className="tabular-nums shrink-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                <span>PID {runningSession.pid}</span>
+              </Badge>
             ) : (
-              <Tag style={{ margin: 0, flexShrink: 0, fontSize: 11.5 }}>未运行</Tag>
+              <Badge className="shrink-0">未运行</Badge>
             )}
           </div>
         }
-        extra={
-          <Space size={5} style={{ flexShrink: 0 }}>
+        headerExtra={
+          <div className="flex items-center gap-1">
             <Button
-              size="small"
-              type={runningSession ? 'default' : 'primary'}
-              icon={<Play size={12} />}
+              size="xs"
+              variant={runningSession ? 'outline' : 'primary'}
               onClick={() => void handleOpenOrFocus()}
             >
-              {runningSession ? '定位' : '打开'}
+              <Play className="h-3 w-3" />
+              <span>{runningSession ? '定位' : '打开'}</span>
             </Button>
             {runningSession && (
-              <Button
-                size="small"
-                danger
-                icon={<Square size={11} />}
-                onClick={() => void handleCloseProfile()}
-              >
-                关闭
+              <Button size="xs" variant="danger-outline" onClick={() => void handleCloseProfile()}>
+                <Square className="h-2.5 w-2.5" />
+                <span>关闭</span>
               </Button>
             )}
             <Button
-              size="small"
-              icon={<Pencil size={12} />}
+              size="xs"
+              variant="outline"
               onClick={() => {
                 setInspectorProfileId(null);
                 openEditProfile(profile.id);
               }}
             >
-              编辑
+              <Pencil className="h-3 w-3" />
+              <span>编辑</span>
             </Button>
-          </Space>
+          </div>
         }
-        styles={{ header: { padding: '14px 18px' }, body: { padding: '8px 20px 20px' } }}
+        bodyClassName="flex flex-col gap-3.5 pt-3"
       >
-        <Tabs
-          activeKey={activeTab}
-          onChange={setActiveTab}
-          items={[
-            {
-              key: 'overview',
-              label: '指纹与内核',
-              children: (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {/* Sliding Base UI Tabs */}
+        <div className="shrink-0">
+          <SegmentedTabs
+            value={activeTab}
+            onValueChange={setActiveTab}
+            className="w-full"
+            items={[
+              { value: 'overview', label: '指纹与内核' },
+              { value: 'proxy', label: '代理与流量' },
+              {
+                value: 'tabs',
+                label: '实时标签页',
+                badge: runningSession ? tabs.length || runningSession.tabsCount : undefined,
+              },
+              { value: 'accounts', label: '账号与 Cookie' },
+              {
+                value: 'bookmarks',
+                label: '书签栏',
+                badge: profile.bookmarksCount,
+                'data-testid': 'drawer-tab-bookmarks',
+              },
+            ]}
+          />
+        </div>
+
+        {/* TAB 1: Overview */}
+        {activeTab === 'overview' && (
+          <div className="flex flex-col gap-3">
+            <div className="rounded-[10px] bg-subtle border border-hairline p-3 flex flex-col gap-2.5">
+              <div className="flex items-start justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="text-[11px] text-ink-muted">当前实际解析的独立内核</div>
                   <div
-                    className="luma-subtle-box"
-                    style={{
-                      padding: '12px 14px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 12,
+                    data-testid="drawer-kernel-title"
+                    className="mt-1 flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold text-ink"
+                  >
+                    <span>{runningSession?.engineLabel || kernelMeta.title}</span>
+                    <Badge variant={kernelMeta.isFingerprintPatched ? 'success' : 'accent'}>
+                      {kernelMeta.modeTag}
+                    </Badge>
+                    {runningSession?.launchMs ? (
+                      <Badge variant="accent" data-testid="drawer-launch-ms" className="tabular-nums">
+                        就绪耗时 {runningSession.launchMs} ms
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {!kernelMeta.isFingerprintPatched && profile.config.runtime === 'chromium' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectorProfileId(null);
+                        setPage('kernels');
+                      }}
+                      className="mt-1 text-[11.5px] font-medium text-accent hover:underline cursor-pointer"
+                    >
+                      去内核中心安装 Fingerprint-Chromium C++ 指纹核 →
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    data-testid="drawer-copy-summary-btn"
+                    onClick={async () => {
+                      const proxyInfo = profile.proxyDisplay
+                        ? `${profile.proxyDisplay}${matchedRoute?.lastIp ? ` (${matchedRoute.countryCode || ''} ${matchedRoute.lastIp})` : ''}`
+                        : '直连网络';
+                      const summary = `${formatProfileCode(profile.id)} | ${profile.config.name} | ${fp.os.toUpperCase()} Cr${fp.browserVersion} | ${proxyInfo}`;
+                      try {
+                        if (isTauriRuntime()) {
+                          await api.copyToClipboard(summary);
+                        } else if (navigator.clipboard) {
+                          await navigator.clipboard.writeText(summary);
+                        }
+                        toast.success('已复制脱敏窗口摘要');
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
                     }}
                   >
-                    <div>
-                      <div style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-                        当前实际解析的独立内核
-                      </div>
-                      <div
-                        data-testid="drawer-kernel-title"
-                        style={{
-                          fontSize: 14,
-                          fontWeight: 650,
-                          marginTop: 2,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <span>{runningSession?.engineLabel || kernelMeta.title}</span>
-                        <Tag
-                          color={kernelMeta.isFingerprintPatched ? 'green' : 'blue'}
-                          style={{ margin: 0, fontSize: 11 }}
-                        >
-                          {kernelMeta.modeTag}
-                        </Tag>
-                        {runningSession?.launchMs ? (
-                          <Tag
-                            color="cyan"
-                            data-testid="drawer-launch-ms"
-                            className="tabular-nums"
-                            style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
-                          >
-                            就绪耗时 {runningSession.launchMs} ms
-                          </Tag>
-                        ) : null}
-                      </div>
-                      {!kernelMeta.isFingerprintPatched && profile.config.runtime === 'chromium' && (
-                        <div style={{ marginTop: 4 }}>
+                    <Copy className="h-3 w-3" />
+                    <span>复制摘要</span>
+                  </Button>
+                  {runningSession?.cdpPort && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-testid="drawer-copy-cdp-btn"
+                      onClick={async () => {
+                        const cdpUrl = `http://127.0.0.1:${runningSession.cdpPort}`;
+                        try {
+                          if (isTauriRuntime()) {
+                            await api.copyToClipboard(cdpUrl);
+                          } else if (navigator.clipboard) {
+                            await navigator.clipboard.writeText(cdpUrl);
+                          }
+                          toast.success(`已复制 CDP 地址 ${cdpUrl}`);
+                        } catch (e) {
+                          toast.error(String(e));
+                        }
+                      }}
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>复制 CDP</span>
+                    </Button>
+                  )}
+                  <Button size="xs" variant="outline" onClick={() => void handleSyncGeo()}>
+                    同步代理地理
+                  </Button>
+                  <Popover
+                    open={clearCacheConfirmOpen}
+                    onOpenChange={setClearCacheConfirmOpen}
+                    align="end"
+                    trigger={
+                      <Button size="xs" variant="outline">
+                        清理缓存
+                      </Button>
+                    }
+                    content={
+                      <div className="w-[220px] flex flex-col gap-2">
+                        <div className="text-[12.5px] font-semibold text-ink">清理本地缓存？</div>
+                        <div className="text-[11.5px] text-ink-secondary">
+                          保留账号配置与 Cookie，仅释放浏览器临时缓存文件。
+                        </div>
+                        <div className="flex justify-end gap-1.5 pt-1">
                           <Button
-                            type="link"
-                            size="small"
-                            style={{ padding: 0, height: 'auto', fontSize: 12 }}
-                            onClick={() => {
-                              setInspectorProfileId(null);
-                              setPage('kernels');
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setClearCacheConfirmOpen(false)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            onClick={async () => {
+                              setClearCacheConfirmOpen(false);
+                              try {
+                                await api.clearProfileData(profile.id, false);
+                                toast.success('已清理窗口缓存');
+                              } catch (e) {
+                                toast.error(String(e));
+                              }
                             }}
                           >
-                            去内核中心安装 Fingerprint-Chromium C++ 指纹核 →
+                            确认清理
                           </Button>
                         </div>
-                      )}
-                    </div>
-                    <Space size={6} wrap>
-                      <Button
-                        size="small"
-                        data-testid="drawer-copy-summary-btn"
-                        icon={<Copy size={12} />}
-                        onClick={async () => {
-                          const proxyInfo = profile.proxyDisplay
-                            ? `${profile.proxyDisplay}${matchedRoute?.lastIp ? ` (${matchedRoute.countryCode || ''} ${matchedRoute.lastIp})` : ''}`
-                            : '直连网络';
-                          const summary = `${formatProfileCode(profile.id)} | ${profile.config.name} | ${fp.os.toUpperCase()} Cr${fp.browserVersion} | ${proxyInfo}`;
-                          try {
-                            if (isTauriRuntime()) {
-                              await api.copyToClipboard(summary);
-                            } else if (navigator.clipboard) {
-                              await navigator.clipboard.writeText(summary);
-                            }
-                            message.success('已复制脱敏窗口摘要');
-                          } catch (e) {
-                            message.error(String(e));
-                          }
-                        }}
-                      >
-                        复制摘要
-                      </Button>
-                      {runningSession?.cdpPort && (
-                        <Button
-                          size="small"
-                          data-testid="drawer-copy-cdp-btn"
-                          icon={<Copy size={12} />}
-                          onClick={async () => {
-                            const cdpUrl = `http://127.0.0.1:${runningSession.cdpPort}`;
-                            try {
-                              if (isTauriRuntime()) {
-                                await api.copyToClipboard(cdpUrl);
-                              } else if (navigator.clipboard) {
-                                await navigator.clipboard.writeText(cdpUrl);
-                              }
-                              message.success(`已复制 CDP 地址 ${cdpUrl}`);
-                            } catch (e) {
-                              message.error(String(e));
-                            }
-                          }}
-                        >
-                          复制 CDP
-                        </Button>
-                      )}
-                      <Button size="small" onClick={() => void handleSyncGeo()}>
-                        同步代理地理
-                      </Button>
-                      <Popconfirm
-                        title="清理缓存数据"
-                        description="确认清理该窗口的本地缓存（保留账号配置）？"
-                        onConfirm={async () => {
-                          try {
-                            await api.clearProfileData(profile.id, false);
-                            message.success('已清理窗口缓存');
-                          } catch (e) {
-                            message.error(String(e));
-                          }
-                        }}
-                      >
-                        <Button size="small">清理缓存</Button>
-                      </Popconfirm>
-                    </Space>
-                  </div>
-
-                  {/* Anti-detect consistency audit block */}
-                  <div
-                    className="luma-surface-card"
-                    data-testid="drawer-antidetect-audit"
-                    style={{
-                      padding: '10px 13px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 12.5,
-                          fontWeight: 650,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                        }}
-                      >
-                        <ShieldCheck
-                          size={14}
-                          color={hasVersionMismatch ? 'var(--luma-warning)' : 'var(--luma-success)'}
-                        />
-                        防关联一致性体检
-                      </span>
-                      {hasVersionMismatch && !runningSession && (
-                        <Button
-                          size="small"
-                          type="primary"
-                          ghost
-                          onClick={() => void handleAlignKernelVersion()}
-                        >
-                          一键对齐 v{activeEngineMajor}
-                        </Button>
-                      )}
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                      <Tag
-                        color={kernelMeta.isFingerprintPatched ? 'green' : 'blue'}
-                        style={{ margin: 0, fontSize: 11.5 }}
-                      >
-                        {kernelMeta.isFingerprintPatched
-                          ? '✓ C++ 底层指纹核（零 JS 谎言）'
-                          : '○ CDP + Stealth 模式'}
-                      </Tag>
-                      <Tag
-                        color={hasVersionMismatch ? 'orange' : 'green'}
-                        style={{ margin: 0, fontSize: 11.5 }}
-                      >
-                        {hasVersionMismatch
-                          ? `⚠ 版本撕裂：配置 v${fp.browserVersion} ≠ 实机 v${activeEngineMajor}`
-                          : `✓ UA / Client Hints 对齐 v${fp.browserVersion}`}
-                      </Tag>
-                      <Tag
-                        color={fp.webrtc !== 'real' ? 'green' : 'orange'}
-                        style={{ margin: 0, fontSize: 11.5 }}
-                      >
-                        {fp.webrtc !== 'real' ? '✓ WebRTC 防泄漏已启用' : '⚠ WebRTC 真实直连'}
-                      </Tag>
-                      <Tag
-                        color={fp.timezoneMode !== 'system' ? 'green' : 'default'}
-                        style={{ margin: 0, fontSize: 11.5 }}
-                      >
-                        {fp.timezoneMode !== 'system' ? `✓ 时区隔离 ${fp.timezone}` : '○ 跟随本机时区'}
-                      </Tag>
-                      <Tag
-                        color={fp.portScanProtection ? 'green' : 'default'}
-                        style={{ margin: 0, fontSize: 11.5 }}
-                      >
-                        {fp.portScanProtection ? '✓ 端口扫描防护' : '○ 端口防护关闭'}
-                      </Tag>
-                    </div>
-                  </div>
-
-                  <Descriptions
-                    size="small"
-                    column={2}
-                    bordered
-                    styles={{ label: { width: 104, whiteSpace: 'nowrap' } }}
-                    items={[
-                      {
-                        key: 'os',
-                        label: '操作系统',
-                        children: `${fp.os.toUpperCase()} ${fp.osVersion}`,
-                      },
-                      {
-                        key: 'ver',
-                        label: '内核主版本',
-                        children: `v${fp.browserVersion}`,
-                      },
-                      {
-                        key: 'tz',
-                        label: '时区',
-                        children: fp.timezone || fp.timezoneMode,
-                      },
-                      {
-                        key: 'lang',
-                        label: '语言',
-                        children: fp.languages.join(', ') || fp.languageMode,
-                      },
-                      {
-                        key: 'screen',
-                        label: '屏幕分辨率',
-                        children: (
-                          <span className="tabular-nums">
-                            {fp.screenWidth} × {fp.screenHeight} ({fp.devicePixelRatio}x)
-                          </span>
-                        ),
-                      },
-                      {
-                        key: 'hw',
-                        label: '硬件规格',
-                        children: (
-                          <span className="tabular-nums">
-                            {fp.cpuCores} 核 / {fp.deviceMemory} GB
-                          </span>
-                        ),
-                      },
-                      {
-                        key: 'webrtc',
-                        label: 'WebRTC 策略',
-                        children: fp.webrtc,
-                      },
-                      {
-                        key: 'noise',
-                        label: '抗检测噪点',
-                        children: `Canvas:${fp.canvas} · Audio:${fp.audio} · Rects:${fp.clientRects}`,
-                      },
-                      {
-                        key: 'webgl',
-                        label: 'WebGL 显卡',
-                        span: 2,
-                        children: (
-                          <span style={{ fontSize: 12, wordBreak: 'break-word' }}>
-                            {kernelMeta.isFingerprintPatched
-                              ? fp.webglImage === 'real' && fp.webglMetadata === 'real'
-                                ? '宿主机真实 GPU 直通（C++ 未开启 WebGL 噪点）'
-                                : `C++ 底层真实硬件 GPU + 确定性噪点（seed ${fp.seed}，杜绝假显卡字符串与扩展参数矛盾）`
-                              : `${fp.webglVendor} / ${fp.webglRenderer}`}
-                          </span>
-                        ),
-                      },
-                      {
-                        key: 'ua',
-                        label: 'User-Agent',
-                        span: 2,
-                        children: (
-                          <span
-                            className="luma-selectable"
-                            style={{ fontSize: 11.5, color: 'var(--luma-text-secondary)' }}
-                          >
-                            {fp.userAgent}
-                          </span>
-                        ),
-                      },
-                      {
-                        key: 'device',
-                        label: '设备名 / MAC',
-                        span: 2,
-                        children: (
-                          <span className="tabular-nums" style={{ fontSize: 12 }}>
-                            {fp.deviceName || '—'} · {fp.macAddress || '—'} · 端口扫描保护：
-                            {fp.portScanProtection ? '开启' : '关闭'}
-                          </span>
-                        ),
-                      },
-                      {
-                        key: 'meta',
-                        label: '最后打开 / 创建',
-                        span: 2,
-                        children: (
-                          <span className="tabular-nums" style={{ fontSize: 12 }}>
-                            {formatTimestamp(profile.lastUsed)} / {formatTimestamp(profile.created)}
-                          </span>
-                        ),
-                      },
-                      ...(profile.config.note
-                        ? [
-                            {
-                              key: 'note',
-                              label: '运营交接备注',
-                              span: 2,
-                              children: (
-                                <div
-                                  data-testid="drawer-profile-note"
-                                  className="luma-selectable"
-                                  style={{
-                                    fontSize: 12.5,
-                                    whiteSpace: 'pre-wrap',
-                                    lineHeight: 1.55,
-                                    color: 'var(--luma-text-primary)',
-                                  }}
-                                >
-                                  {profile.config.note}
-                                </div>
-                              ),
-                            },
-                          ]
-                        : []),
-                    ]}
+                      </div>
+                    }
                   />
                 </div>
-              ),
-            },
-            {
-              key: 'proxy',
-              label: '代理与流量',
-              children: (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <div className="luma-subtle-box" style={{ padding: '12px 14px' }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        marginBottom: 8,
-                      }}
-                    >
-                      <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-                        当前绑定出口线路
-                      </span>
-                      {profile.hasProxyAuth && (
-                        <Tag icon={<ShieldCheck size={11} />} color="green" style={{ margin: 0 }}>
-                          DPAPI 凭据保护
-                        </Tag>
-                      )}
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {countryCode ? (
-                        <CountryFlagCircle code={countryCode} size={18} />
-                      ) : (
-                        <Globe size={16} />
-                      )}
-                      <span style={{ fontWeight: 600 }}>
-                        {profile.proxyDisplay || '直连网络（使用本机出口）'}
-                      </span>
-                      {countryCode && (
-                        <Tag style={{ margin: 0 }}>{COUNTRY_NAMES[countryCode] || countryCode}</Tag>
-                      )}
-                    </div>
-                  </div>
+              </div>
+            </div>
 
-                  {runningSession?.bridge && (
-                    <div className="luma-kpi-strip" style={{ marginBottom: 0 }}>
-                      <div className="luma-kpi-item">
-                        <span className="luma-kpi-label">本地桥接端口</span>
-                        <span className="luma-kpi-value tabular-nums" style={{ fontSize: 16 }}>
-                          127.0.0.1:{runningSession.bridge.port}
-                        </span>
-                      </div>
-                      <div className="luma-kpi-item">
-                        <span className="luma-kpi-label">实时上行 / 下行</span>
-                        <span className="luma-kpi-value tabular-nums" style={{ fontSize: 15 }}>
-                          ↑ {formatBytes(runningSession.bridge.bytesUp)} · ↓{' '}
-                          {formatBytes(runningSession.bridge.bytesDown)}
-                        </span>
-                      </div>
-                      <div className="luma-kpi-item">
-                        <span className="luma-kpi-label">连接数 (活跃/累计)</span>
-                        <span className="luma-kpi-value tabular-nums" style={{ fontSize: 16 }}>
-                          {runningSession.bridge.active} / {runningSession.bridge.connections}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="luma-surface-card" style={{ padding: 14 }}>
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        marginBottom: 10,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      <ArrowDownUp size={14} color="var(--luma-accent)" />
-                      <span>
-                        {runningSession ? '运行中零重启热切代理' : '快速更换或绑定代理线路'}
-                      </span>
-                    </div>
-                    <Space direction="vertical" style={{ width: '100%' }} size={10}>
-                      <Select
-                        allowClear
-                        showSearch
-                        style={{ width: '100%' }}
-                        placeholder="从代理 IP 库选择线路（支持 DPAPI 加密凭据安全下发）"
-                        value={selectedRouteId || undefined}
-                        onChange={(v) => setSelectedRouteId(v || '')}
-                        options={(bootstrap?.routes || []).map((r) => ({
-                          value: r.id,
-                          label: `${r.name} · ${r.addressDisplay}${r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : ''}`,
-                        }))}
-                      />
-                      <Input
-                        placeholder="或直接粘贴临时代理（http/socks5://user:pass@host:port 或 ip:port:user:pass）"
-                        value={customProxy}
-                        onChange={(e) => setCustomProxy(e.target.value)}
-                      />
-                      <Space>
-                        <Button
-                          type="primary"
-                          loading={swapping}
-                          onClick={() => void handleApplyProxy(false)}
-                        >
-                          {runningSession ? '立即热切代理' : '保存代理'}
-                        </Button>
-                        <Button loading={swapping} onClick={() => void handleApplyProxy(true)}>
-                          切换为直连
-                        </Button>
-                      </Space>
-                    </Space>
-                  </div>
-                </div>
-              ),
-            },
-            {
-              key: 'tabs',
-              label: (
-                <span>
-                  实时标签页{runningSession ? ` (${tabs.length || runningSession.tabsCount})` : ''}
+            {/* Anti-detect Consistency Audit */}
+            <div
+              data-testid="drawer-antidetect-audit"
+              className="rounded-[10px] bg-canvas border border-hairline p-3 flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+                  <ShieldCheck
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      hasVersionMismatch ? 'text-warning' : 'text-success'
+                    )}
+                  />
+                  <span>防关联一致性体检</span>
                 </span>
-              ),
-              children: !runningSession ? (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description="窗口未运行，启动真实内核后可通过持久 CDP 管理全部标签页"
-                >
-                  <Button type="primary" icon={<Play size={13} />} onClick={() => void handleOpenOrFocus()}>
-                    立即启动窗口
+                {hasVersionMismatch && !runningSession && (
+                  <Button size="xs" variant="accent" onClick={() => void handleAlignKernelVersion()}>
+                    一键对齐 v{activeEngineMajor}
                   </Button>
-                </Empty>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <Input
-                      data-testid="drawer-tab-input"
-                      placeholder="输入网址打开新标签页，如 https://browserleaks.com/ip"
-                      value={newTabUrl}
-                      onChange={(e) => setNewTabUrl(e.target.value)}
-                      onPressEnter={() => void handleCreateTab()}
-                    />
-                    <Button
-                      type="primary"
-                      data-testid="drawer-tab-create-btn"
-                      icon={<Plus size={14} />}
-                      onClick={() => void handleCreateTab()}
-                    >
-                      新建
-                    </Button>
-                    <Button
-                      icon={<RefreshCw size={14} />}
-                      loading={tabsLoading}
-                      onClick={() => void loadLiveTabs()}
-                    />
-                  </div>
-                  {tabs.length === 0 ? (
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可操控的 CDP 页面标签" />
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {tabs.map((t) => (
-                        <div
-                          key={t.id}
-                          data-testid="drawer-tab-item"
-                          className="luma-subtle-box"
-                          style={{
-                            padding: '9px 12px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div
-                              style={{
-                                fontWeight: 600,
-                                fontSize: 13,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {t.title || '新标签页'}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 11.5,
-                                color: 'var(--luma-text-muted)',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {t.url}
-                            </div>
-                          </div>
-                          <Space size={4}>
-                            <Tooltip title="切换到该标签页">
-                              <Button
-                                size="small"
-                                data-testid={`drawer-tab-activate-${t.id}`}
-                                icon={<ExternalLink size={13} />}
-                                onClick={async () => {
-                                  await api.activateProfileTab(profile.id, t.id);
-                                  message.success('已激活标签页');
-                                }}
-                              />
-                            </Tooltip>
-                            <Tooltip title="关闭该标签页">
-                              <Button
-                                size="small"
-                                danger
-                                data-testid={`drawer-tab-close-${t.id}`}
-                                icon={<X size={13} />}
-                                onClick={async () => {
-                                  await api.closeProfileTab(profile.id, t.id);
-                                  await loadLiveTabs();
-                                }}
-                              />
-                            </Tooltip>
-                          </Space>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ),
-            },
-            {
-              key: 'accounts',
-              label: '账号与 Cookie',
-              children: (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  <div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        marginBottom: 8,
-                      }}
-                    >
-                      <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <KeyRound size={14} color="var(--luma-accent)" />
-                        绑定平台账号 ({linkedAccounts.length})
-                      </span>
-                    </div>
-                    {linkedAccounts.length === 0 ? (
-                      <div className="luma-subtle-box" style={{ padding: 14, color: 'var(--luma-text-muted)', fontSize: 12.5 }}>
-                        暂无关联平台账号，可在左侧「平台账号」页绑定该窗口并托管加密密码与 2FA。
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {linkedAccounts.map((acc) => {
-                          const totp = totpMap[acc.id];
-                          return (
-                            <div
-                              key={acc.id}
-                              className="luma-subtle-box"
-                              style={{
-                                padding: '10px 12px',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: 10,
-                              }}
-                            >
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ fontWeight: 600, fontSize: 13 }}>
-                                  {acc.platform} · {acc.username}
-                                </div>
-                                {totp && (
-                                  <div
-                                    className="tabular-nums"
-                                    style={{
-                                      fontSize: 13,
-                                      fontWeight: 700,
-                                      color: 'var(--luma-accent)',
-                                      marginTop: 2,
-                                    }}
-                                  >
-                                    2FA: {totp.code.slice(0, 3)} {totp.code.slice(3)} ({totp.remaining}s)
-                                  </div>
-                                )}
-                              </div>
-                              <Space size={4}>
-                                {acc.hasPassword && (
-                                  <Button
-                                    size="small"
-                                    icon={<Copy size={12} />}
-                                    onClick={async () => {
-                                      await api.copyAccountPassword(acc.id);
-                                      message.success('密码已通过安全通道复制到剪贴板');
-                                    }}
-                                  >
-                                    密码
-                                  </Button>
-                                )}
-                                {acc.hasTotp && (
-                                  <Button
-                                    size="small"
-                                    type="primary"
-                                    ghost
-                                    onClick={async () => {
-                                      const res = await api.copyAccountTotp(acc.id);
-                                      message.success(`2FA 验证码 ${res.code} 已复制`);
-                                    }}
-                                  >
-                                    复制 2FA
-                                  </Button>
-                                )}
-                              </Space>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Badge variant={kernelMeta.isFingerprintPatched ? 'success' : 'accent'}>
+                  {kernelMeta.isFingerprintPatched
+                    ? '✓ C++ 底层指纹核（零 JS 谎言）'
+                    : '○ CDP + Stealth 模式'}
+                </Badge>
+                <Badge variant={hasVersionMismatch ? 'warning' : 'success'}>
+                  {hasVersionMismatch
+                    ? `⚠ 版本撕裂：配置 v${fp.browserVersion} ≠ 实机 v${activeEngineMajor}`
+                    : `✓ UA / Client Hints 对齐 v${fp.browserVersion}`}
+                </Badge>
+                <Badge variant={fp.webrtc !== 'real' ? 'success' : 'warning'}>
+                  {fp.webrtc !== 'real' ? '✓ WebRTC 防泄漏已启用' : '⚠ WebRTC 真实直连'}
+                </Badge>
+                <Badge variant={fp.timezoneMode !== 'system' ? 'success' : 'default'}>
+                  {fp.timezoneMode !== 'system' ? `✓ 时区隔离 ${fp.timezone}` : '○ 跟随本机时区'}
+                </Badge>
+                <Badge variant={fp.portScanProtection ? 'success' : 'default'}>
+                  {fp.portScanProtection ? '✓ 端口扫描防护' : '○ 端口防护关闭'}
+                </Badge>
+              </div>
+            </div>
 
-                  <div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        marginBottom: 8,
-                      }}
-                    >
-                      <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <Layers size={14} color="var(--luma-accent)" />
-                        Cookie 管理 ({cookies?.count ?? 0})
-                        {cookies && (
-                          <Tag
-                            color={cookies.live ? 'green' : cookies.count > 0 ? 'orange' : 'default'}
-                            data-testid="drawer-cookie-mode-badge"
-                            style={{ margin: 0, fontSize: 11 }}
-                          >
-                            {cookies.live
-                              ? '● 实时 CDP 读取'
-                              : cookies.count > 0
-                                ? '○ 离线 DPAPI 暂存待注入'
-                                : '离线空闲'}
-                          </Tag>
-                        )}
-                      </span>
-                      <Space size={6}>
-                        <Button
-                          size="small"
-                          type="primary"
-                          ghost
-                          data-testid="drawer-cookie-import-btn"
-                          onClick={() => setCookieModalOpen(true)}
-                        >
-                          导入 Cookie
-                        </Button>
-                        <Button
-                          size="small"
-                          icon={<ArrowRightLeft size={12} />}
-                          data-testid="drawer-cookie-transfer-btn"
-                          onClick={() => setCookieTransferOpen(true)}
-                        >
-                          跨窗同步
-                        </Button>
-                        <Button size="small" onClick={() => void handleExportCookies('json')}>
-                          导出 JSON
-                        </Button>
-                        <Button
-                          size="small"
-                          aria-label="刷新 Cookie 列表"
-                          icon={<RefreshCw size={12} />}
-                          loading={cookiesLoading}
-                          onClick={() => void loadCookies()}
-                        />
-                        <Popconfirm title="清空全部 Cookie？" onConfirm={() => void handleClearCookies()}>
-                          <Button
-                            size="small"
-                            danger
-                            aria-label="清空全部 Cookie"
-                            icon={<Trash2 size={12} />}
-                          />
-                        </Popconfirm>
-                      </Space>
-                    </div>
-
-                    {!cookies || cookies.count === 0 ? (
-                      <div className="luma-subtle-box" style={{ padding: 14, color: 'var(--luma-text-muted)', fontSize: 12.5 }}>
-                        当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI 加密暂存并于下次启动自动经持久 CDP 注入）。
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          <Tag
-                            color={cookieDomainFilter === '' ? 'blue' : 'default'}
-                            style={{ margin: 0, cursor: 'pointer' }}
-                            onClick={() => setCookieDomainFilter('')}
-                          >
-                            全部域名 ({cookies.count})
-                          </Tag>
-                          {cookies.domains.slice(0, 10).map(([dom, cnt]) => (
-                            <Tag
-                              key={dom}
-                              color={cookieDomainFilter === dom ? 'blue' : 'default'}
-                              style={{ margin: 0, cursor: 'pointer' }}
-                              onClick={() => setCookieDomainFilter(cookieDomainFilter === dom ? '' : dom)}
-                            >
-                              {dom} ({cnt})
-                            </Tag>
-                          ))}
-                        </div>
-                        <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                          {cookies.items
-                            .filter((c) => !cookieDomainFilter || c.domain === cookieDomainFilter)
-                            .slice(0, 50)
-                            .map((c, idx) => (
-                              <div
-                                key={`${c.domain}-${c.name}-${idx}`}
-                                data-testid="drawer-cookie-item"
-                                className="luma-subtle-box"
-                                style={{
-                                  padding: '6px 10px',
-                                  display: 'flex',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center',
-                                  fontSize: 12,
-                                  gap: 10,
-                                }}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                                  <span style={{ fontWeight: 600 }}>{c.name}</span>
-                                  {c.httpOnly && (
-                                    <Tag style={{ margin: 0, fontSize: 10, lineHeight: '15px', paddingInline: 4 }}>
-                                      HttpOnly
-                                    </Tag>
-                                  )}
-                                  {c.secure && (
-                                    <Tag color="green" style={{ margin: 0, fontSize: 10, lineHeight: '15px', paddingInline: 4 }}>
-                                      Secure
-                                    </Tag>
-                                  )}
-                                </div>
-                                <span
-                                  className="tabular-nums"
-                                  style={{
-                                    color: 'var(--luma-text-muted)',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {c.domain} · {c.maskedValue}
-                                </span>
-                              </div>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ),
-            },
-            {
-              key: 'bookmarks',
-              label: (
-                <span data-testid="drawer-tab-bookmarks">
-                  书签栏 ({profile.bookmarksCount})
-                </span>
-              ),
-              children: (
+            {/* Clean Hairline Spec Matrix */}
+            <div className="grid grid-cols-2 rounded-[10px] border border-hairline overflow-hidden bg-canvas text-[12px]">
+              {specRows.map((item) => (
                 <div
-                  data-testid="drawer-bookmarks-panel"
-                  style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+                  key={item.label}
+                  className={cn(
+                    'flex flex-col gap-0.5 border-b border-r border-hairline px-3 py-2',
+                    item.full && 'col-span-2 border-r-0'
+                  )}
                 >
+                  <span className="text-[11px] font-medium text-ink-muted">{item.label}</span>
+                  <div className="text-ink leading-snug">{item.value}</div>
+                </div>
+              ))}
+              {profile.config.note && (
+                <div className="col-span-2 flex flex-col gap-1 px-3 py-2.5 bg-subtle/40">
+                  <span className="text-[11px] font-medium text-ink-muted">运营交接备注</span>
                   <div
-                    className="luma-subtle-box"
-                    style={{
-                      padding: '10px 12px',
-                      fontSize: 12,
-                      color: 'var(--luma-text-secondary)',
-                      lineHeight: 1.55,
-                    }}
+                    data-testid="drawer-profile-note"
+                    className="luma-selectable whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink"
                   >
-                    此处配置的业务书签会在启动独立 Fingerprint-Chromium / Chrome 时无损合并写入原生书签栏（自动保留浏览器内自建书签不覆盖，并自动开启书签栏显示）。
+                    {profile.config.note}
                   </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <Input
-                      size="small"
-                      data-testid="drawer-bm-title-input"
-                      placeholder="书签名称（如：Amazon 后台）"
-                      style={{ width: 170 }}
-                      value={bmTitle}
-                      onChange={(e) => setBmTitle(e.target.value)}
-                    />
-                    <Input
-                      size="small"
-                      data-testid="drawer-bm-url-input"
-                      placeholder="https://sellercentral.amazon.com/"
-                      style={{ flex: 1, minWidth: 200 }}
-                      value={bmUrl}
-                      onChange={(e) => setBmUrl(e.target.value)}
-                      onPressEnter={() => void handleAddBookmark()}
-                    />
-                    <Button
-                      size="small"
-                      type="primary"
-                      icon={<Plus size={13} />}
-                      data-testid="drawer-bm-add-btn"
-                      loading={bmSaving}
-                      onClick={() => void handleAddBookmark()}
+        {/* TAB 2: Proxy & Traffic */}
+        {activeTab === 'proxy' && (
+          <div className="flex flex-col gap-3">
+            <div className="rounded-[10px] bg-subtle border border-hairline p-3">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-[11.5px] text-ink-muted">当前绑定出口线路</span>
+                {profile.hasProxyAuth && (
+                  <Badge variant="success">
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>DPAPI 凭据保护</span>
+                  </Badge>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {countryCode ? (
+                  <CountryFlagCircle code={countryCode} size={18} />
+                ) : (
+                  <Globe className="h-4 w-4 text-ink-secondary" />
+                )}
+                <span className="text-[13px] font-semibold text-ink">
+                  {profile.proxyDisplay || '直连网络（使用本机出口）'}
+                </span>
+                {countryCode && <Badge>{COUNTRY_NAMES[countryCode] || countryCode}</Badge>}
+              </div>
+            </div>
+
+            {runningSession?.bridge && (
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2">
+                  <div className="text-[11px] text-ink-muted">本地桥接端口</div>
+                  <div className="mt-0.5 text-[13.5px] font-semibold tabular-nums text-ink">
+                    127.0.0.1:{runningSession.bridge.port}
+                  </div>
+                </div>
+                <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2">
+                  <div className="text-[11px] text-ink-muted">实时上行 / 下行</div>
+                  <div className="mt-0.5 text-[13px] font-semibold tabular-nums text-ink">
+                    ↑ {formatBytes(runningSession.bridge.bytesUp)} · ↓{' '}
+                    {formatBytes(runningSession.bridge.bytesDown)}
+                  </div>
+                </div>
+                <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2">
+                  <div className="text-[11px] text-ink-muted">活跃 / 累计连接</div>
+                  <div className="mt-0.5 text-[13.5px] font-semibold tabular-nums text-ink">
+                    {runningSession.bridge.active} / {runningSession.bridge.connections}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-[10px] bg-canvas border border-hairline p-3.5 flex flex-col gap-2.5">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+                <ArrowDownUp className="h-3.5 w-3.5 text-accent" />
+                <span>{runningSession ? '运行中零重启热切代理' : '快速更换或绑定代理线路'}</span>
+              </div>
+              <Select
+                allowClear
+                className="w-full"
+                placeholder="从代理 IP 库选择线路（支持 DPAPI 加密凭据安全下发）"
+                value={selectedRouteId || null}
+                onValueChange={(v) => setSelectedRouteId(v || '')}
+                options={(bootstrap?.routes || []).map((r) => ({
+                  value: r.id,
+                  label: `${r.name} · ${r.addressDisplay}${r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : ''}`,
+                }))}
+              />
+              <Input
+                placeholder="或直接粘贴临时代理（http/socks5://user:pass@host:port 或 ip:port:user:pass）"
+                value={customProxy}
+                onChange={(e) => setCustomProxy(e.target.value)}
+              />
+              <div className="flex items-center gap-2 pt-0.5">
+                <Button variant="primary" loading={swapping} onClick={() => void handleApplyProxy(false)}>
+                  {runningSession ? '立即热切代理' : '保存代理'}
+                </Button>
+                <Button variant="outline" loading={swapping} onClick={() => void handleApplyProxy(true)}>
+                  切换为直连
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: Live CDP Tabs */}
+        {activeTab === 'tabs' &&
+          (!runningSession ? (
+            <LumaEmptyState
+              compact
+              icon={<Globe className="h-5 w-5" />}
+              title="窗口尚未运行"
+              description="启动真实独立内核后，可通过持久 CDP 实时查看、切换或关闭该窗口内所有网页标签。"
+              ctaLabel="立即启动窗口"
+              ctaIcon={<Play className="h-3.5 w-3.5" />}
+              onCta={() => void handleOpenOrFocus()}
+            />
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-1.5">
+                <Input
+                  containerClassName="flex-1"
+                  data-testid="drawer-tab-input"
+                  placeholder="输入网址打开新标签页，如 https://browserleaks.com/ip"
+                  value={newTabUrl}
+                  onChange={(e) => setNewTabUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleCreateTab();
+                  }}
+                />
+                <Button
+                  variant="primary"
+                  data-testid="drawer-tab-create-btn"
+                  onClick={() => void handleCreateTab()}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>新建</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="刷新标签页"
+                  loading={tabsLoading}
+                  onClick={() => void loadLiveTabs()}
+                >
+                  {!tabsLoading && <RefreshCw className="h-3.5 w-3.5" />}
+                </Button>
+              </div>
+
+              {tabs.length === 0 ? (
+                <LumaEmptyState
+                  compact
+                  icon={<Layers className="h-5 w-5" />}
+                  title="暂无可操控的 CDP 页面标签"
+                  description="新建标签页或点击刷新重新拉取当前窗口打开的页面。"
+                />
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {tabs.map((t) => (
+                    <div
+                      key={t.id}
+                      data-testid="drawer-tab-item"
+                      className="flex items-center justify-between gap-2.5 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
                     >
-                      添加书签
-                    </Button>
-                  </div>
-
-                  {bmLoading ? (
-                    <div className="luma-subtle-box" style={{ padding: 16, textAlign: 'center', fontSize: 12.5 }}>
-                      正在读取书签列表...
-                    </div>
-                  ) : bookmarks.length === 0 ? (
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description="当前窗口尚未配置集中书签，可在上方添加或在窗口列表批量下发"
-                    />
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {bookmarks.map((bm, idx) => (
-                        <div
-                          key={bm.url}
-                          data-testid="drawer-bm-item"
-                          className="luma-subtle-box"
-                          style={{
-                            padding: '8px 10px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                            <Bookmark size={14} color="var(--luma-accent)" style={{ flexShrink: 0 }} />
-                            <div style={{ minWidth: 0 }}>
-                              <div style={{ fontWeight: 600, fontSize: 12.5 }}>{bm.title}</div>
-                              <div
-                                className="luma-selectable"
-                                style={{
-                                  fontSize: 11.5,
-                                  color: 'var(--luma-text-muted)',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                              >
-                                {bm.url}
-                              </div>
-                            </div>
-                          </div>
-                          <Space size={4}>
-                            {runningSession && (
-                              <Tooltip title="在当前运行窗口打开此书签">
-                                <Button
-                                  size="small"
-                                  type="text"
-                                  aria-label={`打开书签 ${bm.title}`}
-                                  icon={<ExternalLink size={13} />}
-                                  onClick={async () => {
-                                    await api.createProfileTab(profile.id, bm.url);
-                                    message.success(`已在窗口中打开「${bm.title}」`);
-                                  }}
-                                />
-                              </Tooltip>
-                            )}
-                            <Button
-                              size="small"
-                              type="text"
-                              danger
-                              aria-label={`删除书签 ${bm.title}`}
-                              data-testid={`drawer-bm-del-${idx}`}
-                              icon={<Trash2 size={13} />}
-                              loading={bmSaving}
-                              onClick={() => void handleDeleteBookmark(bm.url)}
-                            />
-                          </Space>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[12.5px] font-semibold text-ink">
+                          {t.title || '新标签页'}
                         </div>
-                      ))}
+                        <div className="truncate text-[11.5px] text-ink-muted">{t.url}</div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Tooltip content="切换到该标签页">
+                          <Button
+                            size="icon-xs"
+                            variant="outline"
+                            aria-label="切换到该标签页"
+                            data-testid={`drawer-tab-activate-${t.id}`}
+                            onClick={async () => {
+                              await api.activateProfileTab(profile.id, t.id);
+                              toast.success('已激活标签页');
+                            }}
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </Button>
+                        </Tooltip>
+                        <Tooltip content="关闭该标签页">
+                          <Button
+                            size="icon-xs"
+                            variant="danger-outline"
+                            aria-label="关闭该标签页"
+                            data-testid={`drawer-tab-close-${t.id}`}
+                            onClick={async () => {
+                              await api.closeProfileTab(profile.id, t.id);
+                              await loadLiveTabs();
+                            }}
+                          >
+                            <X className="h-3 w-3" />
+                          </Button>
+                        </Tooltip>
+                      </div>
                     </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+
+        {/* TAB 4: Accounts & Cookies */}
+        {activeTab === 'accounts' && (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+                <KeyRound className="h-3.5 w-3.5 text-accent" />
+                <span>绑定平台账号 ({linkedAccounts.length})</span>
+              </div>
+              {linkedAccounts.length === 0 ? (
+                <div className="rounded-[9px] bg-subtle border border-hairline p-3 text-[12px] text-ink-muted">
+                  暂无关联平台账号，可在左侧「平台账号」页绑定该窗口并托管加密密码与 2FA。
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {linkedAccounts.map((acc) => {
+                    const totp = totpMap[acc.id];
+                    return (
+                      <div
+                        key={acc.id}
+                        className="flex items-center justify-between gap-2.5 rounded-[9px] bg-subtle border border-hairline px-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[12.5px] font-semibold text-ink">
+                            {acc.platform} · {acc.username}
+                          </div>
+                          {totp && (
+                            <div className="tabular-nums mt-0.5 text-[12.5px] font-bold text-accent">
+                              2FA: {totp.code.slice(0, 3)} {totp.code.slice(3)} ({totp.remaining}s)
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {acc.hasPassword && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={async () => {
+                                await api.copyAccountPassword(acc.id);
+                                toast.success('密码已通过安全通道复制到剪贴板');
+                              }}
+                            >
+                              <Copy className="h-3 w-3" />
+                              <span>密码</span>
+                            </Button>
+                          )}
+                          {acc.hasTotp && (
+                            <Button
+                              size="xs"
+                              variant="accent"
+                              onClick={async () => {
+                                const res = await api.copyAccountTotp(acc.id);
+                                toast.success(`2FA 验证码 ${res.code} 已复制`);
+                              }}
+                            >
+                              复制 2FA
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+                  <Layers className="h-3.5 w-3.5 text-accent" />
+                  <span>Cookie 管理 ({cookies?.count ?? 0})</span>
+                  {cookies && (
+                    <Badge
+                      variant={
+                        cookies.live ? 'success' : cookies.count > 0 ? 'warning' : 'default'
+                      }
+                      data-testid="drawer-cookie-mode-badge"
+                    >
+                      {cookies.live
+                        ? '● 实时 CDP 读取'
+                        : cookies.count > 0
+                          ? '○ 离线 DPAPI 暂存待注入'
+                          : '离线空闲'}
+                    </Badge>
                   )}
                 </div>
-              ),
-            },
-          ]}
-        />
-      </Drawer>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    size="xs"
+                    variant="accent"
+                    data-testid="drawer-cookie-import-btn"
+                    onClick={() => setCookieModalOpen(true)}
+                  >
+                    导入 Cookie
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    data-testid="drawer-cookie-transfer-btn"
+                    onClick={() => setCookieTransferOpen(true)}
+                  >
+                    <ArrowRightLeft className="h-3 w-3" />
+                    <span>跨窗同步</span>
+                  </Button>
+                  <Button size="xs" variant="outline" onClick={() => void handleExportCookies('json')}>
+                    导出 JSON
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant="outline"
+                    aria-label="刷新 Cookie 列表"
+                    loading={cookiesLoading}
+                    onClick={() => void loadCookies()}
+                  >
+                    {!cookiesLoading && <RefreshCw className="h-3 w-3" />}
+                  </Button>
+                  <Popover
+                    open={clearCookiesConfirmOpen}
+                    onOpenChange={setClearCookiesConfirmOpen}
+                    align="end"
+                    trigger={
+                      <Button
+                        size="icon-xs"
+                        variant="danger-outline"
+                        aria-label="清空全部 Cookie"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    }
+                    content={
+                      <div className="w-[200px] flex flex-col gap-2">
+                        <div className="text-[12.5px] font-semibold text-ink">清空全部 Cookie？</div>
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setClearCookiesConfirmOpen(false)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            onClick={() => void handleClearCookies()}
+                          >
+                            确认清空
+                          </Button>
+                        </div>
+                      </div>
+                    }
+                  />
+                </div>
+              </div>
 
-      <Modal
-        title="导入 Cookie（支持 JSON / Netscape / Header）"
+              {!cookies || cookies.count === 0 ? (
+                <div className="rounded-[9px] bg-subtle border border-hairline p-3 text-[12px] text-ink-muted leading-relaxed">
+                  当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI 加密暂存并于下次启动自动经持久 CDP 注入）。
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setCookieDomainFilter('')}
+                      className={cn(
+                        'rounded-[6px] px-2 py-0.5 text-[11px] font-medium border cursor-pointer tabular-nums',
+                        cookieDomainFilter === ''
+                          ? 'bg-accent-soft border-accent/30 text-accent'
+                          : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover'
+                      )}
+                    >
+                      全部域名 ({cookies.count})
+                    </button>
+                    {cookies.domains.slice(0, 10).map(([dom, cnt]) => (
+                      <button
+                        key={dom}
+                        type="button"
+                        onClick={() => setCookieDomainFilter(cookieDomainFilter === dom ? '' : dom)}
+                        className={cn(
+                          'rounded-[6px] px-2 py-0.5 text-[11px] font-medium border cursor-pointer tabular-nums',
+                          cookieDomainFilter === dom
+                            ? 'bg-accent-soft border-accent/30 text-accent'
+                            : 'bg-subtle border-hairline text-ink-secondary hover:bg-hover'
+                        )}
+                      >
+                        {dom} ({cnt})
+                      </button>
+                    ))}
+                  </div>
+                  <div className="max-h-[220px] overflow-y-auto flex flex-col gap-1">
+                    {cookies.items
+                      .filter((c) => !cookieDomainFilter || c.domain === cookieDomainFilter)
+                      .slice(0, 50)
+                      .map((c, idx) => (
+                        <div
+                          key={`${c.domain}-${c.name}-${idx}`}
+                          data-testid="drawer-cookie-item"
+                          className="flex items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-2.5 py-1.5 text-[12px]"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold text-ink truncate">{c.name}</span>
+                            {c.httpOnly && <Badge className="text-[10px] py-0">HttpOnly</Badge>}
+                            {c.secure && (
+                              <Badge variant="success" className="text-[10px] py-0">
+                                Secure
+                              </Badge>
+                            )}
+                          </div>
+                          <span className="tabular-nums truncate text-[11.5px] text-ink-muted">
+                            {c.domain} · {c.maskedValue}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: Bookmarks */}
+        {activeTab === 'bookmarks' && (
+          <div data-testid="drawer-bookmarks-panel" className="flex flex-col gap-3">
+            <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12px] leading-relaxed text-ink-secondary">
+              此处配置的业务书签会在启动独立 Fingerprint-Chromium / Chrome 时无损合并写入原生书签栏（自动保留浏览器内自建书签不覆盖，并自动开启书签栏显示）。
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                size="sm"
+                data-testid="drawer-bm-title-input"
+                placeholder="书签名称（如：Amazon 后台）"
+                className="w-[155px]"
+                value={bmTitle}
+                onChange={(e) => setBmTitle(e.target.value)}
+              />
+              <Input
+                size="sm"
+                data-testid="drawer-bm-url-input"
+                placeholder="https://sellercentral.amazon.com/"
+                containerClassName="flex-1 min-w-[180px]"
+                value={bmUrl}
+                onChange={(e) => setBmUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleAddBookmark();
+                }}
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                data-testid="drawer-bm-add-btn"
+                loading={bmSaving}
+                onClick={() => void handleAddBookmark()}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加书签</span>
+              </Button>
+            </div>
+
+            {bmLoading ? (
+              <div className="rounded-[9px] bg-subtle border border-hairline py-6 text-center text-[12px] text-ink-muted">
+                正在读取书签列表...
+              </div>
+            ) : bookmarks.length === 0 ? (
+              <LumaEmptyState
+                compact
+                icon={<Bookmark className="h-5 w-5" />}
+                title="尚未配置集中书签"
+                description="在上方添加常用店铺后台链接，或在窗口列表批量下发至多个窗口。"
+              />
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {bookmarks.map((bm, idx) => (
+                  <div
+                    key={bm.url}
+                    data-testid="drawer-bm-item"
+                    className="flex items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Bookmark className="h-3.5 w-3.5 text-accent shrink-0" />
+                      <div className="min-w-0">
+                        <div className="truncate text-[12.5px] font-semibold text-ink">
+                          {bm.title}
+                        </div>
+                        <div className="luma-selectable truncate text-[11.5px] text-ink-muted">
+                          {bm.url}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {runningSession && (
+                        <Tooltip content="在当前运行窗口打开此书签">
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={`打开书签 ${bm.title}`}
+                            onClick={async () => {
+                              await api.createProfileTab(profile.id, bm.url);
+                              toast.success(`已在窗口中打开「${bm.title}」`);
+                            }}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </Button>
+                        </Tooltip>
+                      )}
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className="text-danger hover:bg-danger-soft hover:text-danger"
+                        aria-label={`删除书签 ${bm.title}`}
+                        data-testid={`drawer-bm-del-${idx}`}
+                        loading={bmSaving}
+                        onClick={() => void handleDeleteBookmark(bm.url)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Sheet>
+
+      {/* Cookie Import Dialog */}
+      <Dialog
         open={cookieModalOpen}
-        onCancel={() => setCookieModalOpen(false)}
-        onOk={() => void handleImportCookies()}
-        okText={cookiePreview ? `确认导入 (${cookiePreview.count} 条)` : '确认导入'}
+        onOpenChange={setCookieModalOpen}
+        width={540}
+        data-testid="cookie-import-modal"
+        title="导入 Cookie（支持 JSON / Netscape / Header）"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setCookieModalOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void handleImportCookies()}>
+              {cookiePreview ? `确认导入 (${cookiePreview.count} 条)` : '确认导入'}
+            </Button>
+          </>
+        }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10} data-testid="cookie-import-modal">
+        <div className="flex flex-col gap-3">
           <Input
             data-testid="cookie-import-domain-input"
             placeholder="默认域名（仅导入 Cookie Header 如 a=1; b=2 时需要，例如 .amazon.com）"
             value={cookieDomain}
             onChange={(e) => setCookieDomain(e.target.value)}
           />
-          <Input.TextArea
+          <Textarea
             rows={7}
             data-testid="cookie-import-textarea"
             placeholder="粘贴 JSON 数组、Netscape cookies.txt 或 Cookie Header 字符串..."
@@ -1513,41 +1352,34 @@ export const ProfileDetailDrawer: React.FC = () => {
           />
           {cookiePreview && (
             <div
-              className="luma-subtle-box"
               data-testid="cookie-import-preview"
-              style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}
+              className="rounded-[9px] bg-subtle border border-hairline p-2.5 flex flex-col gap-1.5 text-[12px]"
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <Tag color="green" style={{ margin: 0 }}>
-                  自动识别：{cookiePreview.format.toUpperCase()}
-                </Tag>
-                <Tag color="blue" style={{ margin: 0 }} className="tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="success">自动识别：{cookiePreview.format.toUpperCase()}</Badge>
+                <Badge variant="accent" className="tabular-nums">
                   共 {cookiePreview.count} 条有效 Cookie
-                </Tag>
-                <Tag style={{ margin: 0 }}>
+                </Badge>
+                <Badge>
                   {runningSession ? '实时 CDP 立即写入' : 'DPAPI 加密暂存 · 下次启动注入'}
-                </Tag>
+                </Badge>
               </div>
-              <div style={{ color: 'var(--luma-text-muted)' }}>
+              <div className="text-ink-muted">
                 涵盖域名：{cookiePreview.domains.map(([d, n]) => `${d}(${n})`).join(' · ')}
               </div>
             </div>
           )}
           {cookiePreviewErr && (
-            <div style={{ fontSize: 12, color: 'var(--luma-danger)' }}>
-              格式提示：{cookiePreviewErr}
-            </div>
+            <div className="text-[12px] text-danger">格式提示：{cookiePreviewErr}</div>
           )}
-        </Space>
-      </Modal>
+        </div>
+      </Dialog>
 
       {cookieTransferOpen && (
         <CookieTransferModal
           sourceProfile={profile}
           allProfiles={bootstrap?.profiles ?? []}
-          runningMap={
-            new Map((bootstrap?.running ?? []).map((r) => [r.profileId, r]))
-          }
+          runningMap={new Map((bootstrap?.running ?? []).map((r) => [r.profileId, r]))}
           initialDomainFilter={cookieDomainFilter}
           onClose={() => setCookieTransferOpen(false)}
           onTransferred={() => void refreshState()}

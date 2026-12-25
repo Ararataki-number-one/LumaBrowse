@@ -1,20 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Button, Empty, type TableColumnsType } from 'antd';
-import {
-  Globe,
-  GripVertical,
-  Info,
-  MoreVertical,
-  Plus,
-  Star,
-} from 'lucide-react';
+import { Globe, GripVertical, Info, Layers, MoreVertical, Plus, Star } from 'lucide-react';
 import type {
   DetectedEngine,
   ProfileView,
+  ResolvedTheme,
   RouteView,
   RunningSessionView,
 } from '../api/types';
+import { cn } from '../lib/cn';
 import {
   TAG_PALETTE,
   formatProfileCode,
@@ -24,7 +18,25 @@ import {
   inferCountryCode,
 } from '../theme/tokens';
 import { EnvChainBadge } from './BrandLogo';
+import { LumaEmptyState } from './LumaEmptyState';
+import { Button } from './ui';
 import { LiveKernelTrafficCell, MemoActionCell } from './WindowsCells';
+
+export interface VirtualColumnDef {
+  key: string;
+  title: React.ReactNode;
+  width: number;
+}
+
+const WARM_TAG_PALETTE = [
+  { bg: '#EFE7D8', text: '#5C4D3C' },
+  { bg: '#F4E5CE', text: '#8C4A0B' },
+  { bg: '#E3EFE4', text: '#2B5E42' },
+  { bg: '#F7E7CA', text: '#9A5A0A' },
+  { bg: '#EFE4DF', text: '#7C443B' },
+  { bg: '#F6E1DC', text: '#9F342A' },
+  { bg: '#E3ECEA', text: '#2D625E' },
+];
 
 function estimateTagWidth(tag: string): number {
   let w = 14;
@@ -59,7 +71,7 @@ interface VirtualProfileRowProps {
   checked: boolean;
   focused?: boolean;
   isTrash: boolean;
-  resolvedDark: boolean;
+  resolvedTheme: ResolvedTheme;
   needsHorizontalScroll: boolean;
   session: RunningSessionView | undefined;
   matchedRoute: RouteView | null;
@@ -91,7 +103,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     checked,
     focused = false,
     isTrash,
-    resolvedDark,
+    resolvedTheme,
     needsHorizontalScroll,
     session,
     matchedRoute,
@@ -114,6 +126,8 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     onOpenContextMenu,
   }) => {
     const running = Boolean(session);
+    const isDark = resolvedTheme === 'dark';
+    const isWarm = resolvedTheme === 'warm';
     const cc = inferCountryCode(p, matchedRoute);
     const healthy: 'ok' | 'warn' | 'err' | 'none' = matchedRoute
       ? matchedRoute.lastError
@@ -133,7 +147,6 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         data-row-profile-id={p.id}
         data-virtual-row-index={virtualIndex}
         data-kbd-focused={focused ? 'true' : undefined}
-        className={`luma-vtable-row${checked ? ' selected' : ''}${focused ? ' kbd-focused' : ''}`}
         style={{
           height,
           transform: `translate3d(0, ${startY}px, 0)`,
@@ -142,33 +155,35 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           e.preventDefault();
           onOpenContextMenu(p, e.clientX, e.clientY);
         }}
+        className={cn(
+          'luma-vtable-row absolute top-0 left-0 right-0 flex items-center border-b border-hairline bg-canvas will-change-transform',
+          'hover:bg-subtle/75 transition-colors duration-75',
+          checked && 'bg-accent-soft/45',
+          focused && 'ring-1 ring-inset ring-accent bg-accent-soft/35'
+        )}
       >
-        <div className="luma-vtable-cell" style={{ width: 38, justifyContent: 'center' }}>
+        <div className="flex shrink-0 items-center justify-center px-1" style={{ width: 38 }}>
           <input
             type="checkbox"
-            className="luma-vcheck"
+            className="h-3.5 w-3.5 rounded accent-[var(--luma-accent)] cursor-pointer"
             checked={checked}
             aria-label={`选择 ${p.config.name}`}
             onChange={(e) => onToggleSelect(p.id, e.target.checked)}
           />
         </div>
 
-        <div className="luma-vtable-cell" style={{ width: colWidths.code }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 3, overflow: 'hidden' }}>
+        <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.code }}>
+          <div className="flex items-center gap-1 overflow-hidden">
             {!isTrash && (
-              <span className="luma-drag-handle" title="拖拽排序请切回分页或右键操作">
+              <span className="text-ink-muted/60 shrink-0" title="拖拽排序请切回分页或右键操作">
                 <GripVertical size={12} />
               </span>
             )}
             <span
-              className="tabular-nums"
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: running ? 'var(--luma-accent)' : 'var(--luma-text-secondary)',
-                minWidth: 38,
-                flexShrink: 0,
-              }}
+              className={cn(
+                'tabular-nums text-[11.5px] font-semibold min-w-[38px] shrink-0',
+                running ? 'text-accent' : 'text-ink-secondary'
+              )}
             >
               {formatProfileCode(p.id)}
             </span>
@@ -201,13 +216,13 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         </div>
 
         <div
-          className="luma-vtable-cell"
+          className="flex items-center px-2 overflow-hidden min-w-0"
           style={{
             width: colWidths.name,
             flex: !needsHorizontalScroll ? '1 1 auto' : '0 0 auto',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, width: '100%' }}>
+          <div className="flex items-center gap-1.5 min-w-0 w-full">
             <button
               type="button"
               data-testid={`fav-star-btn-${p.id}`}
@@ -217,17 +232,12 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
                 e.stopPropagation();
                 onToggleFavorite(p);
               }}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                padding: 2,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                color: p.favorite ? '#f59e0b' : 'var(--luma-text-muted)',
-                flexShrink: 0,
-              }}
+              className={cn(
+                'inline-flex shrink-0 p-0.5 cursor-pointer transition-colors',
+                p.favorite ? 'text-warning' : 'text-ink-muted hover:text-warning'
+              )}
             >
-              <Star size={14} fill={p.favorite ? '#f59e0b' : 'none'} />
+              <Star size={13.5} fill={p.favorite ? 'currentColor' : 'none'} />
             </button>
             <button
               type="button"
@@ -235,7 +245,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
               data-color-id={p.color || 0}
               aria-label={`色彩标记：${dotMeta.label}`}
               title={`色彩标记：${dotMeta.label}（右键可快速改色）`}
-              className={`luma-color-dot-trigger${p.color > 0 ? ' has-color' : ''}`}
+              className={cn('luma-color-dot-trigger', p.color > 0 && 'has-color')}
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenContextMenu(p, e.clientX, e.clientY);
@@ -254,23 +264,15 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             </button>
             <span
               title={p.config.name}
-              style={{
-                fontWeight: 600,
-                color: 'var(--luma-text-primary)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                cursor: 'pointer',
-                fontSize: 13,
-              }}
               onClick={() => onInspect(p.id, 'overview')}
+              className="truncate text-[13px] font-medium text-ink hover:text-accent cursor-pointer transition-colors"
             >
               {p.config.name}
             </span>
           </div>
         </div>
 
-        <div className="luma-vtable-cell" style={{ width: colWidths.action }}>
+        <div className="flex shrink-0 items-center px-2" style={{ width: colWidths.action }}>
           <MemoActionCell
             profile={p}
             isTrash={isTrash}
@@ -284,7 +286,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         </div>
 
         {showKernel && (
-          <div className="luma-vtable-cell" style={{ width: colWidths.kernel }}>
+          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.kernel }}>
             <LiveKernelTrafficCell
               profileId={p.id}
               runtime={p.config.runtime}
@@ -303,16 +305,13 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         )}
 
         {showNote && (
-          <div className="luma-vtable-cell" style={{ width: colWidths.note }}>
+          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.note }}>
             <span
               title={p.config.note || '无备注'}
-              style={{
-                fontSize: 12.5,
-                color: p.config.note ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
+              className={cn(
+                'truncate text-[12px]',
+                p.config.note ? 'text-ink-secondary' : 'text-ink-muted'
+              )}
             >
               {(p.config.note ? p.config.note.split('\n')[0] : '') || '添加备注...'}
             </span>
@@ -320,27 +319,21 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         )}
 
         {showTags && (
-          <div className="luma-vtable-cell" style={{ width: colWidths.tags }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
+          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.tags }}>
+            <div className="flex items-center gap-1 overflow-hidden">
               {visibleTags.map((t) => {
-                const pal = TAG_PALETTE[(tagColors?.[t] ?? 1) % 7] || TAG_PALETTE[1];
+                const idx = (tagColors?.[t] ?? 1) % 7;
+                const pal = TAG_PALETTE[idx] || TAG_PALETTE[1];
+                const warmPal = WARM_TAG_PALETTE[idx] || WARM_TAG_PALETTE[1];
                 return (
                   <span
                     key={t}
                     style={{
-                      display: 'inline-block',
-                      flexShrink: 0,
                       maxWidth: Math.max(48, colWidths.tags - 24),
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      fontSize: 11,
-                      padding: '1px 5px',
-                      borderRadius: 999,
-                      background: resolvedDark ? pal.darkBg : pal.bg,
-                      color: resolvedDark ? pal.darkText : pal.text,
-                      fontWeight: 500,
+                      background: isWarm ? warmPal.bg : isDark ? pal.darkBg : pal.bg,
+                      color: isWarm ? warmPal.text : isDark ? pal.darkText : pal.text,
                     }}
+                    className="inline-block shrink-0 truncate rounded-full px-1.5 py-[1px] text-[10.5px] font-medium"
                   >
                     {t}
                   </span>
@@ -349,80 +342,70 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
               {extraTags > 0 && (
                 <span
                   title={p.config.tags.join(' / ')}
-                  className="tabular-nums"
-                  style={{
-                    fontSize: 11,
-                    padding: '1px 6px',
-                    borderRadius: 999,
-                    background: 'var(--luma-bg-subtle)',
-                    color: 'var(--luma-text-secondary)',
-                    border: '1px solid var(--luma-border)',
-                  }}
+                  className="tabular-nums rounded-full bg-subtle border border-hairline px-1.5 py-[1px] text-[10.5px] text-ink-secondary"
                 >
                   +{extraTags}
                 </span>
               )}
               {p.config.tags.length === 0 && (
-                <span style={{ color: 'var(--luma-text-muted)', fontSize: 12 }}>+ 标签</span>
+                <span className="text-[11.5px] text-ink-muted">+ 标签</span>
               )}
             </div>
           </div>
         )}
 
         {showProject && (
-          <div className="luma-vtable-cell" style={{ width: colWidths.project }}>
-            <span className="luma-vtag-chip" title={p.config.group || '默认项目'}>
+          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.project }}>
+            <span
+              title={p.config.group || '默认项目'}
+              className="truncate rounded-[6px] bg-subtle border border-hairline px-1.5 py-0.5 text-[11px] text-ink-secondary"
+            >
               {p.config.group || '默认项目'}
             </span>
           </div>
         )}
 
         {showLastUsed && (
-          <div className="luma-vtable-cell" style={{ width: colWidths.lastUsed }}>
+          <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.lastUsed }}>
             <span
               title={formatTimestamp(p.lastUsed)}
-              className="tabular-nums"
-              style={{
-                fontSize: 12,
-                color: 'var(--luma-text-secondary)',
-                whiteSpace: 'nowrap',
-              }}
+              className="tabular-nums whitespace-nowrap text-[11.5px] text-ink-secondary"
             >
               {formatShortTime(p.lastUsed)}
             </span>
           </div>
         )}
 
-        <div className="luma-vtable-cell" style={{ width: colWidths.other, gap: 2 }}>
+        <div className="flex shrink-0 items-center gap-0.5 px-2" style={{ width: colWidths.other }}>
           <button
             type="button"
-            className="luma-vicon-btn"
             aria-label={`查看 ${p.config.name} 详情`}
             title="查看实时详情 / 标签页 / Cookie"
             onClick={() => onInspect(p.id, 'overview')}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
           >
-            <Info size={14} />
+            <Info size={13.5} />
           </button>
           <button
             type="button"
-            className="luma-vicon-btn"
             aria-label={`切换 ${p.config.name} 代理`}
             title="快速切换代理"
             onClick={() => onOpenProxyModal(p)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
           >
-            <Globe size={14} />
+            <Globe size={13.5} />
           </button>
           <button
             type="button"
-            className="luma-vicon-btn"
             aria-label={`更多操作 ${p.config.name}`}
             title="更多操作"
             onClick={(e) => {
               e.stopPropagation();
               onOpenContextMenu(p, e.clientX, e.clientY);
             }}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
           >
-            <MoreVertical size={14} />
+            <MoreVertical size={13.5} />
           </button>
         </div>
       </div>
@@ -436,13 +419,13 @@ export interface VirtualTableHandle {
 
 export interface VirtualWindowsTableProps {
   filteredProfiles: ProfileView[];
-  columns: TableColumnsType<ProfileView>;
+  columns: VirtualColumnDef[];
   rowHeight: number;
   totalTableScrollX: number;
   tableWrapWidth: number;
   needsHorizontalScroll: boolean;
   isTrash: boolean;
-  resolvedDark: boolean;
+  resolvedTheme: ResolvedTheme;
   selectedProfileIdsCount: number;
   selectedIdSet: Set<number>;
   focusedProfileId: number | null;
@@ -473,11 +456,6 @@ export interface VirtualWindowsTableProps {
 
 const SLOT_POOL = 32;
 
-/**
- * Isolated virtualized table shell owning `useVirtualizer`.
- * Scrolling updates ONLY this compact subtree (0 re-renders of WindowsPage tabs/toolbar/filters),
- * and recycles stateless row DOM slots via modulo pool keys for sustained 120+ FPS at 1,000+ rows.
- */
 export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.memo(
   ({
     filteredProfiles,
@@ -487,7 +465,7 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
     tableWrapWidth,
     needsHorizontalScroll,
     isTrash,
-    resolvedDark,
+    resolvedTheme,
     selectedProfileIdsCount,
     selectedIdSet,
     focusedProfileId,
@@ -536,36 +514,43 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
     const useSlotPool = virtualItems.length < SLOT_POOL;
 
     return (
-      <div className="luma-vtable-shell" data-testid="virtual-table-shell">
+      <div
+        data-testid="virtual-table-shell"
+        className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-[10px] border border-hairline bg-canvas"
+      >
         {filteredProfiles.length === 0 ? (
-          <div style={{ padding: 48 }}>
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={isTrash ? '回收站为空' : '暂无匹配的浏览器窗口'}
-            >
-              {!isTrash && (
-                <Button type="primary" icon={<Plus size={14} />} onClick={onOpenCreateProfile}>
-                  创建第一个窗口
-                </Button>
-              )}
-            </Empty>
+          <div className="flex flex-1 items-center justify-center p-8">
+            <LumaEmptyState
+              compact
+              icon={<Layers className="h-5 w-5" />}
+              title={isTrash ? '回收站为空' : '暂无匹配的浏览器窗口'}
+              description={
+                isTrash
+                  ? '移入回收站的窗口会暂存于此。'
+                  : '创建隔离浏览器环境或放宽筛选条件查看列表。'
+              }
+              ctaLabel={!isTrash ? '创建第一个窗口' : undefined}
+              ctaIcon={!isTrash ? <Plus className="h-3.5 w-3.5" /> : undefined}
+              onCta={!isTrash ? onOpenCreateProfile : undefined}
+            />
           </div>
         ) : (
           <div
             ref={scrollRef}
-            className="luma-vtable-scroll"
             data-testid="virtual-table-body"
             data-virtual-total={filteredProfiles.length}
+            className="flex-1 min-h-0 overflow-auto relative"
           >
             <div
-              className="luma-vtable-header"
               style={{ width: Math.max(totalTableScrollX, tableWrapWidth) }}
+              className="sticky top-0 z-[5] flex h-9 items-center border-b border-hairline bg-subtle text-[11.5px] font-semibold text-ink-secondary"
             >
-              <div className="luma-vtable-hcell" style={{ width: 38, justifyContent: 'center' }}>
+              <div className="flex shrink-0 items-center justify-center px-1" style={{ width: 38 }}>
                 <input
                   type="checkbox"
-                  className="luma-vcheck"
+                  className="h-3.5 w-3.5 rounded accent-[var(--luma-accent)] cursor-pointer"
                   data-testid="virtual-select-all"
+                  aria-label="全选窗口"
                   checked={
                     filteredProfiles.length > 0 &&
                     selectedProfileIdsCount === filteredProfiles.length
@@ -575,17 +560,14 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
               </div>
               {columns.map((col) => (
                 <div
-                  key={String(col.key)}
-                  className="luma-vtable-hcell"
+                  key={col.key}
                   style={{
-                    width: typeof col.width === 'number' ? col.width : 100,
-                    flex:
-                      !needsHorizontalScroll && col.key === 'name'
-                        ? '1 1 auto'
-                        : '0 0 auto',
+                    width: col.width,
+                    flex: !needsHorizontalScroll && col.key === 'name' ? '1 1 auto' : '0 0 auto',
                   }}
+                  className="flex items-center px-2 overflow-hidden whitespace-nowrap"
                 >
-                  {typeof col.title === 'function' ? col.title({}) : col.title}
+                  {col.title}
                 </div>
               ))}
             </div>
@@ -609,7 +591,7 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
                     checked={selectedIdSet.has(record.id)}
                     focused={focusedProfileId === record.id}
                     isTrash={isTrash}
-                    resolvedDark={resolvedDark}
+                    resolvedTheme={resolvedTheme}
                     needsHorizontalScroll={needsHorizontalScroll}
                     session={runningMap.get(record.id)}
                     matchedRoute={lookupRoute(record)}
@@ -636,12 +618,12 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
             </div>
           </div>
         )}
-        <div className="luma-vtable-footer">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-subtle/50 px-3 py-1.5 text-[11.5px] text-ink-secondary">
           <span className="tabular-nums" data-testid="virtual-table-stats">
             虚拟滚动模式 · 共 {filteredProfiles.length} 个窗口 · 当前 DOM 仅挂载{' '}
             {virtualItems.length} 行
           </span>
-          <Button size="small" onClick={onExitVirtualMode}>
+          <Button size="xs" variant="outline" onClick={onExitVirtualMode}>
             切回分页 (20 条/页)
           </Button>
         </div>

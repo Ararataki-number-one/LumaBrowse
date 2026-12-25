@@ -11,11 +11,12 @@ import type {
   Preferences,
   ProfileView,
   ProxyProbeProgressEvent,
+  ResolvedTheme,
   RouteInput,
   RouteView,
   ThemeMode,
 } from '../api/types';
-import { resolveThemeDark } from '../theme/tokens';
+import { resolveThemeMode } from '../theme/tokens';
 import { useBatchTaskStore } from './useBatchTaskStore';
 import { useTelemetryStore } from './useTelemetryStore';
 
@@ -87,7 +88,9 @@ export interface AppStoreState {
   closeGuardOpen: boolean;
   sidebarCollapsed: boolean;
   windowMaximized: boolean;
+  resolvedTheme: ResolvedTheme;
   resolvedDark: boolean;
+  reduceTransparency: boolean;
   activeProjectFilter: string | null;
   kernelDownloads: Record<string, KernelDownloadProgressEvent>;
   probeProgress: ProxyProbeProgressEvent | null;
@@ -107,6 +110,7 @@ export interface AppStoreState {
   setSidebarCollapsed: (collapsed: boolean) => void;
   setActiveProjectFilter: (project: string | null) => void;
   setThemeMode: (mode: ThemeMode) => Promise<void>;
+  setReduceTransparency: (reduce: boolean) => Promise<void>;
   savePreferences: (patch: Partial<Preferences>) => Promise<void>;
   markActivitiesRead: () => Promise<void>;
   setProfileTabs: (profileId: number, tabs: CdpTarget[]) => void;
@@ -134,9 +138,13 @@ function prewarmTotpCache(accounts: PlatformAccountView[]) {
     .catch(() => {});
 }
 
-function applyThemeAttr(isDark: boolean) {
+function applyThemeAttr(theme: ResolvedTheme, reduceTransparency: boolean) {
   if (typeof document !== 'undefined') {
-    document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute(
+      'data-reduce-transparency',
+      reduceTransparency ? 'true' : 'false'
+    );
   }
 }
 
@@ -155,7 +163,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   closeGuardOpen: false,
   sidebarCollapsed: typeof window !== 'undefined' ? window.innerWidth <= 1080 : false,
   windowMaximized: false,
+  resolvedTheme: 'light',
   resolvedDark: false,
+  reduceTransparency: false,
   activeProjectFilter: null,
   kernelDownloads: {},
   probeProgress: null,
@@ -179,14 +189,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)]);
       earlyBootPromise = null;
       const [data, maximized] = await bootTask;
-      const dark = resolveThemeDark(data.prefs.theme);
-      applyThemeAttr(dark);
+      const resolved = resolveThemeMode(data.prefs.theme);
+      const reduce = Boolean(data.prefs.reduceTransparency);
+      applyThemeAttr(resolved, reduce);
       useTelemetryStore.getState().syncFromRunning(data.running);
       prewarmTotpCache(data.accounts);
       set({
         bootstrap: data,
         loading: false,
-        resolvedDark: dark,
+        resolvedTheme: resolved,
+        resolvedDark: resolved === 'dark',
+        reduceTransparency: reduce,
         windowMaximized: Boolean(maximized),
       });
     } catch (e) {
@@ -321,9 +334,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const handleMediaChange = () => {
       const mode = get().bootstrap?.prefs.theme ?? 'light';
       if (mode === 'system') {
-        const dark = resolveThemeDark('system');
-        applyThemeAttr(dark);
-        set({ resolvedDark: dark });
+        const resolved = resolveThemeMode('system');
+        const reduce = Boolean(get().bootstrap?.prefs.reduceTransparency);
+        applyThemeAttr(resolved, reduce);
+        set({ resolvedTheme: resolved, resolvedDark: resolved === 'dark' });
       }
     };
     mediaQuery?.addEventListener('change', handleMediaChange);
@@ -346,11 +360,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   refreshState: async () => {
     try {
       const data = await api.getBootstrapState();
-      const dark = resolveThemeDark(data.prefs.theme);
-      applyThemeAttr(dark);
+      const resolved = resolveThemeMode(data.prefs.theme);
+      const reduce = Boolean(data.prefs.reduceTransparency);
+      applyThemeAttr(resolved, reduce);
       useTelemetryStore.getState().syncFromRunning(data.running);
       prewarmTotpCache(data.accounts);
-      set({ bootstrap: data, resolvedDark: dark, error: null });
+      set({
+        bootstrap: data,
+        resolvedTheme: resolved,
+        resolvedDark: resolved === 'dark',
+        reduceTransparency: reduce,
+        error: null,
+      });
     } catch (e) {
       set({ error: String(e) });
     }
@@ -388,10 +409,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setActiveProjectFilter: (project) => set({ activeProjectFilter: project }),
 
   setThemeMode: async (mode) => {
-    const dark = resolveThemeDark(mode);
-    applyThemeAttr(dark);
+    const resolved = resolveThemeMode(mode);
+    const reduce = get().reduceTransparency;
+    applyThemeAttr(resolved, reduce);
     set((state) => ({
-      resolvedDark: dark,
+      resolvedTheme: resolved,
+      resolvedDark: resolved === 'dark',
       bootstrap: state.bootstrap
         ? {
             ...state.bootstrap,
@@ -399,25 +422,52 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         : null,
     }));
+    markSelfMutation('appearance');
     markSelfMutation('theme');
-    await api.windowSetTheme(mode).catch(() => {});
+    await api.setWindowAppearance(mode, reduce).catch(() => api.windowSetTheme(mode).catch(() => {}));
+  },
+
+  setReduceTransparency: async (reduce) => {
+    const mode = get().bootstrap?.prefs.theme ?? 'light';
+    const resolved = resolveThemeMode(mode);
+    applyThemeAttr(resolved, reduce);
+    set((state) => ({
+      reduceTransparency: reduce,
+      bootstrap: state.bootstrap
+        ? {
+            ...state.bootstrap,
+            prefs: { ...state.bootstrap.prefs, reduceTransparency: reduce },
+          }
+        : null,
+    }));
+    markSelfMutation('appearance');
+    await api.setWindowAppearance(mode, reduce).catch(() => {});
   },
 
   savePreferences: async (patch) => {
     const cur = get().bootstrap?.prefs;
     if (!cur) return;
     const next: Preferences = { ...cur, ...patch };
+    const nextResolved = resolveThemeMode(next.theme);
+    const nextReduce = Boolean(next.reduceTransparency);
+    applyThemeAttr(nextResolved, nextReduce);
     set((state) => ({
+      resolvedTheme: nextResolved,
+      resolvedDark: nextResolved === 'dark',
+      reduceTransparency: nextReduce,
       bootstrap: state.bootstrap ? { ...state.bootstrap, prefs: next } : null,
     }));
     markSelfMutation('save_prefs');
     try {
       const saved = await api.savePrefs(next);
       if (saved) {
-        const dark = resolveThemeDark(saved.theme);
-        applyThemeAttr(dark);
+        const resolved = resolveThemeMode(saved.theme);
+        const reduce = Boolean(saved.reduceTransparency);
+        applyThemeAttr(resolved, reduce);
         set((state) => ({
-          resolvedDark: dark,
+          resolvedTheme: resolved,
+          resolvedDark: resolved === 'dark',
+          reduceTransparency: reduce,
           bootstrap: state.bootstrap ? { ...state.bootstrap, prefs: saved } : null,
         }));
       }

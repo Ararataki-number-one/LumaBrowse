@@ -1,8 +1,8 @@
 import React from 'react';
-import { Button, Divider, Modal, Tag } from 'antd';
 import { Keyboard, Settings } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { SHORTCUT_DEFINITIONS, resolveShortcuts } from '../utils/shortcuts';
+import { Button, Dialog, Separator } from './ui';
 
 const TABLE_KEYBOARD_TIPS = [
   { keys: '↑ / ↓', label: '在窗口行间移动键盘焦点高亮框' },
@@ -14,141 +14,90 @@ const TABLE_KEYBOARD_TIPS = [
 ];
 
 export const ShortcutsHelpModal: React.FC = () => {
-  const { bootstrap, shortcutsHelpOpen, setShortcutsHelpOpen, setPage } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
+  const setShortcutsHelpOpen = useAppStore((s) => s.setShortcutsHelpOpen);
+  const setPage = useAppStore((s) => s.setPage);
   const shortcuts = resolveShortcuts(bootstrap?.prefs.shortcuts);
 
   return (
-    <Modal
+    <Dialog
       open={shortcutsHelpOpen}
-      onCancel={() => setShortcutsHelpOpen(false)}
-      transitionName=""
+      onOpenChange={setShortcutsHelpOpen}
       width={600}
+      data-testid="shortcuts-help-modal"
       title={
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <Keyboard size={16} color="var(--luma-accent)" />
+        <span className="inline-flex items-center gap-2">
+          <Keyboard className="h-4 w-4 text-accent" />
           <span>键盘快捷键与表格全键盘操控速查卡</span>
         </span>
       }
       footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="flex w-full items-center justify-between">
           <Button
-            size="small"
-            icon={<Settings size={13} />}
+            variant="outline"
+            size="sm"
             onClick={() => {
               setShortcutsHelpOpen(false);
               setPage('settings');
             }}
           >
-            自定义全局快捷键
+            <Settings className="h-3.5 w-3.5" />
+            <span>自定义全局快捷键</span>
           </Button>
-          <Button type="primary" onClick={() => setShortcutsHelpOpen(false)}>
+          <Button variant="primary" size="md" onClick={() => setShortcutsHelpOpen(false)}>
             知道了
           </Button>
         </div>
       }
     >
-      <div
-        data-testid="shortcuts-help-modal"
-        style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}
-      >
+      <div className="flex flex-col gap-3.5">
         <div>
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'var(--luma-text-muted)',
-              marginBottom: 8,
-            }}
-          >
+          <div className="mb-2 text-[11.5px] font-semibold text-ink-muted">
             全局工作台快捷键（支持在「软件设置」自由录制自定义）
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="flex flex-col gap-1.5">
             {SHORTCUT_DEFINITIONS.map((def) => (
               <div
                 key={def.id}
-                className="luma-subtle-box"
-                style={{
-                  padding: '8px 12px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                }}
+                className="flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
               >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 550, fontSize: 13 }}>{def.label}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>{def.desc}</div>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-ink">{def.label}</div>
+                  <div className="text-[11.5px] text-ink-muted">{def.desc}</div>
                 </div>
-                <Tag
-                  color="blue"
+                <kbd
                   data-testid={`help-shortcut-${def.id}`}
-                  className="tabular-nums"
-                  style={{
-                    margin: 0,
-                    fontFamily: 'ui-monospace, Consolas, monospace',
-                    fontWeight: 600,
-                    fontSize: 12,
-                    padding: '2px 8px',
-                  }}
+                  className="tabular-nums shrink-0 rounded-[6px] bg-accent-soft border border-accent/25 px-2 py-0.5 font-mono text-[11.5px] font-semibold text-accent"
                 >
                   {shortcuts[def.id]}
-                </Tag>
+                </kbd>
               </div>
             ))}
           </div>
         </div>
 
-        <Divider style={{ margin: '2px 0' }} />
+        <Separator />
 
         <div>
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'var(--luma-text-muted)',
-              marginBottom: 8,
-            }}
-          >
+          <div className="mb-2 text-[11.5px] font-semibold text-ink-muted">
             浏览器窗口列表 · 全键盘操控（非输入聚焦状态下生效）
           </div>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
-              gap: 6,
-            }}
-          >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {TABLE_KEYBOARD_TIPS.map((tip) => (
               <div
                 key={tip.keys}
-                className="luma-subtle-box"
-                style={{
-                  padding: '7px 10px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
+                className="flex items-center justify-between gap-2 rounded-[8px] bg-subtle border border-hairline px-2.5 py-2"
               >
-                <span style={{ fontSize: 12, color: 'var(--luma-text-secondary)' }}>
-                  {tip.label}
-                </span>
-                <Tag
-                  className="tabular-nums"
-                  style={{
-                    margin: 0,
-                    fontFamily: 'ui-monospace, Consolas, monospace',
-                    fontWeight: 600,
-                    fontSize: 11.5,
-                  }}
-                >
+                <span className="text-[12px] text-ink-secondary">{tip.label}</span>
+                <kbd className="tabular-nums shrink-0 rounded-[5px] bg-canvas border border-strong px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink">
                   {tip.keys}
-                </Tag>
+                </kbd>
               </div>
             ))}
           </div>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 };

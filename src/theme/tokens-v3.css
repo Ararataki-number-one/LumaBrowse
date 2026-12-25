@@ -1,0 +1,295 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-shell: var(--luma-bg-shell);
+  --color-canvas: var(--luma-bg-canvas);
+  --color-subtle: var(--luma-bg-subtle);
+  --color-elevated: var(--luma-bg-elevated);
+  --color-hover: var(--luma-bg-hover);
+  --color-active: var(--luma-bg-active);
+  --color-dock: var(--luma-bg-dock);
+
+  --color-ink: var(--luma-text-primary);
+  --color-ink-secondary: var(--luma-text-secondary);
+  --color-ink-muted: var(--luma-text-muted);
+
+  --color-hairline: var(--luma-border);
+  --color-strong: var(--luma-border-strong);
+
+  --color-accent: var(--luma-accent);
+  --color-accent-fg: var(--luma-accent-fg);
+  --color-accent-soft: var(--luma-accent-soft);
+
+  --color-cta: var(--luma-cta-bg);
+  --color-cta-fg: var(--luma-cta-fg);
+  --color-cta-hover: var(--luma-cta-hover);
+
+  --color-success: var(--luma-success);
+  --color-success-soft: var(--luma-success-soft);
+  --color-warning: var(--luma-warning);
+  --color-warning-soft: var(--luma-warning-soft);
+  --color-danger: var(--luma-danger);
+  --color-danger-soft: var(--luma-danger-soft);
+
+  --font-sans:
+    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', -apple-system,
+    BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Cascadia Code', 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --ease-luma: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ============================================================================
+   LumaBrowse v3.0 OKLCH Token Matrix: Light / Obsidian Dark / Warm Sand
+   + Windows 11 Mica Alt translucency & Reduce Transparency Solid Surface mode
+   ============================================================================ */
+
+:root,
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* Translucent Mica Alt shell tint (falls back cleanly on Win10 / Playwright) */
+  --luma-bg-shell: oklch(0.956 0.004 255 / 0.84);
+  --luma-bg-sidebar: transparent;
+  --luma-bg-canvas: oklch(1 0 0);
+  --luma-bg-subtle: oklch(0.967 0.004 255);
+  --luma-bg-hover: oklch(0.945 0.006 255);
+  --luma-bg-active: oklch(0.922 0.008 255);
+  --luma-bg-elevated: oklch(1 0 0 / 0.96);
+  --luma-bg-dock: oklch(0.992 0.002 255 / 0.88);
+  --luma-bg-backdrop: oklch(0.18 0.015 260 / 0.28);
+
+  --luma-border: oklch(0.22 0.018 258 / 0.085);
+  --luma-border-strong: oklch(0.22 0.018 258 / 0.16);
+  --luma-border-canvas: oklch(0.22 0.018 258 / 0.09);
+
+  --luma-text-primary: oklch(0.205 0.018 258);
+  --luma-text-secondary: oklch(0.44 0.018 258);
+  --luma-text-muted: oklch(0.575 0.015 258);
+
+  --luma-accent: oklch(0.515 0.175 262);
+  --luma-accent-fg: oklch(0.99 0 0);
+  --luma-accent-soft: oklch(0.515 0.175 262 / 0.1);
+
+  --luma-cta-bg: oklch(0.205 0.018 258);
+  --luma-cta-fg: oklch(0.99 0 0);
+  --luma-cta-hover: oklch(0.28 0.02 258);
+
+  --luma-success: oklch(0.54 0.145 152);
+  --luma-success-soft: oklch(0.54 0.145 152 / 0.12);
+  --luma-warning: oklch(0.62 0.155 68);
+  --luma-warning-soft: oklch(0.62 0.155 68 / 0.13);
+  --luma-danger: oklch(0.55 0.205 22);
+  --luma-danger-soft: oklch(0.55 0.205 22 / 0.11);
+
+  --luma-shadow-canvas:
+    0 1px 2px oklch(0.2 0.02 260 / 0.04), 0 8px 24px -14px oklch(0.2 0.02 260 / 0.08);
+  --luma-shadow-popover:
+    0 10px 30px -8px oklch(0.18 0.02 260 / 0.14), 0 2px 6px oklch(0.18 0.02 260 / 0.05);
+  --luma-shadow-dialog:
+    0 24px 64px -16px oklch(0.16 0.02 260 / 0.22), 0 4px 14px oklch(0.16 0.02 260 / 0.06);
+  --luma-shadow-dock:
+    0 14px 36px -8px oklch(0.18 0.02 260 / 0.18), 0 2px 8px oklch(0.18 0.02 260 / 0.06),
+    inset 0 1px 0 oklch(1 0 0 / 0.8);
+  --luma-inset-highlight: inset 0 1px 0 oklch(1 0 0 / 0.7);
+
+  --luma-scroll-thumb: oklch(0.45 0.015 258 / 0.22);
+  --luma-scroll-thumb-hover: oklch(0.45 0.015 258 / 0.42);
+  --luma-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --luma-sidebar-width: 214px;
+  --luma-topbar-height: 44px;
+  --luma-blur: 18px;
+}
+
+/* Reduce Transparency · Solid Surface Mode (Light) */
+html[data-theme='light'][data-reduce-transparency='true'] {
+  --luma-bg-shell: oklch(0.935 0.008 255);
+  --luma-bg-elevated: oklch(1 0 0);
+  --luma-bg-dock: oklch(0.985 0.004 255);
+  --luma-border-canvas: oklch(0.22 0.018 258 / 0.15);
+  --luma-blur: 0px;
+}
+
+/* ============================================================================
+   Theme 2: Obsidian Dark
+   ============================================================================ */
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --luma-bg-shell: oklch(0.145 0.012 262 / 0.86);
+  --luma-bg-sidebar: transparent;
+  --luma-bg-canvas: oklch(0.184 0.014 262);
+  --luma-bg-subtle: oklch(0.22 0.016 262);
+  --luma-bg-hover: oklch(0.258 0.018 262);
+  --luma-bg-active: oklch(0.295 0.02 262);
+  --luma-bg-elevated: oklch(0.225 0.016 262 / 0.96);
+  --luma-bg-dock: oklch(0.215 0.016 262 / 0.88);
+  --luma-bg-backdrop: oklch(0.06 0.01 262 / 0.56);
+
+  --luma-border: oklch(1 0 0 / 0.08);
+  --luma-border-strong: oklch(1 0 0 / 0.15);
+  --luma-border-canvas: oklch(1 0 0 / 0.09);
+
+  --luma-text-primary: oklch(0.955 0.006 255);
+  --luma-text-secondary: oklch(0.755 0.014 255);
+  --luma-text-muted: oklch(0.59 0.015 255);
+
+  --luma-accent: oklch(0.71 0.15 256);
+  --luma-accent-fg: oklch(0.14 0.015 260);
+  --luma-accent-soft: oklch(0.71 0.15 256 / 0.16);
+
+  --luma-cta-bg: oklch(0.955 0.006 255);
+  --luma-cta-fg: oklch(0.15 0.014 262);
+  --luma-cta-hover: oklch(0.89 0.008 255);
+
+  --luma-success: oklch(0.74 0.155 158);
+  --luma-success-soft: oklch(0.74 0.155 158 / 0.15);
+  --luma-warning: oklch(0.8 0.155 76);
+  --luma-warning-soft: oklch(0.8 0.155 76 / 0.16);
+  --luma-danger: oklch(0.71 0.185 16);
+  --luma-danger-soft: oklch(0.71 0.185 16 / 0.16);
+
+  --luma-shadow-canvas:
+    inset 0 1px 0 oklch(1 0 0 / 0.05), 0 8px 28px -12px oklch(0 0 0 / 0.55);
+  --luma-shadow-popover:
+    inset 0 1px 0 oklch(1 0 0 / 0.08), 0 16px 40px -8px oklch(0 0 0 / 0.62);
+  --luma-shadow-dialog:
+    inset 0 1px 0 oklch(1 0 0 / 0.08), 0 28px 72px -12px oklch(0 0 0 / 0.72);
+  --luma-shadow-dock:
+    inset 0 1px 0 oklch(1 0 0 / 0.1), 0 18px 44px -8px oklch(0 0 0 / 0.65);
+  --luma-inset-highlight: inset 0 1px 0 oklch(1 0 0 / 0.07);
+
+  --luma-scroll-thumb: oklch(0.75 0.012 255 / 0.22);
+  --luma-scroll-thumb-hover: oklch(0.75 0.012 255 / 0.42);
+}
+
+/* Reduce Transparency · Solid Surface Mode (Dark) */
+html[data-theme='dark'][data-reduce-transparency='true'] {
+  --luma-bg-shell: oklch(0.13 0.012 262);
+  --luma-bg-canvas: oklch(0.195 0.014 262);
+  --luma-bg-elevated: oklch(0.235 0.016 262);
+  --luma-bg-dock: oklch(0.24 0.016 262);
+  --luma-border-canvas: oklch(1 0 0 / 0.14);
+  --luma-blur: 0px;
+}
+
+/* ============================================================================
+   Theme 3: Warm Sand (Zero cold-blue / cold-slate leaks across entire surface)
+   ============================================================================ */
+html[data-theme='warm'] {
+  color-scheme: light;
+
+  --luma-bg-shell: oklch(0.928 0.018 82 / 0.88);
+  --luma-bg-sidebar: transparent;
+  --luma-bg-canvas: oklch(0.98 0.01 84);
+  --luma-bg-subtle: oklch(0.942 0.016 82);
+  --luma-bg-hover: oklch(0.916 0.02 80);
+  --luma-bg-active: oklch(0.89 0.024 78);
+  --luma-bg-elevated: oklch(0.988 0.008 84 / 0.97);
+  --luma-bg-dock: oklch(0.982 0.01 84 / 0.9);
+  --luma-bg-backdrop: oklch(0.22 0.025 60 / 0.28);
+
+  --luma-border: oklch(0.32 0.032 64 / 0.105);
+  --luma-border-strong: oklch(0.32 0.032 64 / 0.19);
+  --luma-border-canvas: oklch(0.32 0.032 64 / 0.12);
+
+  --luma-text-primary: oklch(0.235 0.024 62);
+  --luma-text-secondary: oklch(0.465 0.028 64);
+  --luma-text-muted: oklch(0.605 0.024 66);
+
+  --luma-accent: oklch(0.545 0.145 54);
+  --luma-accent-fg: oklch(0.988 0.008 84);
+  --luma-accent-soft: oklch(0.545 0.145 54 / 0.12);
+
+  --luma-cta-bg: oklch(0.255 0.028 60);
+  --luma-cta-fg: oklch(0.982 0.01 84);
+  --luma-cta-hover: oklch(0.33 0.032 60);
+
+  --luma-success: oklch(0.49 0.105 152);
+  --luma-success-soft: oklch(0.49 0.105 152 / 0.12);
+  --luma-warning: oklch(0.57 0.145 58);
+  --luma-warning-soft: oklch(0.57 0.145 58 / 0.14);
+  --luma-danger: oklch(0.52 0.17 28);
+  --luma-danger-soft: oklch(0.52 0.17 28 / 0.12);
+
+  --luma-shadow-canvas:
+    0 1px 2px oklch(0.28 0.03 60 / 0.05), 0 8px 24px -14px oklch(0.28 0.03 60 / 0.1);
+  --luma-shadow-popover:
+    0 10px 30px -8px oklch(0.26 0.03 60 / 0.16), 0 2px 6px oklch(0.26 0.03 60 / 0.06);
+  --luma-shadow-dialog:
+    0 24px 64px -16px oklch(0.24 0.03 60 / 0.22), 0 4px 14px oklch(0.24 0.03 60 / 0.07);
+  --luma-shadow-dock:
+    0 14px 36px -8px oklch(0.26 0.03 60 / 0.2), 0 2px 8px oklch(0.26 0.03 60 / 0.07),
+    inset 0 1px 0 oklch(1 0.008 85 / 0.8);
+  --luma-inset-highlight: inset 0 1px 0 oklch(1 0.008 85 / 0.72);
+
+  --luma-scroll-thumb: oklch(0.45 0.025 65 / 0.24);
+  --luma-scroll-thumb-hover: oklch(0.45 0.025 65 / 0.44);
+}
+
+/* Reduce Transparency · Solid Surface Mode (Warm Sand) */
+html[data-theme='warm'][data-reduce-transparency='true'] {
+  --luma-bg-shell: oklch(0.912 0.022 80);
+  --luma-bg-elevated: oklch(0.988 0.008 84);
+  --luma-bg-dock: oklch(0.98 0.01 84);
+  --luma-border-canvas: oklch(0.32 0.032 64 / 0.18);
+  --luma-blur: 0px;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--luma-border);
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    color: var(--luma-text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  pre,
+  code,
+  .luma-selectable {
+    user-select: text;
+  }
+
+  :focus-visible:not([data-no-focus-ring]) {
+    outline: 2px solid var(--luma-accent);
+    outline-offset: 2px;
+  }
+}
+
+.luma-glass-dock {
+  background: var(--luma-bg-dock);
+  backdrop-filter: blur(var(--luma-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--luma-blur)) saturate(150%);
+  box-shadow: var(--luma-shadow-dock);
+}
+
+.luma-glass-popover {
+  background: var(--luma-bg-elevated);
+  backdrop-filter: blur(var(--luma-blur)) saturate(140%);
+  -webkit-backdrop-filter: blur(var(--luma-blur)) saturate(140%);
+  box-shadow: var(--luma-shadow-popover);
+}
+
+.luma-glass-dialog {
+  background: var(--luma-bg-elevated);
+  backdrop-filter: blur(var(--luma-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--luma-blur)) saturate(150%);
+  box-shadow: var(--luma-shadow-dialog);
+}

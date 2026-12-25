@@ -11,8 +11,10 @@ use windows::{
         Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, STILL_ACTIVE, WPARAM},
         Graphics::{
             Dwm::{
-                DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+                DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK,
+                DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+                DwmSetWindowAttribute,
             },
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
         },
@@ -22,7 +24,7 @@ use windows::{
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
             STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
         },
-        UI::WindowsAndMessaging::*,
+        UI::{Controls::MARGINS, WindowsAndMessaging::*},
     },
     core::{BOOL, PWSTR},
 };
@@ -33,10 +35,26 @@ pub fn background_test_mode() -> bool {
     std::env::var_os("LUMA_TEST_BACKGROUND").is_some_and(|v| v == "1")
 }
 
-pub fn apply_win11_style(hwnd_raw: isize, dark: bool) {
+/// Windows 11 DWM backdrop enum values (per `dwmapi.h` DWM_SYSTEMBACKDROP_TYPE):
+/// 1 = DWMSBT_NONE (solid high-contrast surface),
+/// 2 = DWMSBT_MAINWINDOW (Mica fallback),
+/// 4 = DWMSBT_TABBEDWINDOW (Mica Alt — preferred flagship desktop surface).
+const BACKDROP_NONE: DWM_SYSTEMBACKDROP_TYPE = DWM_SYSTEMBACKDROP_TYPE(1);
+const BACKDROP_MICA: DWM_SYSTEMBACKDROP_TYPE = DWM_SYSTEMBACKDROP_TYPE(2);
+const BACKDROP_MICA_ALT: DWM_SYSTEMBACKDROP_TYPE = DWM_SYSTEMBACKDROP_TYPE(4);
+
+pub fn apply_window_appearance(hwnd_raw: isize, theme: &str, reduce_transparency: bool) {
     let hwnd = HWND(hwnd_raw as _);
+    let dark = theme == "dark";
     let enabled = BOOL::from(dark);
-    // SAFETY: DWM attributes read value by pointer synchronously on a live HWND.
+    let margins = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    // SAFETY: DWM attributes read value by pointer synchronously on a live HWND;
+    // unsupported attributes on Win10 or non-DWM surfaces safely return Err and are ignored.
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -50,7 +68,34 @@ pub fn apply_win11_style(hwnd_raw: isize, dark: bool) {
             std::ptr::from_ref(&enabled).cast(),
             size_of::<BOOL>() as u32,
         );
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        if reduce_transparency {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                std::ptr::from_ref(&BACKDROP_NONE).cast(),
+                size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            );
+        } else if DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::from_ref(&BACKDROP_MICA_ALT).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+        .is_err()
+        {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                std::ptr::from_ref(&BACKDROP_MICA).cast(),
+                size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            );
+        }
     }
+}
+
+pub fn apply_win11_style(hwnd_raw: isize, dark: bool) {
+    apply_window_appearance(hwnd_raw, if dark { "dark" } else { "light" }, false);
 }
 
 /// Shows the Tauri manager HWND without ever taking foreground focus when `LUMA_TEST_BACKGROUND=1`.

@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '2.15.0',
+  version: '3.0.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -237,6 +237,7 @@ const mockState: BootstrapState = {
     apiEnabled: false,
     apiPort: 17890,
     theme: 'light',
+    reduceTransparency: false,
     workspace: '本地工作区',
     closeBehavior: 'ask',
     shortcuts: {
@@ -415,6 +416,15 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       ) as T;
     case 'window_is_maximized':
       return false as T;
+    case 'window_set_theme':
+      if (args?.theme) mockState.prefs.theme = args.theme as BootstrapState['prefs']['theme'];
+      return undefined as T;
+    case 'set_window_appearance':
+      if (args?.theme) mockState.prefs.theme = args.theme as BootstrapState['prefs']['theme'];
+      if (typeof args?.reduceTransparency === 'boolean') {
+        mockState.prefs.reduceTransparency = args.reduceTransparency;
+      }
+      return undefined as T;
     case 'fetch_kernel_catalog':
       return [
         {

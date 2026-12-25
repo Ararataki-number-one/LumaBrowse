@@ -480,8 +480,8 @@ async function main() {
     // SUITE 4: BatchProgressPill Dynamic Lift Above Floating Bulk Bar (Zero Overlap)
     // =========================================================================
     console.log('[Suite 4] Verifying BatchProgressPill lifts cleanly above bottom Bulk Action Bar...');
-    await page.locator('tr[data-row-key="1"] .ant-checkbox-input').click();
-    await page.locator(`tr[data-row-key="${p2Id}"] .ant-checkbox-input`).click();
+    await page.click('[data-testid="row-checkbox-1"]');
+    await page.click(`[data-testid="row-checkbox-${p2Id}"]`);
     await page.waitForSelector('[data-testid="bulk-action-bar"]', { timeout: 5000 });
 
     // Trigger real proxy probe via backend so proxy-probe-progress shows BatchProgressPill simultaneously with bulk bar!

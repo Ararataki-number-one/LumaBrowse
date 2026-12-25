@@ -1,20 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { App as AntApp, Button, Empty, Space, Tag, Tooltip } from 'antd';
-import {
-  Columns2,
-  Eye,
-  Focus,
-  LayoutGrid,
-  Layers,
-  Power,
-  Square,
-} from 'lucide-react';
+import { Columns2, Eye, Focus, LayoutGrid, Layers, Monitor, Power, Square } from 'lucide-react';
 import { api } from '../api/client';
 import type { LayoutMode, ProfileView, RunningSessionView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
 import { OsIcon } from './BrandLogo';
+import { LumaEmptyState } from './LumaEmptyState';
+import { Badge, Button, Tooltip, toast } from './ui';
 
 interface RunningQuickRowProps {
   session: RunningSessionView;
@@ -42,46 +35,21 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
 
     return (
       <div
-        className="luma-quick-run-row"
         data-testid={`quick-run-row-${session.profileId}`}
+        className="flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 hover:bg-hover/70 transition-colors"
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-          <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="inline-flex shrink-0">
             <OsIcon os={os} size={15} />
           </span>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-              <span
-                className="tabular-nums"
-                style={{ fontSize: 11.5, fontWeight: 650, color: 'var(--luma-accent)', flexShrink: 0 }}
-              >
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="tabular-nums text-[11px] font-semibold text-accent shrink-0">
                 {formatProfileCode(session.profileId)}
               </span>
-              <span
-                style={{
-                  fontWeight: 600,
-                  fontSize: 12.5,
-                  color: 'var(--luma-text-primary)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {name}
-              </span>
+              <span className="truncate text-[12.5px] font-medium text-ink">{name}</span>
             </div>
-            <div
-              className="tabular-nums"
-              style={{
-                fontSize: 11,
-                color: 'var(--luma-text-muted)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                marginTop: 1,
-                flexWrap: 'wrap',
-              }}
-            >
+            <div className="tabular-nums mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
               <span>PID {session.pid}</span>
               <span>·</span>
               <span>{tabsCount} 标签</span>
@@ -97,36 +65,42 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
           </div>
         </div>
 
-        <Space size={2} style={{ flexShrink: 0 }}>
-          <Tooltip title="前置聚焦窗口">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <Tooltip content="前置聚焦窗口">
             <Button
-              type="text"
-              size="small"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="前置聚焦窗口"
               data-testid={`quick-run-focus-${session.profileId}`}
-              icon={<Focus size={13} />}
               onClick={() => onFocus(session.profileId)}
-            />
+            >
+              <Focus className="h-3.5 w-3.5" />
+            </Button>
           </Tooltip>
-          <Tooltip title="查看实时标签与代理详情">
+          <Tooltip content="查看实时标签与代理详情">
             <Button
-              type="text"
-              size="small"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="查看实时标签与代理详情"
               data-testid={`quick-run-inspect-${session.profileId}`}
-              icon={<Eye size={13} />}
               onClick={() => onInspect(session.profileId)}
-            />
+            >
+              <Eye className="h-3.5 w-3.5" />
+            </Button>
           </Tooltip>
-          <Tooltip title="关闭该窗口">
+          <Tooltip content="关闭该窗口">
             <Button
-              type="text"
-              size="small"
-              danger
+              variant="ghost"
+              size="icon-xs"
+              aria-label="关闭该窗口"
+              className="text-danger hover:bg-danger-soft hover:text-danger"
               data-testid={`quick-run-close-${session.profileId}`}
-              icon={<Square size={12} />}
               onClick={() => onClose(session.profileId)}
-            />
+            >
+              <Square className="h-3 w-3" />
+            </Button>
           </Tooltip>
-        </Space>
+        </div>
       </div>
     );
   }
@@ -137,7 +111,6 @@ interface RunningQuickControlProps {
 }
 
 export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDismiss }) => {
-  const { message } = AntApp.useApp();
   const running = useAppStore((s) => s.bootstrap?.running ?? []);
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
   const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
@@ -151,7 +124,7 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
 
   const handleFocus = async (id: number) => {
     const ok = await api.focusProfile(id).catch(() => false);
-    if (ok) message.info(`已前置聚焦窗口 ${formatProfileCode(id)}`);
+    if (ok) toast.info(`已前置聚焦窗口 ${formatProfileCode(id)}`);
   };
 
   const handleInspect = (id: number) => {
@@ -162,9 +135,9 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
   const handleCloseOne = async (id: number) => {
     try {
       await api.closeProfile(id);
-      message.success(`已关闭窗口 ${formatProfileCode(id)}`);
+      toast.success(`已关闭窗口 ${formatProfileCode(id)}`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -173,9 +146,9 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
     try {
       const moved = await api.arrangeWindows(mode);
       const label = mode === 'grid' ? '网格平铺' : mode === 'cascade' ? '阶梯层叠' : '左右分屏';
-      message.success(`已按「${label}」排布 ${moved} 个运行窗口`);
+      toast.success(`已按「${label}」排布 ${moved} 个运行窗口`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBusyAction(null);
     }
@@ -186,36 +159,37 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
     try {
       const n = await api.closeAllProfiles();
       onDismiss();
-      message.success(`已安全关闭全部 ${n} 个运行窗口`);
+      toast.success(`已安全关闭全部 ${n} 个运行窗口`);
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBusyAction(null);
     }
   };
 
   return (
-    <div className="luma-quick-run-panel" data-testid="running-quick-control-popover">
-      <div className="luma-quick-run-head">
-        <div>
-          <div style={{ fontSize: 13.5, fontWeight: 650, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span className="luma-live-dot" />
-            <span>运行中窗口速控</span>
-            <Tag color="green" className="tabular-nums" style={{ margin: 0, fontSize: 11 }}>
-              {running.length}
-            </Tag>
-          </div>
-          <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)', marginTop: 1 }}>
-            跨页面随时聚焦、排布或安全关闭运行中隔离浏览器
-          </div>
+    <div data-testid="running-quick-control-popover" className="w-[376px] max-w-[92vw] flex flex-col">
+      <div className="px-3.5 py-2.5 border-b border-hairline">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-ink">
+          <span className="h-2 w-2 rounded-full bg-success" />
+          <span>运行中窗口速控</span>
+          <Badge variant="success" className="tabular-nums">
+            {running.length}
+          </Badge>
+        </div>
+        <div className="text-[11px] text-ink-muted mt-0.5">
+          跨页面随时聚焦、排布或安全关闭运行中隔离浏览器
         </div>
       </div>
 
-      <div className="luma-quick-run-list">
+      <div className="max-h-[280px] overflow-y-auto p-1.5">
         {running.length === 0 ? (
-          <div style={{ padding: '18px 0' }}>
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前无运行中浏览器窗口" />
-          </div>
+          <LumaEmptyState
+            compact
+            icon={<Monitor className="h-4 w-4" />}
+            title="当前无运行中窗口"
+            description="打开任意隔离环境后即可在此一键聚焦或排布。"
+          />
         ) : (
           running.map((sess) => (
             <RunningQuickRow
@@ -231,45 +205,48 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
       </div>
 
       {running.length > 0 && (
-        <div className="luma-quick-run-foot">
-          <Space size={5} wrap>
+        <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-t border-hairline bg-subtle/50">
+          <div className="flex flex-wrap items-center gap-1">
             <Button
-              size="small"
-              icon={<LayoutGrid size={12} />}
+              variant="outline"
+              size="xs"
               data-testid="quick-run-arrange-grid"
               loading={busyAction === 'grid'}
               onClick={() => void handleArrange('grid')}
             >
-              网格平铺
+              <LayoutGrid className="h-3 w-3" />
+              <span>网格平铺</span>
             </Button>
             <Button
-              size="small"
-              icon={<Layers size={12} />}
+              variant="outline"
+              size="xs"
               data-testid="quick-run-arrange-cascade"
               loading={busyAction === 'cascade'}
               onClick={() => void handleArrange('cascade')}
             >
-              层叠
+              <Layers className="h-3 w-3" />
+              <span>层叠</span>
             </Button>
             <Button
-              size="small"
-              icon={<Columns2 size={12} />}
+              variant="outline"
+              size="xs"
               data-testid="quick-run-arrange-split"
               loading={busyAction === 'split'}
               onClick={() => void handleArrange('split')}
             >
-              分屏
+              <Columns2 className="h-3 w-3" />
+              <span>分屏</span>
             </Button>
-          </Space>
+          </div>
           <Button
-            size="small"
-            danger
-            icon={<Power size={12} />}
+            variant="danger-outline"
+            size="xs"
             data-testid="quick-run-close-all"
             loading={busyAction === 'close-all'}
             onClick={() => void handleCloseAll()}
           >
-            全部关闭
+            <Power className="h-3 w-3" />
+            <span>全部关闭</span>
           </Button>
         </div>
       )}

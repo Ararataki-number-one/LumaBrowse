@@ -1,11 +1,12 @@
-import React, { Suspense, lazy, useEffect } from 'react';
-import { App as AntApp, ConfigProvider, Result, Spin } from 'antd';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { App as AntApp, ConfigProvider, Result, Spin, Table } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { useAppStore } from './store/useAppStore';
 import { useBatchTaskStore } from './store/useBatchTaskStore';
 import { getAntdTheme } from './theme/tokens';
 import { AppShell } from './components/AppShell';
 import { RouteSkeleton } from './components/RouteSkeleton';
+import { ToastProvider, TooltipProvider } from './components/ui';
 import { WindowsPage } from './pages/WindowsPage';
 
 // Preloadable lazy helper: keeps cold start 100% code-split, while eliminating React 19's 300ms Suspense
@@ -96,7 +97,7 @@ const PageRouter: React.FC = () => {
           justifyContent: 'center',
         }}
       >
-        <Spin size="large" tip="正在初始化 LumaBrowse v2 隔离工作台..." />
+        <Spin size="large" tip="正在初始化 LumaBrowse v3 隔离工作台..." />
       </div>
     );
   }
@@ -148,8 +149,40 @@ const LazyOverlays: React.FC = () => {
   );
 };
 
+// Wave-1 transitional pre-warmer: since Wave 1 removed AntD from AppShell & WindowsPage,
+// briefly warming AntD's Table CSS-in-JS cache once during idle keeps first-frame switch to
+// Wave-2 secondary AntD tables (ProxiesPage 300 routes / AccountsPage 120 rows) <= 100ms.
+// Mounted outside AppShell for 150ms then unmounted (0 startup cost, 0 resting DOM nodes).
+const Wave1AntTableStylePrewarmer: React.FC = () => {
+  const [phase, setPhase] = useState<'idle' | 'warm' | 'done'>('idle');
+  useEffect(() => {
+    const t1 = window.setTimeout(() => setPhase('warm'), 1450);
+    const t2 = window.setTimeout(() => setPhase('done'), 1650);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, []);
+  if (phase !== 'warm') return null;
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        position: 'fixed',
+        width: 0,
+        height: 0,
+        overflow: 'hidden',
+        pointerEvents: 'none',
+        opacity: 0,
+      }}
+    >
+      <Table size="small" pagination={false} dataSource={[]} columns={[]} />
+    </div>
+  );
+};
+
 export const App: React.FC = () => {
-  const resolvedDark = useAppStore((s) => s.resolvedDark);
+  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const init = useAppStore((s) => s.init);
 
   useEffect(() => {
@@ -175,12 +208,17 @@ export const App: React.FC = () => {
   }, [init]);
 
   return (
-    <ConfigProvider locale={zhCN} theme={getAntdTheme(resolvedDark)}>
+    <ConfigProvider locale={zhCN} theme={getAntdTheme(resolvedTheme)}>
       <AntApp message={{ top: 52, maxCount: 2, duration: 2 }}>
-        <AppShell>
-          <PageRouter />
-        </AppShell>
-        <LazyOverlays />
+        <TooltipProvider>
+          <ToastProvider>
+            <AppShell>
+              <PageRouter />
+            </AppShell>
+            <LazyOverlays />
+            <Wave1AntTableStylePrewarmer />
+          </ToastProvider>
+        </TooltipProvider>
       </AntApp>
     </ConfigProvider>
   );

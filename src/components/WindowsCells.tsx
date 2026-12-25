@@ -1,22 +1,10 @@
 import React from 'react';
-import { Button, Space, Tag, Tooltip } from 'antd';
-import {
-  Play,
-  RotateCcw,
-  ShieldCheck,
-  Square,
-  Trash2,
-} from 'lucide-react';
-import type {
-  BridgeSnapshot,
-  DetectedEngine,
-  ProfileView,
-} from '../api/types';
+import { Play, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
+import type { BridgeSnapshot, DetectedEngine, ProfileView } from '../api/types';
+import { cn } from '../lib/cn';
 import { useTelemetryStore } from '../store/useTelemetryStore';
-import {
-  formatBytes,
-  resolveActualKernelMeta,
-} from '../theme/tokens';
+import { formatBytes, resolveActualKernelMeta } from '../theme/tokens';
+import { Badge, Button, Tooltip } from './ui';
 
 export interface LumaPerfCounters {
   tableRenders: number;
@@ -104,7 +92,6 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     const liveTabsCount = useTelemetryStore((s) =>
       isRunning ? s.tabsCountByProfileId[profileId] : undefined
     );
-    // Subscribe to tick counter on running profiles so even 0-delta heartbeats reflect cleanly
     const liveTick = useTelemetryStore((s) =>
       isRunning ? (s.trafficTicksByProfileId[profileId] ?? 0) : 0
     );
@@ -115,7 +102,11 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     const tabsCount = isRunning ? (liveTabsCount ?? initialTabsCount) : 0;
     const isCamoucat = runtime === 'camoucat';
     const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion);
-    const badgeTone = isCamoucat ? 'purple' : kmeta.isFingerprintPatched ? 'green' : 'blue';
+    const badgeVariant = isCamoucat
+      ? 'warning'
+      : kmeta.isFingerprintPatched
+        ? 'success'
+        : 'accent';
     const subTitle = bridge
       ? `本地桥接 127.0.0.1:${bridge.port} · ${bridge.mode.toUpperCase()} · 连接 ${bridge.connections}`
       : `${kmeta.title} (${kmeta.modeTag}) · ${timezone} · ${screenWidth}×${screenHeight}`;
@@ -127,46 +118,35 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
       return (
         <div
           data-traffic-tick={isRunning ? liveTick : undefined}
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-            cursor: 'pointer',
-            minWidth: 0,
-            paddingRight: 4,
-          }}
           onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
+          className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-            <span
-              className={`luma-vkernel-badge ${badgeTone}`}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Badge
+              variant={badgeVariant}
               title={`${kmeta.title} · ${kmeta.modeTag}`}
+              className="py-0 px-1.5 text-[10.5px]"
             >
-              {kmeta.isFingerprintPatched && <ShieldCheck size={11} />}
+              {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
               <span>{kmeta.shortBadge}</span>
-            </span>
+            </Badge>
             {isRunning && (
               <span
-                className="luma-live-tabs-pill tabular-nums"
                 data-testid={`live-tabs-badge-${profileId}`}
+                className="inline-flex items-center gap-1 rounded-full bg-success-soft border border-success/25 px-1.5 py-0 text-[10.5px] font-semibold text-success tabular-nums shrink-0"
               >
-                <span className="luma-live-dot" />
+                <span className="h-1.5 w-1.5 rounded-full bg-success" />
                 {tabsCount} 标签
               </span>
             )}
           </div>
           <span
             title={subTitle}
-            className="tabular-nums"
             data-testid={bridge ? `live-traffic-${profileId}` : undefined}
-            style={{
-              fontSize: 11.5,
-              color: bridge ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              display: 'block',
-            }}
+            className={cn(
+              'tabular-nums truncate text-[11px] block',
+              bridge ? 'text-ink-secondary' : 'text-ink-muted'
+            )}
           >
             {subText}
           </span>
@@ -177,52 +157,33 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     return (
       <div
         data-traffic-tick={isRunning ? liveTick : undefined}
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 2,
-          cursor: 'pointer',
-          minWidth: 0,
-          paddingRight: 4,
-        }}
         onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
+        className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-          <Tooltip title={`${kmeta.title} · ${kmeta.modeTag}`}>
-            <Tag
-              icon={
-                kmeta.isFingerprintPatched ? (
-                  <ShieldCheck size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
-                ) : undefined
-              }
-              color={badgeTone}
-              style={{ margin: 0, fontSize: 11, lineHeight: '18px', paddingInline: 5 }}
-            >
-              {kmeta.shortBadge}
-            </Tag>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Tooltip content={`${kmeta.title} · ${kmeta.modeTag}`}>
+            <Badge variant={badgeVariant} className="py-0 px-1.5 text-[10.5px]">
+              {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
+              <span>{kmeta.shortBadge}</span>
+            </Badge>
           </Tooltip>
           {isRunning && (
             <span
-              className="luma-live-tabs-pill tabular-nums"
               data-testid={`live-tabs-badge-${profileId}`}
+              className="inline-flex items-center gap-1 rounded-full bg-success-soft border border-success/25 px-1.5 py-0 text-[10.5px] font-semibold text-success tabular-nums shrink-0"
             >
-              <span className="luma-live-dot" />
+              <span className="h-1.5 w-1.5 rounded-full bg-success" />
               {tabsCount} 标签
             </span>
           )}
         </div>
-        <Tooltip title={subTitle}>
+        <Tooltip content={subTitle}>
           <span
-            className="tabular-nums"
             data-testid={bridge ? `live-traffic-${profileId}` : undefined}
-            style={{
-              fontSize: 11.5,
-              color: bridge ? 'var(--luma-text-secondary)' : 'var(--luma-text-muted)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              display: 'block',
-            }}
+            className={cn(
+              'tabular-nums truncate text-[11px] block',
+              bridge ? 'text-ink-secondary' : 'text-ink-muted'
+            )}
           >
             {subText}
           </span>
@@ -255,17 +216,18 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
     lightweight = false,
   }) => {
     recordRowCellRender(profile.id);
+
     if (lightweight) {
       if (isTrash) {
         return (
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <div className="inline-flex items-center gap-1">
             <button
               type="button"
-              className="luma-vaction-btn"
               data-testid={`restore-profile-btn-${profile.id}`}
               onClick={() => onRestoreProfile(profile)}
+              className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-strong bg-canvas px-2 text-[11.5px] font-medium text-ink hover:bg-subtle transition-colors cursor-pointer"
             >
-              <RotateCcw size={12} />
+              <RotateCcw className="h-3 w-3" />
               <span>恢复</span>
             </button>
             {onPurgeProfile && (
@@ -273,101 +235,105 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
                 type="button"
                 aria-label={`彻底删除 ${profile.config.name}`}
                 title="彻底删除并释放磁盘缓存"
-                className="luma-vaction-btn danger icon-only"
                 data-testid={`purge-profile-btn-${profile.id}`}
                 onClick={() => onPurgeProfile(profile)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-danger/30 text-danger hover:bg-danger-soft transition-colors cursor-pointer"
               >
-                <Trash2 size={12} />
+                <Trash2 className="h-3 w-3" />
               </button>
             )}
           </div>
         );
       }
       return (
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <div className="inline-flex items-center gap-1">
           <button
             type="button"
-            className={`luma-vaction-btn${isRunning ? ' running' : ''}`}
             data-testid={`open-profile-btn-${profile.id}`}
             onClick={() => onOpenOrFocus(profile)}
+            className={cn(
+              'inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap',
+              isRunning
+                ? 'bg-accent-soft border-accent/35 text-accent hover:bg-accent/15'
+                : 'bg-canvas border-strong text-ink hover:bg-subtle'
+            )}
           >
-            <Play size={12} />
-            <span>{isRunning ? '查看' : '打开窗口'}</span>
+            <Play className="h-3 w-3" />
+            <span>{isRunning ? '查看' : '打开'}</span>
           </button>
           {isRunning && (
             <button
               type="button"
               aria-label={`关闭 ${profile.config.name}`}
               title="关闭该运行窗口"
-              className="luma-vaction-btn danger icon-only"
               data-testid={`close-profile-btn-${profile.id}`}
               onClick={() => onCloseProfile(profile)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-danger/30 text-danger hover:bg-danger-soft transition-colors cursor-pointer"
             >
-              <Square size={11} />
+              <Square className="h-2.5 w-2.5" />
             </button>
           )}
         </div>
       );
     }
+
     if (isTrash) {
       return (
-        <Space size={4}>
+        <div className="inline-flex items-center gap-1">
           <Button
-            size="small"
+            size="sm"
+            variant="outline"
             data-testid={`restore-profile-btn-${profile.id}`}
-            icon={<RotateCcw size={13} />}
             onClick={() => onRestoreProfile(profile)}
           >
-            恢复
+            <RotateCcw className="h-3 w-3" />
+            <span>恢复</span>
           </Button>
           {onPurgeProfile && (
-            <Tooltip title="彻底删除并释放磁盘缓存">
+            <Tooltip content="彻底删除并释放磁盘缓存">
               <Button
-                size="small"
-                danger
+                size="icon-sm"
+                variant="danger-outline"
                 aria-label={`彻底删除 ${profile.config.name}`}
                 data-testid={`purge-profile-btn-${profile.id}`}
-                icon={<Trash2 size={12} />}
                 onClick={() => onPurgeProfile(profile)}
-              />
+              >
+                <Trash2 className="h-3 w-3" />
+              </Button>
             </Tooltip>
           )}
-        </Space>
+        </div>
       );
     }
+
     return (
-      <Space size={5}>
+      <div className="inline-flex items-center gap-1">
         <Button
-          size="small"
-          type={isRunning ? 'primary' : 'default'}
-          ghost={isRunning}
+          size="sm"
+          variant={isRunning ? 'secondary' : 'outline'}
           data-testid={`open-profile-btn-${profile.id}`}
-          icon={<Play size={12} />}
-          style={{
-            borderRadius: 7,
-            fontWeight: 500,
-            height: 28,
-            paddingInline: 8,
-            fontSize: 12.5,
-          }}
           onClick={() => onOpenOrFocus(profile)}
+          className={cn(
+            isRunning && 'bg-accent-soft border-accent/35 text-accent hover:bg-accent/15'
+          )}
         >
-          {isRunning ? '查看' : '打开窗口'}
+          <Play className="h-3 w-3" />
+          <span>{isRunning ? '查看' : '打开窗口'}</span>
         </Button>
         {isRunning && (
-          <Tooltip title="关闭该运行窗口">
+          <Tooltip content="安全关闭该浏览器窗口">
             <Button
-              size="small"
-              danger
+              size="icon-sm"
+              variant="danger-outline"
               aria-label={`关闭 ${profile.config.name}`}
               data-testid={`close-profile-btn-${profile.id}`}
-              icon={<Square size={11} />}
-              style={{ height: 28, width: 28, padding: 0 }}
               onClick={() => onCloseProfile(profile)}
-            />
+            >
+              <Square className="h-2.5 w-2.5" />
+            </Button>
           </Tooltip>
         )}
-      </Space>
+      </div>
     );
   }
 );

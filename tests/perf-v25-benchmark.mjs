@@ -290,8 +290,8 @@ async function main() {
     // Check 1380px zero horizontal scrollbar BEFORE bulk scale
     await app.page.waitForTimeout(350);
     const scrollbarCheck1380 = await app.page.evaluate(() => {
-      const content = document.querySelector('.luma-table-wrap .ant-table-content');
-      const table = document.querySelector('.luma-table-wrap table');
+      const table = document.querySelector('[data-testid="windows-table"], .luma-table-wrap table');
+      const content = table?.parentElement || document.querySelector('.luma-table-wrap .ant-table-content');
       const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
       return {
         viewport: { w: window.innerWidth, h: window.innerHeight },

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Empty, Input, Modal, Tag, Tooltip } from 'antd';
 import {
   Cpu,
   Database,
@@ -9,6 +8,7 @@ import {
   LayoutGrid,
   Loader2,
   Moon,
+  Palette,
   Play,
   Plus,
   Puzzle,
@@ -21,7 +21,9 @@ import {
 import { api } from '../api/client';
 import type { RunningTabItem } from '../api/types';
 import { useAppStore, type NavPage } from '../store/useAppStore';
+import { cn } from '../lib/cn';
 import { formatProfileCode } from '../theme/tokens';
+import { Badge, Dialog, Tooltip, toast } from './ui';
 
 interface QuickCommand {
   id: string;
@@ -35,23 +37,22 @@ interface QuickCommand {
 }
 
 export const CommandPalette: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const {
-    bootstrap,
-    commandPaletteOpen,
-    resolvedDark,
-    setCommandPaletteOpen,
-    setPage,
-    setActiveProjectFilter,
-    openCreateProfile,
-    openEditProfile,
-    setThemeMode,
-  } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
+  const resolvedDark = useAppStore((s) => s.resolvedDark);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setPage = useAppStore((s) => s.setPage);
+  const setActiveProjectFilter = useAppStore((s) => s.setActiveProjectFilter);
+  const openCreateProfile = useAppStore((s) => s.openCreateProfile);
+  const openEditProfile = useAppStore((s) => s.openEditProfile);
+  const setThemeMode = useAppStore((s) => s.setThemeMode);
+
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const [liveTabs, setLiveTabs] = useState<RunningTabItem[]>([]);
   const [tabsLoading, setTabsLoading] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const runningCount = bootstrap?.running.length ?? 0;
 
@@ -85,6 +86,8 @@ export const CommandPalette: React.FC = () => {
       return;
     }
     void fetchLiveTabs();
+    const t = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(t);
   }, [commandPaletteOpen, fetchLiveTabs]);
 
   const handleCloseLiveTab = useCallback(
@@ -95,20 +98,19 @@ export const CommandPalette: React.FC = () => {
         setLiveTabs((prev) =>
           prev.filter((t) => !(t.profileId === tab.profileId && t.targetId === tab.targetId))
         );
-        message.success(`已关闭标签页：${tab.title || tab.url}`);
+        toast.success(`已关闭标签页：${tab.title || tab.url}`);
         void fetchLiveTabs();
       } catch (err) {
-        message.error(String(err));
+        toast.error(String(err));
       }
     },
-    [fetchLiveTabs, message]
+    [fetchLiveTabs]
   );
 
   const commands = useMemo<QuickCommand[]>(() => {
     const items: QuickCommand[] = [];
     const runningSet = new Set((bootstrap?.running || []).map((r) => r.profileId));
 
-    // Priority 0: Real-time open tabs across all running Chromium instances
     for (const tab of liveTabs) {
       items.push({
         id: `live-tab-${tab.profileId}-${tab.targetId}`,
@@ -117,29 +119,29 @@ export const CommandPalette: React.FC = () => {
         subtitle: `${tab.serial} · ${tab.profileName} · ${tab.url}`,
         badge: tab.serial,
         liveTab: tab,
-        icon: <Globe size={14} color="var(--luma-success)" />,
+        icon: <Globe size={14} className="text-success" />,
         run: async () => {
           close();
           try {
             await api.activateProfileTab(tab.profileId, tab.targetId);
-            message.success(`已切换至「${tab.profileName}」标签页`);
+            toast.success(`已切换至「${tab.profileName}」标签页`);
           } catch (e) {
-            message.error(String(e));
+            toast.error(String(e));
           }
         },
       });
     }
 
     const navTargets: Array<{ page: NavPage; title: string; subtitle: string; icon: React.ReactNode }> = [
-      { page: 'windows', title: '前往：浏览器窗口', subtitle: '查看并管理所有指纹隔离环境', icon: <LayoutGrid size={15} /> },
-      { page: 'projects', title: '前往：项目管理', subtitle: '项目分组、默认排列布局与一键启动', icon: <FolderKanban size={15} /> },
-      { page: 'proxies', title: '前往：代理 IP', subtitle: '批量智能粘贴、高并发测速与地理同步', icon: <Globe size={15} /> },
-      { page: 'accounts', title: '前往：平台账号', subtitle: 'DPAPI 加密账密与 RFC 6238 TOTP 动态验证码', icon: <KeyRound size={15} /> },
-      { page: 'extensions', title: '前往：扩展库', subtitle: '目录导入与 CRX2/CRX3 纯 Rust 解包', icon: <Puzzle size={15} /> },
-      { page: 'kernels', title: '前往：内核中心', subtitle: 'Fingerprint-Chromium 与 Camoucat 在线安装', icon: <Cpu size={15} /> },
-      { page: 'api', title: '前往：API & AI MCP', subtitle: '本地 Control API 与 lumactl MCP 接入', icon: <Terminal size={15} /> },
-      { page: 'data', title: '前往：数据管理', subtitle: 'v1.2 一键迁移、加密备份与完整性自愈', icon: <Database size={15} /> },
-      { page: 'settings', title: '前往：软件设置', subtitle: '主题外观、表格密度与全局行为偏好', icon: <Settings size={15} /> },
+      { page: 'windows', title: '前往：浏览器窗口', subtitle: '查看并管理所有指纹隔离环境', icon: <LayoutGrid size={14} /> },
+      { page: 'projects', title: '前往：项目管理', subtitle: '项目分组、默认排列布局与一键启动', icon: <FolderKanban size={14} /> },
+      { page: 'proxies', title: '前往：代理 IP', subtitle: '批量智能粘贴、高并发测速与地理同步', icon: <Globe size={14} /> },
+      { page: 'accounts', title: '前往：平台账号', subtitle: 'DPAPI 加密账密与 RFC 6238 TOTP 动态验证码', icon: <KeyRound size={14} /> },
+      { page: 'extensions', title: '前往：扩展库', subtitle: '目录导入与 CRX2/CRX3 纯 Rust 解包', icon: <Puzzle size={14} /> },
+      { page: 'kernels', title: '前往：内核中心', subtitle: 'Fingerprint-Chromium 与 Camoucat 在线安装', icon: <Cpu size={14} /> },
+      { page: 'api', title: '前往：API & AI MCP', subtitle: '本地 Control API 与 lumactl MCP 接入', icon: <Terminal size={14} /> },
+      { page: 'data', title: '前往：数据管理', subtitle: 'v1.2 一键迁移、加密备份与完整性自愈', icon: <Database size={14} /> },
+      { page: 'settings', title: '前往：软件设置', subtitle: '主题外观、表格密度与全局行为偏好', icon: <Settings size={14} /> },
     ];
 
     items.push({
@@ -148,7 +150,7 @@ export const CommandPalette: React.FC = () => {
       title: '创建新的浏览器窗口',
       subtitle: '打开 3 秒极速创建与 46 项指纹配置页',
       badge: 'Ctrl+N',
-      icon: <Plus size={15} />,
+      icon: <Plus size={14} />,
       run: () => {
         close();
         openCreateProfile();
@@ -158,13 +160,26 @@ export const CommandPalette: React.FC = () => {
     items.push({
       id: 'act-theme',
       group: '快捷动作',
-      title: resolvedDark ? '切换到浅色模式' : '切换到深色模式',
-      subtitle: '同步切换工作台与 Windows 11 DWM 窗口主题',
+      title: resolvedDark ? '切换到纯净浅色主题' : '切换到曜石深色主题',
+      subtitle: '同步切换工作台与 Windows 11 DWM Mica Alt 窗口外观',
       badge: 'Ctrl+Shift+D',
-      icon: resolvedDark ? <Sun size={15} /> : <Moon size={15} />,
+      icon: resolvedDark ? <Sun size={14} /> : <Moon size={14} />,
       run: async () => {
         close();
         await setThemeMode(resolvedDark ? 'light' : 'dark');
+      },
+    });
+
+    items.push({
+      id: 'act-theme-warm',
+      group: '快捷动作',
+      title: '切换到暖砂纸感主题 (Warm Sand)',
+      subtitle: '低蓝光温润米瓷画布 + 暖铜高对比点缀',
+      badge: 'Warm',
+      icon: <Palette size={14} />,
+      run: async () => {
+        close();
+        await setThemeMode('warm');
       },
     });
 
@@ -173,14 +188,14 @@ export const CommandPalette: React.FC = () => {
       group: '快捷动作',
       title: '网格排列所有运行中窗口',
       subtitle: '按显示器 DPI 工作区自动平铺外部真实内核窗口',
-      icon: <LayoutGrid size={15} />,
+      icon: <LayoutGrid size={14} />,
       run: async () => {
         close();
         try {
           const n = await api.arrangeWindows('grid');
-          message.success(`已网格排列 ${n} 个运行窗口`);
+          toast.success(`已网格排列 ${n} 个运行窗口`);
         } catch (e) {
-          message.error(String(e));
+          toast.error(String(e));
         }
       },
     });
@@ -193,19 +208,19 @@ export const CommandPalette: React.FC = () => {
         title: `${p.config.name} (${formatProfileCode(p.id)})`,
         subtitle: `${p.config.group || '默认项目'} · ${p.proxyDisplay || '直连网络'} · ${p.config.note || '无备注'}`,
         badge: running ? '运行中 · 定位' : '打开窗口',
-        icon: <Play size={14} />,
+        icon: <Play size={13} />,
         run: async () => {
           close();
           try {
             if (running) {
               await api.focusProfile(p.id);
-              message.success(`已定位窗口 ${p.config.name}`);
+              toast.success(`已定位窗口 ${p.config.name}`);
             } else {
               await api.openProfile(p.id);
-              message.success(`正在启动 ${p.config.name}`);
+              toast.success(`正在启动 ${p.config.name}`);
             }
           } catch (e) {
-            message.error(String(e));
+            toast.error(String(e));
           }
         },
       });
@@ -214,7 +229,7 @@ export const CommandPalette: React.FC = () => {
         group: '编辑窗口',
         title: `编辑配置：${p.config.name}`,
         subtitle: `内核 ${p.config.runtime} · ${p.config.fingerprint.os.toUpperCase()} · ${p.config.fingerprint.timezone}`,
-        icon: <Settings size={14} />,
+        icon: <Settings size={13} />,
         run: () => {
           close();
           openEditProfile(p.id);
@@ -229,7 +244,7 @@ export const CommandPalette: React.FC = () => {
         title: `筛选项目：${pr.label}`,
         subtitle: `共 ${pr.count} 个窗口 · ${pr.running} 运行中 · 默认布局 ${pr.layout}`,
         badge: pr.favorite ? '★ 星标' : '项目',
-        icon: <FolderKanban size={14} />,
+        icon: <FolderKanban size={13} />,
         run: () => {
           close();
           setActiveProjectFilter(pr.name);
@@ -245,7 +260,7 @@ export const CommandPalette: React.FC = () => {
         title: `代理线路：${r.name}`,
         subtitle: `${r.addressDisplay}${r.countryCode ? ` · ${r.countryCode}` : ''}${r.lastLatencyMs ? ` · ${r.lastLatencyMs}ms` : ''}`,
         badge: r.scheme.toUpperCase(),
-        icon: <Globe size={14} />,
+        icon: <Globe size={13} />,
         run: () => {
           close();
           setPage('proxies');
@@ -272,7 +287,6 @@ export const CommandPalette: React.FC = () => {
     bootstrap,
     close,
     liveTabs,
-    message,
     openCreateProfile,
     openEditProfile,
     resolvedDark,
@@ -306,10 +320,7 @@ export const CommandPalette: React.FC = () => {
   useEffect(() => {
     if (!commandPaletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIdx((i) => (filtered.length ? (i + 1) % filtered.length : 0));
       } else if (e.key === 'ArrowUp') {
@@ -325,7 +336,7 @@ export const CommandPalette: React.FC = () => {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [activeIdx, close, commandPaletteOpen, filtered]);
+  }, [activeIdx, commandPaletteOpen, filtered]);
 
   useEffect(() => {
     const container = listRef.current;
@@ -335,82 +346,63 @@ export const CommandPalette: React.FC = () => {
   }, [activeIdx]);
 
   return (
-    <Modal
+    <Dialog
       open={commandPaletteOpen}
-      onCancel={close}
-      footer={null}
-      closable={false}
-      keyboard
-      maskClosable
-      width={620}
-      destroyOnHidden
-      styles={{ body: { padding: 0 } }}
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+      width={630}
+      alignTop
+      hideHeader
+      data-testid="command-palette-dialog"
+      bodyClassName="p-0 flex flex-col overflow-hidden"
     >
-      <div
-        style={{
-          padding: '10px 14px',
-          borderBottom: '1px solid var(--luma-border)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-        }}
-      >
-        <Input
-          autoFocus
-          variant="borderless"
-          size="large"
+      {/* Raycast Search Input Header */}
+      <div className="flex items-center gap-2.5 px-4 py-3 border-b border-hairline shrink-0">
+        <Search className="h-4 w-4 text-ink-muted shrink-0" />
+        <input
+          ref={inputRef}
+          type="text"
+          data-no-focus-ring="1"
           data-testid="cmd-palette-input"
-          prefix={<Search size={16} color="var(--luma-text-muted)" />}
-          placeholder="搜索打开中的网页标签、窗口、代理 IP、项目或动作（↑↓ 选择，Enter 秒切）..."
+          placeholder="搜索运行中网页标签、窗口、代理 IP、项目或快捷命令..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          className="flex-1 min-w-0 bg-transparent text-[14px] text-ink placeholder:text-ink-muted outline-none focus:outline-none focus-visible:outline-none border-0"
         />
-        {tabsLoading && <Loader2 size={14} className="luma-spin" color="var(--luma-accent)" />}
+        {tabsLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />}
         <button
           type="button"
           onClick={close}
-          style={{
-            border: '1px solid var(--luma-border)',
-            background: 'var(--luma-bg-subtle)',
-            color: 'var(--luma-text-muted)',
-            borderRadius: 6,
-            padding: '2px 7px',
-            fontSize: 11,
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
+          aria-label="关闭命令面板"
+          className="rounded-[6px] bg-subtle border border-hairline px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted hover:text-ink cursor-pointer shrink-0"
         >
           ESC
         </button>
       </div>
 
+      {/* Live Cross-Window Tabs Status Strip */}
       {runningCount > 0 && (
         <div
           data-testid="cmd-live-tabs-header"
-          style={{
-            padding: '6px 14px',
-            borderBottom: '1px solid var(--luma-border)',
-            background: 'var(--luma-bg-subtle)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: 11.5,
-            color: 'var(--luma-text-secondary)',
-          }}
+          className="flex items-center justify-between gap-2 px-4 py-1.5 bg-subtle/80 border-b border-hairline text-[11.5px] text-ink-secondary shrink-0"
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-            <span className="luma-live-dot" />
-            <span>
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="h-1.5 w-1.5 rounded-full bg-success" />
+            <span className="tabular-nums">
               运行中跨窗标签页（{tabsLoading ? '同步中...' : `${filteredLiveTabsCount}/${liveTabs.length}`}）
             </span>
           </span>
-          <span style={{ color: 'var(--luma-text-muted)' }}>Enter 秒切目标标签 · 点击 × 直接关闭</span>
+          <span className="text-ink-muted text-[11px]">Enter 秒切标签 · 点击 × 直接关闭</span>
         </div>
       )}
 
-      <div ref={listRef} style={{ maxHeight: 400, overflowY: 'auto', padding: '8px' }}>
+      {/* Results List */}
+      <div ref={listRef} className="max-h-[390px] overflow-y-auto p-2 flex flex-col gap-0.5">
         {filtered.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的打开标签、窗口或命令" />
+          <div className="py-10 text-center text-[12.5px] text-ink-muted">
+            没有匹配的打开标签、窗口或命令
+          </div>
         ) : (
           filtered.map((item, idx) => {
             const isActive = idx === activeIdx;
@@ -422,7 +414,6 @@ export const CommandPalette: React.FC = () => {
                 tabIndex={0}
                 data-cmd-idx={idx}
                 data-testid={lt ? `cmd-live-tab-${lt.targetId}` : undefined}
-                className={`luma-cmd-item${isActive ? ' active' : ''}`}
                 onClick={() => void item.run()}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -431,57 +422,48 @@ export const CommandPalette: React.FC = () => {
                   }
                 }}
                 onMouseEnter={() => setActiveIdx(idx)}
+                className={cn(
+                  'flex items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 cursor-pointer transition-colors outline-none',
+                  isActive ? 'bg-accent-soft/80 text-ink' : 'hover:bg-hover/70 text-ink'
+                )}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                  <span className="luma-cmd-icon">{item.icon}</span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 600,
-                        color: 'var(--luma-text-primary)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span
+                    className={cn(
+                      'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
+                      isActive
+                        ? 'bg-canvas border-accent/30 text-accent'
+                        : 'bg-subtle border-hairline text-ink-secondary'
+                    )}
+                  >
+                    {item.icon}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium text-ink leading-snug">
                       {item.title}
                     </div>
-                    <div
-                      style={{
-                        fontSize: 11.5,
-                        color: 'var(--luma-text-muted)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
+                    <div className="truncate text-[11.5px] text-ink-muted leading-snug mt-0.5">
                       {item.subtitle}
                     </div>
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                  <span style={{ fontSize: 11, color: 'var(--luma-text-muted)' }}>{item.group}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="hidden sm:inline text-[11px] text-ink-muted">{item.group}</span>
                   {item.badge && (
-                    <Tag
-                      color={lt ? 'green' : undefined}
-                      style={{ margin: 0, fontSize: 11 }}
-                      className="tabular-nums"
-                    >
+                    <Badge variant={lt ? 'success' : 'default'} className="tabular-nums">
                       {item.badge}
-                    </Tag>
+                    </Badge>
                   )}
                   {lt && (
-                    <Tooltip title="关闭该标签页">
+                    <Tooltip content="关闭该标签页">
                       <button
                         type="button"
                         data-testid={`cmd-close-tab-${lt.targetId}`}
                         aria-label="关闭标签页"
-                        className="luma-vicon-btn"
-                        style={{ width: 22, height: 22 }}
                         onClick={(e) => void handleCloseLiveTab(lt, e)}
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
                       >
-                        <X size={13} />
+                        <X className="h-3 w-3" />
                       </button>
                     </Tooltip>
                   )}
@@ -491,6 +473,19 @@ export const CommandPalette: React.FC = () => {
           })
         )}
       </div>
-    </Modal>
+
+      {/* Raycast-style Footer Hints */}
+      <div className="flex items-center justify-between gap-3 px-4 py-2 border-t border-hairline bg-subtle/60 text-[11px] text-ink-muted shrink-0">
+        <div className="flex items-center gap-3">
+          <span>
+            <kbd className="rounded bg-canvas border border-hairline px-1 font-mono text-[10px]">↑↓</kbd> 选择
+          </span>
+          <span>
+            <kbd className="rounded bg-canvas border border-hairline px-1 font-mono text-[10px]">Enter</kbd> 执行
+          </span>
+        </div>
+        <span className="tabular-nums">共 {filtered.length} 项匹配</span>
+      </div>
+    </Dialog>
   );
 };

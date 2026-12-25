@@ -475,8 +475,11 @@ pub fn save_prefs(
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {
-        let dark = state.library.read().unwrap().prefs.theme == "dark";
-        win32_layout::apply_win11_style(hwnd.0 as isize, dark);
+        let (theme, reduce_transparency) = {
+            let lib = state.library.read().unwrap();
+            (lib.prefs.theme.clone(), lib.prefs.reduce_transparency)
+        };
+        win32_layout::apply_window_appearance(hwnd.0 as isize, &theme, reduce_transparency);
     }
     state.emit_state_changed(Some(&app), "save_prefs");
     Ok(state.library.read().unwrap().prefs.masked())
@@ -565,20 +568,46 @@ pub fn window_set_theme(
     state: State<'_, Arc<AppState>>,
     theme: String,
 ) -> Result<(), String> {
-    if !matches!(theme.as_str(), "light" | "dark" | "system") {
+    if !matches!(theme.as_str(), "light" | "dark" | "warm" | "system") {
+        return Err("无效的主题设置".into());
+    }
+    let reduce_transparency = {
+        let mut lib = state.library.write().unwrap();
+        lib.prefs.theme = theme.clone();
+        lib.prefs.reduce_transparency
+    };
+    state.persist().map_err(err)?;
+    if let Some(win) = app.get_webview_window("main")
+        && let Ok(hwnd) = win.hwnd()
+    {
+        win32_layout::apply_window_appearance(hwnd.0 as isize, &theme, reduce_transparency);
+    }
+    state.emit_state_changed(Some(&app), "theme");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_window_appearance(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    theme: String,
+    reduce_transparency: bool,
+) -> Result<(), String> {
+    if !matches!(theme.as_str(), "light" | "dark" | "warm" | "system") {
         return Err("无效的主题设置".into());
     }
     {
         let mut lib = state.library.write().unwrap();
         lib.prefs.theme = theme.clone();
+        lib.prefs.reduce_transparency = reduce_transparency;
     }
     state.persist().map_err(err)?;
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {
-        win32_layout::apply_win11_style(hwnd.0 as isize, theme == "dark");
+        win32_layout::apply_window_appearance(hwnd.0 as isize, &theme, reduce_transparency);
     }
-    state.emit_state_changed(Some(&app), "theme");
+    state.emit_state_changed(Some(&app), "appearance");
     Ok(())
 }
 

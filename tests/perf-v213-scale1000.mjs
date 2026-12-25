@@ -322,7 +322,11 @@ async function main() {
 
     // Wait for UI to sync 1,000 profiles & pre-warm TOTP cache
     await waitForCondition(
-      () => page.evaluate(() => (document.body?.innerText || '').includes('全部窗口 (1000)')),
+      () =>
+        page.evaluate(() => {
+          const tabText = document.querySelector('[data-testid="tab-all"]')?.textContent || '';
+          return tabText.includes('1000');
+        }),
       15000,
       120,
       'UI shows 1000 profiles'

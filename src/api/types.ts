@@ -1,4 +1,5 @@
-export type ThemeMode = 'light' | 'dark' | 'system';
+export type ThemeMode = 'light' | 'dark' | 'warm' | 'system';
+export type ResolvedTheme = 'light' | 'dark' | 'warm';
 export type EngineFamily = 'chromium' | 'camoucat';
 export type LayoutMode = 'grid' | 'cascade' | 'split' | 'free';
 export type TagPatchMode = 'append' | 'remove' | 'replace';
@@ -316,6 +317,7 @@ export interface Preferences {
   apiEnabled: boolean;
   apiPort: number;
   theme: ThemeMode;
+  reduceTransparency?: boolean;
   workspace: string;
   closeBehavior: CloseBehavior;
   shortcuts: Record<string, string>;

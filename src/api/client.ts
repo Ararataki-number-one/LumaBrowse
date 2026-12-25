@@ -100,6 +100,8 @@ export const api = {
   windowStartDragging: () => tauriInvoke<void>('window_start_dragging'),
   windowIsMaximized: () => tauriInvoke<boolean>('window_is_maximized'),
   windowSetTheme: (theme: ThemeMode) => tauriInvoke<void>('window_set_theme', { theme }),
+  setWindowAppearance: (theme: ThemeMode, reduceTransparency: boolean) =>
+    tauriInvoke<void>('set_window_appearance', { theme, reduceTransparency }),
   copyToClipboard: (text: string) => tauriInvoke<void>('copy_to_clipboard', { text }),
   listActivities: () => tauriInvoke<ActivityEntry[]>('list_activities'),
   clearActivities: () => tauriInvoke<void>('clear_activities'),

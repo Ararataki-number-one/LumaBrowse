@@ -1,8 +1,8 @@
 import React from 'react';
-import { Tooltip } from 'antd';
 import { Plus, Wifi } from 'lucide-react';
 import type { FingerprintConfig } from '../api/types';
 import { COUNTRY_NAMES } from '../theme/tokens';
+import { Tooltip } from './ui';
 
 export const BrandLogo: React.FC<{ size?: number }> = ({ size = 26 }) => (
   <svg
@@ -329,13 +329,13 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
 
   return (
     <span className={`luma-env-chain${running ? ' running' : ''}`}>
-      <Tooltip title={osTitle}>
+      <Tooltip content={osTitle}>
         <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
           <OsIcon os={os} size={13} />
         </span>
       </Tooltip>
       {linkSvg}
-      <Tooltip title={proxyTitle}>
+      <Tooltip content={proxyTitle}>
         <span className={`luma-chain-node${running ? ' running-node' : ''}`}>
           {hasProxy && countryCode ? (
             <CountryFlagCircle code={countryCode} size={15} />
@@ -347,7 +347,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
       </Tooltip>
       {linkSvg}
       {quickProxySlot ?? (
-        <Tooltip title={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>
+        <Tooltip content={running ? '运行中快速热切代理' : '快速分配 / 切换代理 IP'}>
           <button
             type="button"
             className="luma-chain-node clickable"

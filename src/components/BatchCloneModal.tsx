@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { App as AntApp, Button, Input, InputNumber, Modal, Select, Space, Switch, Tag } from 'antd';
 import { CopyPlus } from 'lucide-react';
 import { api } from '../api/client';
 import type { ProfileView, RouteView } from '../api/types';
 import { formatProfileCode } from '../theme/tokens';
+import { Badge, Button, Dialog, Input, Select, Switch, toast } from './ui';
 
 interface BatchCloneModalProps {
   sourceProfile: ProfileView | null;
@@ -20,7 +20,6 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { message } = AntApp.useApp();
   const [count, setCount] = useState<number>(5);
   const [startIndex, setStartIndex] = useState<number>(1);
   const [namePrefix, setNamePrefix] = useState<string>(
@@ -113,78 +112,71 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
         fastestHealthyOnly,
       });
       await onSuccess();
-      message.success(`已从「${sourceProfile.config.name}」批量衍生克隆 ${created?.length ?? count} 个独立窗口`);
+      toast.success(
+        `已从「${sourceProfile.config.name}」批量衍生克隆 ${created?.length ?? count} 个独立窗口`
+      );
       onClose();
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Modal
+    <Dialog
       open={Boolean(sourceProfile)}
-      transitionName=""
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
       width={540}
-      onCancel={onClose}
+      data-testid="batch-clone-modal"
       title={
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <CopyPlus size={16} color="var(--luma-accent)" />
+        <span className="inline-flex items-center gap-2">
+          <CopyPlus className="h-4 w-4 text-accent" />
           <span>批量衍生克隆窗口</span>
         </span>
       }
       footer={
-        <Space>
-          <Button onClick={onClose}>取消</Button>
+        <>
+          <Button variant="outline" onClick={onClose}>
+            取消
+          </Button>
           <Button
-            type="primary"
+            variant="primary"
             data-testid="batch-clone-submit-btn"
             loading={busy}
             onClick={() => void handleSubmit()}
           >
             {busy ? '正在生成...' : `立即衍生 (${Math.max(1, Math.min(100, count || 1))} 个)`}
           </Button>
-        </Space>
+        </>
       }
     >
       {sourceProfile && (
-        <div
-          data-testid="batch-clone-modal"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}
-        >
-          <div
-            className="luma-subtle-box"
-            style={{
-              padding: '9px 12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              flexWrap: 'wrap',
-              fontSize: 12.5,
-            }}
-          >
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline px-3 py-2 text-[12.5px]">
             <span>
               源母版：
-              <strong className="tabular-nums" style={{ color: 'var(--luma-accent)', marginInline: 4 }}>
+              <strong className="tabular-nums text-accent mx-1">
                 {formatProfileCode(sourceProfile.id)}
               </strong>
               <strong>{sourceProfile.config.name}</strong>
             </span>
-            <Space size={4}>
-              <Tag style={{ margin: 0, fontSize: 11 }}>
-                {sourceProfile.config.group || '默认项目'}
-              </Tag>
-              <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                继承书签 {sourceProfile.bookmarksCount} / 扩展 {sourceProfile.config.extensionIds.length}
-              </Tag>
-            </Space>
+            <div className="flex items-center gap-1.5">
+              <Badge>{sourceProfile.config.group || '默认项目'}</Badge>
+              <Badge variant="accent">
+                继承书签 {sourceProfile.bookmarksCount} / 扩展{' '}
+                {sourceProfile.config.extensionIds.length}
+              </Badge>
+            </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px 110px', gap: 10 }}>
+          <div className="grid grid-cols-[1fr_104px_104px] gap-2.5">
             <div>
-              <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 4 }}>衍生名称前缀</div>
+              <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
+                衍生名称前缀
+              </label>
               <Input
                 data-testid="batch-clone-prefix"
                 value={namePrefix}
@@ -193,116 +185,104 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 4 }}>衍生数量</div>
-              <InputNumber
-                data-testid="batch-clone-count"
+              <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
+                衍生数量
+              </label>
+              <Input
+                type="number"
                 min={1}
                 max={100}
-                style={{ width: '100%' }}
-                value={count}
-                onChange={(v) => setCount(Number(v) || 1)}
+                data-testid="batch-clone-count"
+                className="tabular-nums"
+                value={String(count)}
+                onChange={(e) => setCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 4 }}>起始序号</div>
-              <InputNumber
-                data-testid="batch-clone-start"
+              <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
+                起始序号
+              </label>
+              <Input
+                type="number"
                 min={1}
                 max={9999}
-                style={{ width: '100%' }}
-                value={startIndex}
-                onChange={(v) => setStartIndex(Number(v) || 1)}
+                data-testid="batch-clone-start"
+                className="tabular-nums"
+                value={String(startIndex)}
+                onChange={(e) =>
+                  setStartIndex(Math.max(1, Math.min(9999, Number(e.target.value) || 1)))
+                }
               />
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
-            <span style={{ color: 'var(--luma-text-muted)' }}>命名预览：</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+            <span className="text-ink-muted">命名预览：</span>
             {previewNames.map((n) => (
-              <Tag key={n} style={{ margin: 0 }}>
-                {n}
-              </Tag>
+              <Badge key={n}>{n}</Badge>
             ))}
           </div>
 
-          <div
-            className="luma-subtle-box"
-            style={{
-              padding: '10px 12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-            }}
-          >
+          <div className="flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline px-3 py-2.5">
             <div>
-              <div style={{ fontWeight: 550, fontSize: 12.5 }}>为每个衍生窗口生成独立 46 项指纹（推荐）</div>
-              <div style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}>
+              <div className="text-[12.5px] font-medium text-ink">
+                为每个衍生窗口生成独立 46 项指纹（推荐）
+              </div>
+              <div className="text-[11.5px] text-ink-muted mt-0.5">
                 确保 Seed / MAC / 设备名两两互异，并自动对齐当前激活 Chromium 主版本
               </div>
             </div>
             <Switch
+              aria-label="生成独立指纹"
               data-testid="batch-clone-unique-fp"
               checked={uniqueFingerprints}
-              onChange={setUniqueFingerprints}
+              onCheckedChange={setUniqueFingerprints}
             />
           </div>
 
           <div>
-            <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 5 }}>
+            <div className="mb-1.5 text-[12px] font-medium text-ink-secondary">
               代理池自动分配分组（可选）
             </div>
             <Select
+              className="w-full"
               data-testid="batch-clone-proxy-group"
-              style={{ width: '100%' }}
               value={proxyGroup}
-              onChange={setProxyGroup}
+              onValueChange={(v) => setProxyGroup(v ?? '')}
               options={proxyGroupOptions}
             />
           </div>
 
           {proxyGroup && (
-            <Space direction="vertical" style={{ width: '100%' }} size={8}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12.5,
-                }}
-              >
-                <span style={{ color: 'var(--luma-text-secondary)' }}>
+            <div className="flex flex-col gap-2 rounded-[9px] bg-subtle/60 border border-hairline p-3 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-secondary">
                   仅从未分配的独享代理挑选（杜绝多号误撞同 IP）
                 </span>
                 <Switch
-                  size="small"
+                  size="sm"
+                  aria-label="仅从未分配代理挑选"
                   data-testid="batch-clone-unique-proxy"
                   checked={uniqueProxyOnly}
-                  onChange={setUniqueProxyOnly}
+                  onCheckedChange={setUniqueProxyOnly}
                 />
               </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12.5,
-                }}
-              >
-                <span style={{ color: 'var(--luma-text-secondary)' }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-secondary">
                   智能优先最快健康代理（自动跳过异常/超时线路）
                 </span>
                 <Switch
-                  size="small"
+                  size="sm"
+                  aria-label="智能优先最快健康代理"
                   data-testid="batch-clone-fastest-healthy"
                   checked={fastestHealthyOnly}
-                  onChange={setFastestHealthyOnly}
+                  onCheckedChange={setFastestHealthyOnly}
                 />
               </div>
-            </Space>
+            </div>
           )}
         </div>
       )}
-    </Modal>
+    </Dialog>
   );
 };

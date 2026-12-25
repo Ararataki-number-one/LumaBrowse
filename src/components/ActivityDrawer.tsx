@@ -1,22 +1,29 @@
 import React, { useMemo, useState } from 'react';
-import { App as AntApp, Button, Drawer, Empty, Space, Tag, Tooltip } from 'antd';
-import { Copy, Download, Trash2 } from 'lucide-react';
+import { Bell, Copy, Download, Trash2 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { formatTimestamp } from '../theme/tokens';
+import { cn } from '../lib/cn';
+import { LumaEmptyState } from './LumaEmptyState';
+import { Badge, Button, Sheet, Tooltip, toast } from './ui';
 
 type LevelFilter = 'all' | 'success' | 'warn' | 'error';
 
-const LEVEL_MAP: Record<string, { color: string; accent: string; label: string }> = {
-  info: { color: 'blue', accent: '#1684ff', label: '信息' },
-  success: { color: 'green', accent: '#16a34a', label: '成功' },
-  warn: { color: 'orange', accent: '#d97706', label: '警告' },
-  error: { color: 'red', accent: '#e11d48', label: '错误' },
+const LEVEL_META: Record<
+  string,
+  { variant: 'accent' | 'success' | 'warning' | 'danger'; borderClass: string; label: string }
+> = {
+  info: { variant: 'accent', borderClass: 'border-l-accent', label: '信息' },
+  success: { variant: 'success', borderClass: 'border-l-success', label: '成功' },
+  warn: { variant: 'warning', borderClass: 'border-l-warning', label: '警告' },
+  error: { variant: 'danger', borderClass: 'border-l-danger', label: '错误' },
 };
 
 export const ActivityDrawer: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const { bootstrap, activityDrawerOpen, setActivityDrawerOpen, refreshState } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const activityDrawerOpen = useAppStore((s) => s.activityDrawerOpen);
+  const setActivityDrawerOpen = useAppStore((s) => s.setActivityDrawerOpen);
+  const refreshState = useAppStore((s) => s.refreshState);
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const activities = bootstrap?.activities ?? [];
 
@@ -39,9 +46,9 @@ export const ActivityDrawer: React.FC = () => {
     try {
       await api.clearActivities();
       await refreshState();
-      message.success('已清空操作日志');
+      toast.success('已清空操作日志');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -52,9 +59,9 @@ export const ActivityDrawer: React.FC = () => {
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(text);
       }
-      message.success('已复制日志详情');
+      toast.success('已复制日志详情');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -69,16 +76,16 @@ export const ActivityDrawer: React.FC = () => {
         });
         if (!dest) return;
         await api.exportActivityLogs(format, dest);
-        message.success(`已导出脱敏 ${format.toUpperCase()} 日志`);
+        toast.success(`已导出脱敏 ${format.toUpperCase()} 日志`);
       } else {
         const content = await api.exportActivityLogs(format);
         if (navigator.clipboard && content) {
           await navigator.clipboard.writeText(content);
         }
-        message.success(`已复制脱敏 ${format.toUpperCase()} 日志`);
+        toast.success(`已复制脱敏 ${format.toUpperCase()} 日志`);
       }
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -90,59 +97,55 @@ export const ActivityDrawer: React.FC = () => {
   ];
 
   return (
-    <Drawer
-      title="操作日志与运行通知"
+    <Sheet
       open={activityDrawerOpen}
-      onClose={() => setActivityDrawerOpen(false)}
+      onOpenChange={setActivityDrawerOpen}
       width={460}
-      extra={
-        <Space size={4}>
-          <Tooltip title="导出脱敏 JSON 操作日志">
+      title="操作日志与运行通知"
+      data-testid="activity-drawer"
+      headerExtra={
+        <div className="flex items-center gap-1">
+          <Tooltip content="导出脱敏 JSON 操作日志">
             <Button
-              size="small"
+              variant="outline"
+              size="xs"
               data-testid="activity-export-json-btn"
-              icon={<Download size={12} />}
               disabled={activities.length === 0}
               onClick={() => void handleExportLogs('json')}
             >
-              JSON
+              <Download className="h-3 w-3" />
+              <span>JSON</span>
             </Button>
           </Tooltip>
-          <Tooltip title="导出脱敏 CSV 操作日志">
+          <Tooltip content="导出脱敏 CSV 操作日志">
             <Button
-              size="small"
+              variant="outline"
+              size="xs"
               data-testid="activity-export-csv-btn"
-              icon={<Download size={12} />}
               disabled={activities.length === 0}
               onClick={() => void handleExportLogs('csv')}
             >
-              CSV
+              <Download className="h-3 w-3" />
+              <span>CSV</span>
             </Button>
           </Tooltip>
           <Button
-            size="small"
+            variant="ghost"
+            size="xs"
             data-testid="activity-clear-btn"
-            icon={<Trash2 size={13} />}
             disabled={activities.length === 0}
             onClick={() => void handleClear()}
           >
-            清空
+            <Trash2 className="h-3 w-3" />
+            <span>清空</span>
           </Button>
-        </Space>
+        </div>
       }
-      styles={{ body: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 } }}
+      bodyClassName="flex flex-col gap-3"
     >
       <div
         data-testid="activity-filter-bar"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          flexWrap: 'wrap',
-          paddingBottom: 8,
-          borderBottom: '1px solid var(--luma-border)',
-          flexShrink: 0,
-        }}
+        className="flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-hairline shrink-0"
       >
         {filterPills.map((p) => {
           const active = levelFilter === p.key;
@@ -151,85 +154,66 @@ export const ActivityDrawer: React.FC = () => {
               key={p.key}
               type="button"
               data-testid={`activity-filter-${p.key}`}
-              className={`luma-preset-pill tabular-nums${active ? ' active' : ''}`}
               onClick={() => setLevelFilter(p.key)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] font-medium tabular-nums border transition-colors cursor-pointer',
+                active
+                  ? 'bg-accent-soft text-accent border-accent/30'
+                  : 'bg-subtle text-ink-secondary border-hairline hover:bg-hover hover:text-ink'
+              )}
             >
               <span>{p.label}</span>
-              <span style={{ opacity: 0.78 }}>({p.count})</span>
+              <span className="opacity-75">({p.count})</span>
             </button>
           );
         })}
       </div>
 
       {filtered.length === 0 ? (
-        <Empty
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={activities.length === 0 ? '暂无运行记录' : '当前筛选级别下暂无日志'}
+        <LumaEmptyState
+          compact
+          icon={<Bell className="h-5 w-5" />}
+          title={activities.length === 0 ? '暂无运行记录' : '当前级别下暂无日志'}
+          description="启动窗口、热切代理或批量操作后的脱敏事件会实时记录在这里。"
         />
       ) : (
-        <div
-          data-testid="activity-log-list"
-          style={{ display: 'flex', flexDirection: 'column', gap: 9, overflowY: 'auto' }}
-        >
+        <div data-testid="activity-log-list" className="flex flex-col gap-2 overflow-y-auto">
           {filtered.map((item) => {
-            const meta = LEVEL_MAP[item.level] || LEVEL_MAP.info;
+            const meta = LEVEL_META[item.level] || LEVEL_META.info;
             const copyPayload = item.detail ? `${item.message}\n${item.detail}` : item.message;
             return (
               <div
                 key={item.id}
                 data-testid={`activity-item-${item.level}`}
-                className="luma-subtle-box luma-activity-card"
-                style={{
-                  padding: '10px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 4,
-                  borderLeft: `3px solid ${meta.accent}`,
-                }}
+                className={cn(
+                  'flex flex-col gap-1 rounded-[9px] bg-subtle border border-hairline border-l-[3px] px-3 py-2.5',
+                  meta.borderClass
+                )}
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                  }}
-                >
-                  <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>
-                    {meta.label}
-                  </Tag>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      className="tabular-nums"
-                      style={{ fontSize: 11.5, color: 'var(--luma-text-muted)' }}
-                    >
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant={meta.variant}>{meta.label}</Badge>
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="tabular-nums text-[11px] text-ink-muted">
                       {formatTimestamp(item.at)}
                     </span>
-                    <Tooltip title="复制详情">
-                      <Button
-                        type="text"
-                        size="small"
+                    <Tooltip content="复制详情">
+                      <button
+                        type="button"
                         aria-label="复制日志详情"
                         data-testid={`activity-copy-${item.id}`}
-                        icon={<Copy size={12} />}
-                        style={{ width: 22, height: 22, padding: 0 }}
                         onClick={() => void handleCopyDetail(copyPayload)}
-                      />
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
                     </Tooltip>
                   </div>
                 </div>
-                <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--luma-text-primary)' }}>
+                <div className="text-[12.5px] font-medium text-ink leading-snug">
                   {item.message}
                 </div>
                 {item.detail && (
-                  <div
-                    className="luma-selectable"
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--luma-text-secondary)',
-                      wordBreak: 'break-word',
-                    }}
-                  >
+                  <div className="luma-selectable text-[11.5px] text-ink-secondary break-words leading-relaxed">
                     {item.detail}
                   </div>
                 )}
@@ -238,6 +222,6 @@ export const ActivityDrawer: React.FC = () => {
           })}
         </div>
       )}
-    </Drawer>
+    </Sheet>
   );
 };

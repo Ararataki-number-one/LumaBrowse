@@ -213,16 +213,16 @@ async function main() {
     // Return to WindowsPage and check empty trash + filtered-empty CTA
     await page.click('[data-nav="windows"]');
     await page.waitForSelector('.luma-table-wrap', { timeout: 6000 });
-    await page.locator('.ant-tabs-tab', { hasText: '回收站' }).click();
+    await page.click('[data-testid="tab-trash"]');
     await page.waitForSelector('[data-testid="windows-empty-trash"]', { timeout: 6000 });
-    await page.locator('.ant-tabs-tab', { hasText: '全部窗口' }).click();
+    await page.click('[data-testid="tab-all"]');
     await page.waitForTimeout(150);
 
     await page.fill('[data-testid="windows-search-input"]', '肯定搜不到的随机关键字XYZ999');
     await page.waitForSelector('[data-testid="windows-empty-filtered"]', { timeout: 6000 });
     await page.click('[data-testid="empty-clear-filters-btn"]');
     await waitForCondition(
-      () => page.evaluate(() => document.querySelectorAll('.ant-table-tbody tr.ant-table-row').length >= 1),
+      () => page.evaluate(() => document.querySelectorAll('tr[data-row-profile-id]').length >= 1),
       5000,
       100,
       'empty-clear-filters-btn restored rows'
@@ -293,8 +293,8 @@ async function main() {
     await page.waitForTimeout(450);
 
     // Select BOTH rows idA and idB via table row checkboxes -> verify `对比指纹` appears in bulk bar
-    await page.locator(`tr[data-row-profile-id="${idA}"] .ant-checkbox-input`).click();
-    await page.locator(`tr[data-row-profile-id="${idB}"] .ant-checkbox-input`).click();
+    await page.click(`[data-testid="row-checkbox-${idA}"]`);
+    await page.click(`[data-testid="row-checkbox-${idB}"]`);
     await page.waitForSelector('[data-testid="bulk-compare-fp-btn"]', { timeout: 5000 });
     await page.click('[data-testid="bulk-compare-fp-btn"]');
     await page.waitForSelector('[data-testid="fp-compare-modal"]', { timeout: 6000 });
@@ -327,7 +327,7 @@ async function main() {
     report.screenshots.push(shot1);
 
     // Verify 3-mode filter works (`仅看碰撞项` -> only collision rows!)
-    await page.locator('[data-testid="fp-compare-filter"] .ant-segmented-item', { hasText: '仅看碰撞项' }).click();
+    await page.locator('[data-testid="fp-compare-filter"] [role="tab"]', { hasText: '仅看碰撞项' }).click();
     await page.waitForTimeout(120);
     const collisionFilterCount = await page.evaluate(
       () => document.querySelectorAll('.luma-fp-compare-table tbody tr[data-status="collision"]').length
@@ -338,7 +338,7 @@ async function main() {
     if (collisionFilterCount < 4 || nonCollisionInFilter !== 0) {
       throw new Error(`Collision filter mismatch: col=${collisionFilterCount} nonCol=${nonCollisionInFilter}`);
     }
-    await page.locator('[data-testid="fp-compare-filter"] .ant-segmented-item', { hasText: '全部参数' }).click();
+    await page.locator('[data-testid="fp-compare-filter"] [role="tab"]', { hasText: '全部参数' }).click();
     await page.waitForTimeout(100);
 
     // Click One-Click Re-Randomize Profile B Fingerprint!

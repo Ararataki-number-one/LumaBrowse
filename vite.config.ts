@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import path from 'node:path';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   clearScreen: false,
   resolve: {
     alias: {
@@ -23,26 +24,50 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
+          const norm = id.replace(/\\/g, '/');
+          if (!norm.includes('node_modules')) {
+            if (norm.includes('/src/components/ui/')) {
+              return 'luma-ui';
+            }
+            if (norm.includes('/src/pages/WindowsPage')) {
+              return 'page-windows';
+            }
+            return undefined;
+          }
           if (
-            id.includes('/react/') ||
-            id.includes('/react-dom/') ||
-            id.includes('/scheduler/') ||
-            id.includes('/zustand/')
+            norm.includes('node_modules/@base-ui/') ||
+            norm.includes('node_modules/@floating-ui/') ||
+            norm.includes('node_modules/tabbable/') ||
+            norm.includes('node_modules/class-variance-authority/') ||
+            norm.includes('node_modules/clsx/') ||
+            norm.includes('node_modules/tailwind-merge/')
+          ) {
+            return 'vendor-base-ui';
+          }
+          if (
+            norm.includes('node_modules/react/') ||
+            norm.includes('node_modules/react-dom/') ||
+            norm.includes('node_modules/scheduler/') ||
+            norm.includes('node_modules/use-sync-external-store/') ||
+            norm.includes('node_modules/zustand/')
           ) {
             return 'vendor-react';
           }
-          if (id.includes('/lucide-react/')) {
+          if (norm.includes('node_modules/@tauri-apps/')) {
+            return 'vendor-tauri';
+          }
+          if (norm.includes('node_modules/lucide-react/')) {
             return 'vendor-icons';
           }
-          if (id.includes('/@tanstack/')) {
+          if (norm.includes('node_modules/@tanstack/')) {
             return 'vendor-virtual';
           }
           if (
-            id.includes('/antd/') ||
-            id.includes('/@ant-design/') ||
-            id.includes('/rc-') ||
-            id.includes('/@rc-component/')
+            norm.includes('node_modules/antd/') ||
+            norm.includes('node_modules/@ant-design/') ||
+            norm.includes('node_modules/rc-') ||
+            norm.includes('node_modules/@rc-component/') ||
+            norm.includes('node_modules/dayjs/')
           ) {
             return 'vendor-antd';
           }

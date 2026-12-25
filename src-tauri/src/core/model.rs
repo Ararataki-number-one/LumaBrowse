@@ -557,6 +557,8 @@ pub struct Preferences {
     #[serde(default)]
     pub api_token: String,
     pub theme: String,
+    #[serde(default)]
+    pub reduce_transparency: bool,
     pub workspace: String,
     #[serde(default = "default_close_behavior")]
     pub close_behavior: String,
@@ -603,6 +605,7 @@ impl Default for Preferences {
             api_port: default_api_port(),
             api_token: String::new(),
             theme: "light".into(),
+            reduce_transparency: false,
             workspace: "本地工作区".into(),
             close_behavior: default_close_behavior(),
             shortcuts: default_shortcuts(),
@@ -627,7 +630,7 @@ impl Preferences {
         if self.api_port < 1024 {
             return Err("API 端口范围为 1024～65535".into());
         }
-        if !matches!(self.theme.as_str(), "system" | "dark" | "light")
+        if !matches!(self.theme.as_str(), "system" | "dark" | "light" | "warm")
             || !matches!(self.per_page, 0 | 10 | 20 | 50 | 100)
         {
             return Err("显示设置无效".into());
@@ -2132,5 +2135,21 @@ mod tests {
         assert_eq!(proxies.len(), 5);
         assert!(clones.iter().all(|c| c.config.group == "日本站点"));
         assert!(clones.iter().all(|c| c.bookmarks.len() == 1));
+    }
+
+    #[test]
+    fn preferences_accept_warm_theme_and_reduce_transparency() {
+        let mut prefs = Preferences {
+            theme: "warm".into(),
+            reduce_transparency: true,
+            ..Default::default()
+        };
+        assert!(prefs.check().is_ok());
+        let masked = prefs.masked();
+        assert_eq!(masked["theme"], "warm");
+        assert_eq!(masked["reduceTransparency"], true);
+
+        prefs.theme = "neon-invalid".into();
+        assert!(prefs.check().is_err());
     }
 }

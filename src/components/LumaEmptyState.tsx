@@ -1,5 +1,6 @@
 import React from 'react';
-import { Button, Space } from 'antd';
+import { cn } from '../lib/cn';
+import { Button } from './ui';
 
 export interface LumaEmptyStateProps {
   icon: React.ReactNode;
@@ -31,37 +32,45 @@ export const LumaEmptyState: React.FC<LumaEmptyStateProps> = ({
   compact = false,
 }) => (
   <div
-    className={`luma-empty-card${compact ? ' compact' : ''}`}
     data-testid={testId || 'luma-empty-state'}
+    className={cn(
+      'flex flex-col items-center justify-center text-center mx-auto max-w-[380px]',
+      compact ? 'py-7 px-4 gap-2' : 'py-12 px-6 gap-2.5'
+    )}
   >
-    <div className="luma-empty-icon" aria-hidden="true">
+    <div
+      aria-hidden="true"
+      className={cn(
+        'inline-flex items-center justify-center rounded-[12px] bg-subtle border border-hairline text-ink-secondary',
+        compact ? 'h-10 w-10' : 'h-12 w-12'
+      )}
+    >
       {icon}
     </div>
-    <div className="luma-empty-title">{title}</div>
-    <div className="luma-empty-desc">{description}</div>
+    <div className={cn('font-semibold text-ink tracking-[-0.01em]', compact ? 'text-[13.5px]' : 'text-[14.5px]')}>
+      {title}
+    </div>
+    <div className="text-[12.5px] leading-relaxed text-ink-secondary">{description}</div>
     {(ctaLabel || secondaryLabel) && (
-      <Space size={8} wrap style={{ justifyContent: 'center', marginTop: 4 }}>
+      <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2">
         {ctaLabel && onCta && (
           <Button
-            type="primary"
-            size={compact ? 'small' : 'middle'}
-            icon={ctaIcon}
+            variant="primary"
+            size={compact ? 'sm' : 'md'}
             data-testid={ctaTestId}
             onClick={onCta}
           >
-            {ctaLabel}
+            {ctaIcon}
+            <span>{ctaLabel}</span>
           </Button>
         )}
         {secondaryLabel && onSecondary && (
-          <Button
-            size={compact ? 'small' : 'middle'}
-            icon={secondaryIcon}
-            onClick={onSecondary}
-          >
-            {secondaryLabel}
+          <Button variant="outline" size={compact ? 'sm' : 'md'} onClick={onSecondary}>
+            {secondaryIcon}
+            <span>{secondaryLabel}</span>
           </Button>
         )}
-      </Space>
+      </div>
     )}
   </div>
 );

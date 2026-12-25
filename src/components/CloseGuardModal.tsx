@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
-import { App as AntApp, Button, Checkbox, Modal, Space, Tag } from 'antd';
 import { Minimize2, Power, ShieldAlert } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { formatProfileCode } from '../theme/tokens';
+import { Badge, Button, Checkbox, Dialog, toast } from './ui';
 
 export const CloseGuardModal: React.FC = () => {
-  const { message } = AntApp.useApp();
-  const { bootstrap, closeGuardOpen, setCloseGuardOpen, savePreferences } = useAppStore();
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const closeGuardOpen = useAppStore((s) => s.closeGuardOpen);
+  const setCloseGuardOpen = useAppStore((s) => s.setCloseGuardOpen);
+  const savePreferences = useAppStore((s) => s.savePreferences);
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState<'tray' | 'exit' | null>(null);
 
@@ -18,6 +20,11 @@ export const CloseGuardModal: React.FC = () => {
     return p ? `${formatProfileCode(p.id)} · ${p.config.name}` : `窗口 #${r.profileId}`;
   });
 
+  const handleClose = () => {
+    setCloseGuardOpen(false);
+    setRemember(false);
+  };
+
   const handleMinimizeToTray = async () => {
     setBusy('tray');
     try {
@@ -25,11 +32,10 @@ export const CloseGuardModal: React.FC = () => {
         await savePreferences({ closeBehavior: 'tray' });
       }
       await api.windowHideToTray();
-      setCloseGuardOpen(false);
-      setRemember(false);
-      message.info('主控台已收起至系统托盘，隔离浏览器窗口继续运行');
+      handleClose();
+      toast.info('主控台已收起至系统托盘，隔离浏览器窗口继续运行');
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBusy(null);
     }
@@ -41,99 +47,90 @@ export const CloseGuardModal: React.FC = () => {
       if (remember) {
         await savePreferences({ closeBehavior: 'exit' });
       }
-      setCloseGuardOpen(false);
-      setRemember(false);
+      handleClose();
       await api.windowClose();
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
       setBusy(null);
     }
   };
 
   return (
-    <Modal
+    <Dialog
       open={closeGuardOpen}
-      onCancel={() => {
-        setCloseGuardOpen(false);
-        setRemember(false);
+      onOpenChange={(open) => {
+        if (!open) handleClose();
       }}
-      transitionName=""
       width={480}
+      data-testid="close-guard-modal"
       title={
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <ShieldAlert size={18} color="#d97706" />
+        <span className="inline-flex items-center gap-2">
+          <ShieldAlert className="h-4 w-4 text-warning" />
           <span>当前仍有 {running.length} 个隔离窗口正在运行</span>
         </span>
       }
-      footer={null}
     >
-      <div
-        data-testid="close-guard-modal"
-        style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 4 }}
-      >
-        <div style={{ fontSize: 13, color: 'var(--luma-text-secondary)', lineHeight: 1.6 }}>
+      <div className="flex flex-col gap-3.5">
+        <div className="text-[13px] leading-relaxed text-ink-secondary">
           直接退出主控台将安全终止所有正在运行的独立 Chromium / Camoucat 隔离窗口与本地代理桥接。请选择本次关闭方式：
         </div>
 
         {runningNames.length > 0 && (
-          <div
-            className="luma-subtle-box"
-            style={{ padding: '8px 10px', display: 'flex', flexWrap: 'wrap', gap: 6 }}
-          >
+          <div className="flex flex-wrap gap-1.5 rounded-[9px] bg-subtle border border-hairline p-2.5">
             {runningNames.map((name) => (
-              <Tag key={name} color="green" style={{ margin: 0 }}>
+              <Badge key={name} variant="success">
                 {name}
-              </Tag>
+              </Badge>
             ))}
-            {running.length > 4 && (
-              <Tag style={{ margin: 0 }}>等共 {running.length} 个窗口</Tag>
-            )}
+            {running.length > 4 && <Badge>等共 {running.length} 个窗口</Badge>}
           </div>
         )}
 
-        <Checkbox
-          data-testid="close-guard-remember"
-          checked={remember}
-          onChange={(e) => setRemember(e.target.checked)}
-        >
-          <span style={{ fontSize: 12.5, color: 'var(--luma-text-secondary)' }}>
+        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+          <Checkbox
+            data-testid="close-guard-remember"
+            checked={remember}
+            onCheckedChange={setRemember}
+          />
+          <span className="text-[12.5px] text-ink-secondary">
             记住我的选择（可在「软件设置」随时更改关闭策略）
           </span>
-        </Checkbox>
+        </label>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 2 }}>
+        <div className="flex flex-col gap-2 pt-1">
           <Button
-            type="primary"
-            block
-            icon={<Minimize2 size={14} />}
+            variant="primary"
+            size="lg"
+            className="w-full"
             loading={busy === 'tray'}
             data-testid="close-guard-tray-btn"
             onClick={() => void handleMinimizeToTray()}
           >
-            最小化到系统托盘继续运行（推荐）
+            <Minimize2 className="h-3.5 w-3.5" />
+            <span>最小化到系统托盘继续运行（推荐）</span>
           </Button>
-          <Space style={{ width: '100%', justifyContent: 'space-between' }} size={8}>
+          <div className="flex items-center justify-between gap-2">
             <Button
-              danger
-              icon={<Power size={14} />}
+              variant="danger-outline"
+              size="md"
               loading={busy === 'exit'}
               data-testid="close-guard-exit-btn"
               onClick={() => void handleExitAll()}
             >
-              安全关闭全部窗口并退出
+              <Power className="h-3.5 w-3.5" />
+              <span>安全关闭全部窗口并退出</span>
             </Button>
             <Button
+              variant="outline"
+              size="md"
               data-testid="close-guard-cancel-btn"
-              onClick={() => {
-                setCloseGuardOpen(false);
-                setRemember(false);
-              }}
+              onClick={handleClose}
             >
               取消
             </Button>
-          </Space>
+          </div>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 };

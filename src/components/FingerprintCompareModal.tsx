@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { App as AntApp, Button, Modal, Segmented, Select, Space, Tag } from 'antd';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,7 +8,9 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { DetectedEngine, ProfileView, RouteView } from '../api/types';
+import { cn } from '../lib/cn';
 import { findRouteForProfile, formatProfileCode } from '../theme/tokens';
+import { Badge, Button, Dialog, SegmentedTabs, Select, toast } from './ui';
 
 export interface FingerprintCompareModalProps {
   profileAId: number;
@@ -53,7 +54,6 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
   onClose,
   onDifferentiated,
 }) => {
-  const { message } = AntApp.useApp();
   const [profileBId, setProfileBId] = useState<number>(initialProfileBId);
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [busy, setBusy] = useState(false);
@@ -80,7 +80,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
       activeProfiles
         .filter((p) => p.id !== profileA?.id)
         .map((p) => ({
-          value: p.id,
+          value: String(p.id),
           label: `${formatProfileCode(p.id)} · ${p.config.name}`,
         })),
     [activeProfiles, profileA?.id]
@@ -88,7 +88,12 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
 
   const analysis = useMemo(() => {
     if (!profileA || !profileB) {
-      return { rows: [] as CompareRow[], collisions: [] as CompareRow[], diffs: [] as CompareRow[], score: 100 };
+      return {
+        rows: [] as CompareRow[],
+        collisions: [] as CompareRow[],
+        diffs: [] as CompareRow[],
+        score: 100,
+      };
     }
     const fpA = profileA.config.fingerprint;
     const fpB = profileB.config.fingerprint;
@@ -156,7 +161,11 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
         label: '硬件设备名',
         valA: fpA.deviceName || '—',
         valB: fpB.deviceName || '—',
-        status: deviceCollision ? 'collision' : fpA.deviceName === fpB.deviceName ? 'same' : 'diff',
+        status: deviceCollision
+          ? 'collision'
+          : fpA.deviceName === fpB.deviceName
+            ? 'same'
+            : 'diff',
         riskNote: deviceCollision ? '相同主机设备名存在环境克隆特征' : undefined,
       },
       {
@@ -164,12 +173,11 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
         label: 'User-Agent',
         valA: fpA.userAgent || '自动对齐内核',
         valB: fpB.userAgent || '自动对齐内核',
-        status:
-          clusterCollision
-            ? 'collision'
-            : fpA.userAgent === fpB.userAgent
-              ? 'same'
-              : 'diff',
+        status: clusterCollision
+          ? 'collision'
+          : fpA.userAgent === fpB.userAgent
+            ? 'same'
+            : 'diff',
         riskNote: clusterCollision
           ? 'UA + GPU + 噪点 + 分辨率 + 时区五项完全重叠'
           : undefined,
@@ -212,10 +220,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
         valA: `${fpA.cpuCores} 核 / ${fpA.deviceMemory} GB`,
         valB: `${fpB.cpuCores} 核 / ${fpB.deviceMemory} GB`,
         status:
-          fpA.cpuCores === fpB.cpuCores &&
-          fpA.deviceMemory === fpB.deviceMemory
-            ? 'same'
-            : 'diff',
+          fpA.cpuCores === fpB.cpuCores && fpA.deviceMemory === fpB.deviceMemory ? 'same' : 'diff',
       },
       {
         key: 'tz',
@@ -301,7 +306,6 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
           major
         );
       }
-      // Preserve profileB's name, group, proxy (via sentinel), tags, bookmarks & cookies 100% intact
       await api.saveProfile(
         profileB.id,
         {
@@ -313,11 +317,11 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
       );
       await onDifferentiated();
       setRerandomizedOnce(true);
-      message.success(
+      toast.success(
         `已为窗口「${profileB.config.name}」生成全新隔离指纹（名称、项目、代理与 Cookie 100% 保留）`
       );
     } catch (e) {
-      message.error(String(e));
+      toast.error(String(e));
     } finally {
       setBusy(false);
     }
@@ -328,151 +332,147 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
   }
 
   const totalCollisions = analysis.collisions.length;
-  const riskTone =
-    totalCollisions > 0 ? 'danger' : analysis.score >= 95 ? 'ok' : 'warn';
 
   return (
-    <Modal
+    <Dialog
       open
-      transitionName=""
-      width={780}
-      onCancel={onClose}
-      footer={
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
-          }}
-        >
-          <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>
-            仅修改窗口 B 的指纹硬件参数，名称、项目、代理线路与 Cookie 会话 100% 原样保留。
-          </span>
-          <Space size={8}>
-            <Button onClick={onClose}>关闭</Button>
-            <Button
-              type="primary"
-              icon={<Shuffle size={13} />}
-              data-testid="fp-compare-rerandomize-btn"
-              loading={busy}
-              onClick={() => void handleRerandomizeB()}
-            >
-              一键重新随机化窗口 B 指纹
-            </Button>
-          </Space>
-        </div>
-      }
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      width={790}
+      data-testid="fp-compare-modal"
       title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', paddingRight: 28 }}>
-          <GitCompareArrows size={16} color="var(--luma-accent)" />
+        <div className="flex flex-wrap items-center gap-2 pr-4">
+          <GitCompareArrows className="h-4 w-4 text-accent shrink-0" />
           <span>双窗口 46 项指纹隔离度并排对比</span>
-          <Tag className="tabular-nums" style={{ margin: 0, fontSize: 11.5 }}>
+          <Badge className="tabular-nums">
             A: {formatProfileCode(profileA.id)} · {profileA.config.name}
-          </Tag>
-          <span style={{ fontSize: 12, color: 'var(--luma-text-muted)' }}>vs</span>
+          </Badge>
+          <span className="text-[12px] font-normal text-ink-muted">vs</span>
           <Select
-            size="small"
-            showSearch
-            optionFilterProp="label"
+            size="sm"
             aria-label="选择对比窗口 B"
             data-testid="fp-compare-target-select"
-            style={{ width: 190 }}
-            value={profileB.id}
-            onChange={(v) => {
-              setProfileBId(v);
+            className="w-[196px]"
+            value={String(profileB.id)}
+            onValueChange={(v) => {
+              if (!v) return;
+              setProfileBId(Number(v));
               setRerandomizedOnce(false);
             }}
             options={profileBOptions}
           />
         </div>
       }
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <span className="text-[11.5px] text-ink-muted">
+            仅修改窗口 B 的指纹硬件参数，名称、项目、代理线路与 Cookie 会话 100% 原样保留。
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={onClose}>
+              关闭
+            </Button>
+            <Button
+              variant="primary"
+              data-testid="fp-compare-rerandomize-btn"
+              loading={busy}
+              onClick={() => void handleRerandomizeB()}
+            >
+              <Shuffle className="h-3.5 w-3.5" />
+              <span>一键重新随机化窗口 B 指纹</span>
+            </Button>
+          </div>
+        </div>
+      }
     >
-      <div
-        data-testid="fp-compare-modal"
-        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-      >
+      <div className="flex flex-col gap-3">
+        {/* Risk Summary Banner */}
         <div
-          className={`luma-fp-compare-banner ${riskTone}`}
           data-testid="fp-compare-risk-header"
           data-collision-count={totalCollisions}
           data-fp-collision-count={fingerprintCollisionCount}
           data-isolation-score={analysis.score}
+          className={cn(
+            'rounded-[10px] border px-3.5 py-2.5 flex items-center gap-2.5',
+            totalCollisions > 0
+              ? 'bg-danger-soft border-danger/30'
+              : 'bg-success-soft border-success/30'
+          )}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {totalCollisions > 0 ? (
-              <AlertTriangle size={18} color="#e11d48" style={{ flexShrink: 0 }} />
-            ) : (
-              <ShieldCheck size={18} color="#16a34a" style={{ flexShrink: 0 }} />
-            )}
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 650, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span>
-                  综合隔离度：<span className="tabular-nums">{analysis.score}%</span>
-                </span>
-                {totalCollisions > 0 ? (
-                  <Tag color="red" className="tabular-nums" style={{ margin: 0 }}>
-                    检出 {totalCollisions} 项高危碰撞（指纹 {fingerprintCollisionCount} 项）
-                  </Tag>
-                ) : (
-                  <Tag color="green" style={{ margin: 0 }}>
-                    <CheckCircle2 size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
-                    0 项指纹碰撞 · 隔离健康
-                  </Tag>
-                )}
-                {rerandomizedOnce && fingerprintCollisionCount === 0 && (
-                  <Tag color="cyan" data-testid="fp-compare-rerandomized-badge" style={{ margin: 0 }}>
-                    已安全差异化
-                  </Tag>
-                )}
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--luma-text-secondary)', marginTop: 2 }}>
-                {totalCollisions > 0
-                  ? `碰撞项：${analysis.collisions.map((c) => c.label).join('、')} — 建议立即差异化避免多号关联。`
-                  : `共对比 ${analysis.rows.length} 组核心参数，其中 ${analysis.diffs.length} 项存在物理级差异，无高危重叠。`}
-              </div>
+          {totalCollisions > 0 ? (
+            <AlertTriangle className="h-4 w-4 text-danger shrink-0" />
+          ) : (
+            <ShieldCheck className="h-4 w-4 text-success shrink-0" />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-ink">
+              <span>
+                综合隔离度：<span className="tabular-nums">{analysis.score}%</span>
+              </span>
+              {totalCollisions > 0 ? (
+                <Badge variant="danger" className="tabular-nums">
+                  检出 {totalCollisions} 项高危碰撞（指纹 {fingerprintCollisionCount} 项）
+                </Badge>
+              ) : (
+                <Badge variant="success">
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>0 项指纹碰撞 · 隔离健康</span>
+                </Badge>
+              )}
+              {rerandomizedOnce && fingerprintCollisionCount === 0 && (
+                <Badge variant="accent" data-testid="fp-compare-rerandomized-badge">
+                  已安全差异化
+                </Badge>
+              )}
+            </div>
+            <div className="mt-0.5 text-[12px] text-ink-secondary">
+              {totalCollisions > 0
+                ? `碰撞项：${analysis.collisions.map((c) => c.label).join('、')} — 建议立即差异化避免多号关联。`
+                : `共对比 ${analysis.rows.length} 组核心参数，其中 ${analysis.diffs.length} 项存在物理级差异，无高危重叠。`}
             </div>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-          <Segmented
-            size="small"
-            data-testid="fp-compare-filter"
-            value={filterMode}
-            onChange={(v) => setFilterMode(v as FilterMode)}
-            options={[
-              { value: 'all', label: `全部参数 (${analysis.rows.length})` },
-              { value: 'collision', label: `仅看碰撞项 (${analysis.collisions.length})` },
-              { value: 'diff', label: `仅看差异项 (${analysis.diffs.length})` },
-            ]}
-          />
-          <Space size={6} style={{ fontSize: 11.5 }}>
-            <Tag color="red" style={{ margin: 0 }}>高危碰撞</Tag>
-            <Tag color="green" style={{ margin: 0 }}>已隔离</Tag>
-            <Tag style={{ margin: 0 }}>一致</Tag>
-          </Space>
+        {/* Filter Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div data-testid="fp-compare-filter">
+            <SegmentedTabs
+              value={filterMode}
+              onValueChange={(v) => setFilterMode(v as FilterMode)}
+              items={[
+                { value: 'all', label: `全部参数 (${analysis.rows.length})` },
+                { value: 'collision', label: `仅看碰撞项 (${analysis.collisions.length})` },
+                { value: 'diff', label: `仅看差异项 (${analysis.diffs.length})` },
+              ]}
+            />
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <Badge variant="danger">高危碰撞</Badge>
+            <Badge variant="success">已隔离</Badge>
+            <Badge>一致</Badge>
+          </div>
         </div>
 
-        <div className="luma-fp-compare-table-wrap">
-          <table className="luma-fp-compare-table">
-            <thead>
+        {/* Clean Semantic Comparison Table */}
+        <div className="max-h-[380px] overflow-auto rounded-[10px] border border-hairline bg-canvas">
+          <table className="luma-fp-compare-table w-full border-collapse text-left text-[12px]">
+            <thead className="sticky top-0 z-[1] bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
               <tr>
-                <th style={{ width: 148 }}>维度</th>
-                <th>
+                <th className="py-2 px-3 font-semibold w-[150px]">维度</th>
+                <th className="py-2 px-3 font-semibold">
                   窗口 A · {formatProfileCode(profileA.id)} {profileA.config.name}
                 </th>
-                <th>
+                <th className="py-2 px-3 font-semibold">
                   窗口 B · {formatProfileCode(profileB.id)} {profileB.config.name}
                 </th>
-                <th style={{ width: 84, textAlign: 'center' }}>判定</th>
+                <th className="py-2 px-3 font-semibold w-[82px] text-center">判定</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-hairline">
               {visibleRows.length === 0 ? (
                 <tr>
-                  <td colSpan={4} style={{ textAlign: 'center', padding: 24, color: 'var(--luma-text-muted)' }}>
+                  <td colSpan={4} className="py-8 text-center text-ink-muted">
                     {filterMode === 'collision'
                       ? '当前两窗口之间无高危碰撞项'
                       : '当前筛选下无匹配对比项'}
@@ -484,29 +484,32 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
                     key={row.key}
                     data-testid={`fp-compare-row-${row.key}`}
                     data-status={row.status}
-                    className={row.status === 'collision' ? 'is-collision' : ''}
+                    className={cn(
+                      'transition-colors',
+                      row.status === 'collision' ? 'bg-danger-soft/50' : 'hover:bg-subtle/60'
+                    )}
                   >
-                    <td style={{ fontWeight: 600 }}>
+                    <td className="py-2 px-3 align-top font-medium text-ink">
                       <div>{row.label}</div>
                       {row.riskNote && (
-                        <div style={{ fontSize: 11, color: '#e11d48', fontWeight: 400, marginTop: 2 }}>
+                        <div className="mt-0.5 text-[11px] font-normal text-danger leading-snug">
                           {row.riskNote}
                         </div>
                       )}
                     </td>
-                    <td className="tabular-nums">{row.valA}</td>
-                    <td className="tabular-nums">{row.valB}</td>
-                    <td style={{ textAlign: 'center' }}>
+                    <td className="py-2 px-3 align-top tabular-nums break-all text-ink-secondary">
+                      {row.valA}
+                    </td>
+                    <td className="py-2 px-3 align-top tabular-nums break-all text-ink-secondary">
+                      {row.valB}
+                    </td>
+                    <td className="py-2 px-3 align-top text-center">
                       {row.status === 'collision' ? (
-                        <Tag color="red" style={{ margin: 0, fontSize: 11 }}>
-                          高危碰撞
-                        </Tag>
+                        <Badge variant="danger">高危碰撞</Badge>
                       ) : row.status === 'diff' ? (
-                        <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                          已隔离
-                        </Tag>
+                        <Badge variant="success">已隔离</Badge>
                       ) : (
-                        <Tag style={{ margin: 0, fontSize: 11 }}>一致</Tag>
+                        <Badge>一致</Badge>
                       )}
                     </td>
                   </tr>
@@ -516,6 +519,6 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
           </table>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 };
