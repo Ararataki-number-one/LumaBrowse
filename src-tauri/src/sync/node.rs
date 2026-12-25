@@ -11,8 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use getrandom::rand_core::TryRng;
-use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, RelayMode, Side, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
+use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
+use iroh::endpoint::{
+    AfterHandshakeOutcome, Connection, EndpointHooks, RelayMode, Side, TransportAddrUsage, presets,
+};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -38,6 +41,8 @@ pub const PAIRING_TTL_SECS: u64 = 5 * 60;
 pub const PAIRING_CODE_LEN: usize = 32;
 /// Maximum failed pairing attempts allowed against a single pairing session before revocation.
 const MAX_PAIRING_ATTEMPTS: u32 = 5;
+/// Maximum persisted direct socket addresses cached per trusted peer.
+const MAX_PERSISTED_DIRECT_ADDRS: usize = 8;
 
 const IDENTITY_FILE_NAME: &str = "identity.json";
 const PEERS_FILE_NAME: &str = "trusted_peers.json";
@@ -57,6 +62,10 @@ pub struct TrustedPeer {
     pub platform: String,
     pub paired_at_ms: i64,
     pub last_seen_ms: i64,
+    #[serde(default, rename = "relayUrl")]
+    pub relay_url: Option<String>,
+    #[serde(default, rename = "directAddrs")]
+    pub direct_addrs: Vec<String>,
 }
 
 /// Active 5-minute CSPRNG one-time pairing session.
@@ -142,6 +151,10 @@ pub struct PairRequest {
     pub code: String,
     pub name: String,
     pub platform: String,
+    #[serde(default, rename = "relayUrl")]
+    pub relay_url: Option<String>,
+    #[serde(default)]
+    pub addrs: Vec<String>,
 }
 
 /// Payload returned by the host on `/lumapocket/pair/1`.
@@ -443,6 +456,87 @@ pub fn load_or_create_secret_key(storage_dir: &Path) -> SyncResult<SecretKey> {
     Ok(key)
 }
 
+fn sanitize_relay_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    RelayUrl::from_str(trimmed).ok().map(|u| u.to_string())
+}
+
+fn merge_direct_addrs(primary: &[String], secondary: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(MAX_PERSISTED_DIRECT_ADDRS);
+    for raw in primary.iter().chain(secondary.iter()) {
+        let trimmed = raw.trim();
+        let Ok(sock) = SocketAddr::from_str(trimmed) else {
+            continue;
+        };
+        if sock.ip().is_unspecified() {
+            continue;
+        }
+        let normalized = sock.to_string();
+        if !out.contains(&normalized) {
+            out.push(normalized);
+            if out.len() >= MAX_PERSISTED_DIRECT_ADDRS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+async fn collect_observed_peer_addrs(
+    endpoint: &Endpoint,
+    conn: &Connection,
+    remote_id: EndpointId,
+    hint_relay_url: Option<&str>,
+    hint_addrs: &[String],
+) -> (Option<String>, Vec<String>) {
+    let mut relay = sanitize_relay_url(hint_relay_url);
+    let mut live_ips = Vec::new();
+
+    for path in conn.paths().iter() {
+        match path.remote_addr() {
+            TransportAddr::Ip(sock) if !sock.ip().is_unspecified() => {
+                live_ips.push(sock.to_string());
+            }
+            TransportAddr::Relay(url) if relay.is_none() => {
+                relay = Some(url.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    let mut active_remote_ips = Vec::new();
+    let mut inactive_remote_ips = Vec::new();
+    if let Some(info) = endpoint.remote_info(remote_id).await {
+        for addr_info in info.into_addrs() {
+            let is_active = matches!(addr_info.usage(), TransportAddrUsage::Active);
+            match addr_info.into_addr() {
+                TransportAddr::Ip(sock) if !sock.ip().is_unspecified() => {
+                    if is_active {
+                        active_remote_ips.push(sock.to_string());
+                    } else {
+                        inactive_remote_ips.push(sock.to_string());
+                    }
+                }
+                TransportAddr::Relay(url) if relay.is_none() => {
+                    relay = Some(url.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut primary = Vec::new();
+    primary.extend(hint_addrs.iter().cloned());
+    primary.extend(live_ips);
+    primary.extend(active_remote_ips);
+
+    let merged = merge_direct_addrs(&primary, &inactive_remote_ips);
+    (relay, merged)
+}
+
 fn load_trusted_peers(path: &Path) -> SyncResult<HashMap<EndpointId, TrustedPeer>> {
     if !path.exists() {
         return Ok(HashMap::new());
@@ -599,11 +693,22 @@ impl SyncShared {
         Ok(removed)
     }
 
-    fn touch_peer_last_seen(&self, id: &EndpointId) {
+    fn touch_peer_seen_with_addrs(
+        &self,
+        id: &EndpointId,
+        observed_relay: Option<String>,
+        observed_addrs: Vec<String>,
+    ) {
         if let Ok(mut guard) = self.trusted_peers.write()
             && let Some(peer) = guard.get_mut(id)
         {
             peer.last_seen_ms = now_unix_ms();
+            if let Some(relay) = observed_relay {
+                peer.relay_url = Some(relay);
+            }
+            if !observed_addrs.is_empty() {
+                peer.direct_addrs = merge_direct_addrs(&observed_addrs, &peer.direct_addrs);
+            }
             let _ = save_trusted_peers(&self.peers_path, &guard);
         }
     }
@@ -667,7 +772,18 @@ impl SyncNode {
             });
 
         if config.local_only {
-            builder = builder.clear_ip_transports().bind_addr("127.0.0.1:0")?;
+            builder = builder
+                .relay_mode(RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")?;
+        } else {
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                let _ = Arc::unwrap_or_clone(pure_rust_quic_crypto_provider()).install_default();
+            }
+            builder = builder
+                .address_lookup(PkarrPublisher::n0_dns())
+                .address_lookup(PkarrResolver::n0_dns())
+                .address_lookup(DnsAddressLookup::n0_dns());
         }
 
         let endpoint = builder.bind().await?;
@@ -709,9 +825,57 @@ impl SyncNode {
     pub fn local_endpoint_addr(&self) -> EndpointAddr {
         let mut addr = self.endpoint.addr();
         for sock in self.endpoint.bound_sockets() {
-            addr.addrs.insert(TransportAddr::Ip(sock));
+            if !sock.ip().is_unspecified() {
+                addr.addrs.insert(TransportAddr::Ip(sock));
+            }
         }
         addr
+    }
+
+    /// Resolves an `EndpointAddr` for dialing a peer by `EndpointId`, enriched with:
+    /// 1. Cached `TrustedPeer` `relay_url` and `direct_addrs`,
+    /// 2. Live `endpoint.remote_info(id)` addresses if currently known.
+    pub async fn resolve_peer_addr(&self, id: EndpointId) -> EndpointAddr {
+        let mut addr = EndpointAddr::new(id);
+
+        if let Ok(guard) = self.shared.trusted_peers.read()
+            && let Some(peer) = guard.get(&id)
+        {
+            if let Some(ref relay_str) = peer.relay_url
+                && let Ok(relay_url) = RelayUrl::from_str(relay_str.trim())
+            {
+                addr.addrs.insert(TransportAddr::Relay(relay_url));
+            }
+            for raw in &peer.direct_addrs {
+                if let Ok(sock) = SocketAddr::from_str(raw.trim())
+                    && !sock.ip().is_unspecified()
+                {
+                    addr.addrs.insert(TransportAddr::Ip(sock));
+                }
+            }
+        }
+
+        if let Some(info) = self.endpoint.remote_info(id).await {
+            for addr_info in info.into_addrs() {
+                match addr_info.into_addr() {
+                    TransportAddr::Ip(sock) if sock.ip().is_unspecified() => {}
+                    other => {
+                        addr.addrs.insert(other);
+                    }
+                }
+            }
+        }
+
+        addr
+    }
+
+    /// Inserts or updates a trusted peer entry and persists `trusted_peers.json`.
+    pub fn upsert_trusted_peer(&self, mut peer: TrustedPeer) -> SyncResult<()> {
+        let id = EndpointId::from_str(peer.node_id.trim())?;
+        peer.node_id = id.to_string();
+        peer.relay_url = sanitize_relay_url(peer.relay_url.as_deref());
+        peer.direct_addrs = merge_direct_addrs(&peer.direct_addrs, &[]);
+        self.shared.add_trusted_peer(id, peer)
     }
 
     /// Lists all persisted trusted peers.
@@ -812,6 +976,7 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
     let host_id = endpoint.id();
     while let Some(incoming) = endpoint.accept().await {
         let shared = shared.clone();
+        let ep = endpoint.clone();
         tokio::spawn(async move {
             let Ok(conn) = incoming.await else {
                 return;
@@ -820,7 +985,7 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
             let alpn = conn.alpn().to_vec();
 
             if alpn.as_slice() == ALPN_PAIR {
-                handle_pair_connection(conn, host_id, shared).await;
+                handle_pair_connection(ep, conn, host_id, shared).await;
                 return;
             }
 
@@ -830,7 +995,9 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
                 return;
             }
 
-            shared.touch_peer_last_seen(&remote_id);
+            let (observed_relay, observed_addrs) =
+                collect_observed_peer_addrs(&ep, &conn, remote_id, None, &[]).await;
+            shared.touch_peer_seen_with_addrs(&remote_id, observed_relay, observed_addrs);
 
             match alpn.as_slice() {
                 ALPN_RPC => handle_rpc_connection(conn, host_id, remote_id, shared).await,
@@ -849,7 +1016,12 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
     }
 }
 
-async fn handle_pair_connection(conn: Connection, host_id: EndpointId, shared: Arc<SyncShared>) {
+async fn handle_pair_connection(
+    endpoint: Endpoint,
+    conn: Connection,
+    host_id: EndpointId,
+    shared: Arc<SyncShared>,
+) {
     let remote_id = conn.remote_id();
     let Ok((mut send, mut recv)) = conn.accept_bi().await else {
         return;
@@ -989,6 +1161,15 @@ async fn handle_pair_connection(conn: Connection, host_id: EndpointId, shared: A
         return;
     }
 
+    let (relay_url, direct_addrs) = collect_observed_peer_addrs(
+        &endpoint,
+        &conn,
+        remote_id,
+        req.relay_url.as_deref(),
+        &req.addrs,
+    )
+    .await;
+
     let now_ms = now_unix_ms();
     let peer = TrustedPeer {
         node_id: remote_id.to_string(),
@@ -996,6 +1177,8 @@ async fn handle_pair_connection(conn: Connection, host_id: EndpointId, shared: A
         platform: req.platform,
         paired_at_ms: now_ms,
         last_seen_ms: now_ms,
+        relay_url,
+        direct_addrs,
     };
     if let Err(err) = shared.add_trusted_peer(remote_id, peer) {
         let _ = write_json_frame(
@@ -1330,6 +1513,8 @@ mod tests {
                 code: "00000000000000000000000000000000".to_owned(),
                 name: "OPPO Find X8".to_owned(),
                 platform: "android".to_owned(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await?;
@@ -1348,6 +1533,8 @@ mod tests {
                 code: session.code.clone(),
                 name: "OPPO Find X8".to_owned(),
                 platform: "android".to_owned(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await?;
@@ -1370,6 +1557,8 @@ mod tests {
                 code: session.code,
                 name: "OPPO Find X8".to_owned(),
                 platform: "android".to_owned(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await?;
@@ -1403,6 +1592,165 @@ mod tests {
 
         node_b.shutdown().await;
         node_a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trusted_peer_persists_relay_and_direct_addrs_across_reload_and_resolves()
+    -> SyncResult<()> {
+        let dir = temp_sync_dir("peer-addr-persist");
+        let peer_key = SecretKey::generate();
+        let peer_id = peer_key.public();
+
+        // 1. Legacy JSON without relayUrl/directAddrs still deserializes cleanly
+        let legacy_json = serde_json::json!({
+            "version": 1,
+            "peers": [{
+                "nodeId": peer_id.to_string(),
+                "name": "Legacy Phone",
+                "platform": "android",
+                "pairedAtMs": 1_700_000_000_000_i64,
+                "lastSeenMs": 1_700_000_000_000_i64
+            }]
+        });
+        std::fs::write(dir.join(PEERS_FILE_NAME), legacy_json.to_string())?;
+        let loaded_legacy = load_trusted_peers(&dir.join(PEERS_FILE_NAME))?;
+        assert_eq!(loaded_legacy[&peer_id].relay_url, None);
+        assert!(loaded_legacy[&peer_id].direct_addrs.is_empty());
+
+        // 2. Persist relayUrl + deduplicated/capped directAddrs and reload in a fresh SyncNode
+        let node1 = SyncNode::start(SyncNodeConfig::loopback(dir.clone(), "Host-Reload-1")).await?;
+        node1.upsert_trusted_peer(TrustedPeer {
+            node_id: peer_id.to_string(),
+            name: "OPPO Find X8".into(),
+            platform: "android".into(),
+            paired_at_ms: 1_800_000_000_000,
+            last_seen_ms: 1_800_000_000_000,
+            relay_url: Some("https://apse1-1.relay.n0.iroh.link/".into()),
+            direct_addrs: vec![
+                "192.168.1.50:54321".into(),
+                "192.168.1.50:54321".into(), // duplicate
+                "0.0.0.0:9999".into(),       // unspecified -> filtered
+                "10.0.0.12:41001".into(),
+                "10.0.0.13:41002".into(),
+                "10.0.0.14:41003".into(),
+                "10.0.0.15:41004".into(),
+                "10.0.0.16:41005".into(),
+                "10.0.0.17:41006".into(),
+                "10.0.0.18:41007".into(),
+                "10.0.0.19:41008".into(), // beyond cap of 8
+            ],
+        })?;
+        node1.shutdown().await;
+
+        let node2 = SyncNode::start(SyncNodeConfig::loopback(dir.clone(), "Host-Reload-2")).await?;
+        let peers = node2.list_trusted_peers();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            peers[0].relay_url.as_deref(),
+            Some("https://apse1-1.relay.n0.iroh.link/")
+        );
+        assert_eq!(peers[0].direct_addrs.len(), MAX_PERSISTED_DIRECT_ADDRS);
+        assert!(
+            peers[0]
+                .direct_addrs
+                .contains(&"192.168.1.50:54321".to_owned())
+        );
+        assert!(!peers[0].direct_addrs.contains(&"0.0.0.0:9999".to_owned()));
+
+        let resolved = node2.resolve_peer_addr(peer_id).await;
+        assert_eq!(resolved.id, peer_id);
+        assert_eq!(
+            resolved
+                .relay_urls()
+                .next()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("https://apse1-1.relay.n0.iroh.link/")
+        );
+        let resolved_ips: Vec<String> = resolved.ip_addrs().map(ToString::to_string).collect();
+        assert!(resolved_ips.contains(&"192.168.1.50:54321".to_owned()));
+        assert!(resolved_ips.contains(&"10.0.0.12:41001".to_owned()));
+
+        node2.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn two_node_host_dials_back_paired_peer_via_persisted_addrs() -> SyncResult<()> {
+        let dir_a = temp_sync_dir("dialback-a");
+        let dir_b = temp_sync_dir("dialback-b");
+
+        let mut cfg_a = SyncNodeConfig::loopback(dir_a.clone(), "Host-A");
+        cfg_a.pair_confirm = Some(Arc::new(|_| Box::pin(async { true })));
+        let node_a = SyncNode::start(cfg_a).await?;
+        let node_b = SyncNode::start(SyncNodeConfig::loopback(dir_b.clone(), "Phone-B")).await?;
+
+        // Node B pairs with Node A (providing its direct addrs + observed live socket)
+        let sess = node_a.start_pairing_session()?;
+        let peer_b_addrs: Vec<String> = node_b
+            .local_endpoint_addr()
+            .ip_addrs()
+            .map(ToString::to_string)
+            .collect();
+        assert!(!peer_b_addrs.is_empty());
+
+        let pair_resp = client_pair(
+            node_b.endpoint(),
+            node_a.local_endpoint_addr(),
+            &PairRequest {
+                code: sess.code,
+                name: "Phone-B".into(),
+                platform: "android".into(),
+                relay_url: None,
+                addrs: peer_b_addrs.clone(),
+            },
+        )
+        .await?;
+        assert!(pair_resp.ok);
+
+        // Phone B trusts Host A mutually after pairing succeeds
+        node_b.upsert_trusted_peer(TrustedPeer {
+            node_id: node_a.node_id().to_string(),
+            name: "Host-A".into(),
+            platform: "windows".into(),
+            paired_at_ms: now_unix_ms(),
+            last_seen_ms: now_unix_ms(),
+            relay_url: None,
+            direct_addrs: Vec::new(),
+        })?;
+
+        // Restart Host A completely from disk so in-memory remote_info is empty
+        let node_b_id = node_b.node_id();
+        node_a.shutdown().await;
+
+        let node_a_reloaded =
+            SyncNode::start(SyncNodeConfig::loopback(dir_a.clone(), "Host-A")).await?;
+        let resolved_b = node_a_reloaded.resolve_peer_addr(node_b_id).await;
+        assert!(
+            resolved_b.ip_addrs().next().is_some(),
+            "reloaded Host A must populate Phone B direct addrs from trusted_peers.json"
+        );
+
+        // Host A dials BACK to Phone B purely using persisted TrustedPeer addrs!
+        let dialback_resp = client_rpc_call(
+            node_a_reloaded.endpoint(),
+            resolved_b,
+            &RpcRequest {
+                id: "dialback-1".into(),
+                method: "device.info".into(),
+                params: serde_json::json!({}),
+            },
+        )
+        .await?;
+        assert!(dialback_resp.ok, "reverse dial device.info must succeed");
+        assert_eq!(dialback_resp.result.unwrap()["deviceName"], "Phone-B");
+
+        node_a_reloaded.shutdown().await;
+        node_b.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
         Ok(())

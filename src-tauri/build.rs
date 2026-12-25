@@ -86,14 +86,15 @@ fn setup_windres_shim() {
 fn main() {
     setup_windres_shim();
     tauri_build::build();
-    // Ensure unit-test binaries importing comctl32!TaskDialogIndirect (via tauri/rfd) also embed the
-    // Common-Controls v6 manifest compiled by tauri-winres.
+    // Ensure unit-test and example binaries importing comctl32!TaskDialogIndirect (via tauri/rfd)
+    // also embed the Common-Controls v6 manifest compiled by tauri-winres.
     if cfg!(target_os = "windows")
         && let Ok(out_dir) = env::var("OUT_DIR")
     {
         let res_lib = Path::new(&out_dir).join("libresource.a");
         if res_lib.is_file() {
             println!("cargo:rustc-link-arg-tests={}", res_lib.display());
+            println!("cargo:rustc-link-arg-examples={}", res_lib.display());
         }
     }
 }

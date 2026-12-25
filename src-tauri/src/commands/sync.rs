@@ -230,7 +230,7 @@ pub async fn sync_pull_profile_from_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = SyncManager::resolve_peer_addr(&node_id).map_err(err)?;
+    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
     if !node.is_trusted(&peer_addr.id) {
         return Err("目标设备不在信任白名单中".into());
     }
@@ -268,7 +268,8 @@ pub async fn sync_pull_profile_from_peer(
         return Err(msg);
     }
 
-    let payload_val = resp.result.ok_or("手机端未返回环境载荷")?;
+    let result = resp.result.ok_or("手机端未返回环境载荷")?;
+    let payload_val = result.get("payload").cloned().unwrap_or(result);
     let payload: SyncedEnvPayload =
         serde_json::from_value(payload_val).map_err(|e| format!("解析手机端环境载荷失败：{e}"))?;
 
@@ -314,7 +315,7 @@ pub async fn sync_push_profile_to_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = SyncManager::resolve_peer_addr(&node_id).map_err(err)?;
+    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
     if !node.is_trusted(&peer_addr.id) {
         return Err("目标设备不在信任白名单中".into());
     }

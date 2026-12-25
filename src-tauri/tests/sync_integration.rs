@@ -12,11 +12,12 @@ use lumabrowse_lib::core::model::{BookmarkItem, ProfileConfig, now};
 use lumabrowse_lib::core::state::AppState;
 use lumabrowse_lib::sync::manager::SyncManager;
 use lumabrowse_lib::sync::node::{
-    ALPN_PROXY, PairRequest, RpcRequest, SyncNode, SyncNodeConfig, SyncResult, client_pair,
-    client_rpc_call, read_json_frame, write_json_frame,
+    ALPN_PROXY, PairRequest, RpcRequest, SyncNode, SyncNodeConfig, SyncResult, TrustedPeer,
+    client_pair, client_rpc_call, read_json_frame, write_json_frame,
 };
 use lumabrowse_lib::sync::payload::{SyncedCookie, SyncedEnvPayload};
 use lumabrowse_lib::sync::proxy_tunnel::{ProxyTunnelReply, ProxyTunnelRequest};
+use lumabrowse_lib::sync::rpc::unpack_env_pull_result;
 use serde_json::json;
 
 #[tokio::test]
@@ -66,6 +67,8 @@ async fn interactive_pairing_reject_and_approve_flow() -> SyncResult<()> {
                 code: code1,
                 name: "Suspicious Phone".into(),
                 platform: "android".into(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await
@@ -100,6 +103,8 @@ async fn interactive_pairing_reject_and_approve_flow() -> SyncResult<()> {
                 code: code2,
                 name: "My OPPO Find X8".into(),
                 platform: "android".into(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await
@@ -225,6 +230,8 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
                 code: sess.code,
                 name: "OPPO Find X8".into(),
                 platform: "android".into(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await
@@ -271,7 +278,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     assert_eq!(list_res["count"], 1);
     assert_eq!(list_res["environments"][0]["syncUuid"], sync_uuid);
 
-    // 3. env.pull returns full SyncedEnvPayload with cookies, vault, proxy, bookmarks
+    // 3. env.pull returns unified { "payload": SyncedEnvPayload } wrapper with cookies, vault, proxy, bookmarks
     let pull_resp = client_rpc_call(
         node_b.endpoint(),
         host_addr.clone(),
@@ -283,7 +290,12 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     )
     .await?;
     assert!(pull_resp.ok);
-    let mut pulled: SyncedEnvPayload = serde_json::from_value(pull_resp.result.unwrap())?;
+    let pull_res = pull_resp.result.unwrap();
+    assert!(
+        pull_res.get("payload").is_some(),
+        "env.pull must return unified {{ \"payload\": ... }} wrapper"
+    );
+    let mut pulled: SyncedEnvPayload = serde_json::from_value(pull_res["payload"].clone())?;
     assert_eq!(pulled.schema, "lumapocket.env.v2");
     assert_eq!(pulled.cookies.len(), 1);
     assert_eq!(pulled.vault.len(), 1);
@@ -398,6 +410,49 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
         assert!(lib.deleted_accounts.contains_key("vault-phone-tomb"));
     }
 
+    // 6b. vault.sync also accepts legacy "entries" alias and responds with canonical "items"
+    let vault_alias_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "6b".into(),
+            method: "vault.sync".into(),
+            params: json!({
+                "sinceMs": 0,
+                "entries": [
+                    {
+                        "id": "vault-alias-entry-2",
+                        "title": "Stripe",
+                        "url": "https://dashboard.stripe.com/",
+                        "domain": "dashboard.stripe.com",
+                        "username": "billing@rpc.test",
+                        "password": "AliasPassword!9",
+                        "totpSecret": "",
+                        "note": "sent via entries alias",
+                        "updatedAtMs": 1_860_000_000_000_i64,
+                        "deleted": false
+                    }
+                ]
+            }),
+        },
+    )
+    .await?;
+    assert!(
+        vault_alias_resp.ok,
+        "vault.sync with entries alias failed: {:?}",
+        vault_alias_resp.error
+    );
+    let va_res = vault_alias_resp.result.unwrap();
+    assert_eq!(va_res["stats"]["added"], 1);
+    assert!(
+        va_res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "vault-alias-entry-2"),
+        "vault.sync response must always serialize canonical items array"
+    );
+
     // 7. Production AppState-wired /lumapocket/proxy/1 strictly enforces sync_to_phone + SSRF guard
     let proxy_conn = node_b
         .endpoint()
@@ -435,6 +490,137 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     node_b.shutdown().await;
     node_a.close().await;
     state.sync.shutdown_sync();
+    let _ = std::fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_node_manager_resolves_persisted_peer_addrs_and_pulls_wrapped_env() -> SyncResult<()> {
+    let base_dir =
+        std::env::temp_dir().join(format!("lumabrowse-dialback-pull-{}", uuid::Uuid::new_v4()));
+    let data_a = base_dir.join("data-a");
+    let data_b = base_dir.join("data-b");
+
+    let state_a = AppState::init(data_a.clone(), base_dir.clone())?;
+    let state_b = AppState::init(data_b.clone(), base_dir.clone())?;
+
+    // Seed a synced profile on Node B so Node A can pull it back over Iroh RPC
+    let peer_sync_uuid = {
+        let mut lib_b = state_b.library.write().unwrap();
+        lib_b.profiles[0].config.name = "Phone-Side-Profile".into();
+        lib_b.profiles[0].sync_to_phone = true;
+        lib_b.profiles[0].sync_uuid.clone()
+    };
+
+    let node_a = state_a
+        .sync
+        .ensure_started(state_a.clone(), None, Some(true))
+        .await?;
+    let node_b = state_b
+        .sync
+        .ensure_started(state_b.clone(), None, Some(true))
+        .await?;
+
+    // Node B pairs with Node A (including its direct socket addrs in PairRequest)
+    let sess = node_a.start_pairing_session()?;
+    let addr_a = node_a.local_endpoint_addr();
+    let addrs_b: Vec<String> = node_b
+        .local_endpoint_addr()
+        .ip_addrs()
+        .map(ToString::to_string)
+        .collect();
+    let ep_b = node_b.endpoint().clone();
+    let pair_task = tokio::spawn(async move {
+        client_pair(
+            &ep_b,
+            addr_a,
+            &PairRequest {
+                code: sess.code,
+                name: "Peer-Node-B".into(),
+                platform: "android".into(),
+                relay_url: None,
+                addrs: addrs_b,
+            },
+        )
+        .await
+    });
+    let req_id = loop {
+        if let Some(first) = state_a.sync.list_pending_pair_requests().first() {
+            break first.request_id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    state_a.sync.respond_pair_request(&req_id, true)?;
+    assert!(pair_task.await.unwrap()?.ok);
+
+    // Mutually trust Node A on Node B so Node A can dial back
+    node_b.upsert_trusted_peer(TrustedPeer {
+        node_id: node_a.node_id().to_string(),
+        name: "Desktop-A".into(),
+        platform: "windows".into(),
+        paired_at_ms: (now() as i64) * 1000,
+        last_seen_ms: (now() as i64) * 1000,
+        relay_url: None,
+        direct_addrs: Vec::new(),
+    })?;
+
+    // Restart Node A completely via a fresh AppState to verify persisted trusted_peers.json reload
+    let node_b_id_str = node_b.node_id().to_string();
+    state_a.sync.stop().await;
+    drop(node_a);
+    drop(state_a);
+
+    let state_a2 = AppState::init(data_a.clone(), base_dir.clone())?;
+    let node_a2 = state_a2
+        .sync
+        .ensure_started(state_a2.clone(), None, Some(true))
+        .await?;
+
+    let resolved_b = state_a2.sync.resolve_peer_addr(&node_b_id_str).await?;
+    assert!(
+        resolved_b.ip_addrs().next().is_some(),
+        "SyncManager::resolve_peer_addr must enrich EndpointAddr from persisted TrustedPeer"
+    );
+
+    // Dial back device.info + env.pull using the resolved persisted EndpointAddr!
+    let info_resp = client_rpc_call(
+        node_a2.endpoint(),
+        resolved_b.clone(),
+        &RpcRequest {
+            id: "dialback-info".into(),
+            method: "device.info".into(),
+            params: json!({}),
+        },
+    )
+    .await?;
+    assert!(info_resp.ok);
+
+    let pull_resp = client_rpc_call(
+        node_a2.endpoint(),
+        resolved_b,
+        &RpcRequest {
+            id: "dialback-pull".into(),
+            method: "env.pull".into(),
+            params: json!({ "syncUuid": peer_sync_uuid }),
+        },
+    )
+    .await?;
+    assert!(
+        pull_resp.ok,
+        "dialback env.pull failed: {:?}",
+        pull_resp.error
+    );
+    let pull_res = pull_resp.result.unwrap();
+    assert!(pull_res.get("payload").is_some());
+    let pulled = unpack_env_pull_result(pull_res)?;
+    assert_eq!(pulled.identity.name, "Phone-Side-Profile");
+
+    state_a2.sync.stop().await;
+    drop(node_a2);
+    drop(state_a2);
+    state_b.sync.stop().await;
+    drop(node_b);
+    drop(state_b);
     let _ = std::fs::remove_dir_all(&base_dir);
     Ok(())
 }

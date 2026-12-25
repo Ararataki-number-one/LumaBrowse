@@ -843,6 +843,8 @@ export interface TrustedPeer {
   platform: string;
   pairedAtMs: number;
   lastSeenMs: number;
+  relayUrl?: string | null;
+  directAddrs?: string[];
 }
 
 export interface PendingPairView {

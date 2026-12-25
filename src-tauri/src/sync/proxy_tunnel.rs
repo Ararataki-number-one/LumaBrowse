@@ -673,6 +673,8 @@ mod tests {
                 code: sess.code,
                 name: "Phone".into(),
                 platform: "android".into(),
+                relay_url: None,
+                addrs: Vec::new(),
             },
         )
         .await?;

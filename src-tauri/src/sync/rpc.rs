@@ -69,10 +69,17 @@ struct EnvHandoffParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultSyncParams {
-    #[serde(default)]
+    #[serde(default, alias = "entries")]
     items: Vec<SyncedVaultEntry>,
     #[serde(default)]
     since_ms: Option<i64>,
+}
+
+/// Unpacks an `env.pull` RPC result, compatibly accepting BOTH the canonical
+/// `{ "payload": SyncedEnvPayload }` wrapper and a legacy bare `SyncedEnvPayload`.
+pub fn unpack_env_pull_result(result: Value) -> Result<SyncedEnvPayload, serde_json::Error> {
+    let payload_val = result.get("payload").cloned().unwrap_or(result);
+    serde_json::from_value(payload_val)
 }
 
 /// Harvests live CDP cookies and active tab URLs when the profile is running,
@@ -298,7 +305,7 @@ fn handle_env_pull(state: &AppState, id: String, params: Value) -> RpcResponse {
     };
 
     match serde_json::to_value(payload) {
-        Ok(val) => RpcResponse::ok(id, val),
+        Ok(val) => RpcResponse::ok(id, json!({ "payload": val })),
         Err(e) => RpcResponse::err(id, "serialize_error", e.to_string()),
     }
 }
@@ -521,4 +528,66 @@ fn handle_vault_sync(
             "stats": stats,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::payload::ENV_SCHEMA_V2;
+
+    #[test]
+    fn vault_sync_params_accepts_canonical_items_and_legacy_entries_alias() {
+        let entry_json = json!({
+            "id": "vault-alias-1",
+            "title": "Amazon",
+            "url": "https://sellercentral.amazon.com/",
+            "domain": "sellercentral.amazon.com",
+            "username": "ops@example.com",
+            "password": "Secret!123",
+            "totpSecret": "JBSWY3DPEHPK3PXP",
+            "note": "alias check",
+            "updatedAtMs": 1_800_000_000_000_i64,
+            "deleted": false
+        });
+
+        let canonical: VaultSyncParams = serde_json::from_value(json!({
+            "sinceMs": 100,
+            "items": [entry_json.clone()]
+        }))
+        .expect("canonical items must deserialize");
+        assert_eq!(canonical.since_ms, Some(100));
+        assert_eq!(canonical.items.len(), 1);
+        assert_eq!(canonical.items[0].id, "vault-alias-1");
+
+        let legacy: VaultSyncParams = serde_json::from_value(json!({
+            "sinceMs": 200,
+            "entries": [entry_json]
+        }))
+        .expect("legacy entries alias must deserialize");
+        assert_eq!(legacy.since_ms, Some(200));
+        assert_eq!(legacy.items.len(), 1);
+        assert_eq!(legacy.items[0].id, "vault-alias-1");
+        assert_eq!(legacy.items[0].totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn env_pull_unpack_accepts_wrapped_and_bare_payload() {
+        let bare = json!({
+            "schema": ENV_SCHEMA_V2,
+            "syncUuid": "11111111-2222-3333-4444-555555555555",
+            "revision": 3,
+            "updatedAtMs": 1_800_000_000_000_i64,
+            "identity": { "name": "Wrapped-Check" },
+            "fingerprints": {}
+        });
+
+        let from_wrapped = unpack_env_pull_result(json!({ "payload": bare.clone() }))
+            .expect("wrapped payload must unpack");
+        assert_eq!(from_wrapped.schema, ENV_SCHEMA_V2);
+        assert_eq!(from_wrapped.identity.name, "Wrapped-Check");
+
+        let from_bare = unpack_env_pull_result(bare).expect("bare payload must also unpack");
+        assert_eq!(from_bare.sync_uuid, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(from_bare.revision, 3);
+    }
 }

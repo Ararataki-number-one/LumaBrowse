@@ -364,13 +364,31 @@ impl SyncManager {
         }
     }
 
-    /// Resolves an `EndpointAddr` for dialing a trusted peer by `node_id`.
-    pub fn resolve_peer_addr(node_id_str: &str) -> SyncResult<EndpointAddr> {
+    /// Resolves an `EndpointAddr` for dialing a trusted peer by `node_id`, enriched with
+    /// cached `TrustedPeer` relay/direct addresses and live Iroh `remote_info`.
+    pub async fn resolve_peer_addr(&self, node_id_str: &str) -> SyncResult<EndpointAddr> {
         let id: EndpointId = node_id_str
             .trim()
             .parse()
             .map_err(|_| "无效的对端节点 ID")?;
-        Ok(EndpointAddr::new(id))
+        if let Some(node) = self.current_node() {
+            Ok(node.resolve_peer_addr(id).await)
+        } else {
+            Ok(EndpointAddr::new(id))
+        }
+    }
+
+    /// Async graceful shutdown: awaits Iroh endpoint close so all handles release deterministically.
+    pub async fn stop(&self) {
+        if let Ok(mut pending) = self.pending_pairs.lock() {
+            for (_, (_, tx)) in pending.drain() {
+                let _ = tx.send(false);
+            }
+        }
+        self.proxy_pool.shutdown_all();
+        if let Some(node) = self.node.lock().ok().and_then(|mut g| g.take()) {
+            node.close().await;
+        }
     }
 
     /// Cleanly cancels pending pairing requests, shuts down pooled proxy bridges, and closes Iroh.

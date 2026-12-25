@@ -52,6 +52,10 @@ async fn main() -> SyncResult<()> {
     let peer_node =
         SyncNode::start(SyncNodeConfig::loopback(peer_dir.clone(), name.clone())).await?;
 
+    let peer_addr = peer_node.local_endpoint_addr();
+    let peer_relay = peer_addr.relay_urls().next().map(ToString::to_string);
+    let peer_direct_addrs: Vec<String> = peer_addr.ip_addrs().map(ToString::to_string).collect();
+
     let pair_resp = tokio::time::timeout(
         Duration::from_secs(20),
         client_pair(
@@ -61,6 +65,8 @@ async fn main() -> SyncResult<()> {
                 code: parsed.code,
                 name,
                 platform: "android".into(),
+                relay_url: peer_relay,
+                addrs: peer_direct_addrs,
             },
         ),
     )
