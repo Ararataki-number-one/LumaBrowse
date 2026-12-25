@@ -2,6 +2,12 @@
 
 All notable local releases of **LumaBrowse v2.x** (Tauri v2 pure Rust + React 19 + Ant Design v5 + redb + Windows DPAPI) are documented here.
 
+## [v2.15.0] - 2026-12-25 (v2.x Baseline Finale)
+- Added lazy-loaded Dual-Window 46-Item Fingerprint Isolation Compare Modal (`FingerprintCompareModal.tsx`, `10.45 kB`): calculates composite isolation score, flags high-risk collisions (shared proxy/IP, identical C++ seed, MAC, device name, 5-tuple cluster), filters by all/collisions/diffs, and provides one-click safe re-randomization preserving name, project, proxy, and Cookies.
+- Added unified commercial empty states (`LumaEmptyState.tsx`) across Windows (initial/filtered/trash), Projects, Proxies, Accounts, and Extensions with actionable CTAs.
+- Achieved 100% WCAG accessible button name coverage across all 9 pages (`256/256` visible buttons), added restrained `:focus-visible` keyboard focus rings, added global `Escape` overlay fallback + shortcut guard in `AppShell.tsx`, hardened row context menu viewport clamping, and closed v2.14.0 P2 (single unified `重置筛选` button).
+- Verified **27 / 27** Rust tests and **16 / 16** full automated suites PASS (`perf-v25` `235.9 FPS` / `handleDrift: -1`, `perf-v213` `148.2 FPS`, `mainEntryKb: 122.22 KiB`, `Observed foreground activations: 0`).
+
 ## [v2.14.0] - 2026-12-25
 - Added Cross-Profile Domain-Filtered Cookie Transfer (`copy_cookies_between_profiles` + lazy `CookieTransferModal.tsx`): reads live CDP cookies or offline DPAPI queue, filters by comma-separated domains/suffixes/paths, injects live via CDP or stages offline via DPAPI with strict zero-plaintext hygiene across DOM, toasts, and activity logs.
 - Added Online `redb` Database Compaction (`Storage::compact_database` + `compact_database` command + `DataPage` UI): reclaims freed B-tree pages with automatic post-compact `redb` + DPAPI integrity verification (measured **`4.03 MB → 572.0 KB`**, `-86.1%` real physical shrinkage).
