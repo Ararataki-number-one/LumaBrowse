@@ -1,16 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Download,
+  FolderOpen,
   HelpCircle,
   Keyboard,
   Palette,
+  RefreshCw,
   RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { CloseBehavior, EngineFamily, ThemeMode } from '../api/types';
@@ -21,7 +28,8 @@ import {
   useAppStore,
   type StartPageChoice,
 } from '../store/useAppStore';
-import { formatTimestamp } from '../theme/tokens';
+import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
+import { formatBytes, formatTimestamp } from '../theme/tokens';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFINITIONS,
@@ -29,7 +37,16 @@ import {
   resolveShortcuts,
   type ShortcutActionId,
 } from '../utils/shortcuts';
-import { Badge, Button, Input, SegmentedTabs, Select, Switch, toast } from '../components/ui';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  SegmentedTabs,
+  Select,
+  Switch,
+  toast,
+} from '../components/ui';
 
 const BIG_THEME_CARDS: Array<{
   mode: ThemeMode;
@@ -76,6 +93,7 @@ const START_PAGE_OPTIONS: Array<{ value: StartPageChoice; label: string }> = [
   { value: 'proxies', label: '代理 IP' },
   { value: 'accounts', label: '平台账号' },
   { value: 'extensions', label: '扩展库' },
+  { value: 'phone-sync', label: '手机互联' },
   { value: 'kernels', label: '内核中心' },
   { value: 'data', label: '数据管理' },
   { value: 'api', label: 'API & AI MCP' },
@@ -95,6 +113,21 @@ export const SettingsPage: React.FC = () => {
   const [defaultStartPage, setDefaultStartPage] = useState<StartPageChoice>(loadDefaultStartChoice);
   const [workspaceVal, setWorkspaceVal] = useState<string>(bootstrap?.prefs.workspace ?? '');
   const [logPage, setLogPage] = useState(1);
+  const [closeProfilesOnUpdate, setCloseProfilesOnUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const updateStatus = useSyncUpdaterStore((s) => s.updateStatus);
+  const updateChecking = useSyncUpdaterStore((s) => s.updateChecking);
+  const updateError = useSyncUpdaterStore((s) => s.updateError);
+  const refreshUpdateStatus = useSyncUpdaterStore((s) => s.refreshUpdateStatus);
+  const checkForUpdates = useSyncUpdaterStore((s) => s.checkForUpdates);
+  const startUpdateDownload = useSyncUpdaterStore((s) => s.startUpdateDownload);
+  const cancelUpdateDownload = useSyncUpdaterStore((s) => s.cancelUpdateDownload);
+  const skipUpdateVersion = useSyncUpdaterStore((s) => s.skipUpdateVersion);
+
+  useEffect(() => {
+    void refreshUpdateStatus();
+  }, [refreshUpdateStatus]);
 
   const prefs = bootstrap?.prefs;
   const activities = bootstrap?.activities ?? [];
@@ -170,9 +203,307 @@ export const SettingsPage: React.FC = () => {
   const safeLogPage = Math.min(logPage, maxLogPage);
   const pagedLogs = activities.slice((safeLogPage - 1) * logPageSize, safeLogPage * logPageSize);
 
+  const currentVersion = updateStatus?.currentVersion || bootstrap?.version || '3.2.0';
+  const lastCheckedAt = updateStatus?.lastCheckedAt || prefs.lastUpdateCheckAt || 0;
+  const availUpdate = updateStatus?.availableUpdate ?? null;
+  const updateAvailable = Boolean(updateStatus?.updateAvailable && availUpdate);
+  const dlState = updateStatus?.downloadState || 'idle';
+  const dlProgress = updateStatus?.progress ?? null;
+  const runningCountForUpdate =
+    updateStatus?.runningProfilesCount ?? bootstrap?.running.length ?? 0;
+  const isDownloadingOrVerifying = dlState === 'downloading' || dlState === 'verifying';
+  const isReadyToInstall = dlState === 'ready' && updateAvailable;
+  const displayUpdateErr = updateError || updateStatus?.lastError || '';
+
+  const handleCheckUpdateNow = async () => {
+    try {
+      const st = await checkForUpdates(false);
+      if (st?.updateAvailable && st.availableUpdate) {
+        toast.success(`检测到新版本 v${st.availableUpdate.version}`);
+      } else {
+        toast.success(`当前已是最新版本 v${currentVersion}`);
+      }
+    } catch (e) {
+      toast.error(`检查更新失败：${String(e)}`);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    try {
+      await startUpdateDownload();
+      toast.info('已开始安全流式下载更新包');
+    } catch (e) {
+      toast.error(`启动下载失败：${String(e)}`);
+    }
+  };
+
+  const handleInstallAndRestart = async () => {
+    setInstallingUpdate(true);
+    try {
+      await api.updaterInstallAndRestart(closeProfilesOnUpdate);
+      toast.success('正在启动便携原子替换并重启 LumaBrowse...');
+    } catch (e) {
+      setInstallingUpdate(false);
+      toast.error(`启动安装失败：${String(e)}`);
+    }
+  };
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
       <div className="mx-auto flex max-w-[880px] flex-col gap-3.5 pb-6">
+        {/* Card 0: Edge-Style Portable In-App Software Updater */}
+        <section
+          data-testid="settings-updater-card"
+          className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <ArrowUpCircle className="h-4 w-4 text-accent shrink-0" />
+              <h2 className="m-0 text-[14.5px] font-semibold text-ink">软件更新</h2>
+              <Badge variant="default" className="font-mono tabular-nums">
+                v{currentVersion}
+              </Badge>
+              {updateAvailable && availUpdate && (
+                <Badge
+                  variant={isReadyToInstall ? 'success' : 'accent'}
+                  data-testid="updater-new-version-badge"
+                  className="tabular-nums"
+                >
+                  {isReadyToInstall
+                    ? `v${availUpdate.version} 已校验就绪`
+                    : `新版本 v${availUpdate.version}`}
+                </Badge>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11.5px] text-ink-muted tabular-nums">
+                {lastCheckedAt > 0 ? `上次检查：${formatTimestamp(lastCheckedAt)}` : '尚未检查'}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="updater-check-now-btn"
+                loading={updateChecking}
+                disabled={isDownloadingOrVerifying}
+                onClick={() => void handleCheckUpdateNow()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>立即检查更新</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-hairline pt-3">
+            <div>
+              <div className="text-[13px] font-medium text-ink">启动时自动检查更新</div>
+              <div className="text-[11.5px] text-ink-muted mt-0.5">
+                启动 6 秒后在后台静默检查新版本，不阻塞冷启动；仅通过官方 HTTPS 白名单 + 双重 SHA-256 校验，绝不覆盖本地数据目录
+              </div>
+            </div>
+            <Switch
+              aria-label="启动时自动检查更新"
+              data-testid="updater-auto-check-switch"
+              checked={prefs.autoCheckUpdates !== false}
+              onCheckedChange={(v) => {
+                void savePreferences({ autoCheckUpdates: v }).then(() => refreshUpdateStatus());
+              }}
+            />
+          </div>
+
+          {displayUpdateErr && (
+            <div
+              data-testid="updater-error-banner"
+              className="flex items-center gap-2 rounded-[9px] border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">{displayUpdateErr}</span>
+            </div>
+          )}
+
+          {!updateAvailable && lastCheckedAt > 0 && !displayUpdateErr && (
+            <div
+              data-testid="updater-uptodate-banner"
+              className="flex items-center gap-2 rounded-[9px] border border-success/25 bg-success-soft/75 px-3 py-2 text-[12px] text-ink"
+            >
+              <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
+              <span>当前已是最新版本（v{currentVersion} · Windows x64 便携版）。</span>
+            </div>
+          )}
+
+          {updateAvailable && availUpdate && (
+            <div
+              data-testid="updater-available-panel"
+              className="rounded-[10px] border border-hairline bg-subtle/60 p-3.5 flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13.5px] font-semibold text-ink">
+                    LumaBrowse v{availUpdate.version}
+                  </span>
+                  {availUpdate.sizeBytes > 0 && (
+                    <Badge className="tabular-nums">{formatBytes(availUpdate.sizeBytes)}</Badge>
+                  )}
+                  {availUpdate.publishedAt && (
+                    <span className="text-[11.5px] text-ink-muted tabular-nums">
+                      {availUpdate.publishedAt.slice(0, 10)}
+                    </span>
+                  )}
+                  {updateStatus?.skippedVersion === availUpdate.version && (
+                    <Badge variant="default">已跳过提醒</Badge>
+                  )}
+                </div>
+                <Badge variant="success" className="text-[10.5px]">
+                  <ShieldCheck className="h-3 w-3" />
+                  <span>HTTPS 白名单 · 双重 SHA-256 校验</span>
+                </Badge>
+              </div>
+
+              {availUpdate.notes && (
+                <div className="max-h-[112px] overflow-y-auto rounded-[8px] border border-hairline bg-canvas px-3 py-2 text-[12px] text-ink-secondary whitespace-pre-wrap leading-relaxed">
+                  {availUpdate.notes}
+                </div>
+              )}
+
+              {/* Live Streaming Download & Verification Progress */}
+              {isDownloadingOrVerifying && (
+                <div data-testid="updater-progress-box" className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="font-medium text-ink">
+                      {dlState === 'verifying'
+                        ? '正在校验整包 SHA-256 与内部 SHA256SUMS.txt 文件清单...'
+                        : '正在安全流式下载便携更新包...'}
+                    </span>
+                    <span className="tabular-nums text-ink-secondary">
+                      {dlProgress ? `${dlProgress.percent}%` : '0%'}
+                      {dlProgress && dlProgress.speedBytesPerSec > 0
+                        ? ` · ${formatBytes(dlProgress.speedBytesPerSec)}/s`
+                        : ''}
+                      {dlProgress && dlProgress.totalBytes
+                        ? ` · ${formatBytes(dlProgress.downloadedBytes)} / ${formatBytes(dlProgress.totalBytes)}`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-canvas border border-hairline">
+                    <div
+                      className="h-full rounded-full bg-accent transition-[width] duration-150"
+                      style={{ width: `${Math.max(4, dlProgress?.percent ?? 0)}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-testid="updater-cancel-btn"
+                      onClick={() =>
+                        void cancelUpdateDownload().then(() =>
+                          toast.info('已取消下载并清理临时文件')
+                        )
+                      }
+                    >
+                      <X className="h-3 w-3" />
+                      <span>取消下载</span>
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {/* Ready to Install State (Verified!) */}
+              {isReadyToInstall && (
+                <div
+                  data-testid="updater-ready-panel"
+                  className="flex flex-col gap-2.5 border-t border-hairline pt-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-success">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>
+                        更新包已通过整包 SHA-256 与内部 SHA256SUMS.txt 双重完整性校验，支持异常自动回滚
+                      </span>
+                    </span>
+                  </div>
+
+                  {!updateStatus?.installDirWritable && (
+                    <div className="rounded-[8px] border border-warning/35 bg-warning-soft px-3 py-2 text-[12px] text-ink">
+                      当前程序所在目录无写入权限，请点击下方「打开安装包目录手动覆盖」完成便携升级（本地数据目录 100% 保留）。
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <label className="inline-flex items-center gap-2 text-[12px] text-ink-secondary cursor-pointer select-none">
+                      <Checkbox
+                        checked={closeProfilesOnUpdate}
+                        onCheckedChange={setCloseProfilesOnUpdate}
+                      />
+                      <span>
+                        同时关闭运行中的隔离浏览器窗口
+                        {runningCountForUpdate > 0
+                          ? `（当前 ${runningCountForUpdate} 个运行中，不勾选则保留继续运行）`
+                          : '（不勾选则保留已打开隔离窗口继续运行）'}
+                      </span>
+                    </label>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant={updateStatus?.installDirWritable ? 'outline' : 'soft'}
+                        data-testid="updater-open-staged-btn"
+                        onClick={() => void api.updaterOpenStagedDir()}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>
+                          {updateStatus?.installDirWritable
+                            ? '打开安装包目录'
+                            : '打开安装包目录手动覆盖'}
+                        </span>
+                      </Button>
+                      {updateStatus?.installDirWritable && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          data-testid="updater-install-btn"
+                          loading={installingUpdate}
+                          onClick={() => void handleInstallAndRestart()}
+                        >
+                          <ArrowUpCircle className="h-3.5 w-3.5" />
+                          <span>立即重启并安装</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Idle / Error Actions */}
+              {!isDownloadingOrVerifying && !isReadyToInstall && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="updater-skip-btn"
+                    onClick={() =>
+                      void skipUpdateVersion(availUpdate.version).then(() =>
+                        toast.info(`已跳过 v${availUpdate.version} 更新提醒`)
+                      )
+                    }
+                  >
+                    跳过此版本
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    data-testid="updater-download-btn"
+                    onClick={() => void handleDownloadUpdate()}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>下载更新</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
         {/* Card 1: Edge-Style Appearance & 3 Big Theme Swatches */}
         <section
           data-testid="settings-appearance-card"

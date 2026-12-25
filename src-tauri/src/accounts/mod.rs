@@ -20,6 +20,8 @@ pub struct PlatformAccount {
     pub totp_secret: String,
     pub note: String,
     pub updated: u64,
+    #[serde(default)]
+    pub updated_ms: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,6 +82,14 @@ impl PlatformAccount {
             self.totp_secret = cleaned;
         }
         Ok(())
+    }
+
+    pub fn effective_updated_ms(&self) -> i64 {
+        if self.updated_ms > 0 {
+            self.updated_ms
+        } else {
+            (self.updated as i64).saturating_mul(1000)
+        }
     }
 
     pub fn masked(&self) -> PlatformAccountView {

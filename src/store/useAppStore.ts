@@ -76,6 +76,7 @@ export type NavPage =
   | 'proxies'
   | 'accounts'
   | 'extensions'
+  | 'phone-sync'
   | 'kernels'
   | 'api'
   | 'data'
@@ -91,6 +92,7 @@ export const VALID_START_PAGES: StartPageChoice[] = [
   'proxies',
   'accounts',
   'extensions',
+  'phone-sync',
   'kernels',
   'api',
   'data',

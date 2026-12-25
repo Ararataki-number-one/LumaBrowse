@@ -5,7 +5,9 @@ pub mod extensions;
 pub mod kernels;
 pub mod profiles;
 pub mod proxies;
+pub mod sync;
 pub mod system;
+pub mod updater;
 pub mod workbench;
 
 pub fn err(e: impl std::fmt::Display) -> String {

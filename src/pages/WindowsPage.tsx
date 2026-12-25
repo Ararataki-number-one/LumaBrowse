@@ -36,6 +36,8 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
+  Smartphone,
   Square,
   Star,
   Tag as TagIcon,
@@ -55,6 +57,7 @@ import type {
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useBatchTaskStore } from '../store/useBatchTaskStore';
+import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
 import {
   COUNTRY_NAMES,
   PROFILE_COLOR_DOTS,
@@ -398,6 +401,7 @@ export const WindowsPage: React.FC = () => {
   const openCreateProfile = useAppStore((s) => s.openCreateProfile);
   const openQuickCreate = useAppStore((s) => s.openQuickCreate);
   const openEditProfile = useAppStore((s) => s.openEditProfile);
+  const setPage = useAppStore((s) => s.setPage);
   const setActiveProjectFilter = useAppStore((s) => s.setActiveProjectFilter);
   const savePreferences = useAppStore((s) => s.savePreferences);
   const refreshState = useAppStore((s) => s.refreshState);
@@ -1119,6 +1123,83 @@ export const WindowsPage: React.FC = () => {
     }
   };
 
+  const handleTogglePhoneSync = useCallback(
+    async (p: ProfileView) => {
+      const next = !p.syncToPhone;
+      try {
+        await api.syncSetProfileEnabled(p.id, next);
+        await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+        toast.success(
+          next
+            ? `已开启「${p.config.name}」同步到手机「电脑互通」`
+            : `已取消「${p.config.name}」的手机同步`
+        );
+      } catch (e) {
+        toast.error(String(e));
+      }
+    },
+    [refreshState]
+  );
+
+  const handleHandoffToPhone = useCallback(
+    async (p: ProfileView) => {
+      const peer = useSyncUpdaterStore.getState().syncStatus?.trustedPeers[0];
+      if (!peer) {
+        setPage('phone-sync');
+        toast.info('请先在「手机互联」扫码配对手机端 PocketChat 后再执行接力');
+        return;
+      }
+      try {
+        await api.syncPushProfileToPeer(p.id, peer.nodeId, true);
+        await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+        toast.success(`已将「${p.config.name}」安全接力推送至手机「${peer.name}」`);
+      } catch (e) {
+        toast.error(`接力到手机失败：${String(e)}`);
+      }
+    },
+    [refreshState, setPage]
+  );
+
+  const handlePullFromPhoneAndOpen = useCallback(
+    async (p: ProfileView) => {
+      const peer = useSyncUpdaterStore.getState().syncStatus?.trustedPeers[0];
+      if (peer) {
+        try {
+          await api.syncPullProfileFromPeer(p.id, peer.nodeId);
+          await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+          toast.success(`已从手机拉取「${p.config.name}」最新 Cookie 与标签`);
+        } catch (e) {
+          toast.error(`从手机拉取失败：${String(e)}`);
+          return;
+        }
+      } else {
+        await api.syncDismissHandoffNotice(p.id).catch(() => {});
+        await refreshState();
+        toast.warning('当前无已配对在线手机，已清除提醒并准备打开本机环境');
+      }
+      await handleOpenOrFocus(p);
+    },
+    [handleOpenOrFocus, refreshState]
+  );
+
+  const handleDismissHandoff = useCallback(
+    async (p: ProfileView) => {
+      try {
+        await api.syncDismissHandoffNotice(p.id);
+        await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+        toast.info(`已忽略「${p.config.name}」的手机接力提醒`);
+      } catch (e) {
+        toast.error(String(e));
+      }
+    },
+    [refreshState]
+  );
+
+  const handoffPendingProfiles = useMemo(
+    () => profiles.filter((p) => !p.archived && p.trashed === 0 && p.phoneHandoffPending),
+    [profiles]
+  );
+
   const handleExportProfileBackup = useCallback(async (p: ProfileView) => {
     if (!isTauriRuntime()) {
       toast.info('桌面运行态下将导出 DPAPI 加密单窗口备份文件');
@@ -1345,6 +1426,18 @@ export const WindowsPage: React.FC = () => {
         run: () => setInspectorProfileId(p.id, 'accounts'),
       },
       {
+        key: 'phone-sync-toggle',
+        label: p.syncToPhone ? '取消手机同步' : '同步到手机「电脑互通」',
+        icon: <Smartphone size={13.5} />,
+        run: () => handleTogglePhoneSync(p),
+      },
+      {
+        key: 'phone-handoff',
+        label: '接力到手机（导出 Cookie 交接）',
+        icon: <Send size={13.5} />,
+        run: () => handleHandoffToPhone(p),
+      },
+      {
         key: 'batch-clone',
         label: '衍生克隆...',
         icon: <CopyPlus size={13.5} />,
@@ -1445,7 +1538,9 @@ export const WindowsPage: React.FC = () => {
     ctxMenu,
     handleCopySanitized,
     handleExportProfileBackup,
+    handleHandoffToPhone,
     handleOpenOrFocus,
+    handleTogglePhoneSync,
     lookupRoute,
     openEditProfile,
     optimisticRestoreProfiles,
@@ -1802,6 +1897,47 @@ export const WindowsPage: React.FC = () => {
               }}
             >
               忽略
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Anti-Collision Phone Handoff Pull Banner (non-blocking amber alert) */}
+      {handoffPendingProfiles.length > 0 && statusTab !== 'trash' && (
+        <div
+          data-testid="phone-handoff-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warning/35 bg-warning-soft/75 px-3.5 py-2 text-[12.5px] shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Smartphone className="h-4 w-4 text-warning shrink-0" />
+            <div className="min-w-0">
+              <span className="font-semibold text-ink">
+                「{handoffPendingProfiles[0].config.name}」
+                {handoffPendingProfiles.length > 1
+                  ? `等 ${handoffPendingProfiles.length} 个环境`
+                  : ''}
+              </span>
+              <span className="text-ink-secondary ml-1">
+                刚在手机端使用，建议先拉取最新 Cookie 与标签后再打开，避免同 Cookie 撞号
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="xs"
+              variant="soft"
+              data-testid="handoff-pull-open-btn"
+              onClick={() => void handlePullFromPhoneAndOpen(handoffPendingProfiles[0])}
+            >
+              立即拉取并打开
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              data-testid="handoff-dismiss-btn"
+              onClick={() => void handleDismissHandoff(handoffPendingProfiles[0])}
+            >
+              忽略提醒
             </Button>
           </div>
         </div>
@@ -2740,6 +2876,18 @@ export const WindowsPage: React.FC = () => {
                                 },
                               },
                               {
+                                key: 'phone-sync-toggle',
+                                label: p.syncToPhone ? '取消手机同步' : '同步到手机',
+                                icon: <Smartphone size={13} />,
+                                onClick: () => void handleTogglePhoneSync(p),
+                              },
+                              {
+                                key: 'phone-handoff',
+                                label: '接力到手机',
+                                icon: <Send size={13} />,
+                                onClick: () => void handleHandoffToPhone(p),
+                              },
+                              {
                                 key: 'backup',
                                 label: '导出 DPAPI 加密备份',
                                 icon: <Download size={13} />,
@@ -3099,6 +3247,27 @@ export const WindowsPage: React.FC = () => {
                                       {p.config.name}
                                     </span>
                                   </Tooltip>
+                                  {p.syncToPhone && (
+                                    <Tooltip
+                                      content={
+                                        p.phoneHandoffPending
+                                          ? '该环境刚在手机端使用，建议先拉取最新 Cookie 与标签'
+                                          : '已开启同步到手机「电脑互通」'
+                                      }
+                                    >
+                                      <span
+                                        data-testid={`phone-sync-badge-${p.id}`}
+                                        className={cn(
+                                          'inline-flex shrink-0 items-center',
+                                          p.phoneHandoffPending
+                                            ? 'text-warning'
+                                            : 'text-ink-muted'
+                                        )}
+                                      >
+                                        <Smartphone size={12.5} />
+                                      </span>
+                                    </Tooltip>
+                                  )}
                                   {running && (compactView || !showKernel) && (
                                     <LivePageCountPill
                                       profileId={p.id}

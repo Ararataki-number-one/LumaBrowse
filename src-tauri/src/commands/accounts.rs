@@ -50,6 +50,7 @@ pub fn save_account(
         totp_secret: input.totp_secret.unwrap_or_default(),
         note: input.note,
         updated: 0,
+        updated_ms: 0,
     };
     let saved = state
         .library
@@ -90,6 +91,7 @@ pub fn batch_save_accounts(
             totp_secret: input.totp_secret.unwrap_or_default(),
             note: input.note,
             updated: 0,
+            updated_ms: 0,
         })
         .collect();
     let saved = state

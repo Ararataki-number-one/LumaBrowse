@@ -183,7 +183,7 @@ pub fn inline_update_profile(
         if let Some(c) = payload.color {
             p.color = c.min(7);
         }
-        p.modified = now();
+        p.bump_sync_revision();
         let v = p.view();
         for t in new_tags_to_register {
             if !lib.prefs.tags.contains_key(&t) {

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Globe, GripVertical, Info, Layers, MoreVertical, Plus, Star, Wifi } from 'lucide-react';
+import { Globe, GripVertical, Info, Layers, MoreVertical, Plus, Smartphone, Star, Wifi } from 'lucide-react';
 import type {
   DetectedEngine,
   ProfileView,
@@ -274,6 +274,22 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             >
               {p.config.name}
             </span>
+            {p.syncToPhone && (
+              <span
+                data-testid={`phone-sync-badge-${p.id}`}
+                title={
+                  p.phoneHandoffPending
+                    ? '该环境刚在手机端使用，建议先拉取最新 Cookie 与标签'
+                    : '已开启同步到手机「电脑互通」'
+                }
+                className={cn(
+                  'inline-flex shrink-0 items-center',
+                  p.phoneHandoffPending ? 'text-warning' : 'text-ink-muted'
+                )}
+              >
+                <Smartphone size={12.5} />
+              </span>
+            )}
             {running && (compactView || !showKernel) && (
               <LivePageCountPill
                 profileId={p.id}

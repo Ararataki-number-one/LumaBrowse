@@ -2,10 +2,11 @@ import React, { Suspense, lazy, useEffect } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useBatchTaskStore } from './store/useBatchTaskStore';
+import { useSyncUpdaterStore } from './store/useSyncUpdaterStore';
 import { useWorkbenchStore } from './store/useWorkbenchStore';
 import { AppShell } from './components/AppShell';
 import { RouteSkeleton } from './components/RouteSkeleton';
-import { ToastProvider, TooltipProvider } from './components/ui';
+import { ToastProvider, TooltipProvider, toast } from './components/ui';
 import { WindowsPage } from './pages/WindowsPage';
 
 // Preloadable lazy helper: keeps cold start 100% code-split, while eliminating React 19's 300ms Suspense
@@ -46,6 +47,9 @@ const AccountsPage = lazyPreloadable(() =>
 );
 const ExtensionsPage = lazyPreloadable(() =>
   import('./pages/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage }))
+);
+const PhoneSyncPage = lazyPreloadable(() =>
+  import('./pages/PhoneSyncPage').then((m) => ({ default: m.PhoneSyncPage }))
 );
 const KernelsPage = lazyPreloadable(() =>
   import('./pages/KernelsPage').then((m) => ({ default: m.KernelsPage }))
@@ -94,6 +98,9 @@ const CloseGuardModal = lazy(() =>
 );
 const BatchProgressPill = lazy(() =>
   import('./components/BatchProgressPill').then((m) => ({ default: m.BatchProgressPill }))
+);
+const PairConfirmModal = lazy(() =>
+  import('./components/PairConfirmModal').then((m) => ({ default: m.PairConfirmModal }))
 );
 
 const RouteFallback: React.FC = () => <RouteSkeleton />;
@@ -152,6 +159,7 @@ const PageRouter: React.FC = () => {
       {page === 'proxies' && <ProxiesPage />}
       {page === 'accounts' && <AccountsPage />}
       {page === 'extensions' && <ExtensionsPage />}
+      {page === 'phone-sync' && <PhoneSyncPage />}
       {page === 'kernels' && <KernelsPage />}
       {page === 'api' && <ApiMcpPage />}
       {page === 'data' && <DataPage />}
@@ -168,6 +176,7 @@ const LazyOverlays: React.FC = () => {
   const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
   const closeGuardOpen = useAppStore((s) => s.closeGuardOpen);
   const batchPillVisible = useBatchTaskStore((s) => s.task !== null && !s.task.hidden);
+  const pairConfirmOpen = useSyncUpdaterStore((s) => s.activePairRequest !== null);
 
   return (
     <Suspense fallback={null}>
@@ -178,6 +187,7 @@ const LazyOverlays: React.FC = () => {
       {shortcutsHelpOpen && <ShortcutsHelpModal />}
       {closeGuardOpen && <CloseGuardModal />}
       {batchPillVisible && <BatchProgressPill />}
+      {pairConfirmOpen && <PairConfirmModal />}
     </Suspense>
   );
 };
@@ -188,15 +198,35 @@ export const App: React.FC = () => {
   useEffect(() => {
     let cleanup: (() => void) | undefined;
     let wbCleanup: (() => void) | undefined;
+    let syncCleanup: (() => void) | undefined;
     let prefetchTimer: number | undefined;
+    let silentUpdateTimer: number | undefined;
     void useWorkbenchStore
       .getState()
       .subscribeEvents()
       .then((fn) => {
         wbCleanup = fn;
       });
+    void useSyncUpdaterStore
+      .getState()
+      .subscribeEvents(() => {
+        void useAppStore.getState().refreshState();
+      })
+      .then((fn) => {
+        syncCleanup = fn;
+      });
     void init().then((fn) => {
       cleanup = fn;
+      void useSyncUpdaterStore.getState().refreshSyncStatus();
+      void useSyncUpdaterStore
+        .getState()
+        .refreshUpdateStatus()
+        .then((st) => {
+          if (st?.justUpdatedFrom && !useSyncUpdaterStore.getState().justUpdatedToastShown) {
+            useSyncUpdaterStore.getState().markJustUpdatedToastShown();
+            toast.success(`已成功更新至 v${st.currentVersion}`);
+          }
+        });
       // Idle warm-up of high-frequency routes after cold start settles (0 ms impact on startup P50)
       prefetchTimer = window.setTimeout(() => {
         WorkbenchCanvasPage.preload();
@@ -209,16 +239,26 @@ export const App: React.FC = () => {
         DataPage.preload();
         ProjectsPage.preload();
         ExtensionsPage.preload();
+        PhoneSyncPage.preload();
         KernelsPage.preload();
         SettingsPage.preload();
         ApiMcpPage.preload();
         void import('./components/VirtualWindowsTable');
       }, 1400);
+      // 6-second delayed silent background update check (zero cold-start blocking)
+      silentUpdateTimer = window.setTimeout(() => {
+        const autoCheck = useAppStore.getState().bootstrap?.prefs.autoCheckUpdates;
+        if (autoCheck !== false) {
+          void useSyncUpdaterStore.getState().checkForUpdates(true);
+        }
+      }, 6000);
     });
     return () => {
       if (prefetchTimer !== undefined) window.clearTimeout(prefetchTimer);
+      if (silentUpdateTimer !== undefined) window.clearTimeout(silentUpdateTimer);
       cleanup?.();
       wbCleanup?.();
+      syncCleanup?.();
     };
   }, [init]);
 

@@ -199,6 +199,12 @@ impl Storage {
                     cache.entry(plain).or_insert(cipher);
                 }
             }
+            let migrated_sync = lib.ensure_sync_uuids();
+            drop(table);
+            drop(read_txn);
+            if migrated_sync {
+                let _ = self.save_library(&lib);
+            }
             return Ok(lib);
         }
         drop(table);
@@ -550,6 +556,9 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
                 created: item["created"].as_u64().unwrap_or_else(now),
                 modified: item["modified"].as_u64().unwrap_or_else(now),
                 trashed: item["trashed"].as_u64().unwrap_or(0),
+                sync_uuid: crate::core::model::new_sync_uuid(),
+                sync_revision: 1,
+                ..Default::default()
             });
             report.imported_profiles += 1;
         }
@@ -587,6 +596,7 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
                 totp_secret: totp,
                 note: a.note,
                 updated: if a.updated > 0 { a.updated } else { now() },
+                updated_ms: 0,
             };
             if acc.normalize().is_ok() {
                 lib.accounts.push(acc);
@@ -959,6 +969,7 @@ mod tests {
                 totp_secret: "JBSWY3DPEHPK3PXP".into(),
                 note: format!("Batch note {i}"),
                 updated: 0,
+                updated_ms: 0,
             })
             .collect();
         let saved_accs = bulk_lib.batch_save_accounts(batch_accs)?;
@@ -1043,6 +1054,7 @@ mod tests {
                 totp_secret: "JBSWY3DPEHPK3PXP".into(),
                 note: format!("千窗测试账号 {i}"),
                 updated: 0,
+                updated_ms: 0,
             })
             .collect();
         let saved_accs = lib.batch_save_accounts(accs)?;

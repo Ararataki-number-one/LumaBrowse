@@ -6,6 +6,8 @@ pub mod core;
 pub mod extensions;
 pub mod network;
 pub mod plugins;
+pub mod sync;
+pub mod updater;
 
 use crate::browser::win32_layout;
 use crate::core::state::AppState;
@@ -120,7 +122,14 @@ fn resolve_exe_dir() -> PathBuf {
 pub fn run() {
     let data_dir = resolve_data_dir();
     let exe_dir = resolve_exe_dir();
+    let updated_from = updater::parse_updated_from_arg(std::env::args());
+    if updated_from.is_some() {
+        let _ = updater::cleanup_old_backups(&exe_dir);
+    }
     let state = AppState::init(data_dir, exe_dir).expect("failed to initialize LumaBrowse state");
+    if let Some(old_ver) = updated_from {
+        state.updater.set_just_updated_from(Some(old_ver));
+    }
     let state_for_setup = state.clone();
     let state_for_exit = state.clone();
     let last_maximized = Arc::new(AtomicBool::new(false));
@@ -194,6 +203,17 @@ pub fn run() {
                     None,
                 );
             }
+            // Non-blocking background startup for LumaPocket Sync v2.0 Iroh node (0ms cold-start delay)
+            {
+                let sync_state = state_for_setup.clone();
+                let sync_emitter = commands::sync::tauri_sync_emitter(app.handle().clone());
+                tauri::async_runtime::spawn(async move {
+                    let _ = sync_state
+                        .sync
+                        .ensure_started(sync_state.clone(), Some(sync_emitter), None)
+                        .await;
+                });
+            }
             Ok(())
         })
         .on_window_event(move |win, event| {
@@ -226,7 +246,11 @@ pub fn run() {
                     }
                 }
                 WindowEvent::Destroyed => {
-                    state_for_exit.shutdown_all();
+                    if state_for_exit.keep_profiles_on_exit.load(Ordering::SeqCst) {
+                        state_for_exit.shutdown_manager_keep_profiles();
+                    } else {
+                        state_for_exit.shutdown_all();
+                    }
                 }
                 WindowEvent::Resized(_) => {
                     if let Ok(hwnd) = win.hwnd() {
@@ -397,6 +421,27 @@ pub fn run() {
             commands::workbench::clear_finished_transfers,
             commands::workbench::open_transfer_location,
             commands::workbench::save_workbench_canvas_layout,
+            // LumaPocket Sync v2.0 (Iroh P2P, Pairing, Proxy Tunnel & age .lpenv)
+            commands::sync::sync_get_status,
+            commands::sync::sync_start_pairing,
+            commands::sync::sync_cancel_pairing,
+            commands::sync::sync_respond_pair_request,
+            commands::sync::sync_remove_trusted_peer,
+            commands::sync::sync_set_profile_enabled,
+            commands::sync::sync_dismiss_handoff_notice,
+            commands::sync::sync_pull_profile_from_peer,
+            commands::sync::sync_push_profile_to_peer,
+            commands::sync::sync_export_lpenv,
+            commands::sync::sync_preview_lpenv,
+            commands::sync::sync_import_lpenv,
+            // Portable In-App Auto-Updater
+            commands::updater::updater_get_status,
+            commands::updater::updater_check_now,
+            commands::updater::updater_download_update,
+            commands::updater::updater_cancel_download,
+            commands::updater::updater_skip_version,
+            commands::updater::updater_install_and_restart,
+            commands::updater::updater_open_staged_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaBrowse");

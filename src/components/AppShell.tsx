@@ -28,6 +28,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Smartphone,
   Square,
   Terminal,
   Trash2,
@@ -36,6 +37,7 @@ import {
 import { api } from '../api/client';
 import type { ThemeMode } from '../api/types';
 import { useAppStore, type NavPage, type WorkbenchView } from '../store/useAppStore';
+import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
 import { useWorkbenchStore } from '../store/useWorkbenchStore';
 import { useWorkbenchCanvasStore } from '../store/useWorkbenchCanvasStore';
 import { formatDisplayPath } from '../utils/pathDisplay';
@@ -55,6 +57,7 @@ const PAGE_TITLES: Record<NavPage, string> = {
   proxies: '代理 IP',
   accounts: '平台账号',
   extensions: '扩展库',
+  'phone-sync': '手机互联',
   kernels: '内核中心',
   api: 'API & AI MCP',
   data: '数据管理',
@@ -69,7 +72,7 @@ const WORKBENCH_TITLES: Record<WorkbenchView, string> = {
   plugins: '插件与模块管理',
 };
 
-const SYS_PAGES: NavPage[] = ['kernels', 'data', 'api', 'settings'];
+const SYS_PAGES: NavPage[] = ['phone-sync', 'kernels', 'data', 'api', 'settings'];
 const SIDEBAR_SYS_OPEN_KEY = 'luma_sidebar_sys_open_v1';
 
 function loadSidebarSysOpen(): boolean {
@@ -89,6 +92,8 @@ interface NavItemDef {
   icon: React.ReactNode;
   badge?: string | number;
   badgeRunning?: boolean;
+  statusDot?: 'success' | 'accent';
+  statusDotTestId?: string;
 }
 
 const THEME_SWATCHES: Array<{
@@ -150,7 +155,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const resolvedDark = useAppStore((s) => s.resolvedDark);
   const reduceTransparency = useAppStore((s) => s.reduceTransparency);
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
-  const version = useAppStore((s) => s.bootstrap?.version ?? '3.1.0');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '3.2.0');
+  const syncStatus = useSyncUpdaterStore((s) => s.syncStatus);
+  const hasUnskippedUpdate = useSyncUpdaterStore((s) =>
+    Boolean(s.updateStatus?.hasUnskippedUpdate)
+  );
   const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
   const detectedEngines = useAppStore((s) => s.bootstrap?.detectedEngines);
   const controlApiRunning = useAppStore((s) => Boolean(s.bootstrap?.controlApi.running));
@@ -344,7 +353,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   ];
 
   // Collapsible bottom "系统与工具" group
+  const firstTrustedPeer = syncStatus?.trustedPeers[0] ?? null;
+  const peerShortName = firstTrustedPeer
+    ? firstTrustedPeer.name
+        .replace(/^(PocketChat|LumaBrowse)\s*[·•-]\s*/i, '')
+        .trim()
+        .slice(0, 10)
+    : '';
   const systemNav: NavItemDef[] = [
+    {
+      key: 'phone-sync',
+      label: '手机互联',
+      icon: <Smartphone size={15} strokeWidth={1.75} />,
+      badge: firstTrustedPeer
+        ? peerShortName || firstTrustedPeer.name.slice(0, 8)
+        : syncStatus && syncStatus.syncedProfilesCount > 0
+          ? syncStatus.syncedProfilesCount
+          : undefined,
+      badgeRunning: Boolean(firstTrustedPeer && syncStatus?.running),
+      statusDot: firstTrustedPeer && syncStatus?.running ? 'success' : undefined,
+      statusDotTestId: 'phone-sync-online-dot',
+    },
     {
       key: 'kernels',
       label: '内核中心',
@@ -366,6 +395,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       key: 'settings',
       label: '软件设置',
       icon: <Settings size={15} strokeWidth={1.75} />,
+      statusDot: hasUnskippedUpdate ? 'accent' : undefined,
+      statusDotTestId: 'settings-update-dot',
     },
   ];
 
@@ -396,25 +427,53 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         )}
         <span
           className={cn(
-            'inline-flex shrink-0 items-center transition-colors',
+            'relative inline-flex shrink-0 items-center transition-colors',
             active ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'
           )}
         >
           {item.icon}
+          {sidebarCollapsed && item.statusDot && (
+            <span
+              data-testid={item.statusDotTestId}
+              className={cn(
+                'absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-shell',
+                item.statusDot === 'success' ? 'bg-success' : 'bg-accent'
+              )}
+            />
+          )}
         </span>
         {!sidebarCollapsed && (
           <>
             <span className="flex-1 truncate text-left">{item.label}</span>
+            {item.statusDot && item.badge === undefined && (
+              <span
+                data-testid={item.statusDotTestId}
+                aria-label={item.statusDot === 'accent' ? '发现可用更新' : '设备已在线'}
+                className={cn(
+                  'h-2 w-2 rounded-full shrink-0',
+                  item.statusDot === 'success' ? 'bg-success' : 'bg-accent'
+                )}
+              />
+            )}
             {item.badge !== undefined && (
               <span
                 className={cn(
-                  'tabular-nums rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-semibold',
+                  'inline-flex items-center gap-1 tabular-nums rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-semibold max-w-[82px]',
                   item.badgeRunning
                     ? 'bg-success-soft text-success'
                     : 'bg-subtle text-ink-muted'
                 )}
               >
-                {item.badge}
+                {item.statusDot && (
+                  <span
+                    data-testid={item.statusDotTestId}
+                    className={cn(
+                      'h-1.5 w-1.5 rounded-full shrink-0',
+                      item.statusDot === 'success' ? 'bg-success' : 'bg-accent'
+                    )}
+                  />
+                )}
+                <span className="truncate">{item.badge}</span>
               </span>
             )}
           </>
@@ -733,11 +792,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       {sysGroupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       <span>系统与工具</span>
                     </span>
-                    {!sysGroupOpen && controlApiRunning && (
-                      <span className="rounded bg-success-soft px-1 text-[9.5px] font-semibold text-success">
-                        API
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1.5">
+                      {!sysGroupOpen && hasUnskippedUpdate && (
+                        <span className="h-2 w-2 rounded-full bg-accent" />
+                      )}
+                      {!sysGroupOpen && controlApiRunning && (
+                        <span className="rounded bg-success-soft px-1 text-[9.5px] font-semibold text-success">
+                          API
+                        </span>
+                      )}
+                    </span>
                   </button>
                   {sysGroupOpen && (
                     <div className="flex flex-col gap-0.5">{systemNav.map(renderNavItem)}</div>

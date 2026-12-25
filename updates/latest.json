@@ -1,0 +1,9 @@
+{
+  "version": "3.1.0",
+  "tag": "v3.1.0",
+  "publishedAt": "2026-12-25T13:17:03Z",
+  "notes": "LumaBrowse v3.1.0：独立模块化个人工作台（Bento 桌面小组件画布）、内置视频下载（yt-dlp / FFmpeg 隔离 Cookie 与代理复用）、17 家主流网盘解析与纯 Rust 断点续传直链下载、统一传输队列与全仓库开源脱敏。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.1.0/LumaBrowse-v3.1.0-Windows-x64.zip",
+  "sha256": "ce61882c6529c3166e3f42ff73ac2b2bd6d5465a2dd3289fcfd2d4e655a1bf00",
+  "sizeBytes": 5365259
+}

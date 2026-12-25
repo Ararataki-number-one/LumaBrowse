@@ -22,6 +22,8 @@ use crate::plugins::{
     registry::{self, WorkbenchState},
     transfers::TransferManager,
 };
+use crate::sync::SyncManager;
+use crate::updater::UpdaterManager;
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -190,7 +192,10 @@ pub struct AppState {
     pub workbench: RwLock<WorkbenchState>,
     pub transfers: TransferManager,
     pub ytdlp_install_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub sync: Arc<SyncManager>,
+    pub updater: Arc<UpdaterManager>,
     pub force_quit: AtomicBool,
+    pub keep_profiles_on_exit: AtomicBool,
 }
 
 impl AppState {
@@ -261,7 +266,10 @@ impl AppState {
             workbench: RwLock::new(workbench),
             transfers: TransferManager::new(),
             ytdlp_install_cancel: Mutex::new(None),
+            sync: Arc::new(SyncManager::new()),
+            updater: Arc::new(UpdaterManager::new()),
             force_quit: AtomicBool::new(false),
+            keep_profiles_on_exit: AtomicBool::new(false),
         });
         Ok(state)
     }
@@ -897,7 +905,7 @@ impl AppState {
             let mut lib = self.library.write().unwrap();
             if let Ok(p) = lib.get_mut(profile_id) {
                 p.config.proxy = proxy_str.to_owned();
-                p.modified = now();
+                p.bump_sync_revision();
             }
         }
         let _ = self.persist();
@@ -1127,7 +1135,22 @@ impl AppState {
         let _ = req.reply.send(resp);
     }
 
+    pub fn shutdown_manager_keep_profiles(&self) {
+        self.updater.cancel_active_download();
+        self.sync.shutdown_sync();
+        self.transfers.cancel_all();
+        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {
+            flag.store(true, Ordering::Release);
+        }
+        if let Some(srv) = self.control_server.lock().unwrap().take() {
+            srv.shutdown();
+            remove_runtime_file(&self.data_dir);
+        }
+    }
+
     pub fn shutdown_all(&self) {
+        self.updater.cancel_active_download();
+        self.sync.shutdown_sync();
         self.transfers.cancel_all();
         if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {
             flag.store(true, Ordering::Release);

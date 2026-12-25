@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '3.1.0',
+  version: '3.2.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -120,6 +120,11 @@ const mockState: BootstrapState = {
       modified: MOCK_NOW - 120,
       trashed: 0,
       bookmarksCount: 4,
+      syncUuid: '550e8400-e29b-41d4-a716-446655440001',
+      syncToPhone: true,
+      syncRevision: 3,
+      lastSyncedFromPhoneAt: null,
+      phoneHandoffPending: false,
     },
     {
       id: 2,
@@ -142,6 +147,11 @@ const mockState: BootstrapState = {
       modified: MOCK_NOW - 3600,
       trashed: 0,
       bookmarksCount: 2,
+      syncUuid: '550e8400-e29b-41d4-a716-446655440002',
+      syncToPhone: false,
+      syncRevision: 1,
+      lastSyncedFromPhoneAt: null,
+      phoneHandoffPending: false,
     },
   ],
   projects: [
@@ -248,6 +258,9 @@ const mockState: BootstrapState = {
       arrangeGrid: 'Ctrl+Shift+G',
       shortcutsHelp: 'Shift+?',
     },
+    autoCheckUpdates: true,
+    skippedUpdateVersion: '',
+    lastUpdateCheckAt: 0,
   },
   running: [],
   activities: [
@@ -528,6 +541,51 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'list_transfers':
     case 'parse_cloud_links':
       return [] as T;
+    case 'sync_get_status':
+      return {
+        running: true,
+        starting: false,
+        nodeId: 'mocknode1234567890abcdef1234567890abcdef1234567890abcdef12345678',
+        deviceName: 'LumaBrowse · DemoPC',
+        relayUrl: 'https://relay.iroh.network/',
+        directAddrs: ['192.168.1.88:54210'],
+        trustedPeers: [],
+        activePairing: null,
+        pendingPairRequests: [],
+        syncedProfilesCount: mockState.profiles.filter((p) => p.syncToPhone).length,
+        handoffPendingProfileIds: mockState.profiles
+          .filter((p) => p.phoneHandoffPending)
+          .map((p) => p.id),
+        lastError: null,
+      } as T;
+    case 'sync_set_profile_enabled': {
+      const pid = Number(args?.profileId || 0);
+      const p = mockState.profiles.find((x) => x.id === pid);
+      if (p) {
+        p.syncToPhone = Boolean(args?.enabled);
+        p.syncRevision += 1;
+      }
+      return structuredClone(p) as T;
+    }
+    case 'updater_get_status':
+    case 'updater_check_now':
+      return {
+        currentVersion: '3.2.0',
+        lastCheckedAt: MOCK_NOW,
+        autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
+        skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',
+        availableUpdate: null,
+        updateAvailable: false,
+        hasUnskippedUpdate: false,
+        downloadState: 'idle',
+        progress: null,
+        stagedPath: null,
+        stagedVersion: null,
+        installDirWritable: true,
+        justUpdatedFrom: null,
+        runningProfilesCount: 0,
+        lastError: null,
+      } as T;
     default:
       return undefined as T;
   }

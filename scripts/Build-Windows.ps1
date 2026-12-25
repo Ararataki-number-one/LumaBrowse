@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Alias('OutDir')][string] $OutputDirectory,
     [switch] $SkipTests,
@@ -106,8 +106,46 @@ try {
             $zipPath = "$destination.zip"
             if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
             Compress-Archive -Path $destination -DestinationPath $zipPath -CompressionLevel Optimal
-            $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
-            Write-Host "ZIP Created: $zipPath (SHA-256: $zipHash)"
+            $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+            $zipSize = (Get-Item -LiteralPath $zipPath).Length
+            Write-Host "ZIP Created: $zipPath (SHA-256: $zipHash, Size: $zipSize bytes)"
+
+            # Write/update updates/latest.json for portable in-app auto-updater
+            $updatesDir = Join-Path $project 'updates'
+            if (!(Test-Path -LiteralPath $updatesDir)) {
+                New-Item -Path $updatesDir -ItemType Directory -Force | Out-Null
+            }
+            $notesText = "LumaBrowse v$version Windows x64 Portable Release"
+            $releaseDoc = Join-Path $project "docs\releases\v$version.md"
+            if (Test-Path -LiteralPath $releaseDoc -PathType Leaf) {
+                $docLines = Get-Content -LiteralPath $releaseDoc -Encoding UTF8 | Where-Object { $_ -and !$_.StartsWith('---') }
+                $summaryLines = New-Object System.Collections.Generic.List[string]
+                foreach ($line in $docLines) {
+                    if ($line -match '^##\s*验证与视觉验收') { break }
+                    $summaryLines.Add($line)
+                    if ($summaryLines.Count -ge 18) { break }
+                }
+                if ($summaryLines.Count -gt 0) {
+                    $joined = ($summaryLines -join "`n").Trim()
+                    if ($joined.Length -gt 1200) {
+                        $joined = $joined.Substring(0, 1200) + '...'
+                    }
+                    $notesText = $joined
+                }
+            }
+            $manifestObj = [ordered]@{
+                version     = $version
+                tag         = "v$version"
+                publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                notes       = $notesText
+                downloadUrl = "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v$version/LumaBrowse-v$version-Windows-x64.zip"
+                sha256      = $zipHash
+                sizeBytes   = [int64]$zipSize
+            }
+            $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
+            $latestJsonPath = Join-Path $updatesDir 'latest.json'
+            [IO.File]::WriteAllText($latestJsonPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host "Update manifest written: $latestJsonPath"
         }
 
         $vi = (Get-Item -LiteralPath (Join-Path $destination 'LumaBrowse.exe')).VersionInfo

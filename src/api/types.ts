@@ -95,6 +95,11 @@ export interface ProfileView {
   modified: number;
   trashed: number;
   bookmarksCount: number;
+  syncUuid: string;
+  syncToPhone: boolean;
+  syncRevision: number;
+  lastSyncedFromPhoneAt?: number | null;
+  phoneHandoffPending: boolean;
 }
 
 export interface RouteView {
@@ -321,6 +326,9 @@ export interface Preferences {
   workspace: string;
   closeBehavior: CloseBehavior;
   shortcuts: Record<string, string>;
+  autoCheckUpdates?: boolean;
+  skippedUpdateVersion?: string;
+  lastUpdateCheckAt?: number;
 }
 
 export interface ProjectSummary {
@@ -815,4 +823,159 @@ export interface IntegrityRepairReport {
   removedOrphanDirs: number;
   freedBytes: number;
   reportAfter: IntegrityHealthReport;
+}
+
+// ============================================================================
+// v3.2.0 LumaPocket Sync v2.0 (Iroh P2P, Pairing, Proxy Tunnel & age .lpenv)
+// ============================================================================
+
+export interface TrustedPeer {
+  nodeId: string;
+  name: string;
+  platform: string;
+  pairedAtMs: number;
+  lastSeenMs: number;
+}
+
+export interface PendingPairView {
+  requestId: string;
+  nodeId: string;
+  deviceName: string;
+  platform: string;
+  expiresAtSec: number;
+}
+
+export interface ActivePairingView {
+  uri: string;
+  qrSvg: string;
+  expiresAtSec: number;
+  nodeId: string;
+  relayUrl?: string | null;
+  directAddrs: string[];
+}
+
+export interface SyncStatusView {
+  running: boolean;
+  starting: boolean;
+  nodeId: string;
+  deviceName: string;
+  relayUrl?: string | null;
+  directAddrs: string[];
+  trustedPeers: TrustedPeer[];
+  activePairing?: ActivePairingView | null;
+  pendingPairRequests: PendingPairView[];
+  syncedProfilesCount: number;
+  handoffPendingProfileIds: number[];
+  lastError?: string | null;
+}
+
+export interface SyncStateChangedEvent {
+  reason: string;
+  profileId?: number;
+  syncUuid?: string;
+}
+
+export interface VaultMergeStats {
+  added: number;
+  updated: number;
+  deleted: number;
+  conflicts: number;
+  ignoredStale: number;
+}
+
+export interface EnvMergeSummary {
+  syncUuid: string;
+  profileId: number;
+  revision: number;
+  addedCookies: number;
+  updatedCookies: number;
+  totalCookies: number;
+  bookmarksAdded: number;
+  vault: VaultMergeStats;
+  desktopFingerprintPreserved: boolean;
+}
+
+export interface LpenvExportReport {
+  outputPath: string;
+  environmentCount: number;
+  totalCookies: number;
+  totalVaultEntries: number;
+  bytesWritten: number;
+  armored: boolean;
+}
+
+export interface LpenvPreviewEnv {
+  syncUuid: string;
+  name: string;
+  group: string;
+  action: 'new' | 'update' | string;
+  existingProfileId?: number | null;
+  existingName?: string | null;
+  cookieCount: number;
+  vaultCount: number;
+  bookmarkCount: number;
+  tabCount: number;
+  hasProxy: boolean;
+  hasDesktopFingerprint: boolean;
+  hasMobileFingerprint: boolean;
+  desktopFingerprintPreserved: boolean;
+}
+
+export interface LpenvPreviewReport {
+  schema: string;
+  exportedAtMs: number;
+  totalEnvironments: number;
+  newCount: number;
+  updateCount: number;
+  environments: LpenvPreviewEnv[];
+}
+
+export interface LpenvImportReport {
+  createdProfiles: number;
+  updatedProfiles: number;
+  cookiesStaged: number;
+  bookmarksAdded: number;
+  vault: VaultMergeStats;
+  profileIds: number[];
+}
+
+// ============================================================================
+// v3.2.0 Portable In-App Auto-Updater
+// ============================================================================
+
+export interface UpdateManifest {
+  version: string;
+  tag: string;
+  publishedAt: string;
+  notes: string;
+  downloadUrl: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export interface UpdateDownloadProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  speedBytesPerSec: number;
+  percent: number;
+  stage: 'downloading' | 'verifying' | 'ready' | 'cancelled' | 'error' | string;
+  error?: string;
+}
+
+export interface AppUpdateStatus {
+  currentVersion: string;
+  lastCheckedAt: number;
+  autoCheckUpdates: boolean;
+  skippedVersion: string;
+  availableUpdate?: UpdateManifest | null;
+  updateAvailable: boolean;
+  hasUnskippedUpdate: boolean;
+  downloadState: 'idle' | 'checking' | 'downloading' | 'verifying' | 'ready' | 'error' | string;
+  progress?: UpdateDownloadProgress | null;
+  stagedPath?: string | null;
+  stagedVersion?: string | null;
+  installDirWritable: boolean;
+  justUpdatedFrom?: string | null;
+  runningProfilesCount: number;
+  lastError?: string | null;
 }

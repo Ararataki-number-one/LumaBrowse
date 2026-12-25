@@ -13,7 +13,9 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Send,
   ShieldCheck,
+  Smartphone,
   Square,
   Trash2,
   X,
@@ -28,6 +30,7 @@ import type {
 } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
+import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import {
   COUNTRY_NAMES,
@@ -50,6 +53,7 @@ import {
   SegmentedTabs,
   Select,
   Sheet,
+  Switch,
   Textarea,
   Tooltip,
   toast,
@@ -104,6 +108,7 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [bmTitle, setBmTitle] = useState('');
   const [bmUrl, setBmUrl] = useState('');
   const [bmSaving, setBmSaving] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
 
   useEffect(() => {
     if (!cookieModalOpen || !inspectorProfileId || !cookieRawText.trim()) {
@@ -330,6 +335,72 @@ export const ProfileDetailDrawer: React.FC = () => {
       toast.success(`已关闭 ${profile.config.name}`);
     } catch (e) {
       toast.error(String(e));
+    }
+  };
+
+  const handleTogglePhoneSync = async (enabled: boolean) => {
+    setSyncBusy(true);
+    try {
+      await api.syncSetProfileEnabled(profile.id, enabled);
+      await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+      toast.success(enabled ? '已开启同步到手机「电脑互通」' : '已关闭手机互通同步');
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleHandoffToPhone = async () => {
+    const peer = useSyncUpdaterStore.getState().syncStatus?.trustedPeers[0];
+    if (!peer) {
+      setInspectorProfileId(null);
+      setPage('phone-sync');
+      toast.info('请先在「手机互联」扫码配对手机端 PocketChat');
+      return;
+    }
+    setSyncBusy(true);
+    try {
+      await api.syncPushProfileToPeer(profile.id, peer.nodeId, true);
+      await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+      toast.success(`已将「${profile.config.name}」安全接力至手机「${peer.name}」`);
+    } catch (e) {
+      toast.error(`接力到手机失败：${String(e)}`);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handlePullHandoffAndOpen = async () => {
+    const peer = useSyncUpdaterStore.getState().syncStatus?.trustedPeers[0];
+    setSyncBusy(true);
+    try {
+      if (peer) {
+        await api.syncPullProfileFromPeer(profile.id, peer.nodeId);
+        toast.success('已拉取手机最新 Cookie 与标签');
+      } else {
+        await api.syncDismissHandoffNotice(profile.id);
+        toast.warning('当前无在线已配对手机，已清除提醒并准备打开窗口');
+      }
+      await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+      await handleOpenOrFocus();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleDismissHandoff = async () => {
+    setSyncBusy(true);
+    try {
+      await api.syncDismissHandoffNotice(profile.id);
+      await Promise.all([refreshState(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
+      toast.info('已忽略手机接力提醒');
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setSyncBusy(false);
     }
   };
 
@@ -585,6 +656,39 @@ export const ProfileDetailDrawer: React.FC = () => {
         }
         bodyClassName="flex flex-col gap-3.5 pt-3"
       >
+        {/* Anti-Collision Phone Handoff Banner inside Drawer */}
+        {profile.phoneHandoffPending && (
+          <div
+            data-testid="drawer-phone-handoff-banner"
+            className="rounded-[10px] border border-warning/35 bg-warning-soft/75 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Smartphone className="h-4 w-4 text-warning shrink-0" />
+              <span className="text-ink leading-snug">
+                该环境刚在手机端使用，建议先拉取最新 Cookie 与标签后再打开，避免同 Cookie 撞号
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                size="xs"
+                variant="soft"
+                loading={syncBusy}
+                onClick={() => void handlePullHandoffAndOpen()}
+              >
+                立即拉取并打开
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={syncBusy}
+                onClick={() => void handleDismissHandoff()}
+              >
+                忽略提醒
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Sliding Base UI Tabs */}
         <div className="shrink-0">
           <SegmentedTabs
@@ -783,6 +887,52 @@ export const ProfileDetailDrawer: React.FC = () => {
                 <Badge variant={fp.portScanProtection ? 'success' : 'default'}>
                   {fp.portScanProtection ? '✓ 端口扫描防护' : '○ 端口防护关闭'}
                 </Badge>
+              </div>
+            </div>
+
+            {/* Phone Sync & Handoff Compact Strip */}
+            <div
+              data-testid="drawer-phone-sync-bar"
+              className="rounded-[10px] bg-canvas border border-hairline px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Smartphone
+                  className={cn(
+                    'h-4 w-4 shrink-0',
+                    profile.syncToPhone ? 'text-accent' : 'text-ink-muted'
+                  )}
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
+                    <span>同步到手机「电脑互通」</span>
+                    {profile.syncToPhone && (
+                      <Badge variant="accent" className="text-[10px] py-0 tabular-nums">
+                        Rev {profile.syncRevision || 1}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-ink-muted">
+                    桌面 46 项指纹保持原样，仅双向同步 Cookie、2FA 与代理隧道
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  loading={syncBusy}
+                  onClick={() => void handleHandoffToPhone()}
+                >
+                  <Send className="h-3 w-3" />
+                  <span>接力到手机</span>
+                </Button>
+                <Switch
+                  size="sm"
+                  aria-label="同步到手机电脑互通"
+                  checked={Boolean(profile.syncToPhone)}
+                  disabled={syncBusy}
+                  onCheckedChange={(v) => void handleTogglePhoneSync(v)}
+                />
               </div>
             </div>
 

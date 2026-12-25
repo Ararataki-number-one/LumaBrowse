@@ -31,6 +31,17 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub fn new_sync_uuid() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 pub fn label(raw: &str, max: usize, required: bool) -> Result<String> {
     let s = raw.trim();
     if (required && s.is_empty())
@@ -274,6 +285,18 @@ pub struct Profile {
     pub created: u64,
     pub modified: u64,
     pub trashed: u64,
+    #[serde(default)]
+    pub sync_uuid: String,
+    #[serde(default)]
+    pub sync_to_phone: bool,
+    #[serde(default)]
+    pub sync_revision: u64,
+    #[serde(default)]
+    pub mobile_fingerprint: Option<Value>,
+    #[serde(default)]
+    pub last_synced_from_phone_at: Option<u64>,
+    #[serde(default)]
+    pub phone_handoff_pending: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -292,6 +315,11 @@ pub struct ProfileView {
     pub modified: u64,
     pub trashed: u64,
     pub bookmarks_count: usize,
+    pub sync_uuid: String,
+    pub sync_to_phone: bool,
+    pub sync_revision: u64,
+    pub last_synced_from_phone_at: Option<u64>,
+    pub phone_handoff_pending: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -310,6 +338,20 @@ pub struct DeduplicateRoutesReport {
 }
 
 impl Profile {
+    pub fn ensure_sync_uuid(&mut self) -> bool {
+        if self.sync_uuid.trim().is_empty() || uuid::Uuid::parse_str(&self.sync_uuid).is_err() {
+            self.sync_uuid = new_sync_uuid();
+            return true;
+        }
+        false
+    }
+
+    pub fn bump_sync_revision(&mut self) {
+        self.ensure_sync_uuid();
+        self.sync_revision = self.sync_revision.saturating_add(1).max(1);
+        self.modified = now();
+    }
+
     pub fn bookmarks_list(&self) -> Vec<BookmarkItem> {
         self.bookmarks
             .iter()
@@ -358,7 +400,7 @@ impl Profile {
         }
         self.bookmarks = urls;
         self.bookmark_titles = titles;
-        self.modified = now();
+        self.bump_sync_revision();
         Ok(())
     }
 
@@ -385,7 +427,11 @@ impl Profile {
                 self.bookmark_titles.insert(url, title);
             }
         }
-        self.modified = now();
+        if added > 0 || !items.is_empty() {
+            self.bump_sync_revision();
+        } else {
+            self.modified = now();
+        }
         Ok(added)
     }
 
@@ -404,6 +450,11 @@ impl Profile {
             modified: self.modified,
             trashed: self.trashed,
             bookmarks_count: self.bookmarks.len(),
+            sync_uuid: self.sync_uuid.clone(),
+            sync_to_phone: self.sync_to_phone,
+            sync_revision: self.sync_revision,
+            last_synced_from_phone_at: self.last_synced_from_phone_at,
+            phone_handoff_pending: self.phone_handoff_pending,
         }
     }
 
@@ -563,10 +614,20 @@ pub struct Preferences {
     #[serde(default = "default_close_behavior")]
     pub close_behavior: String,
     pub shortcuts: BTreeMap<String, String>,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: String,
+    #[serde(default)]
+    pub last_update_check_at: u64,
 }
 
 fn default_close_behavior() -> String {
     "ask".into()
+}
+
+fn default_auto_check_updates() -> bool {
+    true
 }
 
 pub fn default_shortcuts() -> BTreeMap<String, String> {
@@ -609,6 +670,9 @@ impl Default for Preferences {
             workspace: "本地工作区".into(),
             close_behavior: default_close_behavior(),
             shortcuts: default_shortcuts(),
+            auto_check_updates: default_auto_check_updates(),
+            skipped_update_version: String::new(),
+            last_update_check_at: 0,
         }
     }
 }
@@ -694,6 +758,7 @@ impl Preferences {
         if self.filters.len() > 24 {
             self.filters.truncate(24);
         }
+        self.skipped_update_version = label(&self.skipped_update_version, 64, false)?;
         Ok(())
     }
 
@@ -976,6 +1041,8 @@ pub struct Library {
     pub templates: Vec<ProfileConfig>,
     pub routes: Vec<Route>,
     pub accounts: Vec<PlatformAccount>,
+    #[serde(default)]
+    pub deleted_accounts: BTreeMap<String, i64>,
     pub extensions: Vec<ExtensionEntry>,
     pub prefs: Preferences,
     pub version: u32,
@@ -996,6 +1063,7 @@ impl Library {
             templates: vec![],
             routes: vec![],
             accounts: vec![],
+            deleted_accounts: BTreeMap::new(),
             extensions: vec![],
             prefs: Preferences::default(),
             version: 4,
@@ -1079,6 +1147,49 @@ impl Library {
             .ok_or_else(|| "找不到指定的浏览器窗口".into())
     }
 
+    pub fn find_by_sync_uuid(&self, sync_uuid: &str) -> Option<&Profile> {
+        let target = sync_uuid.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.profiles
+            .iter()
+            .find(|p| p.sync_uuid.eq_ignore_ascii_case(target))
+    }
+
+    pub fn find_by_sync_uuid_mut(&mut self, sync_uuid: &str) -> Option<&mut Profile> {
+        let target = sync_uuid.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.profiles
+            .iter_mut()
+            .find(|p| p.sync_uuid.eq_ignore_ascii_case(target))
+    }
+
+    /// Lazily assigns unique immutable UUIDv4 `sync_uuid` values to any legacy profile
+    /// lacking one (or deduplicates collisions). Returns `true` if any profile changed.
+    pub fn ensure_sync_uuids(&mut self) -> bool {
+        let mut seen = HashSet::with_capacity(self.profiles.len());
+        let mut changed = false;
+        for p in &mut self.profiles {
+            if p.ensure_sync_uuid() {
+                changed = true;
+            }
+            let key = p.sync_uuid.to_ascii_lowercase();
+            if !seen.insert(key) {
+                p.sync_uuid = new_sync_uuid();
+                seen.insert(p.sync_uuid.to_ascii_lowercase());
+                changed = true;
+            }
+            if p.sync_revision == 0 {
+                p.sync_revision = 1;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn ensure_group(&mut self, group: &str) {
         if !group.is_empty() && !self.groups.iter().any(|g| g == group) {
             self.groups.push(group.to_owned());
@@ -1100,7 +1211,7 @@ impl Library {
             let group = config.group.clone();
             let p = self.get_mut(id)?;
             p.config = config;
-            p.modified = now();
+            p.bump_sync_revision();
             self.ensure_group(&group);
             return Ok(vec![id]);
         }
@@ -1133,6 +1244,12 @@ impl Library {
                 config: item,
                 created: ts,
                 modified: ts,
+                sync_uuid: new_sync_uuid(),
+                sync_to_phone: false,
+                sync_revision: 1,
+                mobile_fingerprint: None,
+                last_synced_from_phone_at: None,
+                phone_handoff_pending: false,
                 ..Default::default()
             });
             created_ids.push(pid);
@@ -1170,6 +1287,12 @@ impl Library {
             color: src.color,
             created: ts,
             modified: ts,
+            sync_uuid: new_sync_uuid(),
+            sync_to_phone: false,
+            sync_revision: 1,
+            mobile_fingerprint: None,
+            last_synced_from_phone_at: None,
+            phone_handoff_pending: false,
             ..Default::default()
         };
         self.profiles.push(cloned.clone());
@@ -1345,6 +1468,12 @@ impl Library {
                 color: src.color,
                 created: ts,
                 modified: ts,
+                sync_uuid: new_sync_uuid(),
+                sync_to_phone: false,
+                sync_revision: 1,
+                mobile_fingerprint: None,
+                last_synced_from_phone_at: None,
+                phone_handoff_pending: false,
                 ..Default::default()
             };
             self.profiles.push(derived.clone());
@@ -1596,6 +1725,8 @@ impl Library {
         }
         acc.normalize()?;
         acc.updated = now();
+        acc.updated_ms = now_ms();
+        self.deleted_accounts.remove(&acc.id);
         if let Some(existing) = self.accounts.iter_mut().find(|a| a.id == acc.id) {
             *existing = acc.clone();
             return Ok(acc);
@@ -1619,6 +1750,7 @@ impl Library {
             return Err("单次最多批量导入 500 条平台账号".into());
         }
         let ts = now();
+        let ts_ms = now_ms();
         let mut staged = Vec::with_capacity(inputs.len());
         let mut existing_index: std::collections::HashMap<String, usize> = self
             .accounts
@@ -1635,12 +1767,14 @@ impl Library {
             acc.normalize()
                 .map_err(|e| format!("第 {} 条账号格式无效：{}", idx + 1, e))?;
             acc.updated = ts;
+            acc.updated_ms = ts_ms;
             staged.push(acc);
         }
         if self.accounts.len() + new_count > MAX_ACCOUNTS {
             return Err(format!("最多保存 {MAX_ACCOUNTS} 个平台账号").into());
         }
         for acc in &staged {
+            self.deleted_accounts.remove(&acc.id);
             if let Some(&pos) = existing_index.get(&acc.id) {
                 self.accounts[pos] = acc.clone();
             } else {
@@ -1653,7 +1787,23 @@ impl Library {
     }
 
     pub fn delete_account(&mut self, id: &str) {
+        let before = self.accounts.len();
         self.accounts.retain(|a| a.id != id);
+        if self.accounts.len() < before && !id.trim().is_empty() {
+            self.deleted_accounts.insert(id.to_owned(), now_ms());
+            if self.deleted_accounts.len() > 5000 {
+                // Prune oldest tombstone entries
+                let mut by_age: Vec<(String, i64)> = self
+                    .deleted_accounts
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v))
+                    .collect();
+                by_age.sort_by_key(|(_, ts)| *ts);
+                for (k, _) in by_age.into_iter().take(500) {
+                    self.deleted_accounts.remove(&k);
+                }
+            }
+        }
     }
 
     pub fn save_project(&mut self, name: &str) -> Result<()> {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   Blocks,
   Cloud,
   Cpu,
@@ -19,6 +20,7 @@ import {
   Puzzle,
   Search,
   Settings,
+  Smartphone,
   Sparkles,
   Sun,
   Terminal,
@@ -27,6 +29,7 @@ import {
 import { api } from '../api/client';
 import type { RunningTabItem } from '../api/types';
 import { useAppStore, type NavPage } from '../store/useAppStore';
+import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
 import { useWorkbenchCanvasStore } from '../store/useWorkbenchCanvasStore';
 import { cn } from '../lib/cn';
 import { formatProfileCode } from '../theme/tokens';
@@ -340,6 +343,28 @@ export const CommandPalette: React.FC = () => {
       },
     });
 
+    items.push({
+      id: 'act-check-updates',
+      group: '快捷动作',
+      title: '检查软件更新（便携热替换）',
+      subtitle: '拉取官方更新清单，支持双重 SHA-256 校验与一键无缝升级',
+      icon: <ArrowUpCircle size={14} />,
+      run: async () => {
+        close();
+        setPage('settings');
+        try {
+          const st = await useSyncUpdaterStore.getState().checkForUpdates(false);
+          if (st?.updateAvailable && st.availableUpdate) {
+            toast.success(`发现新版本 v${st.availableUpdate.version}，可在软件更新卡片下载`);
+          } else {
+            toast.info('当前已是最新版本');
+          }
+        } catch (e) {
+          toast.error(`检查更新失败：${String(e)}`);
+        }
+      },
+    });
+
     for (const p of (bootstrap?.profiles || []).filter((x) => x.trashed === 0)) {
       const running = runningSet.has(p.id);
       items.push({
@@ -415,6 +440,7 @@ export const CommandPalette: React.FC = () => {
       { page: 'proxies', title: '前往：代理 IP', subtitle: '批量智能粘贴、高并发测速与地理同步', icon: <Globe size={14} /> },
       { page: 'accounts', title: '前往：平台账号', subtitle: 'DPAPI 加密账密与 RFC 6238 TOTP 动态验证码', icon: <KeyRound size={14} /> },
       { page: 'extensions', title: '前往：扩展库', subtitle: '目录导入与 CRX2/CRX3 纯 Rust 解包', icon: <Puzzle size={14} /> },
+      { page: 'phone-sync', title: '前往：手机互联', subtitle: 'LumaPocket Sync v2.0 扫码配对、电脑互通同步与同 IP 隧道', icon: <Smartphone size={14} /> },
       { page: 'kernels', title: '前往：内核中心', subtitle: 'Fingerprint-Chromium 与 Camoucat 在线安装', icon: <Cpu size={14} /> },
       { page: 'api', title: '前往：API & AI MCP', subtitle: '本地 Control API 与 lumactl MCP 接入', icon: <Terminal size={14} /> },
       { page: 'data', title: '前往：数据管理', subtitle: '健康体检、加密备份与数据迁移', icon: <Database size={14} /> },

@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "3.1.0"
+version = "3.2.0"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -39,6 +39,20 @@ url = "2"
 base64 = "0.22"
 sha2 = "0.10"
 futures-util = "0.3"
+iroh = { version = "1.7.0", default-features = false, features = ["portmapper"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+aead = { version = "0.6", default-features = false }
+aes = "0.9"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+cipher = { version = "0.5", default-features = false }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+age = { version = "0.13", features = ["armor"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",

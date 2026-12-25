@@ -169,6 +169,14 @@ pub fn import_profile_cookies(
         cookies::stage_pending(&state.data_dir, profile_id, &items).map_err(err)?;
         items.len()
     };
+    if count > 0 {
+        if let Ok(mut lib) = state.library.write()
+            && let Ok(prof) = lib.get_mut(profile_id)
+        {
+            prof.bump_sync_revision();
+        }
+        let _ = state.persist();
+    }
     state.log_activity(
         Some(&app),
         "success",
@@ -224,6 +232,12 @@ pub fn clear_profile_cookies(
         cdp::clear_cookies(p).map_err(err)?;
     }
     cookies::clear_pending(&state.data_dir, profile_id);
+    if let Ok(mut lib) = state.library.write()
+        && let Ok(prof) = lib.get_mut(profile_id)
+    {
+        prof.bump_sync_revision();
+    }
+    let _ = state.persist();
     state.log_activity(
         Some(&app),
         "info",
@@ -317,7 +331,13 @@ pub fn copy_cookies_between_profiles(
             cookies::stage_pending(&state.data_dir, tid, &matched).map_err(err)?;
             queued_offline_targets += 1;
         }
+        if let Ok(mut lib) = state.library.write()
+            && let Ok(prof) = lib.get_mut(tid)
+        {
+            prof.bump_sync_revision();
+        }
     }
+    let _ = state.persist();
 
     let filter_note = if filters.is_empty() {
         "全域名".to_owned()
