@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '3.0.1',
+  version: '3.1.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -275,6 +275,44 @@ const mockState: BootstrapState = {
   },
   recovery: null,
   fingerprintPresets: {},
+  workbenchPlugins: [
+    {
+      id: 'builtin.media-downloader',
+      name: '视频下载',
+      version: '1.0.0',
+      description: '万能链接解析 · yt-dlp / ffmpeg · 复用隔离环境 Cookie 与代理',
+      category: 'media',
+      kind: 'builtin',
+      icon: 'video',
+      author: 'LumaBrowse 官方内置',
+      permissions: ['隔离 Cookie', '独立代理', 'yt-dlp / FFmpeg'],
+      entryUrl: '',
+      defaultProfileId: 0,
+      manifestDir: '',
+      installedAt: 0,
+      enabled: true,
+      pinned: true,
+      builtin: true,
+    },
+    {
+      id: 'builtin.cloud-drive-hub',
+      name: '网盘下载',
+      version: '1.0.0',
+      description: '17 家主流网盘解析 · 原生直链下载 · 环境账号隔离',
+      category: 'cloud',
+      kind: 'builtin',
+      icon: 'cloud',
+      author: 'LumaBrowse 官方内置',
+      permissions: ['17 家网盘识别', '原生直链下载', '环境账号隔离'],
+      entryUrl: '',
+      defaultProfileId: 0,
+      manifestDir: '',
+      installedAt: 0,
+      enabled: true,
+      pinned: true,
+      builtin: true,
+    },
+  ],
 };
 
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -452,6 +490,44 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           source: 'builtin-fallback',
         },
       ] as T;
+    case 'get_workbench_state':
+      return {
+        plugins: structuredClone(mockState.workbenchPlugins),
+        downloadDir: 'Downloads\\LumaBrowse',
+        cloudWorkspaces: [
+          {
+            providerId: 'baidu',
+            name: '百度网盘',
+            homeUrl: 'https://pan.baidu.com/',
+            accent: '#2563EB',
+            desc: '支持分享链接与提取码识别',
+          },
+          {
+            providerId: 'quark',
+            name: '夸克网盘',
+            homeUrl: 'https://pan.quark.cn/',
+            accent: '#4F46E5',
+            desc: '支持隔离窗持久登录',
+          },
+        ],
+        cloudBookmarks: [],
+        cloudDriveProfiles: {},
+        transfers: [],
+        mediaEngine: {
+          installed: false,
+          path: '',
+          version: '',
+          managed: false,
+          downloadDir: 'Downloads\\LumaBrowse',
+          installing: false,
+          ytDlp: { installed: false, path: '', version: '', managed: false },
+          ffmpeg: { installed: false, path: '', version: '', managed: false },
+          node: { installed: true, path: 'node.exe', version: 'v22.0.0', managed: false },
+        },
+      } as T;
+    case 'list_transfers':
+    case 'parse_cloud_links':
+      return [] as T;
     default:
       return undefined as T;
   }

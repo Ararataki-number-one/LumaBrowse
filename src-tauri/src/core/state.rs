@@ -18,6 +18,10 @@ use crate::network::{
     address,
     proxy_bridge::{BridgeSnapshot, ProxyBridge},
 };
+use crate::plugins::{
+    registry::{self, WorkbenchState},
+    transfers::TransferManager,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -183,6 +187,9 @@ pub struct AppState {
     pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
     pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,
+    pub workbench: RwLock<WorkbenchState>,
+    pub transfers: TransferManager,
+    pub ytdlp_install_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub force_quit: AtomicBool,
 }
 
@@ -234,6 +241,7 @@ impl AppState {
             }
         }
         let unread_init = boot_activities.len() as u64;
+        let workbench = registry::load_workbench_state(&data_dir);
         let state = Arc::new(Self {
             data_dir,
             exe_dir,
@@ -250,9 +258,17 @@ impl AppState {
             kernel_download_cancels: Mutex::new(BTreeMap::new()),
             installed_kernels_cache: Mutex::new(Some(installed)),
             detected_engines_cache: Mutex::new(Some(detected_final)),
+            workbench: RwLock::new(workbench),
+            transfers: TransferManager::new(),
+            ytdlp_install_cancel: Mutex::new(None),
             force_quit: AtomicBool::new(false),
         });
         Ok(state)
+    }
+
+    pub fn persist_workbench(&self) -> Result<()> {
+        let wb = self.workbench.read().unwrap().clone();
+        registry::save_workbench_state(&self.data_dir, &wb)
     }
 
     pub fn invalidate_engine_cache(&self) {
@@ -1112,6 +1128,10 @@ impl AppState {
     }
 
     pub fn shutdown_all(&self) {
+        self.transfers.cancel_all();
+        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {
+            flag.store(true, Ordering::Release);
+        }
         self.close_all_profiles(None);
         if let Some(srv) = self.control_server.lock().unwrap().take() {
             srv.shutdown();

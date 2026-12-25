@@ -348,6 +348,16 @@ fn resolve_system_proxy(
     resolve_system_proxy_from_config(&cfg, host, port, is_connect, self_port)
 }
 
+/// Returns the current Windows system proxy as a reqwest-compatible URL (e.g. `http://127.0.0.1:7897`
+/// or `socks5://127.0.0.1:10808`) for external hosts, reusing the same cached registry reader.
+pub fn system_proxy_url_for_host(host: &str, port: u16, is_https: bool) -> Option<String> {
+    match resolve_system_proxy(host, port, is_https, 0)? {
+        Upstream::Direct => None,
+        Upstream::Http { host_port, .. } => Some(format!("http://{host_port}")),
+        Upstream::Socks5 { host_port, .. } => Some(format!("socks5://{host_port}")),
+    }
+}
+
 fn html_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -1068,8 +1078,19 @@ fn response(
         let mut out = head.line.into_bytes();
         out.extend_from_slice(b"\r\n");
         for field in head.headers {
+            if let Ok((name, _)) = field_parts(&field)
+                && matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "connection" | "keep-alive" | "proxy-connection"
+                )
+            {
+                continue;
+            }
             out.extend_from_slice(&field);
             out.extend_from_slice(b"\r\n");
+        }
+        if !interim {
+            out.extend_from_slice(b"Connection: close\r\n");
         }
         out.extend_from_slice(b"\r\n");
         *replied = !interim;

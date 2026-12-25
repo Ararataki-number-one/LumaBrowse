@@ -61,6 +61,14 @@ let earlyBootPromise: Promise<[BootstrapState, boolean]> | null =
     ? Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)])
     : null;
 
+export type WorkspaceSpace = 'browser' | 'workbench';
+export type WorkbenchView =
+  | 'canvas'
+  | 'video-downloader'
+  | 'cloud-drive'
+  | 'transfers'
+  | 'plugins';
+
 export type NavPage =
   | 'windows'
   | 'create'
@@ -73,9 +81,12 @@ export type NavPage =
   | 'data'
   | 'settings';
 
+export type StartPageChoice = NavPage | 'workbench';
+
 export const DEFAULT_START_PAGE_KEY = 'luma_default_start_page_v1';
-export const VALID_START_PAGES: NavPage[] = [
+export const VALID_START_PAGES: StartPageChoice[] = [
   'windows',
+  'workbench',
   'projects',
   'proxies',
   'accounts',
@@ -86,10 +97,10 @@ export const VALID_START_PAGES: NavPage[] = [
   'settings',
 ];
 
-export function loadDefaultStartPage(): NavPage {
+export function loadDefaultStartChoice(): StartPageChoice {
   if (typeof window === 'undefined') return 'windows';
   try {
-    const saved = localStorage.getItem(DEFAULT_START_PAGE_KEY) as NavPage | null;
+    const saved = localStorage.getItem(DEFAULT_START_PAGE_KEY) as StartPageChoice | null;
     if (saved && VALID_START_PAGES.includes(saved)) return saved;
   } catch {
     // ignore
@@ -97,7 +108,16 @@ export function loadDefaultStartPage(): NavPage {
   return 'windows';
 }
 
-export function saveDefaultStartPage(page: NavPage) {
+export function loadDefaultStartPage(): NavPage {
+  const c = loadDefaultStartChoice();
+  return c === 'workbench' ? 'windows' : c;
+}
+
+export function loadDefaultStartSpace(): WorkspaceSpace {
+  return loadDefaultStartChoice() === 'workbench' ? 'workbench' : 'browser';
+}
+
+export function saveDefaultStartPage(page: StartPageChoice) {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(DEFAULT_START_PAGE_KEY, page);
@@ -110,6 +130,8 @@ export interface AppStoreState {
   bootstrap: BootstrapState | null;
   loading: boolean;
   error: string | null;
+  space: WorkspaceSpace;
+  workbenchView: WorkbenchView;
   page: NavPage;
   editingProfileId: number;
   selectedProfileIds: number[];
@@ -132,6 +154,9 @@ export interface AppStoreState {
 
   init: () => Promise<() => void>;
   refreshState: () => Promise<void>;
+  setSpace: (space: WorkspaceSpace) => void;
+  setWorkbenchView: (view: WorkbenchView) => void;
+  openWorkbench: (view?: WorkbenchView) => void;
   setPage: (page: NavPage) => void;
   openCreateProfile: () => void;
   openEditProfile: (profileId: number) => void;
@@ -188,6 +213,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrap: null,
   loading: true,
   error: null,
+  space: loadDefaultStartSpace(),
+  workbenchView: 'canvas',
   page: loadDefaultStartPage(),
   editingProfileId: 0,
   selectedProfileIds: [],
@@ -414,12 +441,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  setPage: (page) => set({ page }),
+  setSpace: (space) => set({ space }),
 
-  openCreateProfile: () => set({ editingProfileId: 0, page: 'create', quickCreateOpen: false }),
+  setWorkbenchView: (workbenchView) => set({ space: 'workbench', workbenchView }),
+
+  openWorkbench: (view) =>
+    set((state) => ({
+      space: 'workbench',
+      workbenchView: view ?? state.workbenchView,
+    })),
+
+  setPage: (page) => set({ space: 'browser', page }),
+
+  openCreateProfile: () =>
+    set({ space: 'browser', editingProfileId: 0, page: 'create', quickCreateOpen: false }),
 
   openEditProfile: (profileId) =>
-    set({ editingProfileId: profileId, page: 'create', quickCreateOpen: false }),
+    set({ space: 'browser', editingProfileId: profileId, page: 'create', quickCreateOpen: false }),
 
   setQuickCreateOpen: (open) => set({ quickCreateOpen: open }),
 

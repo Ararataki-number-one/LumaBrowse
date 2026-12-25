@@ -16,10 +16,10 @@ import { api } from '../api/client';
 import type { CloseBehavior, EngineFamily, ThemeMode } from '../api/types';
 import { cn } from '../lib/cn';
 import {
-  loadDefaultStartPage,
+  loadDefaultStartChoice,
   saveDefaultStartPage,
   useAppStore,
-  type NavPage,
+  type StartPageChoice,
 } from '../store/useAppStore';
 import { formatTimestamp } from '../theme/tokens';
 import {
@@ -69,8 +69,9 @@ const BIG_THEME_CARDS: Array<{
   },
 ];
 
-const START_PAGE_OPTIONS: Array<{ value: NavPage; label: string }> = [
+const START_PAGE_OPTIONS: Array<{ value: StartPageChoice; label: string }> = [
   { value: 'windows', label: '浏览器窗口（默认）' },
+  { value: 'workbench', label: '个人工作台（模块化桌面）' },
   { value: 'projects', label: '项目管理' },
   { value: 'proxies', label: '代理 IP' },
   { value: 'accounts', label: '平台账号' },
@@ -91,7 +92,7 @@ export const SettingsPage: React.FC = () => {
 
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [recorderError, setRecorderError] = useState<string>('');
-  const [defaultStartPage, setDefaultStartPage] = useState<NavPage>(loadDefaultStartPage);
+  const [defaultStartPage, setDefaultStartPage] = useState<StartPageChoice>(loadDefaultStartChoice);
   const [workspaceVal, setWorkspaceVal] = useState<string>(bootstrap?.prefs.workspace ?? '');
   const [logPage, setLogPage] = useState(1);
 
@@ -353,7 +354,7 @@ export const SettingsPage: React.FC = () => {
                 value={defaultStartPage}
                 onValueChange={(v) => {
                   if (!v) return;
-                  const next = v as NavPage;
+                  const next = v as StartPageChoice;
                   setDefaultStartPage(next);
                   saveDefaultStartPage(next);
                   const label =

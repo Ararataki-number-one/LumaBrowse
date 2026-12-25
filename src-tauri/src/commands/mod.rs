@@ -6,6 +6,7 @@ pub mod kernels;
 pub mod profiles;
 pub mod proxies;
 pub mod system;
+pub mod workbench;
 
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useBatchTaskStore } from './store/useBatchTaskStore';
+import { useWorkbenchStore } from './store/useWorkbenchStore';
 import { AppShell } from './components/AppShell';
 import { RouteSkeleton } from './components/RouteSkeleton';
 import { ToastProvider, TooltipProvider } from './components/ui';
@@ -58,6 +59,21 @@ const DataPage = lazyPreloadable(() =>
 const SettingsPage = lazyPreloadable(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
+const WorkbenchCanvasPage = lazyPreloadable(() =>
+  import('./pages/WorkbenchCanvasPage').then((m) => ({ default: m.WorkbenchCanvasPage }))
+);
+const VideoDownloaderView = lazyPreloadable(() =>
+  import('./pages/VideoDownloaderView').then((m) => ({ default: m.VideoDownloaderView }))
+);
+const CloudDriveView = lazyPreloadable(() =>
+  import('./pages/CloudDriveView').then((m) => ({ default: m.CloudDriveView }))
+);
+const WorkbenchTransfersView = lazyPreloadable(() =>
+  import('./pages/WorkbenchPluginsView').then((m) => ({ default: m.WorkbenchTransfersView }))
+);
+const WorkbenchPluginsView = lazyPreloadable(() =>
+  import('./pages/WorkbenchPluginsView').then((m) => ({ default: m.WorkbenchPluginsView }))
+);
 const QuickCreateModal = lazy(() =>
   import('./components/QuickCreateModal').then((m) => ({ default: m.QuickCreateModal }))
 );
@@ -83,6 +99,8 @@ const BatchProgressPill = lazy(() =>
 const RouteFallback: React.FC = () => <RouteSkeleton />;
 
 const PageRouter: React.FC = () => {
+  const space = useAppStore((s) => s.space);
+  const workbenchView = useAppStore((s) => s.workbenchView);
   const page = useAppStore((s) => s.page);
   const loading = useAppStore((s) => s.loading);
   const error = useAppStore((s) => s.error);
@@ -108,6 +126,18 @@ const PageRouter: React.FC = () => {
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (space === 'workbench') {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        {workbenchView === 'canvas' && <WorkbenchCanvasPage />}
+        {workbenchView === 'video-downloader' && <VideoDownloaderView />}
+        {workbenchView === 'cloud-drive' && <CloudDriveView />}
+        {workbenchView === 'transfers' && <WorkbenchTransfersView />}
+        {workbenchView === 'plugins' && <WorkbenchPluginsView />}
+      </Suspense>
     );
   }
 
@@ -157,11 +187,23 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
+    let wbCleanup: (() => void) | undefined;
     let prefetchTimer: number | undefined;
+    void useWorkbenchStore
+      .getState()
+      .subscribeEvents()
+      .then((fn) => {
+        wbCleanup = fn;
+      });
     void init().then((fn) => {
       cleanup = fn;
       // Idle warm-up of high-frequency routes after cold start settles (0 ms impact on startup P50)
       prefetchTimer = window.setTimeout(() => {
+        WorkbenchCanvasPage.preload();
+        VideoDownloaderView.preload();
+        CloudDriveView.preload();
+        WorkbenchTransfersView.preload();
+        WorkbenchPluginsView.preload();
         ProxiesPage.preload();
         AccountsPage.preload();
         DataPage.preload();
@@ -176,6 +218,7 @@ export const App: React.FC = () => {
     return () => {
       if (prefetchTimer !== undefined) window.clearTimeout(prefetchTimer);
       cleanup?.();
+      wbCleanup?.();
     };
   }, [init]);
 

@@ -411,6 +411,7 @@ pub struct BootstrapState {
     pub dpapi: DpapiStatus,
     pub recovery: Option<crate::core::model::LiveSession>,
     pub fingerprint_presets: Value,
+    pub workbench_plugins: Vec<crate::plugins::registry::WorkbenchPluginView>,
 }
 
 #[tauri::command]
@@ -425,6 +426,7 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
     let templates = lib.templates.iter().map(|t| t.masked()).collect();
     let prefs = lib.prefs.masked();
     drop(lib);
+    let workbench_plugins = state.workbench.read().unwrap().plugin_views();
 
     BootstrapState {
         version: env!("CARGO_PKG_VERSION"),
@@ -446,6 +448,7 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
         dpapi: state.dpapi_status(),
         recovery: state.recovery.lock().unwrap().clone(),
         fingerprint_presets: fingerprint::ui_presets(),
+        workbench_plugins,
     }
 }
 

@@ -1,16 +1,23 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
+  Blocks,
   Check,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   Cpu,
   Database,
+  Film,
   FolderKanban,
+  FolderOpen,
   Globe,
+  HardDrive,
   KeyRound,
   Keyboard,
+  LayoutDashboard,
   LayoutGrid,
   Minus,
   Palette,
@@ -23,11 +30,15 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { ThemeMode } from '../api/types';
-import { useAppStore, type NavPage } from '../store/useAppStore';
+import { useAppStore, type NavPage, type WorkbenchView } from '../store/useAppStore';
+import { useWorkbenchStore } from '../store/useWorkbenchStore';
+import { useWorkbenchCanvasStore } from '../store/useWorkbenchCanvasStore';
+import { formatDisplayPath } from '../utils/pathDisplay';
 import { cn } from '../lib/cn';
 import { isEditableElement, matchesShortcut, resolveShortcuts } from '../utils/shortcuts';
 import { BrandLogo } from './BrandLogo';
@@ -48,6 +59,14 @@ const PAGE_TITLES: Record<NavPage, string> = {
   api: 'API & AI MCP',
   data: '数据管理',
   settings: '软件设置',
+};
+
+const WORKBENCH_TITLES: Record<WorkbenchView, string> = {
+  canvas: '桌面画布',
+  'video-downloader': '视频下载',
+  'cloud-drive': '网盘下载',
+  transfers: '统一传输队列',
+  plugins: '插件与模块管理',
 };
 
 const SYS_PAGES: NavPage[] = ['kernels', 'data', 'api', 'settings'];
@@ -118,7 +137,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [quickRunOpen, setQuickRunOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [sysGroupOpen, setSysGroupOpen] = useState<boolean>(loadSidebarSysOpen);
+  const [creatingBoard, setCreatingBoard] = useState(false);
+  const [newBoardName, setNewBoardName] = useState('');
 
+  const space = useAppStore((s) => s.space);
+  const workbenchView = useAppStore((s) => s.workbenchView);
   const page = useAppStore((s) => s.page);
   const editingProfileId = useAppStore((s) => s.editingProfileId);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
@@ -127,7 +150,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const resolvedDark = useAppStore((s) => s.resolvedDark);
   const reduceTransparency = useAppStore((s) => s.reduceTransparency);
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
-  const version = useAppStore((s) => s.bootstrap?.version ?? '3.0.1');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '3.1.0');
   const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
   const detectedEngines = useAppStore((s) => s.bootstrap?.detectedEngines);
   const controlApiRunning = useAppStore((s) => Boolean(s.bootstrap?.controlApi.running));
@@ -146,6 +169,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const extensionsCount = useAppStore((s) => s.bootstrap?.extensions.length ?? 0);
   const unreadActivities = useAppStore((s) => s.bootstrap?.unreadActivities ?? 0);
 
+  const setSpace = useAppStore((s) => s.setSpace);
+  const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
   const setPage = useAppStore((s) => s.setPage);
   const openQuickCreate = useAppStore((s) => s.openQuickCreate);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
@@ -155,6 +180,26 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
   const setThemeMode = useAppStore((s) => s.setThemeMode);
   const setReduceTransparency = useAppStore((s) => s.setReduceTransparency);
+
+  const wbOverview = useWorkbenchStore((s) => s.overview);
+  const wbLayout = useWorkbenchCanvasStore((s) => s.layout);
+  const setActiveBoard = useWorkbenchCanvasStore((s) => s.setActiveBoard);
+  const createBoard = useWorkbenchCanvasStore((s) => s.createBoard);
+  const deleteBoard = useWorkbenchCanvasStore((s) => s.deleteBoard);
+  const setLibraryDrawerOpen = useWorkbenchCanvasStore((s) => s.setLibraryDrawerOpen);
+
+  const activeTransfersCount = useMemo(
+    () =>
+      (wbOverview?.transfers ?? []).filter(
+        (t) => t.status === 'running' || t.status === 'queued'
+      ).length,
+    [wbOverview?.transfers]
+  );
+
+  const activeBoard = useMemo(
+    () => wbLayout.boards.find((b) => b.id === wbLayout.activeBoardId) ?? wbLayout.boards[0],
+    [wbLayout.activeBoardId, wbLayout.boards]
+  );
 
   const shortcuts = useMemo(() => resolveShortcuts(prefsShortcuts), [prefsShortcuts]);
 
@@ -387,11 +432,71 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   };
 
   const pageTitle =
-    page === 'create'
-      ? editingProfileId > 0
-        ? `编辑窗口 #${editingProfileId}`
-        : '创建浏览器窗口'
-      : PAGE_TITLES[page];
+    space === 'workbench'
+      ? workbenchView === 'canvas'
+        ? `工作台 · ${activeBoard?.name ?? '主桌面'}`
+        : `工作台 · ${WORKBENCH_TITLES[workbenchView]}`
+      : page === 'create'
+        ? editingProfileId > 0
+          ? `编辑窗口 #${editingProfileId}`
+          : '创建浏览器窗口'
+        : PAGE_TITLES[page];
+
+  const wbModuleNav: Array<{
+    key: WorkbenchView;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeActive?: boolean;
+  }> = [
+    {
+      key: 'canvas',
+      label: '桌面画布',
+      icon: <LayoutDashboard size={15} strokeWidth={1.75} />,
+      badge: activeBoard?.widgets.length,
+    },
+    {
+      key: 'video-downloader',
+      label: '视频下载',
+      icon: <Film size={15} strokeWidth={1.75} />,
+    },
+    {
+      key: 'cloud-drive',
+      label: '网盘下载',
+      icon: <Cloud size={15} strokeWidth={1.75} />,
+    },
+    {
+      key: 'transfers',
+      label: '传输队列',
+      icon: <HardDrive size={15} strokeWidth={1.75} />,
+      badge:
+        activeTransfersCount > 0
+          ? activeTransfersCount
+          : (wbOverview?.transfers.length || 0) > 0
+            ? wbOverview?.transfers.length
+            : undefined,
+      badgeActive: activeTransfersCount > 0,
+    },
+    {
+      key: 'plugins',
+      label: '插件与模块',
+      icon: <Blocks size={15} strokeWidth={1.75} />,
+      badge: wbOverview?.plugins.length,
+    },
+  ];
+
+  const handleConfirmNewBoard = () => {
+    const clean = newBoardName.trim();
+    if (!clean) {
+      setCreatingBoard(false);
+      return;
+    }
+    const created = createBoard(clean);
+    setWorkbenchView('canvas');
+    setNewBoardName('');
+    setCreatingBoard(false);
+    toast.success(`已创建工作台画布「${created.name}」`);
+  };
 
   const appearanceContent = (
     <div data-testid="appearance-popover" className="w-[264px] flex flex-col gap-3">
@@ -510,93 +615,395 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           )}
         </div>
 
-        {/* Restrained Slate Cobalt Primary CTA */}
-        <div className={cn('shrink-0 pb-2.5 pt-1', sidebarCollapsed ? 'px-2.5' : 'px-3')}>
-          <Tooltip content={sidebarCollapsed ? '创建窗口 (Ctrl+N)' : undefined} side="right">
-            <button
-              type="button"
-              aria-label="创建窗口"
-              data-testid="sidebar-create-btn"
-              onClick={openQuickCreate}
-              className={cn(
-                'flex w-full items-center justify-center gap-1.5 rounded-[9px] bg-cta text-cta-fg font-medium',
-                'shadow-[var(--luma-inset-highlight)] transition-[background-color,transform] duration-140',
-                'hover:bg-cta-hover active:scale-[0.98] cursor-pointer select-none',
-                sidebarCollapsed ? 'h-8 px-0' : 'h-8 px-3 text-[12.5px]'
-              )}
-            >
-              <Plus size={15} strokeWidth={2.3} />
-              {!sidebarCollapsed && (
-                <>
-                  <span className="flex-1 text-left">创建窗口</span>
-                  <kbd className="rounded-[4px] bg-white/16 px-1 py-0 text-[10px] font-mono opacity-90">
-                    {shortcuts.newProfile}
-                  </kbd>
-                </>
-              )}
-            </button>
-          </Tooltip>
-        </div>
-
-        {/* Nav Scroll Area: Top 5 High-Frequency + Collapsible System & Tools */}
-        <nav
-          aria-label="主导航"
-          className={cn(
-            'flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5',
-            sidebarCollapsed ? 'px-2' : 'px-2.5'
-          )}
-        >
-          {primaryNav.map(renderNavItem)}
-
-          <div className="my-2 mx-1 h-px bg-hairline" />
-
+        {/* Dual-Space Isolated Switcher: Browser vs Personal Modular Workbench */}
+        <div className={cn('shrink-0 pb-2 pt-0.5', sidebarCollapsed ? 'px-2' : 'px-3')}>
           {sidebarCollapsed ? (
-            systemNav.map(renderNavItem)
-          ) : (
-            <div className="flex flex-col gap-0.5">
+            <Tooltip
+              content={space === 'browser' ? '切换到个人工作台' : '切回浏览器空间'}
+              side="right"
+            >
               <button
                 type="button"
-                data-testid="sidebar-sys-toggle"
-                aria-expanded={sysGroupOpen}
-                onClick={toggleSysGroup}
-                className="flex w-full items-center justify-between gap-1 rounded-[7px] px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted hover:bg-hover/60 hover:text-ink-secondary transition-colors cursor-pointer select-none"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  {sysGroupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <span>系统与工具</span>
-                </span>
-                {!sysGroupOpen && controlApiRunning && (
-                  <span className="rounded bg-success-soft px-1 text-[9.5px] font-semibold text-success">
-                    API
-                  </span>
+                data-testid="space-switcher-collapsed"
+                aria-label={space === 'browser' ? '切换到个人工作台' : '切回浏览器空间'}
+                onClick={() => setSpace(space === 'browser' ? 'workbench' : 'browser')}
+                className={cn(
+                  'flex h-8 w-full items-center justify-center rounded-[8px] border transition-colors cursor-pointer',
+                  space === 'workbench'
+                    ? 'border-accent/40 bg-accent-soft text-accent'
+                    : 'border-hairline bg-canvas/80 text-ink-secondary hover:text-ink'
                 )}
+              >
+                {space === 'workbench' ? <LayoutDashboard size={15} /> : <Globe size={15} />}
               </button>
-              {sysGroupOpen && (
-                <div className="flex flex-col gap-0.5">{systemNav.map(renderNavItem)}</div>
-              )}
+            </Tooltip>
+          ) : (
+            <div
+              data-testid="space-switcher"
+              role="tablist"
+              aria-label="空间切换"
+              className="grid grid-cols-2 gap-0.5 rounded-[9px] bg-subtle/90 border border-hairline p-[3px]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={space === 'browser'}
+                data-testid="space-browser-btn"
+                onClick={() => setSpace('browser')}
+                className={cn(
+                  'inline-flex h-[26px] items-center justify-center gap-1.5 rounded-[6px] text-[12px] font-medium transition-all cursor-pointer select-none',
+                  space === 'browser'
+                    ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
+                    : 'text-ink-secondary hover:text-ink border border-transparent'
+                )}
+              >
+                <Globe size={13} className={space === 'browser' ? 'text-accent' : 'text-ink-muted'} />
+                <span>浏览器</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={space === 'workbench'}
+                data-testid="space-workbench-btn"
+                onClick={() => setSpace('workbench')}
+                className={cn(
+                  'inline-flex h-[26px] items-center justify-center gap-1.5 rounded-[6px] text-[12px] font-medium transition-all cursor-pointer select-none',
+                  space === 'workbench'
+                    ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
+                    : 'text-ink-secondary hover:text-ink border border-transparent'
+                )}
+              >
+                <LayoutDashboard
+                  size={13}
+                  className={space === 'workbench' ? 'text-accent' : 'text-ink-muted'}
+                />
+                <span>工作台</span>
+              </button>
             </div>
           )}
-        </nav>
+        </div>
 
-        {/* Sidebar Footer (Single expand button lives in titlebar when collapsed — zero duplicates!) */}
-        {!sidebarCollapsed && (
-          <div className="shrink-0 py-2.5 px-2.5">
-            <div className="rounded-[10px] bg-canvas/80 border border-hairline px-2.5 py-2 flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
-                  <ShieldCheck size={12.5} className="text-success shrink-0" />
-                  <span>DPAPI 硬件加密</span>
-                </span>
-                <span className="tabular-nums text-ink-muted font-mono text-[10.5px]">
-                  v{version}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 text-[11px] min-w-0">
-                <span className="h-1.5 w-1.5 rounded-full bg-success shrink-0" />
-                <span className="truncate text-ink-muted">{readyKernelLabel}</span>
-              </div>
+        {space === 'browser' ? (
+          <>
+            {/* Restrained Slate Cobalt Primary CTA */}
+            <div className={cn('shrink-0 pb-2.5 pt-0.5', sidebarCollapsed ? 'px-2.5' : 'px-3')}>
+              <Tooltip content={sidebarCollapsed ? '创建窗口 (Ctrl+N)' : undefined} side="right">
+                <button
+                  type="button"
+                  aria-label="创建窗口"
+                  data-testid="sidebar-create-btn"
+                  onClick={openQuickCreate}
+                  className={cn(
+                    'flex w-full items-center justify-center gap-1.5 rounded-[9px] bg-cta text-cta-fg font-medium',
+                    'shadow-[var(--luma-inset-highlight)] transition-[background-color,transform] duration-140',
+                    'hover:bg-cta-hover active:scale-[0.98] cursor-pointer select-none',
+                    sidebarCollapsed ? 'h-8 px-0' : 'h-8 px-3 text-[12.5px]'
+                  )}
+                >
+                  <Plus size={15} strokeWidth={2.3} />
+                  {!sidebarCollapsed && (
+                    <>
+                      <span className="flex-1 text-left">创建窗口</span>
+                      <kbd className="rounded-[4px] bg-white/16 px-1 py-0 text-[10px] font-mono opacity-90">
+                        {shortcuts.newProfile}
+                      </kbd>
+                    </>
+                  )}
+                </button>
+              </Tooltip>
             </div>
-          </div>
+
+            {/* Nav Scroll Area: Top 5 High-Frequency + Collapsible System & Tools */}
+            <nav
+              aria-label="浏览器主导航"
+              className={cn(
+                'flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5',
+                sidebarCollapsed ? 'px-2' : 'px-2.5'
+              )}
+            >
+              {primaryNav.map(renderNavItem)}
+
+              <div className="my-2 mx-1 h-px bg-hairline" />
+
+              {sidebarCollapsed ? (
+                systemNav.map(renderNavItem)
+              ) : (
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="sidebar-sys-toggle"
+                    aria-expanded={sysGroupOpen}
+                    onClick={toggleSysGroup}
+                    className="flex w-full items-center justify-between gap-1 rounded-[7px] px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted hover:bg-hover/60 hover:text-ink-secondary transition-colors cursor-pointer select-none"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {sysGroupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <span>系统与工具</span>
+                    </span>
+                    {!sysGroupOpen && controlApiRunning && (
+                      <span className="rounded bg-success-soft px-1 text-[9.5px] font-semibold text-success">
+                        API
+                      </span>
+                    )}
+                  </button>
+                  {sysGroupOpen && (
+                    <div className="flex flex-col gap-0.5">{systemNav.map(renderNavItem)}</div>
+                  )}
+                </div>
+              )}
+            </nav>
+
+            {/* Browser Sidebar Footer */}
+            {!sidebarCollapsed && (
+              <div className="shrink-0 py-2.5 px-2.5">
+                <div className="rounded-[10px] bg-canvas/80 border border-hairline px-2.5 py-2 flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
+                      <ShieldCheck size={12.5} className="text-success shrink-0" />
+                      <span>DPAPI 硬件加密</span>
+                    </span>
+                    <span className="tabular-nums text-ink-muted font-mono text-[10.5px]">
+                      v{version}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] min-w-0">
+                    <span className="h-1.5 w-1.5 rounded-full bg-success shrink-0" />
+                    <span className="truncate text-ink-muted">{readyKernelLabel}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {/* Independent Personal Workbench Sidebar */}
+            <div className={cn('shrink-0 pb-2.5 pt-0.5', sidebarCollapsed ? 'px-2.5' : 'px-3')}>
+              <Tooltip content={sidebarCollapsed ? '添加桌面小组件' : undefined} side="right">
+                <button
+                  type="button"
+                  aria-label="添加小组件"
+                  data-testid="wb-sidebar-add-widget-btn"
+                  onClick={() => {
+                    setWorkbenchView('canvas');
+                    setLibraryDrawerOpen(true);
+                  }}
+                  className={cn(
+                    'flex w-full items-center justify-center gap-1.5 rounded-[9px] bg-cta text-cta-fg font-medium',
+                    'shadow-[var(--luma-inset-highlight)] transition-[background-color,transform] duration-140',
+                    'hover:bg-cta-hover active:scale-[0.98] cursor-pointer select-none',
+                    sidebarCollapsed ? 'h-8 px-0' : 'h-8 px-3 text-[12.5px]'
+                  )}
+                >
+                  <Plus size={15} strokeWidth={2.3} />
+                  {!sidebarCollapsed && <span className="flex-1 text-left">添加小组件</span>}
+                </button>
+              </Tooltip>
+            </div>
+
+            <nav
+              aria-label="工作台导航"
+              className={cn(
+                'flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5',
+                sidebarCollapsed ? 'px-2' : 'px-2.5'
+              )}
+            >
+              {/* Multi-Board Switcher */}
+              {!sidebarCollapsed && (
+                <div className="flex flex-col gap-0.5 pb-1">
+                  <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted">
+                    <span>我的画布桌面</span>
+                    <button
+                      type="button"
+                      data-testid="wb-new-board-btn"
+                      aria-label="新建画布"
+                      onClick={() => setCreatingBoard((v) => !v)}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
+                    >
+                      <Plus size={12.5} />
+                    </button>
+                  </div>
+
+                  {creatingBoard && (
+                    <div className="px-1 pb-1 flex items-center gap-1">
+                      <input
+                        type="text"
+                        autoFocus
+                        data-testid="wb-new-board-input"
+                        placeholder="画布名称..."
+                        value={newBoardName}
+                        onChange={(e) => setNewBoardName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleConfirmNewBoard();
+                          if (e.key === 'Escape') {
+                            setCreatingBoard(false);
+                            setNewBoardName('');
+                          }
+                        }}
+                        className="h-7 flex-1 min-w-0 rounded-[7px] border border-accent bg-canvas px-2 text-[12px] text-ink outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleConfirmNewBoard}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-accent text-accent-fg cursor-pointer"
+                      >
+                        <Check size={13} />
+                      </button>
+                    </div>
+                  )}
+
+                  {wbLayout.boards.map((board) => {
+                    const active =
+                      workbenchView === 'canvas' && wbLayout.activeBoardId === board.id;
+                    return (
+                      <div
+                        key={board.id}
+                        className={cn(
+                          'group relative flex items-center gap-1 rounded-[8px] pr-1 transition-colors',
+                          active
+                            ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
+                            : 'text-ink-secondary border border-transparent hover:bg-hover/70 hover:text-ink'
+                        )}
+                      >
+                        {active && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`sidebar-board-${board.id}`}
+                          onClick={() => {
+                            setActiveBoard(board.id);
+                            setWorkbenchView('canvas');
+                          }}
+                          className="flex h-8 flex-1 min-w-0 items-center gap-2 px-2.5 text-[12.5px] font-medium cursor-pointer"
+                        >
+                          <LayoutDashboard
+                            size={14}
+                            className={active ? 'text-accent shrink-0' : 'text-ink-muted shrink-0'}
+                          />
+                          <span className="flex-1 truncate text-left">{board.name}</span>
+                          <span className="tabular-nums rounded-[5px] bg-subtle px-1.5 py-[1px] text-[10.5px] font-semibold text-ink-muted">
+                            {board.widgets.length}
+                          </span>
+                        </button>
+                        {wbLayout.boards.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`删除画布${board.name}`}
+                            onClick={() => {
+                              deleteBoard(board.id);
+                              toast.info(`已删除画布「${board.name}」`);
+                            }}
+                            className="hidden group-hover:inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
+                          >
+                            <Trash2 size={11.5} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div className="my-2 mx-1 h-px bg-hairline" />
+                  <div className="px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted">
+                    独立专业模块
+                  </div>
+                </div>
+              )}
+
+              {/* Workbench Standalone Module Links */}
+              {wbModuleNav.map((item) => {
+                const active = workbenchView === item.key;
+                const btn = (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-wb-nav={item.key}
+                    aria-label={item.label}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => setWorkbenchView(item.key)}
+                    className={cn(
+                      'group relative flex w-full items-center gap-2.5 rounded-[8px] text-[12.5px] font-medium',
+                      'transition-[background-color,color] duration-140 ease-[var(--luma-ease)] cursor-pointer select-none',
+                      sidebarCollapsed ? 'h-9 justify-center px-0' : 'h-8 px-2.5',
+                      active
+                        ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
+                        : 'text-ink-secondary border border-transparent hover:bg-hover/70 hover:text-ink'
+                    )}
+                  >
+                    {active && !sidebarCollapsed && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
+                      />
+                    )}
+                    <span
+                      className={cn(
+                        'inline-flex shrink-0 items-center transition-colors',
+                        active ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'
+                      )}
+                    >
+                      {item.icon}
+                    </span>
+                    {!sidebarCollapsed && (
+                      <>
+                        <span className="flex-1 truncate text-left">{item.label}</span>
+                        {item.badge !== undefined && (
+                          <span
+                            className={cn(
+                              'tabular-nums rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-semibold',
+                              item.badgeActive
+                                ? 'bg-accent-soft text-accent'
+                                : 'bg-subtle text-ink-muted'
+                            )}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                );
+                return sidebarCollapsed ? (
+                  <Tooltip key={item.key} content={item.label} side="right">
+                    {btn}
+                  </Tooltip>
+                ) : (
+                  btn
+                );
+              })}
+            </nav>
+
+            {/* Workbench Sidebar Footer */}
+            {!sidebarCollapsed && (
+              <div className="shrink-0 py-2.5 px-2.5 flex flex-col gap-1.5">
+                <div className="rounded-[10px] bg-canvas/80 border border-hairline px-2.5 py-2 flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
+                      <FolderOpen size={12} className="text-accent shrink-0" />
+                      <span>默认保存目录</span>
+                    </span>
+                    <span className="tabular-nums text-ink-muted font-mono text-[10.5px]">
+                      v{version}
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] font-mono text-ink-muted">
+                    {formatDisplayPath(wbOverview?.downloadDir)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="wb-back-to-browser-btn"
+                  onClick={() => setSpace('browser')}
+                  className="flex h-7 w-full items-center justify-center gap-1.5 rounded-[8px] border border-hairline bg-subtle/60 text-[11.5px] font-medium text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
+                >
+                  <ArrowLeft size={12.5} />
+                  <span>切回浏览器空间</span>
+                </button>
+              </div>
+            )}
+          </>
         )}
       </aside>
 
@@ -632,7 +1039,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {runningCount > 0 && (
+            {space === 'workbench' && activeTransfersCount > 0 && (
+              <button
+                type="button"
+                data-testid="topbar-transfers-pill"
+                onClick={() => setWorkbenchView('transfers')}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-accent-soft border border-accent/25 px-2.5 text-[11.5px] font-semibold text-accent hover:brightness-95 transition-all cursor-pointer tabular-nums"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+                <span>{activeTransfersCount} 下载中</span>
+              </button>
+            )}
+
+            {space === 'browser' && runningCount > 0 && (
               <Popover
                 open={quickRunOpen}
                 onOpenChange={setQuickRunOpen}
@@ -675,23 +1094,25 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </kbd>
             </button>
 
-            <Tooltip content="前往内核中心管理 Fingerprint-Chromium 与 Camoucat">
-              <button
-                type="button"
-                data-testid="topbar-kernel-pill"
-                aria-label="内核中心状态"
-                onClick={() => setPage('kernels')}
-                className="hidden lg:inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-canvas/80 border border-hairline px-2 text-[11.5px] text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
-              >
-                <span
-                  className={cn(
-                    'h-1.5 w-1.5 rounded-full shrink-0',
-                    kernelReady ? 'bg-success' : 'bg-danger'
-                  )}
-                />
-                <span className="max-w-[130px] truncate">{readyKernelLabel}</span>
-              </button>
-            </Tooltip>
+            {space === 'browser' && (
+              <Tooltip content="前往内核中心管理 Fingerprint-Chromium 与 Camoucat">
+                <button
+                  type="button"
+                  data-testid="topbar-kernel-pill"
+                  aria-label="内核中心状态"
+                  onClick={() => setPage('kernels')}
+                  className="hidden lg:inline-flex h-7 items-center gap-1.5 rounded-[8px] bg-canvas/80 border border-hairline px-2 text-[11.5px] text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
+                >
+                  <span
+                    className={cn(
+                      'h-1.5 w-1.5 rounded-full shrink-0',
+                      kernelReady ? 'bg-success' : 'bg-danger'
+                    )}
+                  />
+                  <span className="max-w-[130px] truncate">{readyKernelLabel}</span>
+                </button>
+              </Tooltip>
+            )}
 
             {/* Single Unified Appearance Switcher (4 Themes + Reduce Transparency) */}
             <Popover

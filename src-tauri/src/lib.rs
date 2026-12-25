@@ -5,6 +5,7 @@ pub mod commands;
 pub mod core;
 pub mod extensions;
 pub mod network;
+pub mod plugins;
 
 use crate::browser::win32_layout;
 use crate::core::state::AppState;
@@ -369,6 +370,33 @@ pub fn run() {
             commands::api::rotate_control_api_token,
             commands::api::copy_control_api_token,
             commands::api::get_mcp_config_snippet,
+            // Personal Workbench Plugin Center, Video Downloader, Cloud Drive Hub & Transfers
+            commands::workbench::get_workbench_state,
+            commands::workbench::set_workbench_plugin_enabled,
+            commands::workbench::set_workbench_plugin_pinned,
+            commands::workbench::save_custom_workbench_plugin,
+            commands::workbench::import_local_workbench_plugin,
+            commands::workbench::remove_workbench_plugin,
+            commands::workbench::set_workbench_download_dir,
+            commands::workbench::open_workbench_plugin_url,
+            commands::workbench::detect_media_engine,
+            commands::workbench::install_or_update_yt_dlp,
+            commands::workbench::cancel_yt_dlp_install,
+            commands::workbench::parse_media_url,
+            commands::workbench::start_media_download,
+            commands::workbench::parse_cloud_links,
+            commands::workbench::probe_cloud_direct_link,
+            commands::workbench::save_cloud_bookmark,
+            commands::workbench::delete_cloud_bookmark,
+            commands::workbench::set_cloud_drive_profile,
+            commands::workbench::start_direct_download,
+            commands::workbench::list_transfers,
+            commands::workbench::cancel_transfer,
+            commands::workbench::retry_transfer,
+            commands::workbench::remove_transfer,
+            commands::workbench::clear_finished_transfers,
+            commands::workbench::open_transfer_location,
+            commands::workbench::save_workbench_canvas_layout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaBrowse");

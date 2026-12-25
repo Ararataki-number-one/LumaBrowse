@@ -132,48 +132,45 @@ pub async fn probe_proxy(proxy_str: &str, timeout_secs: u64) -> ProbeResult {
     let key = address::proxy_probe_key(proxy_str);
     let started = Instant::now();
 
-    let bridge = if !proxy_str.is_empty() {
-        match ProxyBridge::start(proxy_str) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                return ProbeResult {
-                    address_key: key,
-                    ok: false,
-                    at: now(),
-                    error: e.to_string(),
-                    ..Default::default()
-                };
-            }
+    // Always route through a short-lived local ProxyBridge:
+    // - Explicit proxy: strictly isolated through that HTTP/SOCKS5 proxy (never falls back to system proxy)
+    // - Direct (""): automatically follows Windows system proxy when enabled and falls back to direct TCP
+    let bridge = match ProxyBridge::start(proxy_str) {
+        Ok(b) => b,
+        Err(e) => {
+            return ProbeResult {
+                address_key: key,
+                ok: false,
+                at: now(),
+                error: e.to_string(),
+                ..Default::default()
+            };
         }
-    } else {
-        None
     };
 
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(timeout_secs.min(6)))
-        .user_agent("LumaBrowse/2.0");
+        .user_agent("LumaBrowse/3.1");
 
-    if let Some(ref b) = bridge {
-        match reqwest::Proxy::all(b.local_url()) {
-            Ok(p) => builder = builder.proxy(p),
-            Err(e) => {
-                return ProbeResult {
-                    address_key: key,
-                    ok: false,
-                    at: now(),
-                    error: format!("本地代理桥配置失败: {e}"),
-                    ..Default::default()
-                };
-            }
+    match reqwest::Proxy::all(bridge.local_url()) {
+        Ok(p) => builder = builder.proxy(p),
+        Err(e) => {
+            bridge.shutdown();
+            return ProbeResult {
+                address_key: key,
+                ok: false,
+                at: now(),
+                error: format!("本地代理桥配置失败: {e}"),
+                ..Default::default()
+            };
         }
-    } else {
-        builder = builder.no_proxy();
     }
 
     let client = match builder.build() {
         Ok(c) => c,
         Err(e) => {
+            bridge.shutdown();
             return ProbeResult {
                 address_key: key,
                 ok: false,
@@ -217,9 +214,7 @@ pub async fn probe_proxy(proxy_str: &str, timeout_secs: u64) -> ProbeResult {
         }
     };
 
-    if let Some(b) = bridge {
-        b.shutdown();
-    }
+    bridge.shutdown();
     final_res.address_key = key;
     final_res.ms = started.elapsed().as_millis() as u64;
     final_res
