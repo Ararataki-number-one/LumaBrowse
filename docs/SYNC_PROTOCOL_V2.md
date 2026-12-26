@@ -306,6 +306,8 @@ lumapocket://pair/v2?node=<IrohNodeIdBase32>&code=<32字符一次性CSPRNG配对
 
 ## 7. Phase 4 · 实时互联、云备份与 AI 额度
 
+本节对应 [LumaBrowse v3.5.0](releases/v3.5.0.md) 与 [PocketChat v4.8.0-chromium](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.8.0-chromium)。升级后两端自动备份仍默认关闭。确认云端恢复时，无论是否勾选单独环境，顶层全局账号和删除标记都会合并。请在操作前核对预览。
+
 ### 7.1 可信事件流
 
 两端通过 `device.info` 的 `capabilities` 与 `capabilityMap` 声明 `events_stream` 和 `ai_quota_radar`。ALPN `/lumapocket/events/1` 使用已有 Iroh 身份和受信设备表。未配对的连接会收到 403。取消信任后，已有订阅也不能再读取下一条事件。

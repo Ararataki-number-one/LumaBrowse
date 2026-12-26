@@ -2,6 +2,13 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.5.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 4)
+
+- Added authenticated bidirectional event subscriptions, automatic completion notifications and requester-bound download tickets. PocketChat can send a public link back to its synced desktop browser. Apollo now distinguishes LAN and supported private overlay networks.
+- Cloud snapshots now include global credentials, 2FA and deletion records. Confirming restore merges the global vault alongside selected environments. Optional HTTPS auto-backup waits 15 seconds after changes and attempts a final upload at exit. Uploads replace the previous snapshot.
+- Added the AI quota panel and optional workbench widget. Probes use documented provider endpoints and response headers. Browser timers are manual. The loopback gateway is off by default and requires a local bearer token and explicit confirmation. Failover requires independently authorized, compatible upstreams in the same group. Respect provider-wide limits and cooldowns.
+- Added build-time Rust source-path remapping and UTF-8 / UTF-16 LE / UTF-16 BE privacy checks for binaries and ZIP entries. The Windows build now rejects packages containing local build paths.
+
 ## [v3.4.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 3)
 
 - Added window status, open, close, proxy switching and arrangement for trusted PocketChat peers. The local Control API remains loopback-only. Window summaries omit proxy credentials and strip paths and queries from tab URLs.
