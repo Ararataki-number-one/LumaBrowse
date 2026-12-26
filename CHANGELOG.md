@@ -2,6 +2,13 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.6.0] - 2026-12-27 (LumaPocket Sync v2.0 Phase 5)
+
+- Added model prefix routing, daily request and failover counts, provider-reported token usage, latency metrics and local cooldown controls. The setup guide copies CLI and SDK snippets on request. Provider retry limits remain in force.
+- Added opt-in AI account backups with a second age envelope. Restored accounts start disabled. Local gateway tokens and usage history stay on the desktop.
+- Paired phones can check up to ten synced proxy routes and open up to six windows in a group. Diagnostics probe four authenticated channels without displacing event subscriptions. Reset retains the event cursor and retries failed checks once.
+- Windows update highlights are shown as plain text. Optional install on exit verifies the package and its file manifest, waits for shutdown, then replaces files with rollback on failure and no automatic restart.
+
 ## [v3.5.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 4)
 
 - Added authenticated bidirectional event subscriptions, automatic completion notifications and requester-bound download tickets. PocketChat can send a public link back to its synced desktop browser. Apollo now distinguishes LAN and supported private overlay networks.

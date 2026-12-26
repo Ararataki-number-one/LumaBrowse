@@ -1,9 +1,9 @@
 {
-  "version": "3.5.0",
-  "tag": "v3.5.0",
-  "publishedAt": "2026-12-26T12:47:05Z",
-  "notes": "# LumaBrowse v3.5.0 · 实时互联与 AI 额度雷达\nWindows 10 / 11 x64 便携版。搭配 [PocketChat v4.8.0](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.8.0-chromium) 使用。\n## 手机互联\n- 受信设备通过 Iroh 订阅实时事件。手机委托下载时可选择自动拉回，任务完成后仅向提交设备发送下载票据，接收端校验 SHA-256。\n- 从手机互通浏览器将公开网页交给对应的已同步电脑窗口打开。Apollo 地址分为局域网、Tailscale、ZeroTier 和 WireGuard，远程串流仍需自行配置组网和伴侣配对。\n## AI 额度与切换\n- 从侧栏打开「AI 额度与切号」，或在工作台按需添加同名组件。额度来自服务商的公开接口和响应头。OpenRouter 显示单个密钥的限额，未提供总量的服务仅显示可用性或已知余额。浏览器账号使用手动计时。\n- 本机网关默认关闭，仅监听 127.0.0.1，使用独立 Bearer 令牌。启用后，请求内容可能发送给同组、同协议的其他上游。只使用获独立授权且允许故障转移的服务，遵守共享限额和冷却期。密钥与令牌由 Windows DPAPI 保护。\n## 云端恢复范围变更\n- 云快照现在包含全局账号、2FA 和删除标记。确认恢复会合并全局凭据库，即使未选择任何环境。请先检查预览并保留本地备份。\n- 云同步和自动备份默认关闭。启用自动备份需要 HTTPS 存储和独立口令，修改后等待 15 秒上传，退出时尝试提交剩余修改。上传会覆盖上一份快照。多端编辑前先拉取最新数据，另行保管口令。\n## 安装与校验\n下载 `LumaBrowse-v3.5.0-Windows-x64.zip` 和 `SHA256SUMS.txt`，用 `Get-FileHash .\\LumaBrowse-v3.5.0-Windows-x64.zip -Algorithm SHA256` 对照第一行摘要。解压后运行 `LumaBrowse.exe`。已有用户也可在应用内检查更新。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.5.0/LumaBrowse-v3.5.0-Windows-x64.zip",
-  "sha256": "3296f734454007aeac2003cc81022182eb86116de530eead1ccb54c7130f81f9",
-  "sizeBytes": 11853342
+  "version": "3.6.0",
+  "tag": "v3.6.0",
+  "publishedAt": "2026-12-26T16:17:38Z",
+  "notes": "# LumaBrowse v3.6.0 · 模型路由、互联诊断与退出更新\n面向 Windows 10 / 11 x64。配合 [PocketChat v4.9.0](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.9.0-chromium) 使用。\n## 一台电脑上的环境管理\n- 配对手机可按名称或分组查找环境。远程代理体检只检查已同步的有效环境，一次最多 10 个，每个最多等待 4 秒。\n- 按组打开时每次最多启动 6 个已同步窗口。按组关闭只影响组内已同步的运行窗口。\n- 从「手机互联」一键实测 RPC、事件、代理和文件四条加密通道，查看路径和延迟，必要时重置备用连接并刷新地址。诊断保留现有推送，不读取文件，也不建立实际代理出口。重置后仅复测失败通道一次。\n## AI 额度雷达\n- API 账号支持逗号分隔的模型前缀，留空表示不限。按电脑本地日期统计请求、切换和上游报告的 Token 用量，分账号显示平均延迟，不保存提示词。解除本地冷却后仍需遵守服务商重试时间。\n- 网关默认关闭。仅在同组、同协议且已获独立授权的上游之间进行故障转移。接入指南可一键复制 OpenAI、Anthropic、Codex CLI 或 cURL 配置，不修改外部文件。令牌可能进入剪贴板与命令行历史，请勿分享。\n- 云备份新增独立的「加密备份 AI 账号池」，默认关闭。开启后，账号条目使用同一备份口令再次加密，不包含本机网关令牌。从备份新导入的账号默认停用。上传会替换原快照，多设备编辑前请先拉取，并单独保存备份和口令。\n## 退出更新\n更新卡片可直接查看发布摘要。选择「后台下载，退出软件时自动完成替换」后，仅在本次运行中且下载校验通过时生效。正常退出后复核文件清单并尝试替换，不主动重新启动，遇到异常按本次记录回滚。\n## 安装与校验\n下载 `LumaBrowse-v3.6.0-Windows-x64.zip` 和 `SHA256SUMS.txt`，用 PowerShell 的 `Get-FileHash .\\LumaBrowse-v3.6.0-Windows-x64.zip -Algorithm SHA256` 对照首行摘要，解压后运行 `LumaBrowse.exe`。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.0/LumaBrowse-v3.6.0-Windows-x64.zip",
+  "sha256": "4a97744e632f2f1839cdf323c50307714df800a79b8bbf67976d288116046637",
+  "sizeBytes": 11953256
 }
