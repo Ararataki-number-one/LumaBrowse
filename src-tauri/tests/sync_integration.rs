@@ -1680,10 +1680,46 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
 }
 
 #[tokio::test]
+async fn resetting_subscriptions_does_not_repeat_workbench_updates() -> SyncResult<()> {
+    let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let emit: lumabrowse_lib::sync::SyncEventEmitter = Arc::new(move |name, value| {
+        if name == "sync-peer-event" {
+            let _ = tx.send(value);
+        }
+    });
+    let (a, host, b, phone) = start_mutually_paired_nodes(&base, Some(emit), None).await?;
+    b.sync
+        .events
+        .publish(None, "workbench", "workbench_updated", json!({}));
+    let first = tokio::time::timeout(Duration::from_secs(6), rx.recv())
+        .await?
+        .unwrap();
+    assert_eq!(first["kind"], "workbench_updated");
+    let d = lumabrowse_lib::sync::diagnostics::run(&a, None, true).await?;
+    assert_eq!(d["channels"][1]["ok"], true, "{d}");
+    b.sync
+        .events
+        .publish(None, "ai_quota", "quota_updated", json!({}));
+    let second = tokio::time::timeout(Duration::from_secs(6), rx.recv())
+        .await?
+        .unwrap();
+    assert_eq!(second["kind"], "quota_updated", "{second}");
+    assert_ne!(second["eventId"], first["eventId"]);
+    a.sync.stop().await;
+    b.sync.stop().await;
+    drop((host, phone, a, b));
+    let _ = fs::remove_dir_all(base);
+    Ok(())
+}
+
+#[tokio::test]
 async fn events_two_way_and_scoped_replay() -> SyncResult<()> {
     use lumabrowse_lib::sync::events::subscribe;
     let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let (a, host, b, phone) = start_mutually_paired_nodes(&base, None, None).await?;
+    // Keep a real stream open while diagnostics run in the same direction.
+    let (_ba, mut reverse) = subscribe(&host, phone.node_id(), 0).await?;
     for reset in [false, true] {
         let d = lumabrowse_lib::sync::diagnostics::run(&a, None, reset).await?;
         assert_eq!(d["relayStatus"], "disabled");
@@ -1695,10 +1731,20 @@ async fn events_two_way_and_scoped_replay() -> SyncResult<()> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|v| v["ok"] == true),
+                .all(|v| v["ok"] == true && v["attempts"] == 1),
             "{d}"
         );
         assert!(!d.to_string().contains(&host.node_id().to_string()));
+        b.sync.events.publish(
+            None,
+            "workbench",
+            "workbench_updated",
+            json!({"reset":reset}),
+        );
+        let event: serde_json::Value =
+            tokio::time::timeout(Duration::from_secs(4), read_json_frame(&mut reverse)).await??;
+        assert_eq!(event["kind"], "workbench_updated");
+        assert_eq!(event["payload"]["reset"], reset);
     }
     a.sync.events.publish(
         Some(host.node_id()),
@@ -1716,13 +1762,6 @@ async fn events_two_way_and_scoped_replay() -> SyncResult<()> {
     let event: serde_json::Value =
         tokio::time::timeout(Duration::from_secs(4), read_json_frame(&mut rx)).await??;
     assert_eq!(event["topic"], "ai_quota");
-    let (_ba, mut reverse) = subscribe(&host, phone.node_id(), 0).await?;
-    b.sync
-        .events
-        .publish(None, "workbench", "workbench_updated", json!({}));
-    let event: serde_json::Value =
-        tokio::time::timeout(Duration::from_secs(4), read_json_frame(&mut reverse)).await??;
-    assert_eq!(event["kind"], "workbench_updated");
     host.remove_trusted_peer(&phone.node_id())?;
     a.sync
         .events

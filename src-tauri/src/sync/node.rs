@@ -766,6 +766,7 @@ impl SyncShared {
 /// Running LumaPocket Sync v2.0 Iroh node.
 pub struct SyncNode {
     pub local_only: bool,
+    pub(super) inbound_events: Mutex<HashMap<EndpointId, super::events::Cursor>>,
     endpoint: Endpoint,
     shared: Arc<SyncShared>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
@@ -832,6 +833,7 @@ impl SyncNode {
 
         Ok(Self {
             local_only: config.local_only,
+            inbound_events: Mutex::default(),
             endpoint,
             shared,
             accept_task: Mutex::new(Some(handle)),
@@ -924,7 +926,9 @@ impl SyncNode {
 
     /// Removes a peer from the trusted whitelist and persists the update.
     pub fn remove_trusted_peer(&self, id: &EndpointId) -> SyncResult<bool> {
-        self.shared.remove_trusted_peer(id)
+        let removed = self.shared.remove_trusted_peer(id);
+        self.inbound_events.lock().unwrap().remove(id);
+        removed
     }
 
     /// Starts (or rotates) a 5-minute CSPRNG one-time pairing session and builds its QR URI.

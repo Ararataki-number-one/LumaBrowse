@@ -62,9 +62,24 @@ impl EventBus {
         let id = c.remote_id();
         let (mut send, mut recv) = timeout(Duration::from_secs(10), c.accept_bi()).await??;
         let hello: Value = timeout(Duration::from_secs(10), read_json_frame(&mut recv)).await??;
+        if !trusted() {
+            c.close(super::node::CLOSE_CODE_UNTRUSTED.into(), b"untrusted peer");
+            return Ok(());
+        }
+        // A diagnostic is never a subscription. Don't enter the replay or heartbeat path.
+        if hello == json!({"type":"probe"}) {
+            write_json_frame(
+                &mut send,
+                &json!({"ok":true,"type":"probe","alpn":"/lumapocket/events/1"}),
+            )
+            .await?;
+            send.finish()?;
+            // Keep the connection alive until the ACK is delivered or the peer disappears.
+            let _ = timeout(Duration::from_secs(6), send.stopped()).await;
+            return Ok(());
+        }
         let topics = hello["topics"].as_array().ok_or("no topics")?;
-        if !trusted()
-            || hello["type"] != "hello"
+        if hello["type"] != "hello"
             || topics.is_empty()
             || topics.len() > TOPICS.len()
             || !topics
@@ -146,11 +161,23 @@ pub async fn subscribe(
     }
     Ok((c, recv))
 }
+// Kept by the node across connection-pool resets, never persisted to disk.
+// sinceMs is inclusive. Deduplicate by eventId, including events in the same millisecond.
+#[derive(Default)]
+pub(super) struct Cursor {
+    since: i64,
+    seen: VecDeque<String>,
+}
+
 async fn watch(node: Arc<SyncNode>, id: EndpointId, emit: SyncEventEmitter) {
-    let mut since = 0;
     let mut delay = 1;
-    let mut seen = VecDeque::new();
     while node.is_trusted(&id) {
+        let since = node
+            .inbound_events
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map_or(0, |c| c.since);
         if let Ok(Ok((_connection, mut recv))) =
             timeout(Duration::from_secs(15), subscribe(&node, id, since)).await
         {
@@ -173,13 +200,6 @@ async fn watch(node: Arc<SyncNode>, id: EndpointId, emit: SyncEventEmitter) {
                 else {
                     continue;
                 };
-                if seen.iter().any(|s| s == event_id) {
-                    continue;
-                }
-                seen.push_back(event_id.to_owned());
-                if seen.len() > 256 {
-                    seen.pop_front();
-                }
                 let kind = event["kind"].as_str().unwrap_or_default();
                 if !matches!(
                     kind,
@@ -195,7 +215,21 @@ async fn watch(node: Arc<SyncNode>, id: EndpointId, emit: SyncEventEmitter) {
                     continue;
                 }
                 let ts = event["tsMs"].as_i64().unwrap_or_default();
-                since = since.max(ts);
+                {
+                    let mut cursors = node.inbound_events.lock().unwrap();
+                    if !node.is_trusted(&id) {
+                        return;
+                    }
+                    let cursor = cursors.entry(id).or_default();
+                    if cursor.seen.iter().any(|s| s == event_id) {
+                        continue;
+                    }
+                    cursor.since = cursor.since.max(ts);
+                    cursor.seen.push_back(event_id.to_owned());
+                    if cursor.seen.len() > 256 {
+                        cursor.seen.pop_front();
+                    }
+                }
                 emit(
                     "sync-peer-event",
                     json!({"nodeId":id.to_string(),"topic":topic,"kind":kind,"eventId":event_id,"tsMs":ts}),
