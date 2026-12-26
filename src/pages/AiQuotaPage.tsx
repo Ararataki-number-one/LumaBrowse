@@ -1,0 +1,688 @@
+import { useEffect, useState, useRef, useCallback } from 'react';
+import {
+  Activity,
+  ArrowRightLeft,
+  CircleGauge,
+  Clock3,
+  Copy,
+  Globe,
+  KeyRound,
+  Network,
+  Plus,
+  Radar,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { useAppStore } from '../store/useAppStore';
+import { Button, Badge, toast } from '../components/ui';
+type Account = {
+  id: string;
+  name: string;
+  provider: string;
+  mode: string;
+  maskedKey: string;
+  profileId: number;
+  status: 'ready' | 'low' | 'cooldown' | 'error' | 'exhausted';
+  remainingPercent: number | null;
+  balanceText: string;
+  cooldownUntilMs: number;
+  resetAtMs: number;
+  priority: number;
+  enabled: boolean;
+  lastCheckedMs: number;
+  lastError: string;
+  group: string;
+  lowThresholdPercent: number;
+  windowSec: number;
+  running: boolean;
+};
+export type RadarView = {
+  gatewayRunning: boolean;
+  gatewayPort: number;
+  activeAccountId: string;
+  strategy: string;
+  accounts: Account[];
+  recentSwitches: { fromName: string; toName: string; atMs: number; reason: string }[];
+};
+const platforms: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  gemini: 'Gemini',
+  deepseek: 'DeepSeek',
+  openrouter: 'OpenRouter',
+  siliconflow: 'SiliconFlow',
+  new_api: 'New API / One API',
+  openai_compatible: 'OpenAI 兼容',
+};
+const links: Record<string, string> = {
+  openai: 'https://chatgpt.com/',
+  anthropic: 'https://claude.ai/',
+  gemini: 'https://gemini.google.com/',
+  deepseek: 'https://chat.deepseek.com/',
+};
+const labels = { ready: '就绪', low: '低额', exhausted: '已用尽', cooldown: '冷却中', error: '异常' };
+const styles = {
+  ready: 'success',
+  low: 'warning',
+  cooldown: 'accent',
+  error: 'danger',
+  exhausted: 'danger',
+} as const;
+const panel = 'bg-canvas rounded-xl border border-hairline p-4 min-w-0';
+const control =
+  'h-8 bg-subtle rounded-lg border border-strong px-2.5 w-full min-w-0 text-ink text-[12.5px]';
+const line = 'flex flex-wrap items-center gap-2';
+const time = (n: number) =>
+  n ? new Date(n).toLocaleTimeString('zh-CN', { hour12: false }) : '尚未检测';
+const duration = (end: number, now: number) => {
+  const left = Math.max(0, Math.ceil((end - now) / 1000));
+  return [Math.floor(left / 3600), Math.floor(left / 60) % 60, left % 60]
+    .map((x) => String(x).padStart(2, '0'))
+    .join(':');
+};
+function useRadar() {
+  const [v, set] = useState<RadarView>();
+  const [busy, wait] = useState(false);
+  const [now, tick] = useState(Date.now);
+  const reload = useCallback(
+    () =>
+      api
+        .quota({ action: 'status' })
+        .then(set)
+        .catch(() => {}),
+    [],
+  );
+  useEffect(() => {
+    void reload();
+    const ready = api.onQuota(() => void reload());
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => {
+      clearInterval(timer);
+      void ready.then((stop) => stop());
+    };
+  }, [reload]);
+  useEffect(() => {
+    if (v?.accounts.some((a) => a.status === 'cooldown' && a.cooldownUntilMs <= now)) void reload();
+  }, [v, now, reload]);
+  async function run(action: string, input: Record<string, unknown> = {}) {
+    wait(true);
+    try {
+      const data = await api.quota({ action, ...input });
+      set(data);
+      return true;
+    } catch (e) {
+      toast.error(String(e));
+      return false;
+    } finally {
+      wait(false);
+    }
+  }
+  const list = v?.accounts ?? [];
+  const active = list.find((a) => a.id === v?.activeAccountId);
+  const ready = list.filter((a) => a.enabled && ['ready', 'low'].includes(a.status)).length;
+  return { v, run, now, busy, active, list, ready };
+}
+function Meter({ account: a, now }: { account: Account; now: number }) {
+  const cooldown = a.status === 'cooldown';
+  const fraction = cooldown
+    ? Math.min(100, Math.max(0, ((a.cooldownUntilMs - now) * 0.1) / a.windowSec))
+    : a.remainingPercent;
+  return (
+    <div className="min-w-0 text-xs space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2 tabular-nums">
+        <span className="break-all">
+          {cooldown
+            ? '剩余 ' + duration(a.cooldownUntilMs, now)
+            : a.balanceText ||
+              (a.mode === 'browser_profile'
+                ? '手动计时 · ' + a.windowSec / 3600 + ' 小时'
+                : '未获取额度')}
+        </span>
+        {!cooldown && fraction != null && (
+          <b className="ml-auto text-ink">{Number(fraction.toFixed(1))}%</b>
+        )}
+      </div>
+      {fraction != null && (
+        <div className="h-1.5 bg-subtle rounded-full overflow-hidden">
+          <div
+            className={
+              'h-full rounded-full ' +
+              (cooldown ? 'bg-accent' : a.status === 'low' ? 'bg-warning' : 'bg-success')
+            }
+            style={{ width: fraction + '%' }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+export function QuotaWidget() {
+  const { active, list, ready, busy, run, now } = useRadar();
+  const go = useAppStore((s) => s.setPage);
+  return (
+    <div
+      data-testid="widget-ai-quota"
+      className="flex flex-col gap-2 flex-1 min-h-0 overflow-auto text-xs"
+    >
+      <div className={line}>
+        <Badge variant="accent">
+          {ready} / {list.length} 可用
+        </Badge>
+        <span className="font-medium truncate">{active?.name || '尚未添加账号'}</span>
+      </div>
+      {active && <Meter account={active} now={now} />}
+      <div className={line + ' mt-auto'}>
+        <Button size="xs" variant="soft" onClick={() => go('ai-quota')}>
+          管理账号
+        </Button>
+        <Button size="xs" disabled={busy || !ready} onClick={() => void run('next_ready')}>
+          下一可用账号
+        </Button>
+      </div>
+    </div>
+  );
+}
+export function AiQuotaPage() {
+  const { v, run, list, active, busy, ready, now } = useRadar();
+  const profiles = useAppStore((s) => s.bootstrap?.profiles);
+  const [editing, edit] = useState('');
+  const [mode, choose] = useState('api_key');
+  const [provider, platform] = useState('openai');
+  const web = mode === 'browser_profile';
+  const url = 'http://127.0.0.1:' + (v?.gatewayPort ?? 17892);
+  const form = useRef<HTMLFormElement>(null);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data: Record<string, unknown> = Object.fromEntries(new FormData(e.currentTarget));
+    for (const k of ['priority', 'port', 'profileId', 'lowThresholdPercent', 'windowSec', 'cooldownSec'])
+      if (data[k]) data[k] = Number(data[k]);
+    if (data.resetAtMs) data.resetAtMs = new Date(String(data.resetAtMs)).getTime();
+    else delete data.resetAtMs;
+    if (editing === 'gateway') {
+      data.enabled = true;
+      data.independent = data.independent === 'on';
+    }
+    if (editing === 'add') {
+      data.provider = provider;
+      data.mode = mode;
+    }
+    if (await run(editing, data)) {
+      edit('');
+      form.current?.reset();
+    }
+  }
+  const [selected, pick] = useState<Account>();
+  function show(action: string, target?: Account) {
+    pick(target);
+    edit(action);
+    document.getElementById('quota-root')?.scrollTo(0, 0);
+  }
+  if (!v) return <div className="p-6">读取本机账号池…</div>;
+  const running = v.gatewayRunning;
+  return (
+    <div
+      id="quota-root"
+      data-testid="ai-quota-page"
+      className="flex-1 min-h-0 overflow-y-auto px-5 py-5 text-ink-secondary text-[12.5px]"
+    >
+      <div className="mx-auto max-w-[1120px] space-y-4">
+        <header className={line}>
+          <Radar className="size-9 rounded-xl bg-accent-soft text-accent p-2" />
+          <div>
+            <h1 className="text-lg text-ink font-semibold">AI 额度雷达</h1>
+            <p>本机账号池 · 配对手机只接收脱敏状态</p>
+          </div>
+          <Button
+            className="ml-auto"
+            loading={busy}
+            disabled={!list.length}
+            data-testid="ai-refresh"
+            onClick={() => void run('refresh_all')}
+          >
+            <RefreshCw size={14} />
+            检测全部
+          </Button>
+          <Button variant="primary" data-testid="ai-add" onClick={() => show('add')}>
+            <Plus size={15} />
+            添加账号
+          </Button>
+        </header>
+        <section className="grid gap-3 grid-cols-[.85fr_1fr_1.35fr]">
+          <article className={panel}>
+            <div className={line}>
+              <CircleGauge size={16} />
+              可用账号
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <strong className="text-3xl text-ink tabular-nums">{ready}</strong>
+              <span>/ {list.length} 个</span>
+              <Badge variant="outline" className="ml-auto">
+                {list.filter((a) => a.status === 'cooldown').length} 冷却
+              </Badge>
+            </div>
+          </article>
+          <article className={panel}>
+            <div className={line}>
+              <Activity size={16} />
+              当前主账号
+            </div>
+            <div className={line + ' mt-3'}>
+              <b className="truncate text-ink text-base">{active?.name || '待选择'}</b>
+              {active && <Badge variant="accent">{platforms[active.provider]}</Badge>}
+            </div>
+          </article>
+          <article className={panel}>
+            <div className={line}>
+              <Network size={16} />
+              本机网关
+              <Badge variant={running ? 'success' : 'default'}>{running ? '运行中' : '已关闭'}</Badge>
+              <Button
+                size="xs"
+                className="ml-auto"
+                variant="soft"
+                data-testid="ai-gateway"
+                disabled={busy}
+                onClick={() => (running ? void run('gateway', { enabled: false }) : show('gateway'))}
+              >
+                {running ? '关闭网关' : '配置并启用'}
+              </Button>
+            </div>
+            <div className={line + ' mt-2'}>
+              <code className="text-ink">{url}</code>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="复制网关地址"
+                onClick={() => void api.copyToClipboard(url).then(() => toast.success('地址已复制'))}
+              >
+                <Copy size={13} />
+              </Button>
+            </div>
+          </article>
+        </section>
+        {editing && (
+          <form
+            key={editing}
+            ref={form}
+            onSubmit={submit}
+            className={panel + ' space-y-3'}
+            data-testid="ai-form"
+          >
+            <div className={line}>
+              <h2 className="text-ink font-semibold text-sm">
+                {editing === 'add'
+                  ? '添加本机账号'
+                  : editing === 'gateway'
+                    ? '启用本机网关'
+                    : editing === 'delete'
+                      ? '移除账号'
+                      : '设置冷却时间'}
+              </h2>
+              <Button
+                className="ml-auto"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="取消操作"
+                onClick={() => edit('')}
+              >
+                <X size={14} />
+              </Button>
+            </div>
+            {editing === 'add' ? (
+              <>
+                <div className="grid grid-cols-4 gap-3">
+                  <label>
+                    类型
+                    <select
+                      className={control}
+                      value={mode}
+                      onChange={(e) => {
+                        choose(e.target.value);
+                        platform('openai');
+                      }}
+                    >
+                      <option value="api_key">API 密钥</option>
+                      <option value="browser_profile">隔离窗口</option>
+                    </select>
+                  </label>
+                  <label>
+                    服务商
+                    <select
+                      className={control}
+                      value={provider}
+                      onChange={(e) => platform(e.target.value)}
+                    >
+                      {Object.entries(platforms)
+                        .filter(([k]) => !web || links[k])
+                        .map(([k, n]) => (
+                          <option key={k} value={k}>
+                            {n}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label>
+                    显示名称
+                    <input
+                      className={control}
+                      name="name"
+                      maxLength={32}
+                      required
+                      placeholder="请勿填写凭据"
+                    />
+                  </label>
+                  <label>
+                    分组
+                    <input
+                      className={control}
+                      name="group"
+                      defaultValue="默认组"
+                      maxLength={24}
+                      required
+                    />
+                  </label>
+                  {web ? (
+                    <>
+                      <label>
+                        绑定窗口
+                        <select className={control} name="profileId" required>
+                          {profiles
+                            ?.filter((p) => !p.archived && !p.trashed)
+                            .map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.config.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        重置周期
+                        <select className={control} name="windowSec">
+                          <option value="18000">5 小时</option>
+                          <option value="86400">每天</option>
+                          <option value="604800">每周</option>
+                        </select>
+                      </label>
+                      <label>
+                        打开地址
+                        <input
+                          key={provider}
+                          className={control}
+                          name="url"
+                          type="url"
+                          required
+                          defaultValue={links[provider]}
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label>
+                        API 密钥
+                        <input
+                          className={control}
+                          name="apiKey"
+                          type="password"
+                          autoComplete="new-password"
+                          required
+                          minLength={8}
+                          placeholder="由 Windows DPAPI 保存"
+                        />
+                      </label>
+                      {['new_api', 'openai_compatible'].includes(provider) && (
+                        <label>
+                          上游地址
+                          <input
+                            className={control}
+                            name="baseUrl"
+                            type="url"
+                            required
+                            placeholder="https://example.com/v1"
+                          />
+                        </label>
+                      )}
+                      <label>
+                        低额阈值 (%)
+                        <input
+                          className={control}
+                          name="lowThresholdPercent"
+                          type="number"
+                          min={0}
+                          max={100}
+                          defaultValue={15}
+                        />
+                      </label>
+                    </>
+                  )}
+                  <label>
+                    优先级 · 数字越小越优先
+                    <input
+                      className={control}
+                      name="priority"
+                      type="number"
+                      min={1}
+                      max={999}
+                      defaultValue={list.length + 1}
+                    />
+                  </label>
+                </div>
+                <p>
+                  {web
+                    ? '使用本机已创建的环境。计时器只记录手动标记，不读取第三方登录信息。'
+                    : '同组同协议的账号可用于故障转移。仅添加有权独立使用的凭据。余额与速率取自服务商公开接口，未返回时只显示可用性。'}
+                </p>
+              </>
+            ) : editing === 'gateway' ? (
+              <>
+                <div className="grid grid-cols-[1fr_2fr] gap-3">
+                  <label>
+                    回环端口
+                    <input
+                      className={control}
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      required
+                      name="port"
+                      defaultValue={v.gatewayPort}
+                    />
+                  </label>
+                  <label>
+                    本机 Bearer 令牌
+                    <input
+                      className={control}
+                      type="password"
+                      required
+                      minLength={20}
+                      autoComplete="new-password"
+                      name="token"
+                      placeholder="请输入 20 位以上独立随机令牌，供本机客户端使用"
+                    />
+                  </label>
+                </div>
+                <label className={line}>
+                  <input type="checkbox" required name="independent" />
+                  我确认同组上游独立授权且允许故障转移，允许将请求内容转发给这些上游，并遵守各服务商的共同限额。
+                </label>
+              </>
+            ) : (
+              <>
+                <input type="hidden" name="accountId" value={selected?.id} />
+                <p>
+                  {selected?.name} ·{' '}
+                  {editing === 'delete'
+                    ? '只从本机雷达移除，保留原隔离窗口和上游账号。'
+                    : '优先使用指定重置时刻，留空则按时长计时。'}
+                </p>
+                {editing === 'mark_cooldown' && (
+                  <div className="grid gap-3 grid-cols-2">
+                    <label>
+                      时长（秒）
+                      <input
+                        className={control}
+                        type="number"
+                        name="cooldownSec"
+                        min={1}
+                        max={2592000}
+                        defaultValue={selected?.windowSec}
+                      />
+                    </label>
+                    <label>
+                      重置时刻
+                      <input type="datetime-local" className={control} name="resetAtMs" />
+                    </label>
+                  </div>
+                )}
+              </>
+            )}
+            <Button
+              data-testid="ai-submit"
+              loading={busy}
+              type="submit"
+              variant={editing === 'delete' ? 'danger' : 'primary'}
+            >
+              {editing === 'delete' ? '确认移除' : editing === 'gateway' ? '确认启用' : '保存'}
+            </Button>
+          </form>
+        )}
+        <section className="space-y-3">
+          <div className={line}>
+            <h2 className="text-sm font-semibold text-ink">账号池</h2>
+            <span>按优先级排列</span>
+            <Button
+              size="sm"
+              className="ml-auto"
+              disabled={busy || !ready}
+              onClick={() => void run('next_ready')}
+            >
+              <ArrowRightLeft size={14} />
+              下一可用账号
+            </Button>
+          </div>
+          {!list.length && (
+            <article className={panel + ' py-10 text-center'}>
+              <KeyRound className="mx-auto mb-3 text-accent" />
+              <h3 className="text-ink text-base font-semibold">添加第一个账号</h3>
+              <p className="my-2">接入公开 API 检测可用性，或绑定本机隔离环境并设置手动冷却计时。</p>
+            </article>
+          )}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {[...list]
+              .sort((a, b) => a.priority - b.priority)
+              .map((a) => {
+                const browser = a.mode === 'browser_profile';
+                return (
+                  <article
+                    key={a.id}
+                    data-testid="quota-account"
+                    className={panel + ' space-y-3 ' + (active?.id === a.id ? 'border-accent/60' : '')}
+                  >
+                    <div className={line}>
+                      {browser ? <Globe size={16} /> : <KeyRound size={16} />}
+                      <h3 className="font-semibold text-sm text-ink break-all">{a.name}</h3>
+                      <Badge>{platforms[a.provider]}</Badge>
+                      {a.id === active?.id && <Badge variant="accent">主账号</Badge>}
+                      <Badge variant={a.enabled ? styles[a.status] : 'default'} className="ml-auto">
+                        {a.enabled ? labels[a.status] : '已停用'}
+                      </Badge>
+                    </div>
+                    <div className={line + ' text-xs'}>
+                      <span className="truncate">
+                        {a.group || '默认组'} · 优先级 {a.priority}
+                      </span>
+                      <code>
+                        {browser
+                          ? '窗口 ' + a.profileId + ' · ' + (a.running ? '运行中' : '未运行')
+                          : a.maskedKey}
+                      </code>
+                      <span className="ml-auto">{browser ? '手动额度计时' : time(a.lastCheckedMs)}</span>
+                    </div>
+                    <Meter account={a} now={now} />
+                    {a.lastError && <p className="text-xs">{a.lastError}</p>}
+                    <div className={line}>
+                      <Button
+                        size="xs"
+                        variant="soft"
+                        disabled={busy || !a.enabled || !['ready', 'low'].includes(a.status)}
+                        onClick={() => void run('activate', { accountId: a.id })}
+                      >
+                        {browser ? '打开隔离窗' : '设为主账号'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        disabled={busy || !a.enabled || a.status === 'cooldown'}
+                        onClick={() => void run(browser ? 'next_ready' : 'probe', { accountId: a.id })}
+                      >
+                        {browser ? '切到下一窗口' : '立刻检测'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        onClick={() => show('mark_cooldown', a)}
+                        disabled={
+                          a.status === 'cooldown' || a.status === 'exhausted' || a.status === 'error'
+                        }
+                      >
+                        <Clock3 size={12} />
+                        冷却
+                      </Button>
+                      <Button
+                        size="xs"
+                        className="ml-auto"
+                        variant="ghost"
+                        onClick={() => void run('toggle', { accountId: a.id })}
+                      >
+                        {a.enabled ? '停用' : '启用'}
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={() => show('delete', a)}>
+                        移除
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
+          </div>
+        </section>
+        <section className="grid gap-3 grid-cols-[1fr_1.3fr]">
+          <div className={panel + ' space-y-3'}>
+            <h2 className="text-sm text-ink font-semibold">切换策略</h2>
+            <div className={line}>
+              {[
+                ['priority', '优先级顺延'],
+                ['round_robin', '轮询'],
+                ['highest_quota', '最高余量'],
+              ].map(([strategy, title]) => (
+                <Button
+                  key={strategy}
+                  size="sm"
+                  aria-pressed={strategy === v.strategy}
+                  variant={strategy === v.strategy ? 'soft' : 'outline'}
+                  onClick={() => void run('set_strategy', { strategy })}
+                >
+                  {title}
+                </Button>
+              ))}
+            </div>
+            <p className="text-xs leading-relaxed">
+              自动路由仅使用同组、同协议的健康 API
+              账号。限流后按服务商的重试时间冷却，余额不足或鉴权失败时暂停使用。
+            </p>
+          </div>
+          <div className={panel + ' space-y-2'}>
+            <h2 className="text-sm text-ink font-semibold">近期切换</h2>
+            {!v.recentSwitches.length && <p>还没有切换记录。</p>}
+            {v.recentSwitches.slice(0, 5).map((log, i) => (
+              <p className={line + ' text-xs'} key={log.atMs + '-' + i}>
+                <time>{time(log.atMs)}</time>
+                <span className="break-all text-ink">
+                  {log.fromName || '未选择'} → {log.toName}
+                </span>
+                <span className="ml-auto">{log.reason}</span>
+              </p>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -2,11 +2,30 @@
 param(
     [Alias('OutDir')][string] $OutputDirectory,
     [switch] $SkipTests,
-    [switch] $Zip
+    [switch] $Zip,
+    [switch] $NoUpdateManifest
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $tauriDir = Join-Path $project 'src-tauri'
+# Apply rustc --remap-path-prefix before every Cargo invocation.
+. (Join-Path $PSScriptRoot 'Set-ReleaseEnvironment.ps1')
+
+function Assert-PortablePrivacy([byte[]] $Bytes, [string] $Name) {
+    # Latin1 maps each input byte to one code point, including embedded NULs and unaligned UTF-16.
+    $byteMap = [Text.Encoding]::GetEncoding(28591)
+    $data = $byteMap.GetString($Bytes)
+    foreach ($root in @($roots.Keys) + @($env:USERPROFILE, $env:LUMA_MINGW_BIN)) {
+        if (!$root -or $root.Length -lt 4) { continue }
+        foreach ($prefix in @($root, $root.Replace('\','/'), $root.Replace('\','\\'))) {
+            foreach ($enc in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode, [Text.Encoding]::BigEndianUnicode)) {
+                if ($data.IndexOf($byteMap.GetString($enc.GetBytes($prefix)), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    throw "Private build path in $Name ($($enc.WebName)); refusing distribution"
+                }
+            }
+        }
+    }
+}
 
 # Ensure standard Rust toolchain + optional MinGW binutils are on PATH without touching external target directories
 $candidatePaths = @(
@@ -95,6 +114,9 @@ try {
             }
         }
 
+        Get-ChildItem -LiteralPath $destination -File -Recurse | ForEach-Object {
+            Assert-PortablePrivacy ([IO.File]::ReadAllBytes($_.FullName)) $_.Name
+        }
         $prefixLen = $destination.TrimEnd('\').Length + 1
         $hashes = Get-ChildItem -LiteralPath $destination -Recurse -File | Sort-Object FullName | ForEach-Object {
             $rel = $_.FullName.Substring($prefixLen).Replace('\', '/')
@@ -106,11 +128,25 @@ try {
             $zipPath = "$destination.zip"
             if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
             Compress-Archive -Path $destination -DestinationPath $zipPath -CompressionLevel Optimal
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+                foreach ($entry in $archive.Entries) {
+                    $stream = $entry.Open()
+                    $memory = New-Object IO.MemoryStream
+                    try {
+                        $stream.CopyTo($memory)
+                        Assert-PortablePrivacy ($memory.ToArray()) $entry.Name
+                    } finally { $stream.Dispose(); $memory.Dispose() }
+                }
+            } finally { $archive.Dispose() }
+            Write-Host 'Binary and ZIP privacy scan PASS (UTF-8, UTF-16LE, UTF-16BE)'
             $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
             $zipSize = (Get-Item -LiteralPath $zipPath).Length
             Write-Host "ZIP Created: $zipPath (SHA-256: $zipHash, Size: $zipSize bytes)"
 
             # Write/update updates/latest.json for portable in-app auto-updater
+            if (!$NoUpdateManifest) {
             $updatesDir = Join-Path $project 'updates'
             if (!(Test-Path -LiteralPath $updatesDir)) {
                 New-Item -Path $updatesDir -ItemType Directory -Force | Out-Null
@@ -146,6 +182,7 @@ try {
             $latestJsonPath = Join-Path $updatesDir 'latest.json'
             [IO.File]::WriteAllText($latestJsonPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
             Write-Host "Update manifest written: $latestJsonPath"
+            }
         }
 
         $vi = (Get-Item -LiteralPath (Join-Path $destination 'LumaBrowse.exe')).VersionInfo

@@ -33,6 +33,7 @@ pub const ALPN_RPC: &[u8] = b"/lumapocket/rpc/1";
 /// ALPN for peer-to-PC proxy tunnel (trusted peers only).
 pub const ALPN_PROXY: &[u8] = b"/lumapocket/proxy/1";
 /// ALPN for resumable ticketed blob transfer (trusted peers only).
+pub const ALPN_EVENTS: &[u8] = b"/lumapocket/events/1";
 pub const ALPN_BLOB: &[u8] = b"/lumapocket/blob/1";
 
 /// Maximum permitted length for a single framed RPC message (8 MiB per SYNC_PROTOCOL_V2.md §3.2).
@@ -201,6 +202,7 @@ pub type BlobConnectionHandler =
 
 /// Configuration for starting a [`SyncNode`].
 pub struct SyncNodeConfig {
+    pub events: Arc<super::events::EventBus>,
     pub storage_dir: PathBuf,
     pub device_name: String,
     pub local_only: bool,
@@ -223,6 +225,7 @@ impl SyncNodeConfig {
             rpc_handler: None,
             proxy_handler: None,
             blob_handler: None,
+            events: Default::default(),
         }
     }
 
@@ -237,6 +240,7 @@ impl SyncNodeConfig {
             rpc_handler: None,
             proxy_handler: None,
             blob_handler: None,
+            events: Default::default(),
         }
     }
 }
@@ -663,6 +667,7 @@ impl EndpointHooks for TrustGateHook {
 }
 
 struct SyncShared {
+    events: Arc<super::events::EventBus>,
     device_name: String,
     peers_path: PathBuf,
     trusted_peers: Arc<RwLock<HashMap<EndpointId, TrustedPeer>>>,
@@ -740,7 +745,7 @@ impl SyncShared {
                 "file_transfer",
                 "bento_sync",
                 "inbox_send",
-                "remote_tabs", "pc_control", "apollo_companion", "scrcpy_companion", "cloud_sync_age"
+                "remote_tabs", "pc_control", "apollo_companion", "scrcpy_companion", "cloud_sync_age","events_stream","ai_quota_radar"
             ],
             "capabilityMap": {
                 "synced_browser": true,
@@ -752,7 +757,7 @@ impl SyncShared {
                 "bento_sync": true,
                 "inbox_send": true,
                 "remote_tabs": true,
-                "pc_control":true,"apollo_companion":true,"scrcpy_companion":true,"cloud_sync_age":true
+                "pc_control":true,"apollo_companion":true,"scrcpy_companion":true,"cloud_sync_age":true,"events_stream":true,"ai_quota_radar":true
             }
         })
     }
@@ -782,6 +787,7 @@ impl SyncNode {
                 ALPN_RPC.to_vec(),
                 ALPN_PROXY.to_vec(),
                 ALPN_BLOB.to_vec(),
+                ALPN_EVENTS.to_vec(),
             ])
             .relay_mode(config.relay_mode)
             .hooks(TrustGateHook {
@@ -814,6 +820,7 @@ impl SyncNode {
             rpc_handler: config.rpc_handler,
             proxy_handler: config.proxy_handler,
             blob_handler: config.blob_handler,
+            events: config.events,
         });
 
         let accept_ep = endpoint.clone();
@@ -1018,6 +1025,12 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
             shared.touch_peer_seen_with_addrs(&remote_id, observed_relay, observed_addrs);
 
             match alpn.as_slice() {
+                ALPN_EVENTS => {
+                    let _ = shared
+                        .events
+                        .serve(conn, || shared.is_trusted(&remote_id))
+                        .await;
+                }
                 ALPN_RPC => handle_rpc_connection(conn, host_id, remote_id, shared).await,
                 ALPN_PROXY => {
                     if let Some(handler) = &shared.proxy_handler {
@@ -1257,6 +1270,9 @@ async fn handle_rpc_connection(
                 }
             };
 
+            if !shared.is_trusted(&remote_id) {
+                return;
+            }
             let resp = if req.method == "device.info" {
                 RpcResponse::ok(req.id, shared.device_info_payload(host_id))
             } else if let Some(handler) = &shared.rpc_handler {
@@ -1543,6 +1559,7 @@ mod tests {
 
         // 2b. Untrusted Node B calling /lumapocket/blob/1 MUST be REJECTED
         assert_untrusted_alpn_rejected(node_b.endpoint(), host_addr.clone(), ALPN_BLOB).await;
+        assert_untrusted_alpn_rejected(node_b.endpoint(), host_addr.clone(), ALPN_EVENTS).await;
 
         // 3. Wrong pairing code on /lumapocket/pair/1 MUST be REJECTED
         let session = node_a.start_pairing_session()?;

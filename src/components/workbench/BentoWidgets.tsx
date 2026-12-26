@@ -864,6 +864,7 @@ function formatShortPeerLabel(name: string): string {
   return cleaned || name || '已配对手机';
 }
 
+import {QuotaWidget} from '../../pages/AiQuotaPage';
 const EMPTY_PROFILES: ProfileView[] = [];
 const EMPTY_TRANSFERS: TransferRecord[] = [];
 
@@ -1236,6 +1237,7 @@ export const BentoWidgetBody: React.FC<WidgetRendererProps> = ({
       return <CloudDriveWidget widget={widget} />;
     case 'transfer-queue':
       return <TransferQueueWidget widget={widget} />;
+    case 'ai-quota': return <QuotaWidget/>;
     case 'phone-link':
       return <PhoneLinkWidget widget={widget} />;
     case 'sticky-note':

@@ -272,12 +272,16 @@ impl AppState {
             force_quit: AtomicBool::new(false),
             keep_profiles_on_exit: AtomicBool::new(false),
         });
+        state.sync.ai.init(&state);
+        state.sync.auto_cloud.init(&state);
         Ok(state)
     }
 
     pub fn persist_workbench(&self) -> Result<()> {
         let wb = self.workbench.read().unwrap().clone();
-        registry::save_workbench_state(&self.data_dir, &wb)
+        registry::save_workbench_state(&self.data_dir, &wb)?;
+        self.sync.auto_cloud.board_changed(&wb);
+        Ok(())
     }
 
     pub fn invalidate_engine_cache(&self) {
@@ -287,7 +291,9 @@ impl AppState {
 
     pub fn persist(&self) -> Result<()> {
         let lib = self.library.read().unwrap().clone();
-        self.storage.lock().unwrap().save_library(&lib)
+        self.storage.lock().unwrap().save_library(&lib)?;
+        self.sync.auto_cloud.library_changed(&lib);
+        Ok(())
     }
 
     pub fn log_activity(
@@ -746,6 +752,12 @@ impl AppState {
                 .lock()
                 .unwrap()
                 .insert(profile_id, session.clone());
+            self.sync.events.publish(
+                None,
+                "pc_control",
+                "window_changed",
+                json!({"profileId":profile_id,"running":true}),
+            );
             let mut lib = self.library.write().unwrap();
             if let Ok(p) = lib.get_mut(profile_id) {
                 p.last_used = now();
@@ -842,6 +854,12 @@ impl AppState {
                     .remove(&session.profile_id)
                     .is_some();
                 if removed {
+                    state.sync.events.publish(
+                        None,
+                        "pc_control",
+                        "window_changed",
+                        json!({"profileId":session.profile_id,"running":false}),
+                    );
                     state.save_live_recovery_snapshot();
                     if let Some(ref handle) = app {
                         let _ = handle.emit(
@@ -971,6 +989,12 @@ impl AppState {
                 }),
             );
         }
+        self.sync.events.publish(
+            None,
+            "pc_control",
+            "window_changed",
+            json!({"profileId":profile_id,"running":false}),
+        );
         self.log_activity(app, "info", format!("已关闭窗口 #{profile_id}"), "");
         Ok(())
     }
@@ -1239,6 +1263,8 @@ impl AppState {
 
     pub fn shutdown_manager_keep_profiles(&self) {
         self.updater.cancel_active_download();
+        self.sync.ai.stop();
+        self.sync.auto_cloud.on_exit();
         self.sync.shutdown_sync();
         self.transfers.cancel_all();
         if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {
@@ -1252,6 +1278,8 @@ impl AppState {
 
     pub fn shutdown_all(&self) {
         self.updater.cancel_active_download();
+        self.sync.ai.stop();
+        self.sync.auto_cloud.on_exit();
         self.sync.shutdown_sync();
         self.transfers.cancel_all();
         if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {

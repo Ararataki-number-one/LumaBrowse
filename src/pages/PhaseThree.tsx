@@ -110,6 +110,7 @@ function Companions() {
                 {addressText || '局域网待连接 · 47984'}
               </span>
             </div>
+            {!!a?.networkEndpoints?.length && <div className={row}>{a.networkEndpoints.map(e=><Button key={e.address+e.kind} size="xs" title="复制地址" onClick={()=>void api.copyToClipboard(e.address).then(()=>toast.success('地址已复制')).catch(report)}>{e.label} · {e.address}<Copy size={11}/></Button>)}</div>}
             <p>
               在 Apollo 启用 SudoVDA 虚拟屏，手机使用{' '}
               <button
@@ -356,7 +357,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
             size="sm"
             checked={cfg.enabled}
             disabled={pending}
-            onCheckedChange={(enabled) => update({ enabled })}
+            onCheckedChange={(enabled) => update({ enabled,autoSyncEnabled:enabled&&cfg.autoSyncEnabled })}
           />
         </div>
       </div>
@@ -390,6 +391,8 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
             />
             {s3 ? '路径式访问' : 'Bearer 认证'}
           </label>
+          <label className="flex items-center gap-1.5" title="仅 HTTPS。环境、全局账号和工作台变更 15 秒后自动加密上传">
+          <input type="checkbox" data-testid="auto-sync" disabled={!cfg.enabled} checked={!!cfg.autoSyncEnabled} onChange={e=>update({autoSyncEnabled:e.target.checked})}/>自动备份 · 15 秒</label>
           <span className="ml-auto flex items-center gap-1 text-ink-muted">
             <ShieldCheck size={14} />
             凭据由 Windows DPAPI 保护，恢复时需使用相同口令
@@ -477,7 +480,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
           预览并从云端恢复
         </Button>
         <span className="ml-auto text-ink-muted">
-          仅备份已开启手机同步的环境及工作台 · 上传覆盖上一份快照
+          已同步环境、全局账号和工作台 · 上传覆盖前一份快照
         </span>
       </div>
       {diff && (
@@ -503,7 +506,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
             <Button
               size="sm"
               variant="soft"
-              disabled={disabled || (!wb && !ids.length)}
+              disabled={disabled || (!wb && !ids.length && !diff.vaultCount)}
               onClick={() =>
                 void perform('恢复完成', async () => {
                   await api.restoreCloud(ids, wb);
@@ -524,7 +527,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
             <div className="space-y-1">
               <div className="text-ink-muted">已选内容</div>
               <div className="text-ink">
-                {ids.length} 个环境 · {wb ? '包含工作台' : '不含工作台'}
+                {ids.length} 个环境 · 合并全局账号及删除标记 {diff.vaultCount??0} 条 · {wb ? '包含工作台' : '不含工作台'}
               </div>
             </div>
           </div>

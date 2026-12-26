@@ -4,6 +4,7 @@ export type WidgetType =
   | 'video-downloader'
   | 'cloud-drive'
   | 'transfer-queue'
+  | 'ai-quota'
   | 'phone-link'
   | 'sticky-note'
   | 'web-tool'
@@ -115,6 +116,8 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     allowMultiple: false,
   },
   {
+    type:'ai-quota',title:'AI 额度与切号',subtitle:'查看主账号、剩余配额和冷却时间，切换到可用的独立上游',defaultSize:'M',defaultTone:'violet',badge:'按需添加',allowMultiple:false,
+  },{
     type: 'sticky-note',
     title: '自由便签',
     subtitle: '可添加多张桌面便利贴，随时记录灵感、待办、提取码与流程备忘',

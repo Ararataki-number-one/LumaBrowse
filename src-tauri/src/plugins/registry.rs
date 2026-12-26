@@ -103,6 +103,8 @@ impl Default for CloudBookmark {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TransferRecord {
+    pub submitted_by: String,
+    pub auto_pull_back: bool,
     pub id: String,
     pub source: String, // "video" | "cloud"
     pub title: String,
@@ -134,6 +136,8 @@ impl Default for TransferRecord {
     fn default() -> Self {
         Self {
             id: String::new(),
+            submitted_by: String::new(),
+            auto_pull_back: false,
             source: "video".into(),
             title: String::new(),
             url: String::new(),

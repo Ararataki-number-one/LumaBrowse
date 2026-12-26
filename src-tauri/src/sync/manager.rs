@@ -125,6 +125,10 @@ fn resolve_desktop_device_name(state: &AppState) -> String {
 }
 
 pub struct SyncManager {
+    pub ai: super::ai_quota::Radar,
+    pub auto_cloud: super::cloud_sync::AutoCloud,
+    pub events: Arc<super::events::EventBus>,
+    readers: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub companions: super::companions::Companions,
     pub cloud: tokio::sync::Mutex<Option<String>>,
     node: Mutex<Option<Arc<SyncNode>>>,
@@ -147,6 +151,10 @@ impl SyncManager {
     pub fn new() -> Self {
         Self {
             companions: Default::default(),
+            events: Default::default(),
+            readers: Default::default(),
+            ai: Default::default(),
+            auto_cloud: Default::default(),
             cloud: Default::default(),
             node: Mutex::new(None),
             proxy_pool: Arc::new(ProxyBridgePool::new()),
@@ -223,12 +231,16 @@ impl SyncManager {
         let device_name = resolve_desktop_device_name(&state);
         let local_only = local_only_override.unwrap_or_else(win32_layout::background_test_mode);
 
+        if let Some(e) = emitter.clone() {
+            self.ai.set_emitter(e);
+        }
         let mut cfg = if local_only {
             SyncNodeConfig::loopback(storage_dir, device_name)
         } else {
             SyncNodeConfig::desktop(storage_dir, device_name)
         };
 
+        cfg.events = self.events.clone();
         cfg.pair_confirm = Some(self.build_interactive_pair_hook(emitter.clone()));
         cfg.rpc_handler = Some(build_rpc_handler(state.clone(), emitter.clone()));
 
@@ -250,6 +262,10 @@ impl SyncManager {
         match start_res {
             Ok(node) => {
                 let arc = Arc::new(node);
+                if let Some(emit) = emitter.clone() {
+                    *self.readers.lock().unwrap() =
+                        Some(tokio::spawn(super::events::supervise(arc.clone(), emit)));
+                }
                 if let Ok(mut slot) = self.node.lock() {
                     *slot = Some(arc.clone());
                 }
@@ -460,6 +476,9 @@ impl SyncManager {
                 let _ = tx.send(false);
             }
         }
+        if let Some(t) = self.readers.lock().unwrap().take() {
+            t.abort()
+        }
         self.proxy_pool.shutdown_all();
         if let Some(node) = self.node.lock().ok().and_then(|mut g| g.take()) {
             node.close().await;
@@ -472,6 +491,9 @@ impl SyncManager {
             for (_, (_, tx)) in pending.drain() {
                 let _ = tx.send(false);
             }
+        }
+        if let Some(t) = self.readers.lock().unwrap().take() {
+            t.abort()
         }
         self.proxy_pool.shutdown_all();
         if let Some(node) = self.node.lock().ok().and_then(|mut g| g.take()) {

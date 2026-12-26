@@ -96,6 +96,13 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     };
 
     const unlisteners: UnlistenFn[] = await Promise.all([
+      api.onQuota(({kind,payload})=>{if(kind==='account_switched') toast.info('AI 主账号已切换',payload.toName)}),
+      api.onPeerEvent(({topic,nodeId})=>{
+        scheduleSyncRefresh();
+        if(topic==='workbench'&&!get().syncingWorkbench) void get().syncWorkbenchWithPeer(nodeId).catch(()=>{});
+        if(topic==='env')onProfilesDirty?.();
+        if(topic==='inbox')void get().refreshInbox();
+      }),
       api.onSyncPairRequest((req) => {
         set({ activePairRequest: req });
         scheduleSyncRefresh();

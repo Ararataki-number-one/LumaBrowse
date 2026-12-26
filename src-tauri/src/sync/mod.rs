@@ -5,10 +5,12 @@ use std::sync::Arc;
 /// Transport-agnostic UI event callback so `crate::sync` stays decoupled from `tauri::AppHandle`.
 pub type SyncEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
+pub mod ai_quota;
 pub mod blob;
 pub mod cloud_sync;
 pub mod companions;
 pub mod crypto_provider;
+pub mod events;
 pub mod manager;
 pub mod node;
 pub mod payload;
@@ -27,14 +29,14 @@ pub use manager::{
     render_qr_svg,
 };
 pub use node::{
-    ALPN_BLOB, ALPN_PAIR, ALPN_PROXY, ALPN_RPC, BlobConnectionHandler, CLOSE_CODE_UNSUPPORTED_ALPN,
-    CLOSE_CODE_UNTRUSTED, MAX_RPC_FRAME_BYTES, PAIRING_CODE_LEN, PAIRING_TTL_SECS, PairConfirmHook,
-    PairRequest, PairResponse, PairingSession, ParsedPairingUri, PendingPairRequest,
-    ProxyConnectionHandler, RpcError, RpcMethodHandler, RpcRequest, RpcResponse, SyncNode,
-    SyncNodeConfig, SyncResult, TrustedPeer, build_pairing_uri, client_pair, client_rpc_call,
-    constant_time_eq, generate_pairing_code, load_or_create_secret_key, load_secret_key_dpapi,
-    parse_pairing_uri, read_frame, read_json_frame, save_secret_key_dpapi, write_frame,
-    write_json_frame,
+    ALPN_BLOB, ALPN_EVENTS, ALPN_PAIR, ALPN_PROXY, ALPN_RPC, BlobConnectionHandler,
+    CLOSE_CODE_UNSUPPORTED_ALPN, CLOSE_CODE_UNTRUSTED, MAX_RPC_FRAME_BYTES, PAIRING_CODE_LEN,
+    PAIRING_TTL_SECS, PairConfirmHook, PairRequest, PairResponse, PairingSession, ParsedPairingUri,
+    PendingPairRequest, ProxyConnectionHandler, RpcError, RpcMethodHandler, RpcRequest,
+    RpcResponse, SyncNode, SyncNodeConfig, SyncResult, TrustedPeer, build_pairing_uri, client_pair,
+    client_rpc_call, constant_time_eq, generate_pairing_code, load_or_create_secret_key,
+    load_secret_key_dpapi, parse_pairing_uri, read_frame, read_json_frame, save_secret_key_dpapi,
+    write_frame, write_json_frame,
 };
 pub use rpc::{
     DownloadStatusTask, RemotePeerTab, SyncedTabInfo, build_rpc_handler,

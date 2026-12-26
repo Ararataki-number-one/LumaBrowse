@@ -541,6 +541,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'list_transfers':
     case 'parse_cloud_links':
       return [] as T;
+    case 'ai_quota_command':
+      return {accounts:[],strategy:'priority',gatewayRunning:false,gatewayPort:17892,activeAccountId:'',recentSwitches:[]} as T;
     case 'sync_get_companion_status':
       return { apollo:{ installed:false, running:false, serviceName:'Apollo', hostAddresses:[], httpsPort:47984 }, scrcpy:{installed:false,adbInstalled:false},recentRemoteControls:[] } as T;
     case 'cloud_sync_get_config':

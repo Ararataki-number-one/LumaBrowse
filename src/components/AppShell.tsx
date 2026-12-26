@@ -25,6 +25,7 @@ import {
   PanelLeftOpen,
   Plus,
   Puzzle,
+  Radar,
   Search,
   Settings,
   ShieldCheck,
@@ -57,6 +58,7 @@ const PAGE_TITLES: Record<NavPage, string> = {
   proxies: '代理 IP',
   accounts: '平台账号',
   extensions: '扩展库',
+  'ai-quota':'AI 额度与切号',
   'phone-sync': '手机互联',
   kernels: '内核中心',
   api: 'API & AI MCP',
@@ -72,7 +74,7 @@ const WORKBENCH_TITLES: Record<WorkbenchView, string> = {
   plugins: '插件与模块管理',
 };
 
-const SYS_PAGES: NavPage[] = ['phone-sync', 'kernels', 'data', 'api', 'settings'];
+const SYS_PAGES: NavPage[] = ['phone-sync','ai-quota', 'kernels', 'data', 'api', 'settings'];
 const SIDEBAR_SYS_OPEN_KEY = 'luma_sidebar_sys_open_v1';
 
 function loadSidebarSysOpen(): boolean {
@@ -371,6 +373,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       statusDotTestId: 'phone-sync-online-dot',
     },
     {
+      key:'ai-quota',label:'AI 额度与切号',icon:<Radar size={15} strokeWidth={1.75}/>,
+    },{
       key: 'kernels',
       label: '内核中心',
       icon: <Cpu size={15} strokeWidth={1.75} />,

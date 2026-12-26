@@ -116,6 +116,24 @@ async fn roundtrip(provider: &'static str) -> SyncResult<()> {
         l.profiles[0].config.fingerprint.timezone = "Europe/Paris".into();
         serde_json::to_vec(&l.profiles[0].config.fingerprint)?
     };
+    {
+        let mut l = a.library.write().unwrap();
+        l.deleted_accounts.insert("tombstone".into(), 888888);
+        let stats = lumabrowse_lib::sync::payload::merge_vault_entries(
+            &mut l,
+            &[lumabrowse_lib::sync::payload::SyncedVaultEntry {
+                id: "global".into(),
+                title: "Cloud".into(),
+                username: "global-only".into(),
+                password: "global-test-only".into(),
+                url: "https://example.com/".into(),
+                updated_at_ms: 999999,
+                ..Default::default()
+            }],
+            None,
+        );
+        assert_eq!(stats.added, 1);
+    }
     seed_demo_workbench(&a)?;
     cloud_sync::run(a.clone(), Action::Test).await?;
     cloud_sync::run(a.clone(), Action::Push).await?;
@@ -132,6 +150,9 @@ async fn roundtrip(provider: &'static str) -> SyncResult<()> {
         }
     }
     let preview = cloud_sync::run(b.clone(), Action::Preview).await?;
+    assert_eq!(preview["vaultCount"], 2);
+    assert_eq!(preview["vault"]["added"], 1);
+    assert!(b.library.read().unwrap().accounts.is_empty());
     assert_eq!(preview["profiles"]["updateCount"], 1);
     assert_eq!(preview["changes"]["memosMerged"], 1);
     assert_eq!(preview["workbench"]["cloudBookmarks"], 1);
@@ -145,6 +166,14 @@ async fn roundtrip(provider: &'static str) -> SyncResult<()> {
         .unwrap()
         .to_owned();
     let commit = cloud_sync::run(b.clone(), Action::Restore(vec![id], true)).await?;
+    assert_eq!(commit["vault"]["added"], 1);
+    {
+        let l = b.library.read().unwrap();
+        let global = l.accounts.iter().find(|a| a.id == "global").unwrap();
+        assert_eq!(global.profile_id, 0);
+        assert_eq!(global.password, "global-test-only");
+        assert_eq!(l.deleted_accounts.get("tombstone"), Some(&888888));
+    }
     assert_eq!(commit["profiles"]["updatedProfiles"], 1);
     assert_eq!(commit["workbench"]["memosMerged"], 1);
     assert_eq!(

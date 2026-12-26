@@ -110,6 +110,7 @@ function renderWidgetHeaderIcon(type: WidgetType) {
       return <Cloud className="h-3.5 w-3.5 text-success" />;
     case 'transfer-queue':
       return <HardDrive className="h-3.5 w-3.5 text-ink-secondary" />;
+    case 'ai-quota': return <Wrench className="size-4 text-accent"/>;
     case 'phone-link':
       return <Smartphone className="h-3.5 w-3.5 text-success" />;
     case 'sticky-note':
@@ -166,6 +167,7 @@ export const WorkbenchCanvasPage: React.FC = () => {
     if (type === 'video-downloader') return 'video-downloader' as const;
     if (type === 'cloud-drive') return 'cloud-drive' as const;
     if (type === 'transfer-queue') return 'transfers' as const;
+    if(type==='ai-quota')return 'ai-quota' as const;
     if (type === 'phone-link') return 'phone-sync' as const;
     return null;
   };
@@ -478,7 +480,7 @@ export const WorkbenchCanvasPage: React.FC = () => {
                             data-testid={`widget-expand-${widget.id}`}
                             aria-label={`展开${widget.title}`}
                             onClick={() => {
-                              if (targetView === 'phone-sync') {
+                              if(targetView==='ai-quota'){setPage('ai-quota')}else if (targetView === 'phone-sync') {
                                 setWorkspaceSpace('browser');
                                 setPage('phone-sync');
                               } else {

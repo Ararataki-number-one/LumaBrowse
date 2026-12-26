@@ -1,0 +1,1357 @@
+//! User-configured account health and local, authenticated API failover.
+//! Pool secrets never serialize to a view. Only the encrypted document is persisted.
+use super::SyncEventEmitter;
+use crate::core::{model::now_ms, state::AppState, storage::atomic_write, vault};
+use futures_util::{StreamExt, stream};
+use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{
+    Request, Response,
+    body::{Bytes, Frame, Incoming},
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    convert::Infallible,
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, SystemTime},
+};
+use tokio::{net::TcpListener, time::timeout};
+type Result<T> = std::result::Result<T, &'static str>;
+const STORE: &str = "quota_pool.dpapi";
+const INVALID: &str = "账号配置无效";
+const IO: &str = "无法安全存取账号池";
+const NETWORK: &str = "服务暂时不可用";
+#[derive(Default)]
+pub struct Radar {
+    pool: Mutex<Pool>,
+    listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    manage: tokio::sync::Mutex<()>,
+    probing: tokio::sync::Mutex<()>,
+    emit: Mutex<Option<SyncEventEmitter>>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Pool {
+    accounts: Vec<AiAccountEntry>,
+    active: String,
+    strategy: String,
+    token: String,
+    port: u16,
+    updated: i64,
+    recent: Vec<Value>,
+    #[serde(skip)]
+    cursor: usize,
+}
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            accounts: vec![],
+            active: String::new(),
+            strategy: "priority".into(),
+            token: String::new(),
+            port: 17892,
+            updated: 0,
+            recent: vec![],
+            cursor: 0,
+        }
+    }
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct AiAccountEntry {
+    id: String,
+    name: String,
+    provider: String,
+    mode: String,
+    key: String,
+    base: String,
+    group: String,
+    profile: u32,
+    uuid: String,
+    priority: u32,
+    threshold: f64,
+    enabled: bool,
+    window: u64,
+    status: String,
+    remaining: Option<f64>,
+    balance: String,
+    reset: i64,
+    cooldown: i64,
+    checked: i64,
+    error: String,
+}
+impl AiAccountEntry {
+    fn ready(&self) -> bool {
+        self.enabled && matches!(self.status.as_str(), "ready" | "low")
+    }
+    fn web(&self) -> bool {
+        self.mode == "browser_profile"
+    }
+    fn revive(&mut self) -> bool {
+        if self.status == "cooldown" && self.cooldown <= now_ms() {
+            self.cooldown = 0;
+            self.reset = 0;
+            self.status = "ready".into();
+            self.error.clear();
+            self.remaining = None;
+            self.balance.clear();
+            true
+        } else {
+            false
+        }
+    }
+    fn cool(&mut self, until: i64) {
+        self.status = "cooldown".into();
+        self.cooldown = until;
+        self.reset = until
+    }
+    fn masked(&self) -> String {
+        if self.key.is_empty() {
+            String::new()
+        } else if self.key.len() < 10 {
+            "••••".into()
+        } else {
+            format!("••••…{}", &self.key[self.key.len() - 4..])
+        }
+    }
+    fn view(&self, local: bool, state: &AppState) -> Value {
+        let mut v = json!({"id":self.id,"name":self.name,"provider":self.provider,"mode":self.mode,"maskedKey":self.masked(),"profileId":self.profile,"syncUuid":self.uuid,"status":self.status,"remainingPercent":self.remaining,"balanceText":self.balance,"resetAtMs":self.reset,"cooldownUntilMs":self.cooldown,"priority":self.priority,"enabled":self.enabled,"lastCheckedMs":self.checked,"lastError":self.error});
+        if local {
+            v["group"] = json!(self.group);
+            v["lowThresholdPercent"] = json!(self.threshold);
+            v["windowSec"] = json!(self.window);
+            v["running"] = json!(self.web() && state.running_ids().contains(&self.profile));
+        }
+        v
+    }
+}
+fn safe_label(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    if s.len() > 100
+        || s.contains(['@', '/', '\\', '?', '='])
+        || s.chars().any(char::is_control)
+        || ["sk-", "aiza", "bearer ", "api_key"]
+            .iter()
+            .any(|t| s.to_ascii_lowercase().contains(t))
+    {
+        return Err(INVALID);
+    }
+    Ok(s.to_owned())
+}
+fn base(provider: &str, custom: &str) -> Result<String> {
+    let url = match provider {
+        "openai" => "https://api.openai.com",
+        "anthropic" => "https://api.anthropic.com",
+        "gemini" => "https://generativelanguage.googleapis.com",
+        "openrouter" => "https://openrouter.ai",
+        "deepseek" => "https://api.deepseek.com",
+        "siliconflow" => "https://api.siliconflow.cn",
+        "new_api" | "one_api" | "openai_compatible" => custom.trim(),
+        _ => return Err(INVALID),
+    };
+    let u = crate::network::address::web_url(url).map_err(|_| INVALID)?;
+    if (u.scheme() != "https" && u.host_str() != Some("127.0.0.1"))
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || u.port() == Some(17890)
+    {
+        return Err("请选择 HTTPS 上游或本机回环模拟服务");
+    }
+    Ok(u.as_str()
+        .trim_end_matches('/')
+        .trim_end_matches("/v1")
+        .into())
+}
+fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
+    let text = |k: &str| p[k].as_str().unwrap_or_default();
+    let name = safe_label(text("name"))?;
+    let group = safe_label(text("group"))?;
+    let key = text("apiKey").trim();
+    let provider = text("provider");
+    let web = text("mode") == "browser_profile";
+    let (endpoint, profile, uuid) = if web {
+        let id = u32::try_from(p["profileId"].as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?;
+        let lib = state.library.read().unwrap();
+        let window = lib.get(id).map_err(|_| INVALID)?;
+        if window.archived
+            || window.trashed != 0
+            || !matches!(provider, "openai" | "anthropic" | "gemini" | "deepseek")
+        {
+            return Err(INVALID);
+        }
+        let url = crate::network::address::web_url(text("url")).map_err(|_| INVALID)?;
+        if url.scheme() != "https" || url.query().is_some() || url.fragment().is_some() {
+            return Err(INVALID);
+        }
+        (url.to_string(), id, window.sync_uuid.clone())
+    } else {
+        if text("mode") != "api_key"
+            || !(8..=4096).contains(&key.len())
+            || !key.bytes().all(|b| b.is_ascii_graphic())
+            || name.contains(key)
+            || group.contains(key)
+        {
+            return Err(INVALID);
+        }
+        (base(provider, text("baseUrl"))?, 0, String::new())
+    };
+    if name.is_empty() {
+        return Err(INVALID);
+    }
+    Ok(AiAccountEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        name,
+        group,
+        provider: provider.into(),
+        mode: text("mode").into(),
+        key: if web { String::new() } else { key.into() },
+        base: endpoint,
+        profile,
+        uuid,
+        priority: p["priority"].as_u64().unwrap_or(1).clamp(1, 999) as u32,
+        threshold: p["lowThresholdPercent"]
+            .as_f64()
+            .unwrap_or(15.)
+            .clamp(0., 100.),
+        window: p["windowSec"].as_u64().unwrap_or(18000).clamp(60, 604800),
+        enabled: true,
+        status: "ready".into(),
+        balance: String::new(),
+        remaining: None,
+        cooldown: 0,
+        checked: 0,
+        reset: 0,
+        error: String::new(),
+    })
+}
+impl Radar {
+    pub fn init(&self, state: &AppState) {
+        if let Ok(raw) = std::fs::read_to_string(state.data_dir.join(STORE))
+            && vault::is_protected(&raw)
+            && let Ok(data) = vault::unprotect_string(&raw)
+            && let Ok(pool) = serde_json::from_str(&data)
+        {
+            *self.pool.lock().unwrap() = pool
+        }
+    }
+    pub fn set_emitter(&self, e: SyncEventEmitter) {
+        *self.emit.lock().unwrap() = Some(e)
+    }
+    fn change<T>(
+        &self,
+        state: &AppState,
+        kind: &str,
+        apply: impl FnOnce(&mut Pool) -> Result<T>,
+    ) -> Result<T> {
+        let mut guard = self.pool.lock().unwrap();
+        let mut p = guard.clone();
+        let result = apply(&mut p)?;
+        p.updated = now_ms();
+        let secret =
+            vault::protect_string(&serde_json::to_string(&p).map_err(|_| IO)?).map_err(|_| IO)?;
+        atomic_write(&state.data_dir.join(STORE), secret.as_bytes()).map_err(|_| IO)?;
+        let event = if kind == "account_switched" {
+            p.recent.first().cloned().unwrap_or_default()
+        } else {
+            json!({"updatedAtMs":p.updated})
+        };
+        *guard = p;
+        drop(guard);
+        state
+            .sync
+            .events
+            .publish(None, "ai_quota", kind, event.clone());
+        if let Some(e) = self.emit.lock().unwrap().as_ref() {
+            e("ai-quota-changed", json!({"kind":kind,"payload":event}))
+        }
+        Ok(result)
+    }
+    pub fn view(&self, state: &AppState, local: bool) -> Value {
+        let running = self
+            .listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|t| !t.is_finished());
+        let mut p = self.pool.lock().unwrap();
+        for a in &mut p.accounts {
+            a.revive();
+        }
+        json!({"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
+    }
+    pub fn stop(&self) {
+        if let Some(t) = self.listener.lock().unwrap().take() {
+            t.abort()
+        }
+    }
+}
+fn switched(p: &mut Pool, from: &str, to: &str, reason: &str) {
+    let label = |id: &str| {
+        p.accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.name.as_str())
+            .unwrap_or_default()
+    };
+    let row = json!({"fromName":label(from),"toName":label(to),"reason":reason,"atMs":now_ms()});
+    p.active = to.into();
+    p.recent.insert(0, row);
+    p.recent.truncate(12);
+}
+pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<Value> {
+    let radar = &state.sync.ai;
+    let action = input["action"].as_str().unwrap_or_default();
+    let id = input["accountId"].as_str().unwrap_or_default();
+    match action {
+        "status" => {
+            if input["refresh"] == true {
+                refresh(&state, "").await?
+            }
+            return Ok(radar.view(&state, local));
+        }
+        "refresh_all" => refresh(&state, "").await?,
+        "probe" if local => refresh(&state, id).await?,
+        "gateway" if local => {
+            let _guard = radar.manage.lock().await;
+            if input["enabled"] == true {
+                if input["independent"] != true {
+                    return Err("请确认只在独立授权、允许故障转移的上游之间切换");
+                }
+                let port = input["port"].as_u64().unwrap_or(17892);
+                if !(1024..=65535).contains(&port) || port == 17890 {
+                    return Err("端口不可用");
+                }
+                let token = input["token"].as_str().unwrap_or_default();
+                if !(20..=256).contains(&token.len())
+                    || !token.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err("请输入 20 至 256 位本机令牌");
+                }
+                let listener = TcpListener::bind(("127.0.0.1", port as u16))
+                    .await
+                    .map_err(|_| "端口已被占用")?;
+                radar.change(&state, "quota_updated", |p| {
+                    if p.accounts.iter().any(|a| {
+                        a.key == token || a.name.contains(token) || a.group.contains(token)
+                    }) {
+                        return Err(INVALID);
+                    }
+                    p.token = token.into();
+                    p.port = port as u16;
+                    Ok(())
+                })?;
+                radar.stop();
+                *radar.listener.lock().unwrap() =
+                    Some(tokio::spawn(serve(Arc::downgrade(&state), listener)));
+            } else {
+                radar.stop();
+                radar.change(&state, "quota_updated", |p| {
+                    p.token.clear();
+                    Ok(())
+                })?;
+            }
+        }
+        "add" if local => {
+            let a = account(&state, &input)?;
+            radar.change(&state, "quota_updated", move |p| {
+                if p.accounts.len() >= 64
+                    || p.accounts.iter().any(|b| {
+                        (!a.web() && a.key == b.key)
+                            || (a.web() && b.profile == a.profile)
+                            || (!b.key.is_empty() && a.name.contains(&b.key))
+                    })
+                    || (!p.token.is_empty()
+                        && (a.key == p.token
+                            || a.name.contains(&p.token)
+                            || a.group.contains(&p.token)))
+                    || (!a.key.is_empty()
+                        && p.accounts
+                            .iter()
+                            .any(|b| b.name.contains(&a.key) || b.group.contains(&a.key)))
+                {
+                    return Err("账号已存在或配置不安全");
+                }
+                if p.active.is_empty() {
+                    p.active = a.id.clone()
+                }
+                p.accounts.push(a);
+                Ok(())
+            })?
+        }
+        "delete" | "toggle" if local => radar.change(&state, "quota_updated", |p| {
+            let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
+            if action == "delete" {
+                p.accounts.retain(|a| a.id != id)
+            } else {
+                a.enabled = !a.enabled
+            }
+            if p.active == id {
+                p.active = p
+                    .accounts
+                    .iter()
+                    .find(|a| a.ready())
+                    .map(|a| a.id.clone())
+                    .unwrap_or_default()
+            }
+            Ok(())
+        })?,
+        "set_strategy" => radar.change(&state, "quota_updated", |p| {
+            let st = input["strategy"].as_str().unwrap_or_default();
+            if !matches!(st, "priority" | "round_robin" | "highest_quota") {
+                return Err(INVALID);
+            }
+            p.strategy = st.into();
+            p.cursor = 0;
+            Ok(())
+        })?,
+        "mark_cooldown" => radar.change(&state, "quota_updated", |p| {
+            let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
+            a.revive();
+            if !a.ready() {
+                return Err("当前账号已有额度限制，请等待重置或重新检测");
+            }
+            let until = input["resetAtMs"].as_i64().unwrap_or_else(|| {
+                now_ms()
+                    + 1000
+                        * input["cooldownSec"]
+                            .as_u64()
+                            .unwrap_or(a.window)
+                            .clamp(1, 2592000) as i64
+            });
+            if until <= now_ms() || until > now_ms() + 2592000000 {
+                return Err(INVALID);
+            }
+            a.cool(until);
+            Ok(())
+        })?,
+        "activate" | "next_ready" => {
+            let (from, target) = {
+                let mut p = radar.pool.lock().unwrap();
+                for a in &mut p.accounts {
+                    a.revive();
+                }
+                let source = if action == "next_ready" && !id.is_empty() {
+                    id
+                } else {
+                    &p.active
+                };
+                let from = p.accounts.iter().find(|a| a.id == source).cloned();
+                let to = p
+                    .accounts
+                    .iter()
+                    .filter(|a| {
+                        a.ready()
+                            && if action == "activate" {
+                                a.id == id
+                            } else {
+                                a.id != source
+                                    && from.as_ref().is_none_or(|f| {
+                                        f.web() == a.web()
+                                            && (a.web()
+                                                || (f.provider == "anthropic")
+                                                    == (a.provider == "anthropic"))
+                                    })
+                                    && a.status == "ready"
+                            }
+                    })
+                    .min_by_key(|a| a.priority)
+                    .cloned()
+                    .ok_or("暂无可用账号")?;
+                (from, to)
+            };
+            if target.web() {
+                let valid = state
+                    .library
+                    .read()
+                    .unwrap()
+                    .get(target.profile)
+                    .is_ok_and(|p| !p.archived && p.trashed == 0 && p.sync_uuid == target.uuid);
+                if !valid || !super::rpc::launch_url(&state, target.profile, &target.base).await {
+                    return Err("无法打开绑定环境");
+                }
+            }
+            radar.change(&state, "account_switched", |p| {
+                if !p.accounts.iter().any(|a| a.id == target.id && a.ready()) {
+                    return Err(INVALID);
+                }
+                if target.web()
+                    && action == "next_ready"
+                    && let Some(a) = p
+                        .accounts
+                        .iter_mut()
+                        .find(|a| from.as_ref().is_some_and(|f| a.id == f.id))
+                {
+                    a.cool(now_ms() + a.window as i64 * 1000)
+                }
+                let old = p.active.clone();
+                switched(p, &old, &target.id, "手动选择");
+                Ok(())
+            })?;
+        }
+        _ => return Err("不支持的操作"),
+    }
+    if local {
+        return Ok(radar.view(&state, true));
+    }
+    let p = radar.pool.lock().unwrap();
+    Ok(
+        json!({"ok":true,"action":action,"activeAccountId":p.active,"activeAccountName":p.accounts.iter().find(|a|a.id==p.active).map(|a|a.name.as_str()).unwrap_or_default(),"message":"设置已更新"}),
+    )
+}
+
+fn client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| NETWORK)
+}
+fn request(
+    http: &reqwest::Client,
+    a: &AiAccountEntry,
+    method: reqwest::Method,
+    path: &str,
+) -> reqwest::RequestBuilder {
+    let r = http.request(method, format!("{}{path}", a.base));
+    match a.provider.as_str() {
+        "anthropic" => r
+            .header("x-api-key", &a.key)
+            .header("anthropic-version", "2023-06-01"),
+        "gemini" if path == "/v1beta/models" => r.header("x-goog-api-key", &a.key),
+        _ => r.bearer_auth(&a.key),
+    }
+}
+fn header<'a>(h: &'a reqwest::header::HeaderMap, k: &str) -> Option<&'a str> {
+    h.get(k)?.to_str().ok()
+}
+fn until(s: &str) -> Option<i64> {
+    let now = now_ms();
+    if let Ok(date) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(date.timestamp_millis());
+    }
+    if let Ok(date) = httpdate::parse_http_date(s) {
+        return Some(now + date.duration_since(SystemTime::now()).ok()?.as_millis() as i64);
+    }
+    let mut rest = s;
+    let mut total = 0.;
+    while !rest.is_empty() {
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        let amount = rest[..end].parse::<f64>().ok()?;
+        rest = &rest[end..];
+        let unit = if rest.starts_with("ms") {
+            rest = &rest[2..];
+            1.
+        } else if rest.is_empty() {
+            1000.
+        } else {
+            let factor = match rest.as_bytes()[0] {
+                b's' => 1000.,
+                b'm' => 60000.,
+                b'h' => 3600000.,
+                b'd' => 86400000.,
+                _ => return None,
+            };
+            rest = &rest[1..];
+            factor
+        };
+        total += amount * unit;
+    }
+    if total > 0. && total.is_finite() {
+        now.checked_add(total.ceil() as i64)
+    } else {
+        None
+    }
+}
+fn rate(a: &mut AiAccountEntry, h: &reqwest::header::HeaderMap) {
+    let mut lowest: Option<f64> = None;
+    let mut labels = Vec::new();
+    for dim in ["requests", "tokens"] {
+        let (r, l, t) = if a.provider == "anthropic" {
+            (
+                format!("anthropic-ratelimit-{dim}-remaining"),
+                format!("anthropic-ratelimit-{dim}-limit"),
+                format!("anthropic-ratelimit-{dim}-reset"),
+            )
+        } else {
+            (
+                format!("x-ratelimit-remaining-{dim}"),
+                format!("x-ratelimit-limit-{dim}"),
+                format!("x-ratelimit-reset-{dim}"),
+            )
+        };
+        if let Some(n) = header(h, &r).and_then(|v| v.parse::<u64>().ok()) {
+            labels.push(format!(
+                "{} {n}",
+                if dim == "requests" { "请求" } else { "Token" }
+            ));
+            if let Some(limit) = header(h, &l)
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&x| x > 0)
+            {
+                let value = n as f64 * 100. / limit as f64;
+                lowest = Some(lowest.unwrap_or(100.).min(value))
+            }
+            if let Some(t) = header(h, &t).and_then(until) {
+                a.reset = a.reset.max(t)
+            }
+            if n == 0 {
+                a.cool(if a.reset > now_ms() {
+                    a.reset
+                } else {
+                    now_ms() + 300000
+                })
+            }
+        }
+    }
+    if !labels.is_empty() {
+        a.balance = labels.join(" · ");
+        a.remaining = lowest;
+        if a.status != "cooldown" {
+            a.status = if lowest.is_some_and(|n| n <= a.threshold) {
+                "low"
+            } else {
+                "ready"
+            }
+            .into()
+        }
+    }
+}
+fn failure(
+    a: &mut AiAccountEntry,
+    status: u16,
+    h: &reqwest::header::HeaderMap,
+    body: &Value,
+) -> Option<&'static str> {
+    let code = body["error"]["code"]
+        .as_str()
+        .or_else(|| body["error"]["type"].as_str())
+        .unwrap_or("");
+    let reason = if status == 402 || code == "insufficient_quota" {
+        a.status = "exhausted".into();
+        a.remaining = Some(0.);
+        "额度耗尽"
+    } else if status == 429 || code == "rate_limit_exceeded" {
+        let mut until_ms = header(h, "retry-after")
+            .and_then(until)
+            .filter(|&n| n > now_ms())
+            .unwrap_or(now_ms() + 300000);
+        for key in [
+            "anthropic-ratelimit-requests-reset",
+            "anthropic-ratelimit-tokens-reset",
+            "x-ratelimit-reset-requests",
+            "x-ratelimit-reset-tokens",
+        ] {
+            if let Some(t) = header(h, key).and_then(until) {
+                until_ms = until_ms.max(t)
+            }
+        }
+        a.cool(until_ms);
+        "HTTP 429 限流自动切换"
+    } else if status == 401 {
+        a.status = "error".into();
+        "HTTP 401 鉴权失败"
+    } else {
+        return None;
+    };
+    a.error = reason.into();
+    a.checked = now_ms();
+    Some(reason)
+}
+async fn bounded(mut r: reqwest::Response, cap: usize) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|_| NETWORK)? {
+        if b.len() + chunk.len() > cap {
+            return Err(NETWORK);
+        }
+        b.extend_from_slice(&chunk)
+    }
+    Ok(b)
+}
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str()?.parse().ok())
+        .filter(|x| x.is_finite())
+}
+fn credit(a: &mut AiAccountEntry, amount: f64, total: Option<f64>, unit: &str) {
+    a.balance = format!("{unit} {amount:.2}");
+    a.remaining = total
+        .filter(|n| *n > 0.)
+        .map(|n| (100. * amount / n).clamp(0., 100.));
+    if let Some(t) = total {
+        a.balance.push_str(&format!(" / {t:.2}"))
+    }
+    a.status = if amount <= 0. {
+        "exhausted"
+    } else if a.remaining.is_some_and(|v| v <= a.threshold) {
+        "low"
+    } else {
+        "ready"
+    }
+    .into();
+}
+async fn probe(http: &reqwest::Client, a: &mut AiAccountEntry) -> Result<()> {
+    let provider = a.provider.clone();
+    let path = match provider.as_str() {
+        "openrouter" => "/api/v1/key",
+        "deepseek" => "/user/balance",
+        "gemini" => "/v1beta/models",
+        "new_api" | "one_api" => "/v1/dashboard/billing/subscription",
+        _ => "/v1/models",
+    };
+    let get = |path: &str| request(http, a, reqwest::Method::GET, path).send();
+    let mut r = get(path).await.map_err(|_| NETWORK)?;
+    if provider == "openrouter" && matches!(r.status().as_u16(), 404 | 405) {
+        r = get("/api/v1/auth/key").await.map_err(|_| NETWORK)?;
+    }
+    let status = r.status();
+    let headers = r.headers().clone();
+    let data: Value =
+        serde_json::from_slice(&bounded(r, 2 * 1024 * 1024).await?).unwrap_or_default();
+    if !status.is_success() || data.get("error").is_some_and(|x| !x.is_null()) {
+        if failure(a, status.as_u16(), &headers, &data).is_some() {
+            return Ok(());
+        }
+        return Err("服务拒绝请求");
+    }
+    if !data.is_object() {
+        return Err("额度响应格式无效");
+    }
+    a.status = "ready".into();
+    a.error.clear();
+    a.reset = 0;
+    a.cooldown = 0;
+    a.remaining = None;
+    a.balance = "可用 · 未提供额度".into();
+    rate(a, &headers);
+    let missing = "未返回额度";
+    match provider.as_str() {
+        "openrouter" => {
+            let d = &data["data"];
+            if let Some(n) = number(&d["limit_remaining"]) {
+                credit(a, n, number(&d["limit"]), "密钥额度 $")
+            } else if let Some(used) = number(&d["usage"]) {
+                a.balance = format!("已用 ${used:.2} · 无额度上限")
+            }
+        }
+        "deepseek" => {
+            let balances = data["balance_infos"].as_array().ok_or(missing)?;
+            let mut amounts = vec![];
+            for item in balances {
+                if let Some(n) = number(&item["total_balance"]) {
+                    amounts.push(format!(
+                        "{} {n:.2}",
+                        match item["currency"].as_str() {
+                            Some("USD") => "USD",
+                            Some("CNY") => "CNY",
+                            _ => "余额",
+                        }
+                    ))
+                }
+            }
+            if amounts.is_empty() {
+                return Err(missing);
+            }
+            if data["is_available"] == false
+                || balances
+                    .iter()
+                    .all(|b| number(&b["total_balance"]).is_some_and(|x| x <= 0.))
+            {
+                a.status = "exhausted".into()
+            }
+            a.balance = amounts.join(" · ");
+        }
+        "new_api" | "one_api" => {
+            let total = number(&data["hard_limit_usd"]).ok_or(missing)?;
+            let start = chrono::DateTime::from_timestamp_millis(now_ms()).ok_or(NETWORK)?;
+            let path = format!(
+                "/v1/dashboard/billing/usage?start_date={}&end_date={}",
+                start.format("%Y-%m-01"),
+                (start + chrono::Duration::days(1)).format("%Y-%m-%d")
+            );
+            let usage = request(http, a, reqwest::Method::GET, &path)
+                .send()
+                .await
+                .map_err(|_| NETWORK)?;
+            if !usage.status().is_success() {
+                let h = usage.headers().clone();
+                if failure(a, usage.status().as_u16(), &h, &Value::Null).is_some() {
+                    return Ok(());
+                }
+                return Err(NETWORK);
+            }
+            let u: Value =
+                serde_json::from_slice(&bounded(usage, 65536).await?).map_err(|_| missing)?;
+            credit(
+                a,
+                total - number(&u["total_usage"]).ok_or(missing)? / 100.,
+                Some(total),
+                "$",
+            )
+        }
+        _ => {}
+    }
+    Ok(())
+}
+async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
+    let radar = &state.sync.ai;
+    let _lock = radar.probing.try_lock().map_err(|_| "正在检测")?;
+    let batch: Vec<_> = radar
+        .pool
+        .lock()
+        .unwrap()
+        .accounts
+        .iter()
+        .filter(|a| {
+            a.enabled
+                && !a.web()
+                && (id.is_empty() || a.id == id)
+                && a.cooldown <= now_ms()
+                && now_ms() - a.checked > 2000
+        })
+        .cloned()
+        .collect();
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let http = client()?;
+    let results: Vec<_> = stream::iter(batch)
+        .map(|mut a| {
+            let http = http.clone();
+            async move {
+                let checked = a.checked;
+                if let Err(e) = timeout(Duration::from_secs(15), probe(&http, &mut a))
+                    .await
+                    .unwrap_or(Err(NETWORK))
+                {
+                    a.status = "error".into();
+                    a.error = e.into();
+                }
+                a.checked = now_ms();
+                (a, checked)
+            }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
+    radar.change(state, "quota_updated", |p| {
+        for (mut a, old) in results {
+            if let Some(saved) = p
+                .accounts
+                .iter_mut()
+                .find(|x| x.id == a.id && x.checked == old && x.cooldown <= now_ms())
+            {
+                a.enabled = saved.enabled;
+                *saved = a
+            }
+        }
+        Ok(())
+    })
+}
+
+type Out = Response<UnsyncBoxBody<Bytes, std::io::Error>>;
+fn reply(status: u16, data: impl Into<Bytes>) -> Out {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .body(
+            Full::new(data.into())
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        )
+        .unwrap()
+}
+fn denied(status: u16) -> Out {
+    reply(
+        status,
+        json!({"error":{"message":"Gateway request unavailable","status":status}}).to_string(),
+    )
+}
+fn choices(p: &mut Pool, path: &str) -> Vec<AiAccountEntry> {
+    for a in &mut p.accounts {
+        a.revive();
+    }
+    let accepts =
+        |a: &AiAccountEntry| !a.web() && ((path == "/v1/messages") == (a.provider == "anthropic"));
+    let primary = p
+        .accounts
+        .iter()
+        .find(|a| a.enabled && a.id == p.active && accepts(a))
+        .or_else(|| {
+            p.accounts
+                .iter()
+                .filter(|a| a.enabled && accepts(a))
+                .min_by_key(|a| a.priority)
+        });
+    let mut list: Vec<_> = p
+        .accounts
+        .iter()
+        .filter(|a| a.ready() && accepts(a) && primary.is_some_and(|b| b.group == a.group))
+        .cloned()
+        .collect();
+    list.sort_by_key(|a| a.priority);
+    if !list.is_empty() {
+        match p.strategy.as_str() {
+            "highest_quota" => list.sort_by(|a, b| {
+                b.remaining
+                    .partial_cmp(&a.remaining)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            "round_robin" => {
+                let index = p.cursor % list.len();
+                list.rotate_left(index);
+                p.cursor = p.cursor.wrapping_add(1);
+            }
+            _ => list.sort_by_key(|a| a.id != p.active),
+        }
+    }
+    list
+}
+fn authorize(
+    radar: &Radar,
+    req: &Request<Incoming>,
+) -> std::result::Result<Vec<AiAccountEntry>, u16> {
+    let method = req.method();
+    let path = req.uri().path();
+    if req.uri().authority().is_some()
+        || req.uri().query().is_some()
+        || req.headers().contains_key("origin")
+        || !matches!(
+            (method.as_str(), path),
+            ("GET", "/v1/models")
+                | (
+                    "POST",
+                    "/v1/chat/completions" | "/v1/responses" | "/v1/messages"
+                )
+        )
+    {
+        return Err(404);
+    }
+    let list = {
+        let mut p = radar.pool.lock().unwrap();
+        let h = req.headers();
+        if p.token.is_empty()
+            || h.get_all("authorization").iter().count() != 1
+            || !header(h, "authorization").is_some_and(|v| {
+                super::node::constant_time_eq(
+                    v.as_bytes(),
+                    format!("Bearer {}", p.token).as_bytes(),
+                )
+            })
+        {
+            return Err(401);
+        }
+        if !header(h, "host").is_some_and(|v| {
+            v == format!("127.0.0.1:{}", p.port) || v == format!("localhost:{}", p.port)
+        }) {
+            return Err(403);
+        }
+        choices(&mut p, path)
+    };
+
+    Ok(list)
+}
+async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Client) -> Out {
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+
+    let radar = &state.sync.ai;
+    let list = match authorize(radar, &req) {
+        Ok(list) => list,
+        Err(status) => {
+            // Windows resets a connection closed with unread request data. Drain short rejected
+            // messages before replying. Never wait for an unbounded or slow unauthenticated body.
+            let _ = timeout(
+                Duration::from_secs(2),
+                Limited::new(req.into_body(), 64 * 1024).collect(),
+            )
+            .await;
+            return denied(status);
+        }
+    };
+    let Ok(Ok(body)) = timeout(
+        Duration::from_secs(15),
+        Limited::new(req.into_body(), 8 * 1024 * 1024).collect(),
+    )
+    .await
+    else {
+        return denied(413);
+    };
+    let bytes = body.to_bytes();
+    if method == hyper::Method::POST
+        && !serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.is_object())
+    {
+        return denied(400);
+    }
+    let mut previous = None;
+    let mut last = 503;
+    for mut a in list {
+        if previous.is_some() && a.status != "ready" {
+            continue;
+        }
+        if !radar
+            .pool
+            .lock()
+            .unwrap()
+            .accounts
+            .iter()
+            .any(|x| x.id == a.id && x.ready())
+        {
+            continue;
+        }
+        let target = match a.provider.as_str() {
+            "openrouter" => format!("/api{path}"),
+            "gemini" => format!("/v1beta/openai{}", path.trim_start_matches("/v1")),
+            _ => path.clone(),
+        };
+        let mut rq = request(&http, &a, method.clone(), &target);
+        if method == hyper::Method::POST {
+            rq = rq
+                .header("content-type", "application/json")
+                .body(bytes.clone())
+        }
+        let Ok(resp) = rq.send().await else {
+            let _ = radar.change(&state, "quota_updated", |p| {
+                let x = p
+                    .accounts
+                    .iter_mut()
+                    .find(|x| x.id == a.id && x.ready())
+                    .ok_or(INVALID)?;
+                x.error = NETWORK.into();
+                x.status = "error".into();
+                x.checked = now_ms();
+                Ok(())
+            });
+            return denied(502);
+        };
+        let status = resp.status();
+        let h = resp.headers().clone();
+        if status.is_redirection() {
+            return denied(502);
+        }
+        let sse = status.is_success()
+            && header(&h, "content-type").is_some_and(|c| c.starts_with("text/event-stream"));
+        let mut non_stream = None;
+        let mut stream_response = Some(resp);
+        if !sse {
+            let Ok(buf) = bounded(stream_response.take().unwrap(), 16 * 1024 * 1024).await else {
+                return denied(502);
+            };
+            let parsed = serde_json::from_slice::<Value>(&buf).unwrap_or_default();
+            if let Some(reason) = failure(&mut a, status.as_u16(), &h, &parsed) {
+                last = if status.is_success() {
+                    429
+                } else {
+                    status.as_u16()
+                };
+                let id = a.id.clone();
+                if radar
+                    .change(&state, "quota_updated", |p| {
+                        let old = p.accounts.iter_mut().find(|x| x.id == id).ok_or(INVALID)?;
+                        a.enabled = old.enabled;
+                        *old = a;
+                        Ok(())
+                    })
+                    .is_err()
+                {
+                    return denied(503);
+                }
+                let scope = parsed["error"]["scope"]
+                    .as_str()
+                    .or_else(|| header(&h, "x-ratelimit-scope"))
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if matches!(
+                    scope.as_str(),
+                    "global" | "shared" | "organization" | "project" | "workspace"
+                ) {
+                    return denied(last);
+                }
+                previous = Some((id, reason));
+                continue;
+            }
+            if !status.is_success()
+                || parsed.is_null()
+                || buf.windows(a.key.len()).any(|w| w == a.key.as_bytes())
+                || parsed.get("error").is_some_and(|v| !v.is_null())
+            {
+                return denied(if status.is_success() {
+                    502
+                } else {
+                    status.as_u16()
+                });
+            }
+            non_stream = Some(buf)
+        }
+        let kind = if previous.is_some() {
+            "account_switched"
+        } else {
+            "quota_updated"
+        };
+        let _ = radar.change(&state, kind, |p| {
+            let old = p
+                .accounts
+                .iter_mut()
+                .find(|x| x.id == a.id && x.ready())
+                .ok_or(INVALID)?;
+            old.checked = now_ms();
+            old.error.clear();
+            rate(old, &h);
+            if let Some((from, reason)) = previous {
+                switched(p, &from, &a.id, reason)
+            } else {
+                p.active = a.id.clone()
+            }
+            Ok(())
+        });
+        if let Some(data) = non_stream {
+            return reply(status.as_u16(), data);
+        }
+        let stream = stream_response.unwrap().bytes_stream().map(|chunk| {
+            chunk
+                .map(Frame::data)
+                .map_err(|_| std::io::Error::other("stream ended"))
+        });
+        return Response::builder()
+            .status(status)
+            .header("content-type", "text/event-stream")
+            .header("cache-control", "no-store")
+            .body(BodyExt::boxed_unsync(StreamBody::new(stream)))
+            .unwrap();
+    }
+    denied(last)
+}
+async fn serve(state: Weak<AppState>, listener: TcpListener) {
+    let Ok(http) = client() else { return };
+    let mut workers = tokio::task::JoinSet::new();
+    while let Ok((socket, _)) = listener.accept().await {
+        while workers.try_join_next().is_some() {}
+        if workers.len() >= 32 {
+            continue;
+        }
+        let Some(owner) = state.upgrade() else { break };
+        let client = http.clone();
+        workers.spawn(async move {
+            let service = service_fn(move |req| {
+                let s = owner.clone();
+                let http = client.clone();
+                async move { Ok::<_, Infallible>(gateway(s, req, http).await) }
+            });
+            let conn = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .max_headers(64)
+                .serve_connection(TokioIo::new(socket), service);
+            let _ = timeout(Duration::from_secs(320), conn).await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> AiAccountEntry {
+        AiAccountEntry {
+            id: "one".into(),
+            name: "First".into(),
+            provider: "openai".into(),
+            mode: "api_key".into(),
+            key: "test-fixture-credential".into(),
+            base: "http://127.0.0.1".into(),
+            group: "one".into(),
+            profile: 0,
+            uuid: String::new(),
+            priority: 1,
+            threshold: 20.,
+            enabled: true,
+            window: 18000,
+            status: "ready".into(),
+            remaining: Some(12.),
+            balance: String::new(),
+            reset: 0,
+            cooldown: 0,
+            checked: 0,
+            error: String::new(),
+        }
+    }
+    #[test]
+    fn independent_groups_protocol_and_selection() {
+        let mut one = fixture();
+        let mut second = one.clone();
+        second.id = "two".into();
+        second.priority = 2;
+        second.remaining = Some(86.);
+        let mut third = one.clone();
+        third.group = "other".into();
+        third.priority = 0;
+        let mut anthropic = one.clone();
+        anthropic.provider = "anthropic".into();
+        let mut p = Pool {
+            accounts: vec![second, one.clone(), third, anthropic],
+            active: one.id.clone(),
+            ..Default::default()
+        };
+        let path = "/v1/chat/completions";
+        let list = choices(&mut p, path);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "one");
+        assert_eq!(choices(&mut p, "/v1/messages").len(), 1);
+        p.strategy = "highest_quota".into();
+        assert_eq!(choices(&mut p, path)[0].id, "two");
+        p.strategy = "round_robin".into();
+        assert_eq!(choices(&mut p, path)[0].id, "one");
+        assert_eq!(choices(&mut p, path)[0].id, "two");
+        one.cool(now_ms() - 1);
+        assert!(one.revive());
+        assert!(one.ready());
+        assert_eq!(one.cooldown, 0);
+    }
+    #[test]
+    fn provider_failure_reset_and_mask() {
+        let mut a = fixture();
+        assert!(!a.masked().contains(&a.key));
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("retry-after", "34".parse().unwrap());
+        let before = now_ms();
+        assert!(failure(&mut a, 429, &h, &json!({})).is_some());
+        assert!(a.cooldown >= before + 34000);
+        assert!(!a.ready());
+        assert!(!a.revive());
+        assert!(failure(&mut a, 402, &h, &Value::Null).is_some());
+        assert_eq!(a.status, "exhausted");
+        assert!(failure(&mut a, 401, &h, &Value::Null).is_some());
+        assert_eq!(a.status, "error");
+        for code in ["insufficient_quota", "rate_limit_exceeded"] {
+            assert!(failure(&mut a, 400, &h, &json!({"error":{"code":code}})).is_some())
+        }
+        let expected = chrono::DateTime::parse_from_rfc3339("2035-12-25T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(until("2035-12-25T00:00:00Z"), Some(expected));
+        assert!(until("1m2s30ms").unwrap() >= before + 62030);
+        let mut a = fixture();
+        a.provider = "anthropic".into();
+        h.insert(
+            "anthropic-ratelimit-requests-remaining",
+            "5".parse().unwrap(),
+        );
+        h.insert("anthropic-ratelimit-requests-limit", "100".parse().unwrap());
+        h.insert(
+            "anthropic-ratelimit-requests-reset",
+            "2035-12-25T00:00:00Z".parse().unwrap(),
+        );
+        rate(&mut a, &h);
+        assert_eq!(a.status, "low");
+        assert_eq!(a.remaining, Some(5.));
+        assert_eq!(a.reset, expected);
+    }
+    #[tokio::test]
+    async fn provider_fixtures() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (provider, replies, expected) in [
+            (
+                "openrouter",
+                vec![
+                    ("/api/v1/key", 404, "{}"),
+                    (
+                        "/api/v1/auth/key",
+                        200,
+                        r#"{"data":{"limit_remaining":16.5,"limit":20}}"#,
+                    ),
+                ],
+                "16.50",
+            ),
+            (
+                "openrouter",
+                vec![(
+                    "/api/v1/key",
+                    200,
+                    r#"{"data":{"limit_remaining":null,"limit":null,"usage":15}}"#,
+                )],
+                "15.00",
+            ),
+            (
+                "deepseek",
+                vec![(
+                    "/user/balance",
+                    200,
+                    r#"{"balance_infos":[{"currency":"CNY","total_balance":"2.50"}]}"#,
+                )],
+                "CNY 2.50",
+            ),
+            (
+                "new_api",
+                vec![
+                    (
+                        "/v1/dashboard/billing/subscription",
+                        200,
+                        r#"{"hard_limit_usd":15}"#,
+                    ),
+                    (
+                        "/v1/dashboard/billing/usage?",
+                        200,
+                        r#"{"total_usage":275}"#,
+                    ),
+                ],
+                "12.25",
+            ),
+            (
+                "gemini",
+                vec![("/v1beta/models", 200, r#"{"models":[]}"#)],
+                "未提供额度",
+            ),
+            (
+                "siliconflow",
+                vec![("/v1/models", 200, r#"{"data":[]}"#)],
+                "未提供额度",
+            ),
+        ] {
+            let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let mut a = fixture();
+            a.provider = provider.into();
+            a.base = format!("http://{}", server.local_addr().unwrap());
+            let handler = tokio::spawn(async move {
+                for (path, code, body) in replies {
+                    let (mut c, _) = server.accept().await.unwrap();
+                    let mut b = [0u8; 4096];
+                    let n = c.read(&mut b).await.unwrap();
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    assert!(req.starts_with(&format!("GET {path}")));
+                    let reply = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{body}",
+                        body.len()
+                    );
+                    c.write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            probe(&client().unwrap(), &mut a).await.unwrap();
+            handler.await.unwrap();
+            assert!(a.balance.contains(expected));
+            assert!(a.ready());
+            if expected == "16.50" {
+                assert_eq!(a.remaining, Some(82.5))
+            }
+            if expected == "15.00" {
+                assert_eq!(a.remaining, None)
+            }
+        }
+    }
+    #[tokio::test]
+    async fn reject_local_urls() {
+        for raw in [
+            "javascript:alert(0)",
+            "http://127.1/",
+            "http://[::1]",
+            "http://169.254.169.254",
+            "https://user:pass@example.com/",
+            "file:///tmp/x",
+            "http://10.0.0.1/",
+            "http://localhost/",
+        ] {
+            assert!(crate::sync::rpc::public_url(raw).await.is_none());
+        }
+    }
+}

@@ -31,6 +31,7 @@ const LOCK: &str = "无法解密，请检查口令或 Windows 账户";
 #[serde(default, rename_all = "camelCase")]
 struct Settings {
     enabled: bool,
+    auto_sync_enabled: bool,
     provider: String,
     endpoint: String,
     bucket: String,
@@ -45,6 +46,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            auto_sync_enabled: false,
             provider: "webdav".into(),
             endpoint: String::new(),
             bucket: String::new(),
@@ -223,9 +225,21 @@ pub async fn save(state: &AppState, input: CloudInput) -> Result<CloudSyncConfig
     c.password = protect(input.password, &c.password)?;
     c.secret = protect(input.secret_access_key, &c.secret)?;
     c.pass = protect(input.passphrase, &c.pass)?;
+    if s.auto_sync_enabled && (!s.enabled || endpoint(&s)?.scheme() != "https" || c.pass.is_empty())
+    {
+        return Err("自动备份需要启用 HTTPS 云同步并保存加密口令");
+    }
     c.settings = s;
     c.last_error.clear();
     c.persist(&state.data_dir)?;
+    state
+        .sync
+        .auto_cloud
+        .enabled
+        .store(c.settings.auto_sync_enabled, SeqCst);
+    if !c.settings.auto_sync_enabled {
+        state.sync.auto_cloud.dirty.store(0, SeqCst);
+    }
     *preview = None;
     Ok(c.view())
 }
@@ -482,7 +496,27 @@ fn pack(state: &AppState, pass: &str) -> Result<(Vec<u8>, Value)> {
     }
     let wb = build_local_workbench_sync_payload(state).map_err(|_| IO)?;
     let stats = json!({"environments":environments.len(),"memos":wb.memos.len(),"cloudBookmarks":wb.cloud_bookmarks.len(),"webTools":wb.web_tools.len()});
+    let vault =
+        {
+            let lib = state.library.read().unwrap();
+            let mut entries: Vec<_> = lib
+                .accounts
+                .iter()
+                .filter(|a| a.profile_id == 0)
+                .map(account_to_synced_vault)
+                .collect();
+            entries.extend(lib.deleted_accounts.iter().map(|(id, &updated_at_ms)| {
+                SyncedVaultEntry {
+                    id: id.clone(),
+                    updated_at_ms,
+                    deleted: true,
+                    ..Default::default()
+                }
+            }));
+            entries
+        };
     let bundle = LpenvBundle {
+        vault,
         schema: BUNDLE_SCHEMA_V2.into(),
         exported_at_ms: now_ms(),
         environments,
@@ -498,15 +532,16 @@ fn pack(state: &AppState, pass: &str) -> Result<(Vec<u8>, Value)> {
 fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<Value> {
     let wb = bundle.workbench.take().unwrap_or_default();
     if let Action::Restore(selected, include) = action {
-        let (report, cookies) = {
+        let ((report, cookies), vault) = {
             let mut lib = state.library.write().unwrap();
             let mut next = lib.clone();
             bundle
                 .environments
                 .retain(|p| selected.contains(&p.sync_uuid));
             let report = commit_lpenv_bundle(&mut next, &bundle, &[]).map_err(|_| MERGE)?;
+            let vault = merge_vault_entries(&mut next, &bundle.vault, None);
             *lib = next;
-            report
+            (report, vault)
         };
         state.persist().map_err(|_| MERGE)?;
         for (pid, items) in cookies {
@@ -517,7 +552,7 @@ fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<
         } else {
             Default::default()
         };
-        Ok(json!({"profiles":report,"workbench":stats}))
+        Ok(json!({"profiles":report,"workbench":stats,"vault":vault}))
     } else {
         let mut profiles = preview_lpenv_bundle(&state.library.read().unwrap(), &bundle);
         for e in &mut profiles.environments {
@@ -527,7 +562,11 @@ fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<
         }
         let totals = json!({"memos":wb.memos.len(),"cloudBookmarks":wb.cloud_bookmarks.len(),"webTools":wb.web_tools.len()});
         let changes = simulate_merge(state, wb).map_err(|_| MERGE)?;
-        Ok(json!({"profiles":profiles,"workbench":totals,"changes":changes}))
+        let mut scratch = state.library.read().unwrap().clone();
+        let vault = merge_vault_entries(&mut scratch, &bundle.vault, None);
+        Ok(
+            json!({"profiles":profiles,"workbench":totals,"changes":changes,"vaultCount":bundle.vault.len(),"vault":vault}),
+        )
     }
 }
 async fn execute(
@@ -585,7 +624,10 @@ async fn execute(
     *preview = None;
     let mut result = tokio::task::spawn_blocking(move || {
         let b = decrypt_lpenv_bundle(&data, Some(&pass), None).map_err(|_| LOCK)?;
-        restore(&state, b, action)
+        APPLYING.set(true);
+        let result = restore(&state, b, action);
+        APPLYING.set(false);
+        result
     })
     .await
     .map_err(|_| IO)??;
@@ -603,7 +645,15 @@ pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
         Action::Restore(..) => "pull",
         _ => "",
     };
+    let dirty = state.sync.auto_cloud.dirty.load(SeqCst);
     let result = execute(state.clone(), &c, action, &mut preview).await;
+    if result.is_ok() && !dir.is_empty() {
+        let _ = state
+            .sync
+            .auto_cloud
+            .dirty
+            .compare_exchange(dirty, 0, SeqCst, SeqCst);
+    }
     c.last_error = result.as_ref().err().copied().unwrap_or_default().into();
     if let Ok(v) = &result
         && !dir.is_empty()
@@ -620,12 +670,179 @@ pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
     result
 }
 
+use std::sync::{
+    Mutex, OnceLock, Weak,
+    atomic::{AtomicBool, AtomicI64, Ordering::SeqCst},
+};
+thread_local! {static APPLYING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+#[derive(Default)]
+pub struct AutoCloud {
+    enabled: AtomicBool,
+    dirty: AtomicI64,
+    owner: OnceLock<Weak<AppState>>,
+    library: Mutex<Option<String>>,
+    board: Mutex<Option<String>>,
+    exiting: AtomicBool,
+}
+impl AutoCloud {
+    pub fn init(&self, state: &Arc<AppState>) {
+        let _ = self.owner.set(Arc::downgrade(state));
+        self.enabled.store(
+            read(&state.data_dir).is_ok_and(|c| c.settings.auto_sync_enabled),
+            SeqCst,
+        );
+        self.library_changed(&state.library.read().unwrap());
+        self.board_changed(&state.workbench.read().unwrap());
+    }
+    pub fn library_changed(&self, lib: &crate::core::model::Library) {
+        let synced = lib
+            .profiles
+            .iter()
+            .filter(|p| p.sync_to_phone)
+            .collect::<Vec<_>>();
+        self.observe(
+            &self.library,
+            (&synced, &lib.accounts, &lib.deleted_accounts),
+            "env",
+            "env_updated",
+        );
+    }
+    pub fn board_changed(&self, wb: &crate::plugins::registry::WorkbenchState) {
+        self.observe(
+            &self.board,
+            (&wb.canvas_layout, &wb.cloud_bookmarks, &wb.custom_plugins),
+            "workbench",
+            "workbench_updated",
+        );
+    }
+    fn observe(&self, slot: &Mutex<Option<String>>, data: impl Serialize, topic: &str, kind: &str) {
+        let Ok(bytes) = serde_json::to_vec(&data) else {
+            return;
+        };
+        let digest = sha(bytes);
+        let mut lock = slot.lock().unwrap();
+        if lock.as_ref() == Some(&digest) {
+            return;
+        }
+        if lock.replace(digest).is_none() {
+            return;
+        }
+        if let Some(state) = self.owner.get().and_then(Weak::upgrade) {
+            state.sync.events.publish(None, topic, kind, json!({}));
+        }
+        if self.enabled.load(SeqCst) && !APPLYING.get() {
+            self.dirty.store(now_ms(), SeqCst);
+        }
+    }
+    pub fn on_exit(&self) {
+        if self.exiting.swap(true, SeqCst) || self.dirty.load(SeqCst) == 0 {
+            return;
+        }
+        if let Some(state) = self.owner.get().and_then(Weak::upgrade) {
+            let _ = std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(15),
+                            auto_upload(state, true),
+                        )
+                        .await;
+                    });
+                }
+            })
+            .join();
+        }
+    }
+}
+pub async fn watch_changes(owner: Weak<AppState>) {
+    while let Some(state) = owner.upgrade() {
+        if state.sync.auto_cloud.exiting.load(SeqCst) {
+            break;
+        }
+        let failed = auto_upload(state, false).await;
+        tokio::time::sleep(std::time::Duration::from_secs(if failed { 60 } else { 1 })).await;
+    }
+}
+async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {
+    let auto = &state.sync.auto_cloud;
+    let at = auto.dirty.load(SeqCst);
+    if at == 0 || (!exit && now_ms() - at < 15000) {
+        return false;
+    }
+    let mut preview = state.sync.cloud.lock().await;
+    let Ok(mut c) = read(&state.data_dir) else {
+        return true;
+    };
+    if auto.dirty.load(SeqCst) != at
+        || !c.settings.enabled
+        || !c.settings.auto_sync_enabled
+        || c.pass.is_empty()
+        || !endpoint(&c.settings).is_ok_and(|u| u.scheme() == "https")
+    {
+        return false;
+    }
+    let result = execute(state.clone(), &c, Action::Push, &mut preview).await;
+    c.last_error = result.as_ref().err().copied().unwrap_or_default().into();
+    if let Ok(v) = &result {
+        c.last_sync_at_ms = now_ms();
+        c.last_direction = "push".into();
+        c.last_snapshot_sha256 = v["manifest"]["snapshotSha256"]
+            .as_str()
+            .unwrap_or_default()
+            .into();
+        let _ = auto.dirty.compare_exchange(at, 0, SeqCst, SeqCst);
+    }
+    let _ = c.persist(&state.data_dir);
+    result.is_err()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn auto_upload_off_by_default_debounced_and_no_restore_echo() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let a = AppState::init(root.join("state"), root.clone()).unwrap();
+        let auto = &a.sync.auto_cloud;
+        assert!(!auto.enabled.load(SeqCst));
+        let cfg = |endpoint: &str| {
+            serde_json::from_value(json!({"provider":"webdav","enabled":true,"autoSyncEnabled":true,"endpoint":endpoint,"passphrase":"unit-test-phrase"})).unwrap()
+        };
+        assert!(save(&a, cfg("http://127.0.0.1:18888")).await.is_err());
+        save(&a, cfg("https://example.invalid")).await.unwrap();
+        a.library
+            .write()
+            .unwrap()
+            .deleted_accounts
+            .insert("test".into(), 123);
+        a.persist().unwrap();
+        let at = auto.dirty.load(SeqCst);
+        assert!(at > 0);
+        assert!(!auto_upload(a.clone(), false).await);
+        assert_eq!(auto.dirty.load(SeqCst), at);
+        auto.dirty.store(0, SeqCst);
+        a.persist().unwrap();
+        assert_eq!(auto.dirty.load(SeqCst), 0);
+        APPLYING.set(true);
+        a.library
+            .write()
+            .unwrap()
+            .deleted_accounts
+            .insert("restored".into(), 321);
+        a.persist().unwrap();
+        APPLYING.set(false);
+        assert_eq!(auto.dirty.load(SeqCst), 0);
+        drop(a);
+        let _ = fs::remove_dir_all(root);
+    }
     #[test]
     fn cloud_json_limit_counts_uncompressed_utf8_bytes() {
         let mut bundle = LpenvBundle {
+            vault: Vec::new(),
             schema: BUNDLE_SCHEMA_V2.into(),
             exported_at_ms: 1,
             environments: vec![],

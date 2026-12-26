@@ -206,6 +206,9 @@ pub fn run() {
             // Non-blocking background startup for LumaPocket Sync v2.0 Iroh node (0ms cold-start delay)
             {
                 let sync_state = state_for_setup.clone();
+                tauri::async_runtime::spawn(sync::cloud_sync::watch_changes(Arc::downgrade(
+                    &sync_state,
+                )));
                 let sync_emitter = commands::sync::tauri_sync_emitter(app.handle().clone());
                 tauri::async_runtime::spawn(async move {
                     let _ = sync_state
@@ -429,6 +432,7 @@ pub fn run() {
             commands::sync::sync_connect_adb_wireless,
             commands::sync::sync_launch_scrcpy,
             commands::sync::sync_open_external_url,
+            commands::sync::ai_quota_command,
             commands::sync::cloud_sync_get_config,
             commands::sync::cloud_sync_save_config,
             commands::sync::cloud_sync_test_connection,

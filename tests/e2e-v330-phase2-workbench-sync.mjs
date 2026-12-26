@@ -19,7 +19,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const OUT_DIR = path.join(ROOT, 'artifacts', 'v3.3.0-qa');
+const OUT_DIR = path.join(process.env.LUMA_QA_ROOT || path.join(ROOT,'artifacts'), 'v3.3.0-qa');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function parseArgs() {
@@ -352,7 +352,7 @@ async function main() {
 
     // Verify v3.3.0 version & seed clean generic synced profile
     const boot0 = await invoke(page, 'get_bootstrap_state');
-    if (!['3.3.0', '3.4.0'].includes(boot0.version)) {
+    if (!['3.3.0', '3.4.0', '3.5.0'].includes(boot0.version)) {
       throw new Error(`Expected app version 3.3.0 or 3.4.0, got ${boot0.version}`);
     }
 

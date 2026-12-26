@@ -258,6 +258,30 @@ where
 {
     let updated = update_transfer_state(state, id, persist, f)?;
     emit_transfer(emitter, &updated);
+    if !updated.url.starts_with("iroh-blob://")
+        && let Ok(peer) = updated.submitted_by.parse::<iroh::EndpointId>()
+    {
+        let events = state.sync.events.clone();
+        if updated.status == "completed" {
+            let store = state.sync.blob_tickets();
+            let rec = updated.clone();
+            spawn_transfer_task(async move {
+                if let Ok(Ok(t)) = tokio::task::spawn_blocking(move || {
+                    store.mint_ticket(&peer.to_string(), std::path::Path::new(&rec.output_path))
+                })
+                .await
+                {
+                    events.publish(Some(peer),"transfer","download_completed",serde_json::json!({
+                        "taskId":rec.id,"title":crate::sync::rpc::public_label(&rec.title),
+                        "fileName":t.file_name,"sizeBytes":t.size_bytes,"blobTicketId":t.ticket_id,
+                        "sha256":t.sha256,"syncUuid":rec.sync_uuid,"autoPullBack":rec.auto_pull_back
+                    }));
+                }
+            });
+        } else {
+            events.publish(Some(peer),"transfer","transfer_progress",serde_json::json!({"taskId":updated.id,"status":updated.status,"percent":updated.percent}));
+        }
+    }
     Some(updated)
 }
 
@@ -300,6 +324,14 @@ pub fn enqueue_direct_download(
     emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     input: DirectDownloadInput,
+) -> Result<TransferRecord> {
+    enqueue_direct_for_peer(emitter, state, input, None)
+}
+pub(crate) fn enqueue_direct_for_peer(
+    emitter: Option<SyncEventEmitter>,
+    state: Arc<AppState>,
+    input: DirectDownloadInput,
+    peer: Option<(iroh::EndpointId, bool)>,
 ) -> Result<TransferRecord> {
     let url = input.url.trim().to_owned();
     if !valid(&url) {
@@ -350,6 +382,8 @@ pub fn enqueue_direct_download(
 
     let id = next_transfer_id("tr-cloud");
     let rec = TransferRecord {
+        submitted_by: peer.map(|(id, _)| id.to_string()).unwrap_or_default(),
+        auto_pull_back: peer.is_some_and(|(_, auto)| auto),
         id: id.clone(),
         source: "cloud".into(),
         title: display_title,
@@ -713,6 +747,14 @@ pub fn enqueue_media_download(
     state: Arc<AppState>,
     input: MediaDownloadInput,
 ) -> Result<TransferRecord> {
+    enqueue_media_for_peer(emitter, state, input, None)
+}
+pub(crate) fn enqueue_media_for_peer(
+    emitter: Option<SyncEventEmitter>,
+    state: Arc<AppState>,
+    input: MediaDownloadInput,
+    peer: Option<(iroh::EndpointId, bool)>,
+) -> Result<TransferRecord> {
     let url = input.url.trim().to_owned();
     if !valid(&url) {
         return Err("无效的媒体下载链接（仅支持 http:// 或 https://）".into());
@@ -772,6 +814,8 @@ pub fn enqueue_media_download(
 
     let id = next_transfer_id("tr-video");
     let rec = TransferRecord {
+        submitted_by: peer.map(|(id, _)| id.to_string()).unwrap_or_default(),
+        auto_pull_back: peer.is_some_and(|(_, auto)| auto),
         id: id.clone(),
         source: "video".into(),
         title,

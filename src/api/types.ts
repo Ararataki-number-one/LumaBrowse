@@ -1118,6 +1118,7 @@ export interface CompanionStatus {
     serviceName: string;
     version: string;
     hostAddresses: string[];
+    networkEndpoints?: {address:string;kind:string;label:string;priority:number}[];
     httpsPort: number;
     httpPort: number;
     webUiUrl: string;
@@ -1143,6 +1144,7 @@ export interface AdbDevice {
   transport: string;
 }
 export interface CloudSyncConfigView {
+  autoSyncEnabled?: boolean;
   enabled: boolean;
   provider: 's3' | 'webdav';
   endpoint: string;
@@ -1162,6 +1164,7 @@ export interface CloudSyncConfigView {
   lastError: string;
 }
 export interface CloudDiff {
+  vaultCount?:number;
   profiles: LpenvPreviewReport;
   changes: WorkbenchSyncStats;
   workbench: { memos: number; cloudBookmarks: number; webTools: number };

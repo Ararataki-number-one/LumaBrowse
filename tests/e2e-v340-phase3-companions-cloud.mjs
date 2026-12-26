@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const OUT_DIR = path.join(ROOT, 'artifacts', 'v3.4.0-qa');
+const OUT_DIR = path.join(process.env.LUMA_QA_ROOT || path.join(ROOT,'artifacts'), 'v3.4.0-qa');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function parseArgs() {
@@ -310,7 +310,7 @@ async function main() {
 
     // Verify v3.4.0 version & seed clean generic synced profile
     const boot0 = await invoke(page, 'get_bootstrap_state');
-    if (boot0.version !== '3.4.0') {
+    if (!['3.4.0','3.5.0'].includes(boot0.version)) {
       throw new Error(`Expected app version 3.4.0, got ${boot0.version}`);
     }
 
@@ -633,7 +633,8 @@ async function main() {
   );
 }
 
-main().catch((err) => {
+export { getFreePort, waitForHttp, waitForCondition, startForegroundWatcher, invoke, assertCleanLayout, dismissToasts, setAppearance };
+if(path.resolve(process.argv[1])===import.meta.filename) main().catch((err) => {
   console.error('FAIL:', err);
   process.exit(1);
 });

@@ -198,6 +198,8 @@ pub struct SyncedTabs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LpenvBundle {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vault: Vec<SyncedVaultEntry>,
     pub schema: String,
     pub exported_at_ms: i64,
     pub environments: Vec<SyncedEnvPayload>,
@@ -1745,6 +1747,7 @@ mod tests {
             PullModules::all(),
         );
         let bundle = LpenvBundle {
+            vault: vec![],
             workbench: None,
             schema: BUNDLE_SCHEMA_V2.into(),
             exported_at_ms: now_ms(),

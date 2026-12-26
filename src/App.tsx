@@ -48,6 +48,7 @@ const AccountsPage = lazyPreloadable(() =>
 const ExtensionsPage = lazyPreloadable(() =>
   import('./pages/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage }))
 );
+const AiQuotaPage = lazyPreloadable(()=>import('./pages/AiQuotaPage').then(m=>({default:m.AiQuotaPage})));
 const PhoneSyncPage = lazyPreloadable(() =>
   import('./pages/PhoneSyncPage').then((m) => ({ default: m.PhoneSyncPage }))
 );
@@ -159,6 +160,7 @@ const PageRouter: React.FC = () => {
       {page === 'proxies' && <ProxiesPage />}
       {page === 'accounts' && <AccountsPage />}
       {page === 'extensions' && <ExtensionsPage />}
+      {page==='ai-quota' && <AiQuotaPage/>}
       {page === 'phone-sync' && <PhoneSyncPage />}
       {page === 'kernels' && <KernelsPage />}
       {page === 'api' && <ApiMcpPage />}

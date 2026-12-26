@@ -288,7 +288,7 @@ lumapocket://pair/v2?node=<IrohNodeIdBase32>&code=<32字符一次性CSPRNG配对
 
 默认目录为 `lumapocket-sync/`，上传覆盖同名快照。先写入 `vault-snapshot.lpenv`，再发布 `manifest.json`。前者是二进制 age v1 口令加密的 gzip 流，明文为 `lumapocket.bundle.v2`，可选顶层 workbench 包含 memos、cloudBookmarks、webTools。旧离线包可省略此字段。
 
-为保证手机可恢复，新上传的云快照在 gzip 压缩前按 UTF-8 JSON 字节计量，上限为 32 MiB。若超出上限，桌面端会在上传前提示，保留远端原快照。桌面端既有恢复和离线包大小限制保持不变。两端通过所选环境内的 `environments[].vault` 交换账号及 2FA。桌面端不会自动导入手机全局凭据库的顶层 `vault`。
+为保证手机可恢复，新上传的云快照在 gzip 压缩前按 UTF-8 JSON 字节计量，上限为 32 MiB。若超出上限，桌面端会在上传前提示，保留远端原快照。桌面端既有恢复和离线包大小限制保持不变。两端通过所选环境内的 `environments[].vault` 交换账号及 2FA。v3.4.0 仅恢复所选环境内的账号。自 v3.5.0 起，云端恢复也会合并全局凭据库，见第 7 节。
 
 清单仅有 schema（lumapocket.cloud.v1）、updatedAtMs、deviceName、snapshotSha256（密文字节的 SHA-256 小写十六进制）、sizeBytes 和 format（age-v1）。存储服务可以看到这些元数据。预览与确认均先校验大小和摘要，再解密。确认时还要匹配预览摘要，快照已变化时需重新预览。恢复仅合并选中的环境和可选工作台，已有桌面指纹保持原样，账号与便签沿用冲突副本机制。
 
@@ -303,3 +303,37 @@ lumapocket://pair/v2?node=<IrohNodeIdBase32>&code=<32字符一次性CSPRNG配对
 | **Phase 1：骨架 + 电脑互通浏览器 + 2FA 同步** | **`LumaBrowse v3.2.0`** | **`PocketChat v4.5.0`** | 1. 双端 `Iroh` 节点 + `QrScanActivity` 扫码永久公钥配对（LAN 直连 + WAN 打洞）<br>2. 手机「环境」页上线 **「本机环境｜电脑互通」** 双栏（原 8 槽位零改动，新栏动态 `CefriumProfile` 不限数量）<br>3. 电脑侧栏「手机互联」中心 + 勾选同步 + 防撞号接力（Cookie/书签/标签/账号2FA）<br>4. 经 Iroh `/lumapocket/proxy/1` 复用电脑 `ProxyBridge` 实现双端 100% 同出口 IP<br>5. 标准 `age` 离线 `.lpenv` 双端无损互导 | • 实跑 **Windows ↔ Android 真实 Iroh 握手 + RPC 闭环测试**<br>• 电脑导出含 Cookie+2FA+代理的 `.lpenv` → 手机导入成功且原 8 槽位零受影响；回传后电脑 46 项指纹 0 字节改动<br>• 同 Wi-Fi 下手机「电脑互通浏览器」经 Iroh 走电脑代理出口 IP 验证 100% 一致<br>• 双方原有全部门禁 100% 绿灯（LumaBrowse 41+ 单测/0 AntD/0 抢焦点；PocketChat 16 KiB/Release Lint 0/0/23/23 JNI 未改动/模拟器实拍盲审 PASS） |
 | **Phase 2：工作台大互通（代下 / 快传 / Bento）** | **`LumaBrowse v3.3.0`** | **`PocketChat v4.6.0`** | 1. 手机剪贴板雷达 & 插件一键 **「交给电脑高速代下」**（接入电脑 `yt-dlp` / 17 家网盘队列 + 手机实时看进度）<br>2. 基于 `iroh-blobs` 的 **下载中心 ↔ 电脑传输队列双向隔空快传**（断点续传 + BLAKE3 校验 + 支持按环境隔离）<br>3. Bento **便签待办 / 网盘收藏夹 / 自定义工具卡** 双向同步<br>4. 剪贴板雷达 & 夸克地址栏跨端链接胶囊 + 防串号环境定向投送<br>5. 电脑 `Ctrl+K` 聚合手机「电脑互通浏览器」实时标签 | • 手机下发一条真实链接到电脑下载完成后，经 `iroh-blobs` 拉回手机下载中心，SHA-256 100% 一致<br>• 手机与电脑便签、网盘收藏双向同步冲突不丢数据<br>• 定向投送链接至某 `syncUuid` 时不写入系统全局剪贴板 |
 | **Phase 3：远控伴侣联动 + 零知识云备份** | **`LumaBrowse v3.4.0`** | **`PocketChat v4.7.0`** | 1. `Apollo + Artemis/Moonlight` 伴侣检测、配置引导与手机 Bento `.pcplugin` 一键唤起 + 无画面轻量遥控（直调 AppState）<br>2. `LumaBrowse` 工作台接入 `scrcpy`（Apache-2.0）一键投屏控手机<br>3. `CloudSyncClient` + `age` 零知识 WebDAV/S3 异地同步（可选开关） | • LumaBrowse 依赖审计 0 GPL/AGPL 源码静态引入<br>• 手机 Bento 遥控卡片实时列/停电脑窗口实测通过<br>• Apollo / scrcpy 伴侣探测与唤起路径实测验证 + 盲审 0 P0 / 0 P1 |
+
+## 7. Phase 4 · 实时互联、云备份与 AI 额度
+
+### 7.1 可信事件流
+
+两端通过 `device.info` 的 `capabilities` 与 `capabilityMap` 声明 `events_stream` 和 `ai_quota_radar`。ALPN `/lumapocket/events/1` 使用已有 Iroh 身份和受信设备表。未配对的连接会收到 403。取消信任后，已有订阅也不能再读取下一条事件。
+
+帧格式为四字节大端长度和 UTF-8 JSON。每个方向各建立一条订阅流，握手和确认示例如下。
+
+```json
+{"type":"hello","deviceName":"PocketChat Android","sinceMs":0,"topics":["transfer","workbench","inbox","pc_control","ai_quota","env"]}
+{"ok":true,"serverNowMs":1798270000000,"heartbeatSec":25}
+{"eventId":"cb69ba78-272c-4e4c-873f-eea10718e281","topic":"ping","kind":"heartbeat","tsMs":1798270025000,"payload":{}}
+```
+
+- 每 25 秒推送心跳。客户端断开后按指数退避重连，用 `sinceMs` 补拉近期事件，按 `eventId` 去重。桌面端只保留最近 256 条非进度事件，最长回放 29 分钟。重启后应通过 RPC 获取当前状态。
+- `download.submit` 保存 `autoPullBack` 和通过 Iroh 鉴别的提交设备。完成后仅该设备能收到 `transfer/download_completed`，载荷包含 `taskId`、`title`、`fileName`、`sizeBytes`、`blobTicketId`、`sha256`、`syncUuid`、`autoPullBack`。手机按任务 ID 去重后使用现有 Blob 通道获取文件并校验 SHA-256。其他配对设备不能通过 `download.status` 为该任务重新获取票据。
+- 环境、工作台、收件箱、窗口状态和 AI 额度变化均发送小型通知。收件箱事件不携带正文、验证码或剪贴板内容。状态读取不会触发额度更新。
+- `companion.apollo_info` 保留 `hostAddresses`，增加 `networkEndpoints`。每项有 `address`、`kind`、`label`、`priority`，按 LAN、Tailscale、ZeroTier、WireGuard 顺序展示。代理网卡和基准测试网段会被过滤。网络可达性和串流配对仍需单独确认。
+- `pc.control` 增加 `{"action":"open_url","syncUuid":"…","url":"https://example.com/"}`，仅允许启用手机同步的有效环境和公开 HTTP(S) 链接。运行中的窗口通过 CDP 新建标签，未启动的窗口按传入链接启动。成功返回 `ok`、`action`、`profileId`、`syncUuid`、`url`、`message`。
+
+### 7.2 云端全局账号
+
+从 v3.5.0 开始，云快照在原有环境与可选工作台之外，还可包含顶层 `vault`。全局账号和删除标记使用现有 `SyncedVaultEntry` 结构，与环境内账号按 ID 和时间戳合并。预览显示全局条目数量，确认恢复时即合并全局库。账号冲突保留副本，已有桌面指纹不变。旧快照可省略此字段。
+
+自动备份开关 `autoSyncEnabled` 默认关闭，只允许使用已启用的 HTTPS 存储与独立口令。开启后，桌面端在最近一次同步内容变动 15 秒后上传，退出时尝试提交未备份的修改。失败记录在配置状态中。上传仍会覆盖上次快照，跨设备编辑前先拉取。
+
+### 7.3 AI 额度与路由
+
+- `ai.quota_status` 接收 `{"refresh":false}`，返回 `gatewayRunning`、`gatewayPort`、`strategy`、`activeAccountId`、`updatedAtMs`、`accounts`、`recentSwitches`。传入 `refresh:true` 时并发探测启用且不在冷却期内的 API 账号。未提供可计算的总限额时，`remainingPercent` 为 null。浏览器环境只显示本机绑定和手动计时。
+- `ai.switch_account` 支持 `activate`、`next_ready`、`mark_cooldown`、`set_strategy`、`refresh_all`。成功响应包含 `ok`、`action`、`activeAccountId`、`activeAccountName` 和 `message`。账号增删、密钥录入、网关配置均限桌面本机。切换与状态更新推送到 `ai_quota` 主题。
+- 账号池和本机令牌以 Windows DPAPI 保护。网关默认关闭，启动后只能通过 `127.0.0.1` 上配置的端口访问。客户端必须使用独立 Bearer 令牌。只允许 GET `/v1/models` 和 POST `/v1/chat/completions`、`/v1/responses`、`/v1/messages`。网关重建上游认证头，不转发客户端认证和 Cookie，不跟随重定向。SSE 成功响应按流转发。
+- 只将允许相互故障转移的独立授权上游放在同组。启用前确认请求内容可交给这些服务。每次在同组同协议内按优先级、轮询或最高余量选取健康账号，每个候选至多一次。限流遵守服务端冷却时间，余额耗尽或鉴权失败时暂停路由到该账号。禁止利用切换规避组织级或服务商共享用量限制。
+- [OpenRouter](https://openrouter.ai/docs/api/reference/limits) 读取每个密钥的额度上限和剩余量，主路径为 `/api/v1/key`，旧服务在返回 404/405 时使用同源 `/api/v1/auth/key`。[DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/) 读取分币种余额。New API 兼容服务使用订阅及用量端点。OpenAI、Anthropic、SiliconFlow 和自定义兼容服务通过模型列表和响应头检查可用性。[Gemini](https://ai.google.dev/api/models) 使用原生 `/v1beta/models`。未提供余额时不会推算账户总额。

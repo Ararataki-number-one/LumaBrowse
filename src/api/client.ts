@@ -107,6 +107,9 @@ async function tauriListen<T>(
 import type { AdbDevice, CompanionStatus, CloudSyncConfigView, CloudDiff, RemoteControlEvent } from './types';
 
 export const api = {
+  quota: (input: Record<string,unknown>)=>tauriInvoke<import('../pages/AiQuotaPage').RadarView>('ai_quota_command',{input}),
+  onQuota: (cb:(v:{kind:string;payload:{reason?:string;toName?:string}})=>void)=>tauriListen('ai-quota-changed',cb),
+  onPeerEvent:(cb:(v:{nodeId:string;topic:string;kind:string})=>void)=>tauriListen('sync-peer-event',cb),
   companionStatus: () => tauriInvoke<CompanionStatus>('sync_get_companion_status'),
   installScrcpy: () => tauriInvoke<void>('sync_install_scrcpy'),
   cancelScrcpy: () => tauriInvoke<void>('sync_cancel_scrcpy_install'),

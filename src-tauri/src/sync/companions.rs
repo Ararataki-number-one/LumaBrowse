@@ -33,6 +33,37 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .map(|p| p.join(name))
         .find(|p| p.is_file())
 }
+fn network_endpoint(
+    name: &str,
+    ip: std::net::Ipv4Addr,
+) -> Option<(u8, &'static str, &'static str, String)> {
+    let n = name.to_ascii_lowercase();
+    let oct = ip.octets();
+    if ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || matches!(oct, [198, 18..=19, _, _])
+        || ["clash", "mihomo", "meta", "sing-box"]
+            .iter()
+            .any(|s| n.contains(s))
+    {
+        return None;
+    }
+    let (priority, kind, label) = if n.contains("zerotier") {
+        (3, "zerotier", "ZeroTier 异地 5G 直连")
+    } else if n.contains("tailscale") || matches!(oct, [100, 64..=127, _, _]) {
+        (2, "tailscale", "Tailscale 异地 5G 直连")
+    } else if n.contains("wireguard") || n.split_whitespace().any(|s| s.starts_with("wg")) {
+        (4, "wireguard", "WireGuard 异地 5G 直连")
+    } else if ip.is_private() {
+        (1, "lan", "局域网直连")
+    } else {
+        return None;
+    };
+    Some((priority, kind, label, ip.to_string()))
+}
 impl Companions {
     pub fn apollo(&self) -> Value {
         let mock = self.mock_apollo.lock().unwrap().is_some();
@@ -66,24 +97,39 @@ impl Companions {
                 });
                 probes.into_iter().any(|p| p.join().unwrap_or(false))
             });
-        let mut addresses = BTreeSet::new();
-        for a in ipconfig::get_adapters().unwrap_or_default() {
-            if a.oper_status() != ipconfig::OperStatus::IfOperStatusUp {
-                continue;
+        let mut rows = BTreeSet::new();
+        if mock {
+            for (n, address) in [
+                ("wg0", [10, 2, 0, 1]),
+                ("Tailscale", [100, 88, 12, 34]),
+                ("ZeroTier", [172, 24, 10, 7]),
+                ("Clash Meta", [198, 18, 0, 5]),
+                ("Mihomo", [10, 3, 0, 1]),
+                ("LAN", [192, 168, 1, 20]),
+            ] {
+                rows.extend(network_endpoint(n, address.into()));
             }
-            for ip in a.ip_addresses() {
-                if let IpAddr::V4(v) = ip
-                    && !v.is_loopback()
-                    && !v.is_link_local()
-                    && !v.is_unspecified()
-                    && !v.is_multicast()
-                    && !v.is_broadcast()
-                {
-                    addresses.insert(v.to_string());
+        } else {
+            for a in ipconfig::get_adapters().unwrap_or_default() {
+                if a.oper_status() != ipconfig::OperStatus::IfOperStatusUp {
+                    continue;
+                }
+                let name = format!(
+                    "{} {} {}",
+                    a.adapter_name(),
+                    a.description(),
+                    a.friendly_name()
+                );
+                for ip in a.ip_addresses() {
+                    if let IpAddr::V4(v) = ip {
+                        rows.extend(network_endpoint(&name, *v));
+                    }
                 }
             }
         }
-        json!({"installed":apollo||sunshine,"running":running,"serviceName":if !apollo&&sunshine{"Sunshine"}else{"Apollo"},"version":if mock{"0.4.6-mock"}else{""},"hostAddresses":addresses,"httpsPort":47984,"httpPort":47989,"webUiUrl":UI,"virtualDisplayRecommended":true,"downloadUrl":APOLLO,"artemisDownloadUrl":ARTEMIS,"moonlightDownloadUrl":MOONLIGHT,"apps":[{"name":"Virtual Desktop","virtualDisplay":true},{"name":"LumaBrowse","virtualDisplay":true}],"guidance":"安装 Apollo 后启用虚拟屏（SudoVDA），手机端用 Artemis / Moonlight 即可熄屏远控电脑桌面"})
+        let endpoints:Vec<_>=rows.iter().map(|(priority,kind,label,address)|json!({"priority":priority,"kind":kind,"label":label,"address":address})).collect();
+        let addresses: Vec<_> = rows.into_iter().map(|(_, _, _, ip)| ip).collect();
+        json!({"installed":apollo||sunshine,"running":running,"serviceName":if !apollo&&sunshine{"Sunshine"}else{"Apollo"},"version":if mock{"0.4.6-mock"}else{""},"hostAddresses":addresses,"networkEndpoints":endpoints,"httpsPort":47984,"httpPort":47989,"webUiUrl":UI,"virtualDisplayRecommended":true,"downloadUrl":APOLLO,"artemisDownloadUrl":ARTEMIS,"moonlightDownloadUrl":MOONLIGHT,"apps":[{"name":"Virtual Desktop","virtualDisplay":true},{"name":"LumaBrowse","virtualDisplay":true}],"guidance":"安装 Apollo 后启用虚拟屏（SudoVDA），手机端用 Artemis / Moonlight 即可熄屏远控电脑桌面"})
     }
 }
 pub fn open_url(url: &str) -> SyncResult<()> {

@@ -55,6 +55,7 @@ function renderCatalogIcon(type: WidgetType) {
       return <Cloud className="h-4 w-4 text-success" />;
     case 'transfer-queue':
       return <HardDrive className="h-4 w-4 text-ink-secondary" />;
+    case 'ai-quota': return <Wrench className="size-4 text-accent"/>;
     case 'phone-link':
       return <Smartphone className="h-4 w-4 text-success" />;
     case 'sticky-note':

@@ -54,6 +54,8 @@ struct CliArgs {
     passphrase: Option<String>,
     armored: bool,
     mock_apollo: bool,
+    mock_ai_port: Option<u16>,
+    gateway_port: Option<u16>,
     show_help: bool,
 }
 
@@ -70,6 +72,19 @@ fn parse_args() -> Result<CliArgs, String> {
             "--data-dir" => {
                 let val = args.get(i + 1).ok_or("missing value for --data-dir")?;
                 cfg.data_dir = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--mock-ai-port" | "--gateway-port" => {
+                let port = args
+                    .get(i + 1)
+                    .ok_or("missing port")?
+                    .parse::<u16>()
+                    .map_err(|_| "invalid port")?;
+                if args[i] == "--mock-ai-port" {
+                    cfg.mock_ai_port = Some(port)
+                } else {
+                    cfg.gateway_port = Some(port)
+                }
                 i += 2;
             }
             "--mock-apollo" => {
@@ -278,6 +293,7 @@ fn run_export_lpenv(
     }
 
     let bundle = LpenvBundle {
+        vault: vec![],
         workbench: None,
         schema: BUNDLE_SCHEMA_V2.to_owned(),
         exported_at_ms: now_ms(),
@@ -509,6 +525,23 @@ async fn main() -> SyncResult<()> {
 
     let app_dir = data_dir.clone();
     let state = AppState::init(data_dir.clone(), app_dir)?;
+    if cfg.seed_demo || cfg.local_only {
+        state.workbench.write().unwrap().download_dir = state
+            .data_dir
+            .join("downloads")
+            .to_string_lossy()
+            .to_string();
+    }
+    if let Some(port) = cfg.mock_ai_port {
+        use lumabrowse_lib::sync::ai_quota::command;
+        if !cfg.seed_demo || state.data_dir.join("quota_pool.dpapi").exists() {
+            return Err("use --seed-demo and a new disposable data directory".into());
+        }
+        for (priority, name) in [(1, "primary"), (2, "secondary")] {
+            command(state.clone(),json!({"action":"add","mode":"api_key","provider":"openai_compatible","name":format!("QA {priority}"),"baseUrl":format!("http://127.0.0.1:{port}/v1"),"apiKey":format!("qa-upstream-{name}"),"priority":priority}),true).await?;
+        }
+        command(state.clone(),json!({"action":"gateway","enabled":true,"independent":true,"port":cfg.gateway_port.unwrap_or(17892),"token":"qa-local-bridge-token-350-test-only"}),true).await?;
+    }
     if cfg.mock_apollo {
         state
             .sync
@@ -651,7 +684,13 @@ async fn main() -> SyncResult<()> {
                 );
             }
         } else {
-            eprintln!("[live_luma_rpc_bridge] event={event} payload={payload}");
+            if event == "sync-peer-event" || event == "sync-pc-control-event" {
+                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("[live_luma_rpc_bridge] event={event} seq={seq} payload={payload}");
+            } else {
+                eprintln!("[live_luma_rpc_bridge] event={event}");
+            }
         }
     });
 
@@ -673,6 +712,7 @@ async fn main() -> SyncResult<()> {
     let ready = json!({
         "ready": true,
         "phase2": true,
+        "gatewayPort":cfg.mock_ai_port.map(|_|cfg.gateway_port.unwrap_or(17892)),
         "nodeId": node.node_id().to_string(),
         "pairUri": session.uri,
         "code": session.code,
@@ -699,6 +739,7 @@ async fn main() -> SyncResult<()> {
         }
     }
 
+    state.sync.ai.stop();
     state.sync.stop().await;
     drop(node);
     drop(state);

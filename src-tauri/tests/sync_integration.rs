@@ -270,7 +270,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     .await?;
     assert!(info_resp.ok);
     let info = info_resp.result.unwrap();
-    assert_eq!(info["appVersion"], "3.4.0");
+    assert_eq!(info["appVersion"], "3.5.0");
     assert_eq!(info["capabilityMap"]["proxy_tunnel"], true);
     assert_eq!(info["capabilityMap"]["remote_download"], true);
     assert_eq!(info["capabilityMap"]["file_transfer"], true);
@@ -788,6 +788,9 @@ async fn two_node_iroh_phase2_remote_download_submit_status_and_blob_pull_sha256
         Some("direct_url_required")
     );
 
+    // Subscribe before submitting to exercise the actual event path, not just status polling.
+    let (_events, mut rx) =
+        lumabrowse_lib::sync::events::subscribe(&node_b, node_a.node_id(), 0).await?;
     // 2. Submit real HTTP direct download from Phone -> Desktop!
     let submit_resp = client_rpc_call(
         node_b.endpoint(),
@@ -814,7 +817,43 @@ async fn two_node_iroh_phase2_remote_download_submit_status_and_blob_pull_sha256
     let task_id = submit_res["taskId"].as_str().unwrap().to_owned();
     assert!(!task_id.is_empty());
 
-    // 3. Poll `download.status` until status == "completed" and valid `blobTicketId` + `sha256` appear!
+    let event = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let event: serde_json::Value = read_json_frame(&mut rx).await?;
+            if event["kind"] == "download_completed" {
+                break Ok::<_, Box<dyn std::error::Error + Send + Sync>>(event);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(event["topic"], "transfer");
+    let payload = &event["payload"];
+    assert_eq!(payload["taskId"], task_id);
+    assert_eq!(payload["sha256"], expected_sha256);
+    assert_eq!(payload["autoPullBack"], true);
+    assert_eq!(payload["syncUuid"], synced_uuid);
+    assert!(
+        state_a
+            .sync
+            .blob_tickets()
+            .validate_ticket(
+                payload["blobTicketId"].as_str().unwrap(),
+                &node_a.node_id().to_string()
+            )
+            .is_err()
+    );
+    let owner_record = state_a
+        .workbench
+        .read()
+        .unwrap()
+        .transfer_history
+        .iter()
+        .find(|r| r.id == task_id)
+        .unwrap()
+        .clone();
+    assert_eq!(owner_record.submitted_by, node_b.node_id().to_string());
+    assert!(owner_record.auto_pull_back);
+    // 3. Poll "download.status" until status == "completed" and valid `blobTicketId` + `sha256` appear!
     let (blob_ticket_id, server_sha256, file_name) = {
         let mut found = None;
         for _ in 0..80 {
@@ -1481,8 +1520,10 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
         async move { client_rpc_call(&ep, addr, &r).await }
     };
     let info = call("device.info", json!({})).await?.result.unwrap();
-    assert_eq!(info["appVersion"], "3.4.0");
+    assert_eq!(info["appVersion"], "3.5.0");
     for k in [
+        "events_stream",
+        "ai_quota_radar",
         "pc_control",
         "apollo_companion",
         "scrcpy_companion",
@@ -1515,6 +1556,7 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
                 "running",
                 "serviceName",
                 "version",
+                "networkEndpoints",
                 "hostAddresses",
                 "httpsPort",
                 "httpPort",
@@ -1527,6 +1569,21 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
                 "guidance"
             ])
         );
+        if mock {
+            let endpoints = v["networkEndpoints"].as_array().unwrap();
+            assert_eq!(
+                endpoints
+                    .iter()
+                    .map(|v| v["kind"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                vec!["lan", "tailscale", "zerotier", "wireguard"]
+            );
+            assert_eq!(v["hostAddresses"].as_array().unwrap().len(), 4);
+            for (i, e) in endpoints.iter().enumerate() {
+                assert_eq!(e["address"], v["hostAddresses"][i]);
+                assert_eq!(e["priority"], i + 1);
+            }
+        }
         assert_eq!(v["httpsPort"], 47984);
         if mock {
             assert_eq!(v["installed"], true);
@@ -1615,5 +1672,107 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
     b.sync.stop().await;
     drop((a, b));
     let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn events_two_way_and_scoped_replay() -> SyncResult<()> {
+    use lumabrowse_lib::sync::events::subscribe;
+    let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let (a, host, b, phone) = start_mutually_paired_nodes(&base, None, None).await?;
+    a.sync.events.publish(
+        Some(host.node_id()),
+        "transfer",
+        "download_completed",
+        json!({"blobTicketId":"different-node"}),
+    );
+    a.sync.events.publish(
+        Some(phone.node_id()),
+        "ai_quota",
+        "quota_updated",
+        json!({"updatedAtMs":1}),
+    );
+    let (_ab, mut rx) = subscribe(&phone, host.node_id(), 0).await?;
+    let event: serde_json::Value =
+        tokio::time::timeout(Duration::from_secs(4), read_json_frame(&mut rx)).await??;
+    assert_eq!(event["topic"], "ai_quota");
+    let (_ba, mut reverse) = subscribe(&host, phone.node_id(), 0).await?;
+    b.sync
+        .events
+        .publish(None, "workbench", "workbench_updated", json!({}));
+    let event: serde_json::Value =
+        tokio::time::timeout(Duration::from_secs(4), read_json_frame(&mut reverse)).await??;
+    assert_eq!(event["kind"], "workbench_updated");
+    host.remove_trusted_peer(&phone.node_id())?;
+    a.sync
+        .events
+        .publish(None, "ai_quota", "quota_updated", json!({}));
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            read_json_frame::<_, serde_json::Value>(&mut rx)
+        )
+        .await?
+        .is_err()
+    );
+    a.sync.stop().await;
+    b.sync.stop().await;
+    drop((host, phone, a, b));
+    let _ = fs::remove_dir_all(base);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_rejected_posts_drain_short_bodies_before_closing() -> SyncResult<()> {
+    use lumabrowse_lib::sync::ai_quota::command;
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.join("state"), root.clone())?;
+    let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    let token = uuid::Uuid::new_v4().to_string();
+    let input =
+        json!({"action":"gateway","enabled":true,"port":port,"token":token,"independent":true});
+    assert!(command(state.clone(), input.clone(), false).await.is_err());
+    command(state.clone(), input, true).await?;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    for _ in 0..10 {
+        for (path, auth, host, code) in [
+            ("/v1/chat/completions", None, None, 401),
+            ("/v1/chat/completions", Some("wrong"), None, 401),
+            (
+                "/v1/responses",
+                Some(token.as_str()),
+                Some("external.invalid"),
+                403,
+            ),
+            ("/v1/messages?unsafe=1", Some(token.as_str()), None, 404),
+            ("/v1/not-allowed", Some(token.as_str()), None, 404),
+        ] {
+            let mut req = http
+                .post(format!("http://127.0.0.1:{port}{path}"))
+                .json(&json!({"model":"fixture","prompt":"x".repeat(4096)}));
+            if let Some(key) = auth {
+                req = req.bearer_auth(key)
+            }
+            if let Some(h) = host {
+                req = req.header("host", h)
+            }
+            let response = req.send().await?;
+            assert_eq!(response.status().as_u16(), code);
+            let json = response.json::<serde_json::Value>().await?;
+            assert_eq!(json["error"]["status"], code);
+            assert!(!json.to_string().contains(&token));
+        }
+    }
+    command(
+        state.clone(),
+        json!({"action":"gateway","enabled":false}),
+        true,
+    )
+    .await?;
+    drop(state);
+    let _ = fs::remove_dir_all(root);
     Ok(())
 }

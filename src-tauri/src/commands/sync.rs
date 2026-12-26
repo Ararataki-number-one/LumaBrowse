@@ -441,6 +441,7 @@ pub async fn sync_export_lpenv(
         }
 
         let bundle = LpenvBundle {
+            vault: vec![],
             workbench: None,
             schema: BUNDLE_SCHEMA_V2.to_owned(),
             exported_at_ms: now_ms(),
@@ -938,6 +939,15 @@ pub async fn sync_launch_scrcpy(
 #[tauri::command]
 pub fn sync_open_external_url(url: String) -> Result<(), String> {
     companions::open_url(&url).map_err(|_| "未打开外部地址".into())
+}
+#[tauri::command]
+pub async fn ai_quota_command(
+    state: State<'_, Arc<AppState>>,
+    input: Value,
+) -> Result<Value, String> {
+    crate::sync::ai_quota::command(state.inner().clone(), input, true)
+        .await
+        .map_err(str::to_owned)
 }
 #[tauri::command]
 pub fn cloud_sync_get_config(state: State<'_, Arc<AppState>>) -> Result<Value, String> {

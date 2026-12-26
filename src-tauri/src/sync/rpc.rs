@@ -102,7 +102,6 @@ struct DownloadSubmitParams {
     #[serde(default)]
     quality: String,
     #[serde(default)]
-    #[allow(dead_code)]
     auto_pull_back: bool,
 }
 
@@ -276,9 +275,41 @@ pub fn build_rpc_handler(
         let emitter = emitter.clone();
         Box::pin(async move {
             match req.method.as_str() {
+                "pc.control" if req.params["action"] == "open_url" => {
+                    let result = open_url(&state, req.id, req.params).await;
+                    if let Some(emit) = emitter {
+                        emit(
+                            "sync-pc-control-event",
+                            json!({"action":"open_url","ok":result.ok,"message":if result.ok{"已打开链接"}else{"打开失败"},"atMs":now_ms()}),
+                        );
+                    }
+                    Some(result)
+                }
+                "ai.quota_status" | "ai.switch_account" => {
+                    let mut input = req.params;
+                    if req.method == "ai.quota_status" {
+                        input = json!({"action":"status","refresh":input["refresh"]==true})
+                    } else if !matches!(
+                        input["action"].as_str(),
+                        Some(
+                            "activate"
+                                | "next_ready"
+                                | "mark_cooldown"
+                                | "set_strategy"
+                                | "refresh_all"
+                        )
+                    ) {
+                        return Some(RpcResponse::err(req.id, "invalid_action", "不支持的操作"));
+                    }
+                    Some(match super::ai_quota::command(state, input, false).await {
+                        Ok(v) => RpcResponse::ok(req.id, v),
+                        Err(e) => RpcResponse::err(req.id, "ai_unavailable", e),
+                    })
+                }
                 "download.submit" => Some(handle_download_submit(
                     &state,
                     emitter.as_ref(),
+                    remote_id,
                     req.id,
                     req.params,
                 )),
@@ -334,7 +365,7 @@ fn dispatch_rpc_blocking(
     }
 }
 
-pub(super) fn public_label(s: &str) -> &str {
+pub(crate) fn public_label(s: &str) -> &str {
     if s.contains(['\\', '/', '@', '?', '=']) || s.chars().any(char::is_control) {
         "•••"
     } else {
@@ -345,6 +376,57 @@ fn public_origin(s: &str) -> Option<String> {
     let u = url::Url::parse(s).ok()?;
     (matches!(u.scheme(), "http" | "https") && !u.path().to_lowercase().contains("dashboard.html"))
         .then(|| u.origin().ascii_serialization())
+}
+pub(crate) async fn public_url(raw: &str) -> Option<String> {
+    let u = crate::network::address::web_url(raw).ok()?;
+    let host = u.host_str()?.trim_matches(['[', ']']);
+    if !host.contains(['.', ':']) {
+        return None;
+    }
+    if let Ok(std::net::IpAddr::V4(ip)) = host.parse()
+        && (ip.is_documentation() || matches!(ip.octets(), [198, 18..=19, _, _]))
+    {
+        return None;
+    }
+    super::proxy_tunnel::validate_tunnel_target(host, u.port_or_known_default()?, false, false)
+        .await
+        .ok()?;
+    Some(raw.to_owned())
+}
+pub(crate) async fn launch_url(state: &Arc<AppState>, pid: u32, raw: &str) -> bool {
+    let Some(url) = public_url(raw).await else {
+        return false;
+    };
+    let owner = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let session = owner.sessions.lock().unwrap().get(&pid).cloned();
+        match session {
+            Some(win) => win
+                .cdp_port
+                .is_some_and(|port| cdp::create_tab(port, &url).is_ok()),
+            None => owner
+                .open_profile_with_urls(None, pid, Some(vec![url]))
+                .is_ok(),
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+async fn open_url(state: &Arc<AppState>, id: String, p: Value) -> RpcResponse {
+    let Some(key) = p["syncUuid"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return RpcResponse::err(id, "invalid_params", "需要同步环境");
+    };
+    let Ok((pid, _, uuid)) = resolve_synced_profile_for_rpc(state, key) else {
+        return RpcResponse::err(id, "profile_not_found", "未授权的同步环境");
+    };
+    let raw = p["url"].as_str().unwrap_or_default();
+    if !launch_url(state, pid, raw).await {
+        return RpcResponse::err(id, "open_failed", "请检查公开网址与浏览器状态");
+    }
+    RpcResponse::ok(
+        id,
+        json!({"ok":true,"action":"open_url","profileId":pid,"syncUuid":uuid,"url":raw,"message":"已在电脑打开链接"}),
+    )
 }
 fn pc_control(
     state: &Arc<AppState>,
@@ -840,6 +922,7 @@ fn resolve_synced_profile_for_rpc(
 fn handle_download_submit(
     state: &Arc<AppState>,
     emitter: Option<&SyncEventEmitter>,
+    remote_id: EndpointId,
     id: String,
     params: Value,
 ) -> RpcResponse {
@@ -895,7 +978,12 @@ fn handle_download_submit(
                 subtitles: None,
                 save_dir: None,
             };
-            match transfers::enqueue_media_download(emitter.cloned(), state.clone(), input) {
+            match transfers::enqueue_media_for_peer(
+                emitter.cloned(),
+                state.clone(),
+                input,
+                Some((remote_id, parsed.auto_pull_back)),
+            ) {
                 Ok(rec) => RpcResponse::ok(
                     id,
                     json!({
@@ -946,7 +1034,12 @@ fn handle_download_submit(
                 user_agent: None,
                 save_dir: None,
             };
-            match transfers::enqueue_direct_download(emitter.cloned(), state.clone(), input) {
+            match transfers::enqueue_direct_for_peer(
+                emitter.cloned(),
+                state.clone(),
+                input,
+                Some((remote_id, parsed.auto_pull_back)),
+            ) {
                 Ok(rec) => RpcResponse::ok(
                     id,
                     json!({
@@ -1010,6 +1103,9 @@ fn handle_download_status(
     let mut tasks = Vec::with_capacity(records.len());
 
     for rec in records {
+        if !rec.submitted_by.is_empty() && rec.submitted_by != remote_id_str {
+            continue;
+        }
         let file_name = if !rec.file_name.trim().is_empty() {
             rec.file_name.clone()
         } else if !rec.output_path.trim().is_empty() {
@@ -1139,6 +1235,8 @@ fn handle_file_offer(
 
     let task_id = transfers::next_transfer_id("tr-airdrop");
     let rec = TransferRecord {
+        submitted_by: remote_id.to_string(),
+        auto_pull_back: false,
         id: task_id.clone(),
         source: "cloud".into(),
         title: saved_name.clone(),
@@ -1435,6 +1533,12 @@ fn handle_inbox_send(
     };
 
     state.sync.push_inbox_item(item.clone());
+    state.sync.events.publish(
+        Some(remote_id),
+        "inbox",
+        "inbox_received",
+        json!({"id":item.id}),
+    );
     if let Some(emit) = emitter
         && let Ok(val) = serde_json::to_value(&item)
     {
