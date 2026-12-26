@@ -553,7 +553,7 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     clean.len() == 64 && clean.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-struct BridgeGuard(Option<ProxyBridge>);
+pub(crate) struct BridgeGuard(Option<ProxyBridge>);
 
 impl Drop for BridgeGuard {
     fn drop(&mut self) {
@@ -563,7 +563,7 @@ impl Drop for BridgeGuard {
     }
 }
 
-fn build_updater_http_client(
+pub(crate) fn build_updater_http_client(
     connect_timeout_secs: u64,
     total_timeout_secs: Option<u64>,
 ) -> Result<(reqwest::Client, BridgeGuard)> {

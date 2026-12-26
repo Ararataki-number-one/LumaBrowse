@@ -125,6 +125,8 @@ fn resolve_desktop_device_name(state: &AppState) -> String {
 }
 
 pub struct SyncManager {
+    pub companions: super::companions::Companions,
+    pub cloud: tokio::sync::Mutex<Option<String>>,
     node: Mutex<Option<Arc<SyncNode>>>,
     proxy_pool: Arc<ProxyBridgePool>,
     blob_tickets: Arc<BlobTicketStore>,
@@ -144,6 +146,8 @@ impl Default for SyncManager {
 impl SyncManager {
     pub fn new() -> Self {
         Self {
+            companions: Default::default(),
+            cloud: Default::default(),
             node: Mutex::new(None),
             proxy_pool: Arc::new(ProxyBridgePool::new()),
             blob_tickets: Arc::new(BlobTicketStore::new()),

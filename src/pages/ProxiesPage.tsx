@@ -624,7 +624,7 @@ export const ProxiesPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Fast Zero-AntD Semantic Proxy Table */}
+      {/* Semantic Proxy Table */}
       <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-[10px] border border-hairline bg-canvas">
         <div className="flex-1 min-h-0 overflow-auto">
           <table

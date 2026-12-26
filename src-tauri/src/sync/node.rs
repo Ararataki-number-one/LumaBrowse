@@ -740,7 +740,7 @@ impl SyncShared {
                 "file_transfer",
                 "bento_sync",
                 "inbox_send",
-                "remote_tabs"
+                "remote_tabs", "pc_control", "apollo_companion", "scrcpy_companion", "cloud_sync_age"
             ],
             "capabilityMap": {
                 "synced_browser": true,
@@ -752,8 +752,7 @@ impl SyncShared {
                 "bento_sync": true,
                 "inbox_send": true,
                 "remote_tabs": true,
-                "apollo_companion": false,
-                "scrcpy_companion": false
+                "pc_control":true,"apollo_companion":true,"scrcpy_companion":true,"cloud_sync_age":true
             }
         })
     }

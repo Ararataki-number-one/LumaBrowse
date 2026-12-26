@@ -16,6 +16,8 @@ import { toast } from '../components/ui';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
 export interface SyncUpdaterStoreState {
+  phoneSection: string;
+  setPhoneSection: (id:string)=>void;
   syncStatus: SyncStatusView | null;
   syncLoading: boolean;
   activePairRequest: PendingPairView | null;
@@ -67,6 +69,8 @@ export interface SyncUpdaterStoreState {
 
 export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => ({
   syncStatus: null,
+  phoneSection: '',
+  setPhoneSection: (phoneSection) => set({phoneSection}),
   syncLoading: false,
   activePairRequest: null,
 

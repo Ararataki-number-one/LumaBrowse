@@ -1007,6 +1007,10 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
     }
   };
 
+  const jump = (id:string) => {
+    useSyncUpdaterStore.getState().setPhoneSection(id);
+    goPhoneSync();
+  };
   const maxVisibleItems = widget.size === 'L' || widget.size === 'XL' ? 3 : 2;
   const visibleInbox = inboxItems.slice(0, maxVisibleItems);
   const recentRemoteTransfers = useMemo(
@@ -1018,7 +1022,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
   );
 
   return (
-    <div data-testid="widget-phone-link" className="flex flex-1 min-h-0 flex-col justify-between gap-2">
+    <div data-testid="widget-phone-link" className="flex flex-1 min-h-0 flex-col justify-between gap-1">
       {/* Compact Top Bar */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         {primaryPeer ? (
@@ -1084,7 +1088,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
             options={scopeOptions}
           />
           <span className="hidden sm:inline truncate text-[11px] text-ink-muted">
-            拖放或选文件经 Iroh 直传
+            拖放快传
           </span>
         </div>
         <Button
@@ -1102,7 +1106,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
 
       {/* Recent Scoped Inbox / Remote Download Strip */}
       {visibleInbox.length > 0 ? (
-        <div data-testid="widget-phone-inbox-strip" className="flex flex-col gap-1">
+        <div data-testid="widget-phone-inbox-strip" className="flex flex-col gap-0.5">
           {visibleInbox.map((item) => {
             const isScoped = item.scope !== 'clipboard';
             const isUrl = item.kind === 'url';
@@ -1112,7 +1116,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
                 key={item.id}
                 data-testid={`widget-inbox-item-${item.id}`}
                 data-inbox-scope={isScoped ? 'scoped' : 'clipboard'}
-                className="flex items-center justify-between gap-2 rounded-[7px] border border-hairline bg-subtle/50 px-2.5 py-1.5"
+                className="flex items-center justify-between gap-2 rounded-[7px] border border-hairline bg-subtle/50 px-2.5 py-0.5"
               >
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   {isUrl ? (
@@ -1196,7 +1200,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted px-0.5">
-          <span className="truncate">定向收件箱空闲 · 手机投送链接/文件即时送达，不写系统剪贴板</span>
+          <span className="truncate">定向收件箱空闲 · 手机投送即时送达</span>
           <button
             type="button"
             onClick={goPhoneSync}
@@ -1206,6 +1210,14 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
           </button>
         </div>
       )}
+      <div className="flex items-center justify-between border-t border-hairline pt-1">
+        <Button variant="ghost" size="xs" data-testid="phone-scrcpy" onClick={() => jump('companions')}>
+          <Smartphone size={13} />scrcpy 投屏
+        </Button>
+        <Button variant="ghost" size="xs" data-testid="phone-cloud" onClick={() => jump('cloud')}>
+          <Upload size={13} />云同步
+        </Button>
+      </div>
     </div>
   );
 };

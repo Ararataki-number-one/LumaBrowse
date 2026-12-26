@@ -21,6 +21,7 @@ use crate::core::model::{
 use crate::network::address::{proxy_parts, valid};
 use crate::sync::node::SyncResult;
 
+pub type CloudWorkbenchBundle = super::workbench_sync::WorkbenchSyncPayload;
 pub const ENV_SCHEMA_V2: &str = "lumapocket.env.v2";
 pub const BUNDLE_SCHEMA_V2: &str = "lumapocket.bundle.v2";
 pub const MAX_SYNC_COOKIES: usize = 2000;
@@ -200,6 +201,8 @@ pub struct LpenvBundle {
     pub schema: String,
     pub exported_at_ms: i64,
     pub environments: Vec<SyncedEnvPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<CloudWorkbenchBundle>,
 }
 
 /// Module selection flags for `env.pull` and `.lpenv` export.
@@ -1213,9 +1216,18 @@ pub fn encrypt_lpenv_bundle(
     if json_bytes.len() > MAX_LPENV_BYTES {
         return Err("导出包体积超出 64 MB 限制".into());
     }
+    encrypt_lpenv_json(&json_bytes, pass, pubkey, armored)
+}
 
+/// Encode a validated, size-checked bundle. Offline and cloud use the same wire format.
+pub(super) fn encrypt_lpenv_json(
+    json_bytes: &[u8],
+    pass: Option<&str>,
+    pubkey: Option<&str>,
+    armored: bool,
+) -> SyncResult<Vec<u8>> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-    gz.write_all(&json_bytes)?;
+    gz.write_all(json_bytes)?;
     let compressed = gz.finish()?;
 
     let mut out = Vec::new();
@@ -1733,6 +1745,7 @@ mod tests {
             PullModules::all(),
         );
         let bundle = LpenvBundle {
+            workbench: None,
             schema: BUNDLE_SCHEMA_V2.into(),
             exported_at_ms: now_ms(),
             environments: vec![payload],

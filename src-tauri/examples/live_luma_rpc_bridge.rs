@@ -53,6 +53,7 @@ struct CliArgs {
     import_lpenv: Option<PathBuf>,
     passphrase: Option<String>,
     armored: bool,
+    mock_apollo: bool,
     show_help: bool,
 }
 
@@ -70,6 +71,10 @@ fn parse_args() -> Result<CliArgs, String> {
                 let val = args.get(i + 1).ok_or("missing value for --data-dir")?;
                 cfg.data_dir = Some(PathBuf::from(val));
                 i += 2;
+            }
+            "--mock-apollo" => {
+                cfg.mock_apollo = true;
+                i += 1;
             }
             "--seed-demo" => {
                 cfg.seed_demo = true;
@@ -133,6 +138,7 @@ fn print_usage() {
          \n\
          Options:\n\
            --data-dir <path>           Isolated data directory (defaults to a fresh temp dir)\n\
+           --mock-apollo               Simulate running Apollo for joint tests\n\
            --seed-demo                 Seed a synced profile with Cookie + Vault 2FA + Bookmarks\n\
            --seed-workbench            Seed a sample Bento sticky-note memo + cloud bookmark + web tool\n\
            --serve-blob <file_path>    Pre-validate a file and auto-mint a /lumapocket/blob/1 ticket on pair\n\
@@ -272,6 +278,7 @@ fn run_export_lpenv(
     }
 
     let bundle = LpenvBundle {
+        workbench: None,
         schema: BUNDLE_SCHEMA_V2.to_owned(),
         exported_at_ms: now_ms(),
         environments: envs,
@@ -502,6 +509,15 @@ async fn main() -> SyncResult<()> {
 
     let app_dir = data_dir.clone();
     let state = AppState::init(data_dir.clone(), app_dir)?;
+    if cfg.mock_apollo {
+        state
+            .sync
+            .companions
+            .mock_apollo
+            .lock()
+            .unwrap()
+            .replace(Default::default());
+    }
 
     let seeded_uuid = if cfg.seed_demo {
         Some(seed_demo_profile(&state, cfg.proxy.as_deref())?)

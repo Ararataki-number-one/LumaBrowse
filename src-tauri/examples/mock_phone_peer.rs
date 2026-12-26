@@ -187,7 +187,7 @@ async fn main() -> SyncResult<()> {
     let peer_dir = std::env::temp_dir().join(format!("luma-mock-peer-{}", uuid::Uuid::new_v4()));
 
     if !phase2_scenario {
-        return run_phase1_peer(peer_dir, parsed, host_addr, name, handoff_uuid).await;
+        return run_phase1_peer(peer_dir, parsed, host_addr, name, handoff_uuid, sync_uuid).await;
     }
 
     run_phase2_peer(
@@ -211,6 +211,7 @@ async fn run_phase1_peer(
     host_addr: EndpointAddr,
     name: String,
     handoff_uuid: String,
+    control_uuid: String,
 ) -> SyncResult<()> {
     let peer_node =
         SyncNode::start(SyncNodeConfig::loopback(peer_dir.clone(), name.clone())).await?;
@@ -240,6 +241,47 @@ async fn run_phase1_peer(
         return Err(format!("pairing rejected: {:?}", pair_resp.error).into());
     }
 
+    if !control_uuid.is_empty() {
+        let call = |method: &str, params| {
+            let req = RpcRequest {
+                id: "p3".into(),
+                method: method.into(),
+                params,
+            };
+            let ep = peer_node.endpoint().clone();
+            let addr = host_addr.clone();
+            async move {
+                let r = client_rpc_call(&ep, addr, &req).await?;
+                r.result.ok_or_else(|| "Phase 3 RPC failed".into()) as SyncResult<Value>
+            }
+        };
+        let action = |action: &str, proxy: &str| {
+            call(
+                "pc.control",
+                json!({"action":action,"syncUuid":control_uuid,"proxy":proxy}),
+            )
+        };
+        let apollo = call("companion.apollo_info", json!({})).await?;
+        assert_eq!(apollo["httpsPort"], 47984);
+        assert_eq!(action("open_profile", "").await?["running"], true);
+        let v = action("hot_swap_proxy", "http://qa:privateQA@127.0.0.1:65432").await?;
+        assert_eq!(v["proxySummary"], "http://127.0.0.1:65432");
+        let status = action("status", "").await?;
+        if status.to_string().contains("privateQA")
+            || !status["profiles"].as_array().unwrap().iter().any(|p| {
+                p["syncUuid"] == control_uuid && p["proxySummary"] == "http://127.0.0.1:65432"
+            })
+        {
+            return Err("status mask failed".into());
+        }
+        assert_eq!(
+            action("hot_swap_proxy", "").await?["proxySummary"],
+            "direct"
+        );
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(action("arrange_windows", "").await?["layout"], "grid");
+        println!("PHASE3_READY");
+    }
     if !handoff_uuid.is_empty() {
         let rpc_resp = tokio::time::timeout(
             Duration::from_secs(15),

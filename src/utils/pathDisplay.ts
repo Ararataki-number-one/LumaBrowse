@@ -11,12 +11,12 @@ export function formatDisplayPath(rawPath: string | undefined | null): string {
   if (lumaDlMatch) {
     return lumaDlMatch[1];
   }
-  // Replace C:\Users\<name>\Downloads\... with Downloads\...
+  // Show the Downloads-relative path without a Windows account name.
   const downloadsMatch = clean.match(/^[A-Za-z]:\\Users\\[^\\]+\\(Downloads(?:\\.*)?)$/i);
   if (downloadsMatch) {
     return downloadsMatch[1];
   }
-  // Replace C:\Users\<name>\... with ~\...
+  // Abbreviate remaining paths under the home directory.
   const userMatch = clean.match(/^[A-Za-z]:\\Users\\[^\\]+\\(.+)$/i);
   if (userMatch) {
     return `~\\${userMatch[1]}`;

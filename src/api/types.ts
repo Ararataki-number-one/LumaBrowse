@@ -1110,3 +1110,60 @@ export interface AppUpdateStatus {
   runningProfilesCount: number;
   lastError?: string | null;
 }
+
+export interface CompanionStatus {
+  apollo: {
+    installed: boolean;
+    running: boolean;
+    serviceName: string;
+    version: string;
+    hostAddresses: string[];
+    httpsPort: number;
+    httpPort: number;
+    webUiUrl: string;
+    downloadUrl: string;
+    artemisDownloadUrl: string;
+    moonlightDownloadUrl: string;
+    virtualDisplayRecommended: boolean;
+    guidance: string;
+    apps: { name: string; virtualDisplay: boolean }[];
+  };
+  scrcpy: { installed: boolean; version: string; adbInstalled: boolean; adbVersion: string };
+  recentRemoteControls: RemoteControlEvent[];
+}
+export interface RemoteControlEvent {
+  action: string;
+  message: string;
+  atMs: number;
+}
+export interface AdbDevice {
+  serial: string;
+  model: string;
+  state: string;
+  transport: string;
+}
+export interface CloudSyncConfigView {
+  enabled: boolean;
+  provider: 's3' | 'webdav';
+  endpoint: string;
+  prefix: string;
+  bucket: string;
+  region: string;
+  username: string;
+  accessKeyId: string;
+  pathStyle: boolean;
+  bearer: boolean;
+  hasPassword: boolean;
+  hasSecretAccessKey: boolean;
+  hasPassphrase: boolean;
+  lastSyncAtMs: number;
+  lastDirection: string;
+  lastSnapshotSha256: string;
+  lastError: string;
+}
+export interface CloudDiff {
+  profiles: LpenvPreviewReport;
+  changes: WorkbenchSyncStats;
+  workbench: { memos: number; cloudBookmarks: number; webTools: number };
+  snapshotSha256: string;
+}

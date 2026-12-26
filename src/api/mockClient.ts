@@ -98,8 +98,8 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '3.3.0',
-  dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
+  version: '3.4.0',
+  dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
     {
@@ -210,7 +210,7 @@ const mockState: BootstrapState = {
       name: 'Fingerprint-Chromium / Chrome',
       available: true,
       version: '148.0.7778.215',
-      path: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2\\engines\\fp-chromium-148.0.7778.215\\chrome.exe',
+      path: 'D:\\Apps\\LumaBrowse-v2\\engines\\fp-chromium-148.0.7778.215\\chrome.exe',
       customPath: '',
       detectedName: 'Fingerprint-Chromium',
       isFingerprintPatched: true,
@@ -541,6 +541,14 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'list_transfers':
     case 'parse_cloud_links':
       return [] as T;
+    case 'sync_get_companion_status':
+      return { apollo:{ installed:false, running:false, serviceName:'Apollo', hostAddresses:[], httpsPort:47984 }, scrcpy:{installed:false,adbInstalled:false},recentRemoteControls:[] } as T;
+    case 'cloud_sync_get_config':
+      return {enabled:false,provider:'webdav',endpoint:'',prefix:'/lumapocket-sync/',region:'auto',bucket:'',pathStyle:true,username:'',accessKeyId:'',bearer:false,lastSyncAtMs:0,lastSnapshotSha256:''} as T;
+    case 'sync_install_scrcpy':
+    case 'sync_open_external_url':
+    case 'cloud_sync_save_config':
+      throw new Error('请在桌面客户端中操作');
     case 'sync_get_status':
       return {
         running: true,
@@ -602,7 +610,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '3.3.0',
+        currentVersion: '3.4.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

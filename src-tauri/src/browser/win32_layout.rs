@@ -395,6 +395,10 @@ pub fn arrange_process_windows(pids: &[u32], mode: &str) -> usize {
             continue;
         };
         let (x, y, w, h) = match mode {
+            "vertical" => {
+                let w = area_w / n as i32;
+                (origin_x + idx as i32 * w, origin_y, w, area_h)
+            }
             "split" => {
                 // Side-by-side vertical split columns (up to 4 columns if wide enough)
                 let max_cols = (area_w / 460).clamp(2, 4) as usize;

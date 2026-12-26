@@ -17,11 +17,11 @@
 1. **绝不从零造重型轮子（站在开源巨人肩膀上）**：
    - 网络发现、公钥直连、NAT 穿透、加密信道与大文件断点续传 → **`n0-computer/iroh`**（MIT / Apache-2.0）。
    - 离线跨端加密包 → **`age`**（`age-encryption.org/v1`，MIT / Apache-2.0）。
-   - 异地零知识云备份（WebDAV / S3 / R2）→ **`Apache OpenDAL`**（Apache-2.0）。
+   - 异地零知识云备份（WebDAV / S3 / R2）→ **`CloudSyncClient`**（reqwest + Schannel）。
    - 手机远控电脑真画面 → **`Apollo`（Sunshine 虚拟屏增强版）+ `Artemis / Moonlight`**（GPL-3.0，**外置伴侣联动**）。
    - 电脑反控手机画面 → **`scrcpy`**（Apache-2.0，**外置按需伴侣**）。
 2. **许可证绝对洁净（License Hygiene）**：
-   - `LumaBrowse`（MIT）源码内 **只允许直接链接 MIT / Apache-2.0 / BSD 依赖**（`iroh`, `iroh-blobs`, `age`, `opendal`）。
+   - `LumaBrowse`（MIT）源码内 **只允许直接链接 MIT / Apache-2.0 / BSD 依赖**（`iroh`, `iroh-blobs`, `age`）。
    - 所有 GPL / AGPL 工具（`Apollo`, `Mihomo` Windows 伴侣等）一律与现有 `yt-dlp.exe` / `FFmpeg` 一样，采用 **外部独立进程检测/唤起** 模式，绝不静态链接或拷贝源码进 `LumaBrowse`。
 3. **双端既有架构零退化**：
    - **PocketChat 绝对红线**：
@@ -41,7 +41,7 @@ flowchart TB
     subgraph PC["LumaBrowse v3.2+ (Windows 11 · MIT)"]
         PC_Browser["浏览器空间 (3000 窗口 + 侧栏「手机互联」+ Ctrl+K 聚合手机标签)"]
         PC_Bento["工作台空间 (Bento「手机互联」砖块 + 传输队列远程代下 + 便签/网盘收藏同步)"]
-        PC_Link["Device Link 引擎 (Rust: iroh 1.7 + iroh-blobs + age + opendal)"]
+        PC_Link["Device Link 引擎 (Rust: iroh 1.7 + iroh-blobs + age + reqwest)"]
         PC_Proxy["ProxyBridge (支持经 Iroh 加密流为手机互通浏览器提供同 IP 出口)"]
         PC_Comp["外置开源伴侣 (Apollo 虚拟屏串流 · scrcpy 电脑控手机)"]
     end
@@ -49,7 +49,7 @@ flowchart TB
     subgraph Transport["统一端到端加密通道 (Iroh QUIC + TLS 1.3 + Ed25519 NodeId)"]
         LAN["局域网直连 (mDNS 本地发现 · 毫秒级)"]
         WAN["外网自动 NAT 打洞 + 中继兜底 (出门 5G 照常连回家)"]
-        OFF["离线兜底: .lpenv (标准 age 加密) / 可选 OpenDAL WebDAV·S3"]
+        OFF["离线兜底: .lpenv (标准 age 加密) / 可选 CloudSyncClient WebDAV·S3"]
     end
 
     subgraph Phone["PocketChat v4.5+ (Android · GPL-3.0)"]
@@ -115,7 +115,7 @@ flowchart TB
 | 电脑 Rust | `iroh` | `1.7.0`（或与 `iroh-android:2.0.0` 实测线协议一致的 `1.x`） | 纯 Rust，兼容 `x86_64-pc-windows-gnu` |
 | 电脑 Rust | `iroh-blobs` | `0.105.0`（对应 `iroh` 版本） | 用于大文件/视频/安装包 BLAKE3 断点续传 |
 | 电脑 Rust | `age` | `0.13.0` | MIT/Apache-2.0，用于 `.lpenv` 离线加密包 |
-| 电脑 Rust | `opendal` | `0.60.0`（Phase 3 启用 `services-webdav`, `services-s3`） | Apache-2.0，零知识云同步 |
+| 电脑 Rust | CloudSyncClient | reqwest + Schannel、sha2、age | WebDAV / S3 / R2 加密备份 |
 | 手机 Android | `computer.iroh:iroh-android` | `2.0.0`（Maven Central 已有正式 AAR） | **必须首先验证**：① 16 KiB ELF 对齐；② `arm64-v8a` & `x86_64` ABI 齐全；③ 与电脑 Rust `iroh` 真实互通握手。若 `iroh-android:2.0.0` 不满足 16 KiB 或线协议版本不匹配，立即改用主机已装的 `aarch64-linux-android` + `x86_64-linux-android` 工具链编出独立薄壳 `liblumapocket_link.so`（带 `-Wl,-z,max-page-size=16384`，不动 `libpocket_core.so`）！ |
 
 > [!CAUTION]
@@ -246,7 +246,7 @@ lumapocket://pair/v2?node=<IrohNodeIdBase32>&code=<32字符一次性CSPRNG配对
 | **P2** | `file.offer` | 双向 | 隔空快传：携带 `{ fileName, sizeBytes, mime, targetScope: "workbench" | syncUuid, blobTicket }`，对方确认或自动接收后经 `iroh-blobs` 断点续传落盘 |
 | **P2** | `workbench.sync` | 双向 | Bento 工作台同步：桌面便签/待办（`StickyNote ↔ Memo`）、网盘收藏夹（`CloudBookmark`）、自定义网址工具卡（`web-tool`） |
 | **P2** | `inbox.send` | 双向 | 剪贴板雷达 & 防串号定向投送：`{ scope: "clipboard" | syncUuid, kind: "url" | "text" | "totp", content, title }` |
-| **P3** | `pc.control` | 手机 → 电脑 | 轻量无画面遥控：桥接 LumaBrowse 已有 Control API（列运行窗口/实时标签、关窗、热切代理、窗口网格排布、锁屏） |
+| **P3** | `pc.control` | 手机 → 电脑 | 轻量无画面遥控：直接调用 AppState（状态、开关窗口、热切代理、窗口排布） |
 | **P3** | `companion.apollo_info` | 手机 → 电脑 | 获取电脑 Apollo（Sunshine 虚拟屏）在线状态、局域网/直连地址、端口与配对引导状态，手机一键唤起 Artemis/Moonlight |
 | **P3** | `events.subscribe` | 双向长流 | 实时推送事件（环境变更、接力提醒、远程代下完成、新隔空文件、定向链接到达） |
 
@@ -268,8 +268,29 @@ lumapocket://pair/v2?node=<IrohNodeIdBase32>&code=<32字符一次性CSPRNG配对
 - **电脑端 `LumaBrowse`**：
   - 工作台「手机互联」砖块提供可选 **「投屏控制手机（scrcpy）」** 按钮：像 `yt-dlp.exe` 一样支持一键从官方 GitHub Release 下载/检测 `scrcpy.exe` + `adb.exe`，自动发现 USB 或无线调试设备并 `CREATE_NO_WINDOW` 启动，直接键鼠控 OPPO 手机。
 
-### 5.3 异地零知识云同步（Phase 3 可选）：`Apache OpenDAL` + `age`
-- 电脑端直接引入 `opendal`（`services-webdav`, `services-s3`）+ `age`，支持将环境/2FA/便签加密增量块同步至用户自带的 WebDAV（坚果云/Alist/NAS）或 Cloudflare R2 / S3；手机端用统一 `age` 密钥同步解密，服务端全程零明文。
+### 5.3 电脑控制与活动记录
+
+仅已配对节点能调用 `/lumapocket/rpc/1`。电脑直接操作 AppState，控制 API 仍仅监听回环。`pc.control` 接收以下参数。
+
+| action | 参数及行为 |
+| --- | --- |
+| status | 列出非归档且未删除的环境。proxySummary 仅含协议、主机和端口，直连返回 direct。activeUrl 仅返回 HTTP(S) 来源，去掉路径、凭据、查询与片段。 |
+| open_profile / close_profile | 优先按非空 syncUuid 解析，否则读取正整数 profileId。 |
+| close_all | 返回 closedCount。 |
+| hot_swap_proxy | 目标环境须已运行并启用代理桥。传入 proxy，空字符串恢复直连。 |
+| arrange_windows | layout 支持 grid、tile、vertical、cascade，默认 grid。 |
+
+未知操作返回 invalid_action。活动记录仅保留最近 12 条操作、时间和固定文案。联调用 `live_luma_rpc_bridge --mock-apollo` 可模拟 Apollo 运行状态。正常探测结果只表示本机端口可连接，手机仍需完成独立配对。
+
+### 5.4 异地零知识云同步（默认关闭）
+
+桌面端手动将已开启手机同步的环境及工作台合并打包。WebDAV 支持 Basic 和 Bearer，S3 支持路径式与虚拟主机式访问并按 SigV4 签名，R2 可使用区域 auto。外部服务使用 HTTPS 与系统代理，本机测试允许 HTTP 回环。密钥和口令用 Windows DPAPI 加密保存，更换服务地址后需重新输入访问密钥。请另行保管 age 口令。
+
+默认目录为 `lumapocket-sync/`，上传覆盖同名快照。先写入 `vault-snapshot.lpenv`，再发布 `manifest.json`。前者是二进制 age v1 口令加密的 gzip 流，明文为 `lumapocket.bundle.v2`，可选顶层 workbench 包含 memos、cloudBookmarks、webTools。旧离线包可省略此字段。
+
+为保证手机可恢复，新上传的云快照在 gzip 压缩前按 UTF-8 JSON 字节计量，上限为 32 MiB。若超出上限，桌面端会在上传前提示，保留远端原快照。桌面端既有恢复和离线包大小限制保持不变。两端通过所选环境内的 `environments[].vault` 交换账号及 2FA。桌面端不会自动导入手机全局凭据库的顶层 `vault`。
+
+清单仅有 schema（lumapocket.cloud.v1）、updatedAtMs、deviceName、snapshotSha256（密文字节的 SHA-256 小写十六进制）、sizeBytes 和 format（age-v1）。存储服务可以看到这些元数据。预览与确认均先校验大小和摘要，再解密。确认时还要匹配预览摘要，快照已变化时需重新预览。恢复仅合并选中的环境和可选工作台，已有桌面指纹保持原样，账号与便签沿用冲突副本机制。
 
 ---
 
@@ -281,4 +302,4 @@ lumapocket://pair/v2?node=<IrohNodeIdBase32>&code=<32字符一次性CSPRNG配对
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1：骨架 + 电脑互通浏览器 + 2FA 同步** | **`LumaBrowse v3.2.0`** | **`PocketChat v4.5.0`** | 1. 双端 `Iroh` 节点 + `QrScanActivity` 扫码永久公钥配对（LAN 直连 + WAN 打洞）<br>2. 手机「环境」页上线 **「本机环境｜电脑互通」** 双栏（原 8 槽位零改动，新栏动态 `CefriumProfile` 不限数量）<br>3. 电脑侧栏「手机互联」中心 + 勾选同步 + 防撞号接力（Cookie/书签/标签/账号2FA）<br>4. 经 Iroh `/lumapocket/proxy/1` 复用电脑 `ProxyBridge` 实现双端 100% 同出口 IP<br>5. 标准 `age` 离线 `.lpenv` 双端无损互导 | • 实跑 **Windows ↔ Android 真实 Iroh 握手 + RPC 闭环测试**<br>• 电脑导出含 Cookie+2FA+代理的 `.lpenv` → 手机导入成功且原 8 槽位零受影响；回传后电脑 46 项指纹 0 字节改动<br>• 同 Wi-Fi 下手机「电脑互通浏览器」经 Iroh 走电脑代理出口 IP 验证 100% 一致<br>• 双方原有全部门禁 100% 绿灯（LumaBrowse 41+ 单测/0 AntD/0 抢焦点；PocketChat 16 KiB/Release Lint 0/0/23/23 JNI 未改动/模拟器实拍盲审 PASS） |
 | **Phase 2：工作台大互通（代下 / 快传 / Bento）** | **`LumaBrowse v3.3.0`** | **`PocketChat v4.6.0`** | 1. 手机剪贴板雷达 & 插件一键 **「交给电脑高速代下」**（接入电脑 `yt-dlp` / 17 家网盘队列 + 手机实时看进度）<br>2. 基于 `iroh-blobs` 的 **下载中心 ↔ 电脑传输队列双向隔空快传**（断点续传 + BLAKE3 校验 + 支持按环境隔离）<br>3. Bento **便签待办 / 网盘收藏夹 / 自定义工具卡** 双向同步<br>4. 剪贴板雷达 & 夸克地址栏跨端链接胶囊 + 防串号环境定向投送<br>5. 电脑 `Ctrl+K` 聚合手机「电脑互通浏览器」实时标签 | • 手机下发一条真实链接到电脑下载完成后，经 `iroh-blobs` 拉回手机下载中心，SHA-256 100% 一致<br>• 手机与电脑便签、网盘收藏双向同步冲突不丢数据<br>• 定向投送链接至某 `syncUuid` 时不写入系统全局剪贴板 |
-| **Phase 3：远控伴侣联动 + 零知识云备份** | **`LumaBrowse v3.4.0`** | **`PocketChat v4.7.0`** | 1. `Apollo + Artemis/Moonlight` 伴侣检测、配置引导与手机 Bento `.pcplugin` 一键唤起 + 无画面轻量遥控（直调 `Control API`）<br>2. `LumaBrowse` 工作台接入 `scrcpy`（Apache-2.0）一键投屏控手机<br>3. `Apache OpenDAL` + `age` 零知识 WebDAV/S3 异地同步（可选开关） | • LumaBrowse 依赖审计 0 GPL/AGPL 源码静态引入<br>• 手机 Bento 遥控卡片实时列/停电脑窗口实测通过<br>• Apollo / scrcpy 伴侣探测与唤起路径实测验证 + 盲审 0 P0 / 0 P1 |
+| **Phase 3：远控伴侣联动 + 零知识云备份** | **`LumaBrowse v3.4.0`** | **`PocketChat v4.7.0`** | 1. `Apollo + Artemis/Moonlight` 伴侣检测、配置引导与手机 Bento `.pcplugin` 一键唤起 + 无画面轻量遥控（直调 AppState）<br>2. `LumaBrowse` 工作台接入 `scrcpy`（Apache-2.0）一键投屏控手机<br>3. `CloudSyncClient` + `age` 零知识 WebDAV/S3 异地同步（可选开关） | • LumaBrowse 依赖审计 0 GPL/AGPL 源码静态引入<br>• 手机 Bento 遥控卡片实时列/停电脑窗口实测通过<br>• Apollo / scrcpy 伴侣探测与唤起路径实测验证 + 盲审 0 P0 / 0 P1 |

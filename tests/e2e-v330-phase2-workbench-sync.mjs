@@ -352,10 +352,11 @@ async function main() {
 
     // Verify v3.3.0 version & seed clean generic synced profile
     const boot0 = await invoke(page, 'get_bootstrap_state');
-    if (boot0.version !== '3.3.0') {
-      throw new Error(`Expected app version 3.3.0, got ${boot0.version}`);
+    if (!['3.3.0', '3.4.0'].includes(boot0.version)) {
+      throw new Error(`Expected app version 3.3.0 or 3.4.0, got ${boot0.version}`);
     }
 
+    report.version = boot0.version;
     const fpJp = await invoke(page, 'generate_fingerprint', {
       os: 'windows',
       current: null,

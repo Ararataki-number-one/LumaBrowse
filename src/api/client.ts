@@ -104,7 +104,37 @@ async function tauriListen<T>(
   return listen<T>(event, (ev) => handler(ev.payload));
 }
 
+import type { AdbDevice, CompanionStatus, CloudSyncConfigView, CloudDiff, RemoteControlEvent } from './types';
+
 export const api = {
+  companionStatus: () => tauriInvoke<CompanionStatus>('sync_get_companion_status'),
+  installScrcpy: () => tauriInvoke<void>('sync_install_scrcpy'),
+  cancelScrcpy: () => tauriInvoke<void>('sync_cancel_scrcpy_install'),
+  listAdb: () => tauriInvoke<AdbDevice[]>('sync_list_adb_devices'),
+  connectAdb: (hostPort: string) => tauriInvoke<void>('sync_connect_adb_wireless', { hostPort }),
+  launchScrcpy: (input: {
+    serial?: string;
+    maxSize?: number;
+    bitRate?: string;
+    turnScreenOff?: boolean;
+    stayAwake?: boolean;
+  }) => tauriInvoke<void>('sync_launch_scrcpy', { input }),
+  openCompanion: (url: string) => tauriInvoke<void>('sync_open_external_url', { url }),
+  onRemote: (cb: (v: RemoteControlEvent) => void) => tauriListen('sync-pc-control-event', cb),
+  onScrcpy: (cb: (v: { percent: number }) => void) => tauriListen('companion-scrcpy-progress', cb),
+  cloudConfig: () => tauriInvoke<CloudSyncConfigView>('cloud_sync_get_config'),
+  saveCloud: (
+    input: CloudSyncConfigView & {
+      password?: string;
+      secretAccessKey?: string;
+      passphrase?: string;
+    }
+  ) => tauriInvoke<CloudSyncConfigView>('cloud_sync_save_config', { input }),
+  testCloud: () => tauriInvoke('cloud_sync_test_connection'),
+  pushCloud: () => tauriInvoke('cloud_sync_push_now'),
+  previewCloud: () => tauriInvoke<CloudDiff>('cloud_sync_preview_pull'),
+  restoreCloud: (selectedUuids: string[], includeWorkbench: boolean) =>
+    tauriInvoke('cloud_sync_pull_commit', { selectedUuids, includeWorkbench }),
   // System & Window
   getBootstrapState: () => {
     if (typeof window !== 'undefined') {

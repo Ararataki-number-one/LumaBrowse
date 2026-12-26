@@ -157,6 +157,12 @@ pub fn proxy_parts(s: &str) -> Result<Option<ProxyParts>> {
     }))
 }
 
+pub fn mask_proxy(s: &str) -> String {
+    proxy_endpoint(s)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "direct".into())
+}
 pub fn proxy_endpoint(s: &str) -> Result<String> {
     Ok(proxy_parts(s)?
         .map(|p| format!("{}://{}", p.scheme, p.host_port))

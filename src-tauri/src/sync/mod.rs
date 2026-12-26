@@ -6,6 +6,8 @@ use std::sync::Arc;
 pub type SyncEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
 pub mod blob;
+pub mod cloud_sync;
+pub mod companions;
 pub mod crypto_provider;
 pub mod manager;
 pub mod node;

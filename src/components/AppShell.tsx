@@ -156,7 +156,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const resolvedDark = useAppStore((s) => s.resolvedDark);
   const reduceTransparency = useAppStore((s) => s.reduceTransparency);
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
-  const version = useAppStore((s) => s.bootstrap?.version ?? '3.3.0');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '3.4.0');
   const syncStatus = useSyncUpdaterStore((s) => s.syncStatus);
   const hasUnskippedUpdate = useSyncUpdaterStore((s) =>
     Boolean(s.updateStatus?.hasUnskippedUpdate)

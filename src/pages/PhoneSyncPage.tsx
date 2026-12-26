@@ -1,3 +1,4 @@
+import { PhaseThree } from './PhaseThree';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
@@ -321,7 +322,7 @@ export const PhoneSyncPage: React.FC = () => {
 
   return (
     <div data-testid="phone-sync-scroll" className="flex-1 min-h-0 overflow-y-auto px-5 py-3.5">
-      <div className="mx-auto flex max-w-[1000px] flex-col gap-3 pb-5">
+      <div className="mx-auto flex max-w-[1000px] flex-col gap-3 pb-1">
         {/* Top Status Hero Card (Single Primary CTA) */}
         <section
           data-testid="phone-sync-hero"
@@ -907,12 +908,12 @@ export const PhoneSyncPage: React.FC = () => {
           )}
         </section>
 
-        {/* Companion Ecosystem Status Strip (Phase 1 & Phase 2 Ready + Phase 3 Roadmap) */}
+        {/* 互联能力 */}
         <section
           data-testid="sync-companion-strip"
           className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
         >
-          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5">
+          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
               <Globe className="h-4 w-4 text-success shrink-0" />
               <Badge variant="success" className="text-[10.5px]">
@@ -931,7 +932,7 @@ export const PhoneSyncPage: React.FC = () => {
               setSpace('workbench');
               setWorkbenchView('transfers');
             }}
-            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2 w-full">
               <Download className="h-4 w-4 text-success shrink-0" />
@@ -951,7 +952,7 @@ export const PhoneSyncPage: React.FC = () => {
               setSpace('workbench');
               setWorkbenchView('canvas');
             }}
-            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2 w-full">
               <StickyNote className="h-4 w-4 text-success shrink-0" />
@@ -965,7 +966,7 @@ export const PhoneSyncPage: React.FC = () => {
             </div>
           </button>
 
-          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5">
+          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
               <Inbox className="h-4 w-4 text-success shrink-0" />
               <Badge variant="success" className="text-[10.5px]">
@@ -981,7 +982,7 @@ export const PhoneSyncPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2 w-full">
               <LayoutDashboard className="h-4 w-4 text-success shrink-0" />
@@ -998,7 +999,7 @@ export const PhoneSyncPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setPage('data')}
-            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2 w-full">
               <FileLock2 className="h-4 w-4 text-success shrink-0" />
@@ -1012,32 +1013,33 @@ export const PhoneSyncPage: React.FC = () => {
             </div>
           </button>
 
-          <div className="rounded-[10px] border border-hairline bg-subtle/40 p-3 flex flex-col gap-1.5">
+          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
-              <Tv className="h-4 w-4 text-ink-muted shrink-0" />
-              <Badge variant="default" className="text-[10.5px]">
-                Phase 3 规划中
+              <Tv className="h-4 w-4 text-success shrink-0" />
+              <Badge variant="success" className="text-[10.5px]">
+                已就绪
               </Badge>
             </div>
-            <div className="text-[12.5px] font-semibold text-ink-secondary">Apollo 虚拟屏</div>
+            <div className="text-[12.5px] font-semibold text-ink">Apollo 虚拟屏</div>
             <div className="text-[11px] text-ink-muted leading-snug">
               外置伴侣联动 · 手机远控虚拟桌面
             </div>
           </div>
 
-          <div className="rounded-[10px] border border-hairline bg-subtle/40 p-3 flex flex-col gap-1.5">
+          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-2.5 flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
-              <MonitorSmartphone className="h-4 w-4 text-ink-muted shrink-0" />
-              <Badge variant="default" className="text-[10.5px]">
-                Phase 3 规划中
+              <MonitorSmartphone className="h-4 w-4 text-success shrink-0" />
+              <Badge variant="success" className="text-[10.5px]">
+                已就绪
               </Badge>
             </div>
-            <div className="text-[12.5px] font-semibold text-ink-secondary">scrcpy 投屏</div>
+            <div className="text-[12.5px] font-semibold text-ink">scrcpy 投屏</div>
             <div className="text-[11px] text-ink-muted leading-snug">
               Apache-2.0 伴侣 · 电脑键鼠控手机
             </div>
           </div>
         </section>
+        <PhaseThree />
       </div>
     </div>
   );

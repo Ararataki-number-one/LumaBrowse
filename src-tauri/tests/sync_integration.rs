@@ -257,7 +257,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     state.sync.respond_pair_request(&req_id, true)?;
     assert!(pair_handle.await.unwrap()?.ok);
 
-    // 1. device.info returns v3.3.0 + Phase 1 & Phase 2 capabilityMap
+    // 1. device.info returns v3.4.0 + Phase 1 & Phase 2 capabilityMap
     let info_resp = client_rpc_call(
         node_b.endpoint(),
         host_addr.clone(),
@@ -270,7 +270,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     .await?;
     assert!(info_resp.ok);
     let info = info_resp.result.unwrap();
-    assert_eq!(info["appVersion"], "3.3.0");
+    assert_eq!(info["appVersion"], "3.4.0");
     assert_eq!(info["capabilityMap"]["proxy_tunnel"], true);
     assert_eq!(info["capabilityMap"]["remote_download"], true);
     assert_eq!(info["capabilityMap"]["file_transfer"], true);
@@ -1451,5 +1451,169 @@ async fn two_node_iroh_phase2_tabs_list_and_remote_tab_aggregation() -> SyncResu
     drop(node_a);
     drop(node_b);
     let _ = fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
+    use lumabrowse_lib::{network::proxy_bridge::ProxyBridge, sync::node::ALPN_RPC};
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let (a, host, b, phone) = start_mutually_paired_nodes(&dir, None, None).await?;
+    let (pid, key) = {
+        let mut lib = a.library.write().unwrap();
+        let x = &mut lib.profiles[0];
+        x.config.proxy = "socks5://alice:neverLeak@localhost:8888".into();
+        x.last_tabs = vec![
+            "file:///private".into(),
+            "https://site.test/dashboard.html".into(),
+            "https://user:neverLeak@site.test/account?token=neverLeak".into(),
+        ];
+        (x.id, x.sync_uuid.clone())
+    };
+    let call = |method: &str, params| {
+        let r = RpcRequest {
+            id: "p3".into(),
+            method: method.into(),
+            params,
+        };
+        let addr = host.local_endpoint_addr();
+        let ep = phone.endpoint().clone();
+        async move { client_rpc_call(&ep, addr, &r).await }
+    };
+    let info = call("device.info", json!({})).await?.result.unwrap();
+    assert_eq!(info["appVersion"], "3.4.0");
+    for k in [
+        "pc_control",
+        "apollo_companion",
+        "scrcpy_companion",
+        "cloud_sync_age",
+    ] {
+        assert_eq!(info["capabilityMap"][k], true);
+        assert!(info["capabilities"].as_array().unwrap().contains(&json!(k)))
+    }
+    for mock in [false, true] {
+        if mock {
+            a.sync
+                .companions
+                .mock_apollo
+                .lock()
+                .unwrap()
+                .replace(Default::default());
+        }
+        let v = call("companion.apollo_info", json!({}))
+            .await?
+            .result
+            .unwrap();
+        assert_eq!(
+            v.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                "installed",
+                "running",
+                "serviceName",
+                "version",
+                "hostAddresses",
+                "httpsPort",
+                "httpPort",
+                "webUiUrl",
+                "virtualDisplayRecommended",
+                "downloadUrl",
+                "artemisDownloadUrl",
+                "moonlightDownloadUrl",
+                "apps",
+                "guidance"
+            ])
+        );
+        assert_eq!(v["httpsPort"], 47984);
+        if mock {
+            assert_eq!(v["installed"], true);
+            assert_eq!(v["running"], true);
+            assert_eq!(v["version"], "0.4.6-mock")
+        }
+    }
+    let pc = |p| call("pc.control", p);
+    let status = pc(json!({"action":"status"})).await?.result.unwrap();
+    assert!(!status.to_string().contains("neverLeak"));
+    assert_eq!(
+        status["profiles"][0]["proxySummary"],
+        "socks5://localhost:8888"
+    );
+    assert_eq!(status["profiles"][0]["activeUrl"], "https://site.test");
+    assert_eq!(
+        pc(json!({"action":"exec"})).await?.error.unwrap().code,
+        "invalid_action"
+    );
+    assert_eq!(
+        pc(json!({"action":"open_profile","syncUuid":"missing","profileId":pid}))
+            .await?
+            .error
+            .unwrap()
+            .code,
+        "profile_not_found"
+    );
+    a.sessions.lock().unwrap().insert(
+        pid,
+        Arc::new(LiveBrowser {
+            profile_id: pid,
+            engine_family: "chromium".into(),
+            engine_label: "QA".into(),
+            pid: u32::MAX,
+            cdp_port: None,
+            bridge: Some(Arc::new(ProxyBridge::start("")?)),
+            alive: Arc::new(AtomicBool::new(true)),
+            control: Mutex::new(None),
+            tabs: Mutex::new(vec![]),
+            started_at: now(),
+            launch_ms: AtomicU64::new(1),
+        }),
+    );
+    for layout in ["grid", "tile", "cascade", "vertical"] {
+        assert_eq!(
+            pc(json!({"action":"arrange_windows","layout":layout}))
+                .await?
+                .result
+                .unwrap()["layout"],
+            layout
+        )
+    }
+    assert_eq!(
+        pc(json!({"action":"hot_swap_proxy","profileId":pid,"proxy":"--bad"}))
+            .await?
+            .error
+            .unwrap()
+            .code,
+        "invalid_proxy"
+    );
+    for (raw, masked) in [
+        ("http://a:neverLeak@localhost:8080", "http://localhost:8080"),
+        ("", "direct"),
+    ] {
+        let v = pc(json!({"action":"hot_swap_proxy","syncUuid":key,"profileId":999,"proxy":raw}))
+            .await?
+            .result
+            .unwrap();
+        assert_eq!(v["proxySummary"], masked);
+        assert!(!v.to_string().contains("neverLeak"));
+    }
+    assert_eq!(
+        pc(json!({"action":"close_all"})).await?.result.unwrap()["closedCount"],
+        1
+    );
+    host.remove_trusted_peer(&phone.node_id())?;
+    let conn = phone
+        .endpoint()
+        .connect(host.local_endpoint_addr(), ALPN_RPC)
+        .await?;
+    let reason = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await?;
+    assert!(
+        matches!(reason,iroh::endpoint::ConnectionError::ApplicationClosed(ref e) if e.error_code.into_inner()==403)
+    );
+    a.sync.stop().await;
+    b.sync.stop().await;
+    drop((a, b));
+    let _ = fs::remove_dir_all(dir);
     Ok(())
 }

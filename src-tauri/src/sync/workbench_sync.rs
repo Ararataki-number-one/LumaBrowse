@@ -885,6 +885,19 @@ pub fn merge_workbench_sync(
     state: &AppState,
     incoming: WorkbenchSyncPayload,
 ) -> SyncResult<WorkbenchSyncResponse> {
+    merge_mode(state, incoming, true)
+}
+pub(super) fn simulate_merge(
+    state: &AppState,
+    incoming: WorkbenchSyncPayload,
+) -> SyncResult<WorkbenchSyncStats> {
+    Ok(merge_mode(state, incoming, false)?.stats)
+}
+fn merge_mode(
+    state: &AppState,
+    incoming: WorkbenchSyncPayload,
+    commit: bool,
+) -> SyncResult<WorkbenchSyncResponse> {
     let mut sync_state = load_sync_state(&state.data_dir);
     snapshot_desktop_into_sync_state(state, &mut sync_state);
 
@@ -1205,7 +1218,9 @@ pub fn merge_workbench_sync(
         }
     }
 
-    mirror_sync_state_to_desktop(state, &mut sync_state)?;
+    if commit {
+        mirror_sync_state_to_desktop(state, &mut sync_state)?;
+    }
 
     let merged = collect_sorted_payload(&sync_state);
     Ok(WorkbenchSyncResponse {
