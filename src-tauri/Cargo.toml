@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "3.5.0"
+version = "3.6.0"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -32,7 +32,7 @@ hyper = {version = "1", features = ["server", "http1"]}
 hyper-util = {version = "0.1", features = ["tokio"]}
 httpdate = "1"
 ipconfig = "0.3"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std","clock"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -45,7 +45,7 @@ url = "2"
 base64 = "0.22"
 sha2 = "0.10"
 futures-util = "0.3"
-iroh = { version = "1.7.0", default-features = false, features = ["portmapper"] }
+iroh = { version = "1.7.0", default-features = false, features = ["portmapper","unstable-net-report"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.1.0-pre.0"
 aead = { version = "0.6", default-features = false }

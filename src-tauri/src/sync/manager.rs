@@ -125,6 +125,8 @@ fn resolve_desktop_device_name(state: &AppState) -> String {
 }
 
 pub struct SyncManager {
+    pub(crate) group_lock: Mutex<()>,
+    events_emitter: Mutex<Option<SyncEventEmitter>>,
     pub ai: super::ai_quota::Radar,
     pub auto_cloud: super::cloud_sync::AutoCloud,
     pub events: Arc<super::events::EventBus>,
@@ -150,6 +152,8 @@ impl Default for SyncManager {
 impl SyncManager {
     pub fn new() -> Self {
         Self {
+            group_lock: Default::default(),
+            events_emitter: Default::default(),
             companions: Default::default(),
             events: Default::default(),
             readers: Default::default(),
@@ -167,6 +171,18 @@ impl SyncManager {
         }
     }
 
+    pub async fn reset_connections(&self, node: &Arc<SyncNode>) {
+        let _guard = self.start_lock.lock().await;
+        if let Some(reader) = self.readers.lock().unwrap().take() {
+            reader.abort()
+        }
+        self.proxy_pool.shutdown_all();
+        node.endpoint().network_change().await;
+        if let Some(emit) = self.events_emitter.lock().unwrap().clone() {
+            *self.readers.lock().unwrap() =
+                Some(tokio::spawn(super::events::supervise(node.clone(), emit)));
+        }
+    }
     pub fn current_node(&self) -> Option<Arc<SyncNode>> {
         self.node.lock().ok().and_then(|g| g.clone())
     }
@@ -263,6 +279,7 @@ impl SyncManager {
             Ok(node) => {
                 let arc = Arc::new(node);
                 if let Some(emit) = emitter.clone() {
+                    *self.events_emitter.lock().unwrap() = Some(emit.clone());
                     *self.readers.lock().unwrap() =
                         Some(tokio::spawn(super::events::supervise(arc.clone(), emit)));
                 }

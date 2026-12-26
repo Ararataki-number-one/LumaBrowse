@@ -9,7 +9,7 @@ use crate::browser::win32_layout;
 use crate::commands::err;
 use crate::core::model::now;
 use crate::core::state::AppState;
-use crate::updater::{AppUpdateStatus, UpdaterEventEmitter, spawn_portable_swap_helper};
+use crate::updater::{AppUpdateStatus, UpdaterEventEmitter};
 
 pub fn tauri_updater_emitter(app: AppHandle) -> UpdaterEventEmitter {
     Arc::new(move |event: &str, payload: Value| {
@@ -72,6 +72,14 @@ pub async fn updater_check_now(
     }
 }
 
+#[tauri::command]
+pub fn updater_set_install_on_exit(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> AppUpdateStatus {
+    state.updater.set_install_on_exit(enabled);
+    current_status(&state)
+}
 #[tauri::command]
 pub async fn updater_download_update(
     app: AppHandle,
@@ -178,7 +186,7 @@ pub fn updater_install_and_restart(
     state: State<'_, Arc<AppState>>,
     close_running_profiles: bool,
 ) -> Result<(), String> {
-    let (staged_root, staged_ver) = state
+    let (_staged_root, staged_ver) = state
         .updater
         .get_staged_info()
         .ok_or("未检测到已校验就绪的更新包，请先完成下载")?;
@@ -189,7 +197,9 @@ pub fn updater_install_and_restart(
         let _ = state.close_all_profiles(Some(&app));
     }
 
-    spawn_portable_swap_helper(&state.data_dir, &state.exe_dir, &staged_root, old_version)
+    state
+        .updater
+        .install_pending(&state.data_dir, &state.exe_dir, true)
         .map_err(err)?;
 
     state.log_activity(

@@ -1,3 +1,4 @@
+import { Diagnostics } from './PhaseFive';
 import { PhaseThree } from './PhaseThree';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -347,7 +348,7 @@ export const PhoneSyncPage: React.FC = () => {
                         )}
                       />
                       <span>{isRunning ? 'Iroh QUIC · 端到端加密' : '正在启动节点...'}</span>
-                    </Badge>
+                    </Badge><Diagnostics/>
                   </div>
                   <p className="m-0 mt-0.5 text-[12px] text-ink-muted">
                     与 Android 端 PocketChat「电脑互通」栏建立 Ed25519 公钥直连，支持同 IP 加密代理隧道与防撞号无缝接力。

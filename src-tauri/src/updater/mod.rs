@@ -81,6 +81,7 @@ pub struct UpdateDownloadProgress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateStatus {
+    pub install_on_exit: bool,
     pub current_version: String,
     pub last_checked_at: u64,
     pub auto_check_updates: bool,
@@ -100,6 +101,8 @@ pub struct AppUpdateStatus {
 
 #[derive(Clone, Debug)]
 struct UpdaterInnerState {
+    install_on_exit: bool,
+    staged_digest: Option<String>,
     available_update: Option<UpdateManifest>,
     download_state: String,
     progress: Option<UpdateDownloadProgress>,
@@ -112,6 +115,8 @@ struct UpdaterInnerState {
 impl Default for UpdaterInnerState {
     fn default() -> Self {
         Self {
+            install_on_exit: false,
+            staged_digest: None,
             available_update: None,
             download_state: "idle".to_owned(),
             progress: None,
@@ -151,6 +156,41 @@ impl UpdaterManager {
         }
     }
 
+    pub fn set_install_on_exit(&self, enabled: bool) {
+        self.inner.lock().unwrap().install_on_exit = enabled;
+    }
+    /// Exit-mode is session-scoped and only a verified, still-current package can be applied.
+    pub fn install_pending(
+        &self,
+        data_dir: &Path,
+        install_dir: &Path,
+        relaunch: bool,
+    ) -> Result<bool> {
+        let mut g = self.inner.lock().unwrap();
+        if !relaunch && !g.install_on_exit {
+            return Ok(false);
+        }
+        let (Some(root), Some(digest), Some(version)) =
+            (&g.staged_path, &g.staged_digest, &g.staged_version)
+        else {
+            if relaunch {
+                return Err("没有待安装更新".into());
+            }
+            return Ok(false);
+        };
+        if g.download_state != "ready"
+            || !g
+                .available_update
+                .as_ref()
+                .is_some_and(|m| m.version == *version)
+        {
+            return Err("已暂存版本不是当前更新".into());
+        }
+        spawn_portable_swap_helper(data_dir, install_dir, root, digest, relaunch)?;
+        g.install_on_exit = false;
+        g.download_state = "installing".into();
+        Ok(true)
+    }
     pub fn get_staged_info(&self) -> Option<(PathBuf, String)> {
         let g = self.inner.lock().ok()?;
         let path = g.staged_path.clone()?;
@@ -185,6 +225,7 @@ impl UpdaterManager {
                     || compare_semver(&m.version, skipped_version) != CmpOrdering::Equal
             });
         AppUpdateStatus {
+            install_on_exit: g.install_on_exit,
             current_version,
             last_checked_at,
             auto_check_updates,
@@ -275,6 +316,7 @@ impl UpdaterManager {
 
         {
             let mut g = self.inner.lock().unwrap();
+            g.staged_digest = None;
             g.download_state = "downloading".to_owned();
             g.last_error = None;
             g.staged_path = None;
@@ -325,6 +367,7 @@ impl UpdaterManager {
                 {
                     let mut g = self.inner.lock().unwrap();
                     g.download_state = "ready".to_owned();
+                    g.staged_digest = Some(sha256_file(&staged_root.join("SHA256SUMS.txt"))?);
                     g.staged_path = Some(staged_root.clone());
                     g.staged_version = Some(manifest.version.clone());
                     g.progress = Some(done_prog.clone());
@@ -967,7 +1010,9 @@ pub fn locate_and_verify_extracted_package(extract_dir: &Path) -> Result<PathBuf
         if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
             return Err(format!("文件 {rel_raw} SHA-256 完整性校验失败，疑似已被篡改").into());
         }
-        verified_rel_lower.insert(rel_raw.to_ascii_lowercase());
+        if !verified_rel_lower.insert(rel_raw.to_ascii_lowercase()) {
+            return Err("文件清单存在重复条目".into());
+        }
     }
 
     for &required in REQUIRED_PACKAGE_FILES {
@@ -976,6 +1021,16 @@ pub fn locate_and_verify_extracted_package(extract_dir: &Path) -> Result<PathBuf
         }
     }
 
+    let mut actual = Vec::new();
+    collect_relative_files(&package_root, &package_root, &mut actual)?;
+    if actual.len() != verified_rel_lower.len() + 1
+        || actual.iter().any(|p| {
+            let key = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            key != "sha256sums.txt" && !verified_rel_lower.contains(&key)
+        })
+    {
+        return Err("暂存文件集合与清单不一致".into());
+    }
     Ok(package_root)
 }
 
@@ -1231,7 +1286,8 @@ where
         if dest.exists() {
             let bak = backup_path_for(&dest);
             if bak.exists() {
-                let _ = fs::remove_file(&bak);
+                rollback_swap(&backups, &installed_new);
+                return Err("存在同名旧备份，已取消更新".into());
             }
             if let Err(e) = fs::rename(&dest, &bak) {
                 rollback_swap(&backups, &installed_new);
@@ -1265,171 +1321,162 @@ where
     Ok(backups.into_iter().map(|(_, bak)| bak).collect())
 }
 
-/// Silently removes leftover `*.old` backup files in the portable install dir (max depth 2).
-pub fn cleanup_old_backups(install_dir: &Path) -> usize {
-    fn sweep(dir: &Path, depth: u8, removed: &mut usize) {
-        if depth > 2 {
-            return;
-        }
-        let Ok(rd) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if reject_link(&path).is_err() {
-                continue;
-            }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
-                sweep(&path, depth + 1, removed);
-            } else if ft.is_file()
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".old"))
-                && fs::remove_file(&path).is_ok()
-            {
-                *removed += 1;
-            }
-        }
-    }
-    let mut removed = 0usize;
-    sweep(install_dir, 0, &mut removed);
-    removed
-}
-
+// Only move the files in the verified manifest. The process runs without a console and waits
+// for the original process to release its executable before validating and replacing files.
 const APPLY_UPDATE_PS1: &str = r#"param(
-    [Parameter(Mandatory=$true)][int]$ParentPid,
-    [Parameter(Mandatory=$true)][string]$InstallDir,
-    [Parameter(Mandatory=$true)][string]$StagedDir,
-    [Parameter(Mandatory=$true)][string]$OldVersion,
-    [Parameter(Mandatory=$true)][string]$CleanupDir
+ [Parameter(Mandatory=$true)][int]$ParentPid,
+ [Parameter(Mandatory=$true)][string]$InstallDir,
+ [Parameter(Mandatory=$true)][string]$StagedDir,
+ [Parameter(Mandatory=$true)][string]$OldVersion,
+ [Parameter(Mandatory=$true)][string]$ExpectedManifest,
+ [Parameter(Mandatory=$true)][string]$Relaunch
 )
 $ErrorActionPreference = 'Stop'
-
-# Wait up to 15 seconds for previous LumaBrowse.exe to exit cleanly
-for ($i = 0; $i -lt 60; $i++) {
-    $proc = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue
-    if (-not $proc) { break }
-    Start-Sleep -Milliseconds 250
+for ($i = 0; $i -lt 120; $i++) {
+ if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+ Start-Sleep -Milliseconds 250
 }
-
+if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) { exit 3 }
+$stagedRoot = [IO.Path]::GetFullPath($StagedDir).TrimEnd('\')
+$installRoot = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+$rows = New-Object System.Collections.ArrayList
 $backups = New-Object System.Collections.ArrayList
 $placed = New-Object System.Collections.ArrayList
-
-try {
-    $stagedRoot = [IO.Path]::GetFullPath($StagedDir).TrimEnd('\')
-    $installRoot = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
-    $files = Get-ChildItem -LiteralPath $stagedRoot -Recurse -File
-    if (-not $files -or $files.Count -eq 0) {
-        throw 'Staged update directory is empty'
-    }
-
-    # Phase 1: Backup existing files to *.old
-    foreach ($f in $files) {
-        $rel = $f.FullName.Substring($stagedRoot.Length + 1)
-        $dest = Join-Path $installRoot $rel
-        if (Test-Path -LiteralPath $dest -PathType Leaf) {
-            $bak = "$dest.old"
-            if (Test-Path -LiteralPath $bak -PathType Leaf) {
-                Remove-Item -LiteralPath $bak -Force
-            }
-            Move-Item -LiteralPath $dest -Destination $bak -Force
-            [void]$backups.Add(@{ Orig = $dest; Bak = $bak })
-        }
-    }
-
-    # Phase 2: Copy verified new files into install dir
-    foreach ($f in $files) {
-        $rel = $f.FullName.Substring($stagedRoot.Length + 1)
-        $dest = Join-Path $installRoot $rel
-        $parent = Split-Path -Parent $dest
-        if (-not (Test-Path -LiteralPath $parent)) {
-            New-Item -Path $parent -ItemType Directory -Force | Out-Null
-        }
-        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
-        [void]$placed.Add($dest)
-    }
-
-    # Success: clean staging dir and relaunch updated LumaBrowse.exe
-    Remove-Item Env:LUMA_TEST_BACKGROUND -ErrorAction SilentlyContinue
-    $exe = Join-Path $installRoot 'LumaBrowse.exe'
-    Start-Process -FilePath $exe -ArgumentList @('--updated-from', $OldVersion) -WorkingDirectory $installRoot
-    if ($CleanupDir -and (Test-Path -LiteralPath $CleanupDir)) {
-        Remove-Item -LiteralPath $CleanupDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-} catch {
-    # Auto-rollback: remove partial new files and restore every *.old backup
-    for ($i = $placed.Count - 1; $i -ge 0; $i--) {
-        $p = $placed[$i]
-        if (Test-Path -LiteralPath $p -PathType Leaf) {
-            Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
-        }
-    }
-    for ($i = $backups.Count - 1; $i -ge 0; $i--) {
-        $entry = $backups[$i]
-        if (Test-Path -LiteralPath $entry.Bak -PathType Leaf) {
-            Remove-Item -LiteralPath $entry.Orig -Force -ErrorAction SilentlyContinue
-            Move-Item -LiteralPath $entry.Bak -Destination $entry.Orig -Force -ErrorAction SilentlyContinue
-        }
-    }
-    Remove-Item Env:LUMA_TEST_BACKGROUND -ErrorAction SilentlyContinue
-    $exe = Join-Path $InstallDir 'LumaBrowse.exe'
-    if (Test-Path -LiteralPath $exe -PathType Leaf) {
-        Start-Process -FilePath $exe -WorkingDirectory $InstallDir
-    }
+function Assert-Physical([string]$file) {
+ if (([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Link rejected' }
 }
+function Read-Digest([string]$file) {
+ $sha=[System.Security.Cryptography.SHA256]::Create()
+ $s=[IO.File]::OpenRead($file)
+ try { [BitConverter]::ToString($sha.ComputeHash($s)).Replace('-','') }
+ finally { $s.Dispose();$sha.Dispose() }
+}
+try {
+ Assert-Physical $stagedRoot
+ Assert-Physical $installRoot
+ $sums = Join-Path $stagedRoot 'SHA256SUMS.txt'
+ Assert-Physical $sums
+ if ((Read-Digest $sums) -ne $ExpectedManifest) { throw 'Manifest mismatch' }
+ $expected = @{'SHA256SUMS.txt'=$ExpectedManifest}
+ foreach($line in [IO.File]::ReadAllLines($sums)) {
+  if (!$line.Trim()) { continue }
+  if ($line -notmatch '^([a-fA-F0-9]{64})\s+\*?(.+)$') { throw 'Invalid checksum' }
+  $rel = $Matches[2].Replace('/','\')
+  $hash = $Matches[1]
+  if ($expected.ContainsKey($rel) -or [IO.Path]::IsPathRooted($rel) -or $rel.Contains(':') -or ($rel -split '\\') -contains '..') { throw 'Invalid path' }
+  $expected[$rel]=$hash
+ }
+ if ((Read-Digest $sums) -ne $ExpectedManifest) { throw 'Manifest changed' }
+ $files = @(Get-ChildItem -LiteralPath $stagedRoot -Force -Recurse)
+ $count = 0
+ foreach($f in $files){
+  Assert-Physical $f.FullName
+  if ($f.PSIsContainer) { continue }
+  $count++
+  $rel = $f.FullName.Substring($stagedRoot.Length+1)
+  if (!$expected.ContainsKey($rel) -or (Read-Digest $f.FullName) -ne $expected[$rel]) { throw 'Unlisted or altered file' }
+  $dest = [IO.Path]::GetFullPath((Join-Path $installRoot $rel))
+  if (!$dest.StartsWith(($installRoot+'\'),[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid path' }
+  $cursor = $dest
+  while($cursor.Length -gt $installRoot.Length){
+   if (Test-Path -LiteralPath $cursor) { Assert-Physical $cursor }
+   $cursor = [IO.Path]::GetDirectoryName($cursor)
+  }
+  if ((Test-Path -LiteralPath "$dest.old") -or (Test-Path -LiteralPath $dest -PathType Container)) { throw 'Existing backup or directory' }
+  [void]$rows.Add(@{ Src=$f.FullName; Dest=$dest; Temp=($dest+'.'+[guid]::NewGuid().ToString('N')+'.part'); Hash=$expected[$rel] })
+ }
+ if ($count -ne $expected.Count) { throw 'Missing file' }
+ foreach ($row in $rows) {
+  $dir = [IO.Path]::GetDirectoryName($row.Dest)
+  [void][IO.Directory]::CreateDirectory($dir)
+  [IO.File]::Copy($row.Src,$row.Temp,$false)
+  if ((Read-Digest $row.Temp) -ne $row.Hash) { throw 'Copy checksum mismatch' }
+ }
+ foreach ($row in $rows) {
+  if ([IO.File]::Exists($row.Dest)) {
+   [IO.File]::Move($row.Dest,$row.Dest+'.old')
+   [void]$backups.Add($row.Dest)
+  }
+  [IO.File]::Move($row.Temp,$row.Dest)
+  [void]$placed.Add($row.Dest)
+ }
+ foreach($row in $rows){if ((Read-Digest $row.Dest) -ne $row.Hash){throw 'Post-install checksum mismatch'}}
+ if ($Relaunch -eq '1') {
+  Start-Process -FilePath (Join-Path $installRoot 'LumaBrowse.exe') -WorkingDirectory $installRoot -ArgumentList @('--updated-from',$OldVersion)
+ }
+} catch {
+ for ($i=$placed.Count-1;$i -ge 0;$i--) { Remove-Item -LiteralPath $placed[$i] -Force -ErrorAction SilentlyContinue }
+ for ($i=$backups.Count-1;$i -ge 0;$i--) {
+  $target=$backups[$i]
+  if (![IO.File]::Exists($target)) { [IO.File]::Move($target+'.old',$target) }
+ }
+ [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'last-install-status.txt'),'rolled_back')
+ exit 2
+} finally {
+ foreach ($row in $rows) { Remove-Item -LiteralPath $row.Temp -Force -ErrorAction SilentlyContinue }
+}
+foreach ($target in $backups) { Remove-Item -LiteralPath ($target+'.old') -Force -ErrorAction SilentlyContinue }
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'last-install-status.txt'),'installed')
 "#;
 
-/// Writes `<data_dir>/updates/apply-update.ps1` and spawns it detached with `CREATE_NO_WINDOW`.
-pub fn spawn_portable_swap_helper(
+fn spawn_portable_swap_helper(
     data_dir: &Path,
     install_dir: &Path,
     staged_root: &Path,
-    old_version: &str,
+    expected: &str,
+    relaunch: bool,
 ) -> Result<()> {
     if !is_dir_writable(install_dir) {
-        return Err("安装目录无写入权限，请使用「打开安装包目录」手动覆盖更新".into());
+        return Err("安装目录无写入权限".into());
     }
-    locate_and_verify_extracted_package(staged_root)?;
-
+    verify_pending(staged_root, expected)?;
     let updates_dir = data_dir.join("updates");
     fs::create_dir_all(&updates_dir)?;
-    let script_path = updates_dir.join("apply-update.ps1");
+    let script_path = updates_dir.join(format!("apply-{}.ps1", uuid::Uuid::new_v4()));
     fs::write(&script_path, APPLY_UPDATE_PS1.as_bytes())?;
-
-    let cleanup_dir = updates_dir.join("staging");
     let pid = std::process::id().to_string();
+    use std::os::windows::process::CommandExt;
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法访问系统目录")?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    std::process::Command::new(shell)
+        .env_remove("PSModulePath")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .args(["-ParentPid", &pid, "-InstallDir"])
+        .arg(install_dir)
+        .arg("-StagedDir")
+        .arg(staged_root)
+        .args([
+            "-OldVersion",
+            env!("CARGO_PKG_VERSION"),
+            "-ExpectedManifest",
+            expected,
+            "-Relaunch",
+            if relaunch { "1" } else { "0" },
+        ])
+        .creation_flags(0x0800_0000)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    Ok(())
+}
 
-    #[cfg(windows)]
+fn verify_pending(root: &Path, expected: &str) -> Result<()> {
+    reject_link(root)?;
+    if !sha256_file(&root.join("SHA256SUMS.txt"))?.eq_ignore_ascii_case(expected)
+        || locate_and_verify_extracted_package(root)? != root
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-            ])
-            .arg(&script_path)
-            .args(["-ParentPid", &pid, "-InstallDir"])
-            .arg(install_dir)
-            .arg("-StagedDir")
-            .arg(staged_root)
-            .args(["-OldVersion", old_version, "-CleanupDir"])
-            .arg(&cleanup_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()?;
+        return Err("待安装清单已改变，请重新下载".into());
     }
-
     Ok(())
 }
 
@@ -1914,7 +1961,7 @@ mod tests {
         );
         assert!(!install_dir.join("LumaBrowse.exe.old").exists());
 
-        // 2. Clean swap succeeds + creates .old backups + cleanup_old_backups removes them
+        // 2. Clean swap succeeds + creates backups removed individually by their owner
         let backups = apply_staged_files_atomic(&install_dir, &staged_dir).expect("atomic swap");
         assert_eq!(backups.len(), 3);
         assert_eq!(
@@ -1928,10 +1975,34 @@ mod tests {
         );
         assert!(install_dir.join("LumaBrowse.exe.old").is_file());
 
-        let cleaned = cleanup_old_backups(&install_dir);
-        assert_eq!(cleaned, 3);
+        for file in backups {
+            fs::remove_file(file).unwrap()
+        }
         assert!(!install_dir.join("LumaBrowse.exe.old").exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn optional_exit_queue_rejects_changed_manifest_and_unlisted_files() {
+        let root = temp_test_dir("exit-guard");
+        let zip = root.join("fixture.zip");
+        fs::write(&zip, build_valid_portable_zip(None, false)).unwrap();
+        let staged = root.join("staged");
+        extract_update_zip_safe(&zip, &staged).unwrap();
+        let manager = UpdaterManager::new();
+        assert!(!manager.install_pending(&root, &root, false).unwrap());
+        let sum = staged.join("SHA256SUMS.txt");
+        let expected = sha256_file(&sum).unwrap();
+        verify_pending(&staged, &expected).unwrap();
+        fs::write(staged.join("unlisted.ini"), b"unexpected").unwrap();
+        assert!(verify_pending(&staged, &expected).is_err());
+        fs::remove_file(staged.join("unlisted.ini")).unwrap();
+        let original = fs::read_to_string(&sum).unwrap();
+        fs::write(&sum, format!("{original}\n")).unwrap();
+        assert!(verify_pending(&staged, &expected).is_err());
+        manager.set_install_on_exit(true);
+        assert!(!manager.install_pending(&root, &root, false).unwrap());
+        let _ = fs::remove_dir_all(root);
     }
 }

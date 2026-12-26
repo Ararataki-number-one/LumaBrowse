@@ -188,8 +188,24 @@ impl ProxyTunnelService {
     }
 
     async fn handle_stream(&self, mut send: SendStream, mut recv: RecvStream) {
-        let req = match read_bounded_json_header(&mut recv).await {
-            Ok(r) => r,
+        let req: ProxyTunnelRequest = match read_bounded_json_header(&mut recv).await {
+            Ok(v) if v == serde_json::json!({"type":"probe"}) => {
+                let _ = write_json_frame(
+                    &mut send,
+                    &serde_json::json!({"ok":true,"type":"probe","alpn":"/lumapocket/proxy/1"}),
+                )
+                .await;
+                let _ = send.finish();
+                return;
+            }
+            Ok(v) => match serde_json::from_value(v) {
+                Ok(req) => req,
+                Err(_) => {
+                    let _=write_json_frame(&mut send,&serde_json::json!({"ok":false,"code":"invalid_request","message":"Invalid header"})).await;
+                    let _ = send.finish();
+                    return;
+                }
+            },
             Err(e) => {
                 let _ = write_json_frame(
                     &mut send,
@@ -294,7 +310,7 @@ impl ProxyTunnelService {
     }
 }
 
-async fn read_bounded_json_header(recv: &mut RecvStream) -> SyncResult<ProxyTunnelRequest> {
+async fn read_bounded_json_header(recv: &mut RecvStream) -> SyncResult<serde_json::Value> {
     let mut len_buf = [0u8; 4];
     recv.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf) as usize;

@@ -503,8 +503,24 @@ impl BlobService {
         mut send: SendStream,
         mut recv: RecvStream,
     ) {
-        let req: BlobPullRequest = match read_bounded_json(&mut recv).await {
-            Ok(r) => r,
+        let req: BlobPullRequest = match read_bounded_json::<serde_json::Value>(&mut recv).await {
+            Ok(v) if v == serde_json::json!({"type":"probe"}) => {
+                let _ = write_json_frame(
+                    &mut send,
+                    &serde_json::json!({"ok":true,"type":"probe","alpn":"/lumapocket/blob/1"}),
+                )
+                .await;
+                let _ = send.finish();
+                return;
+            }
+            Ok(v) => match serde_json::from_value(v) {
+                Ok(req) => req,
+                Err(_) => {
+                    let _=write_json_frame(&mut send,&serde_json::json!({"ok":false,"code":"invalid_request","message":"Invalid header"})).await;
+                    let _ = send.finish();
+                    return;
+                }
+            },
             Err(e) => {
                 let _ = write_json_frame(
                     &mut send,

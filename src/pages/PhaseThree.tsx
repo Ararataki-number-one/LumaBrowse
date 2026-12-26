@@ -393,6 +393,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
           </label>
           <label className="flex items-center gap-1.5" title="仅 HTTPS。环境、全局账号和工作台变更 15 秒后自动加密上传">
           <input type="checkbox" data-testid="auto-sync" disabled={!cfg.enabled} checked={!!cfg.autoSyncEnabled} onChange={e=>update({autoSyncEnabled:e.target.checked})}/>自动备份 · 15 秒</label>
+          <label className="flex items-center gap-1.5" title="仅勾选时备份和恢复。密钥在 age 快照内另行加密，不含网关令牌。新恢复的账号默认停用。"><input data-testid="cloud-ai-pool" type="checkbox" checked={!!cfg.includeAiPool} onChange={e=>update({includeAiPool:e.target.checked})}/>加密备份 AI 账号池</label>
           <span className="ml-auto flex items-center gap-1 text-ink-muted">
             <ShieldCheck size={14} />
             凭据由 Windows DPAPI 保护，恢复时需使用相同口令
@@ -506,7 +507,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
             <Button
               size="sm"
               variant="soft"
-              disabled={disabled || (!wb && !ids.length && !diff.vaultCount)}
+              disabled={disabled || (!wb && !ids.length && !diff.vaultCount && !diff.aiPoolCount)}
               onClick={() =>
                 void perform('恢复完成', async () => {
                   await api.restoreCloud(ids, wb);
@@ -531,6 +532,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
               </div>
             </div>
           </div>
+          {diff.hasAiPool&&<p className="text-xs">{cfg.includeAiPool?'含 '+(diff.aiPoolCount??0)+' 个 AI 配置。仅添加可绑定的新账号，默认停用，请核对上游后启用。':'已跳过 AI 账号池，保存启用此选项后可重新预览。'}</p>}
           {diff.profiles.environments.map((e) => (
             <label key={e.syncUuid} className={row}>
               <input

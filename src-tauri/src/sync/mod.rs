@@ -10,6 +10,7 @@ pub mod blob;
 pub mod cloud_sync;
 pub mod companions;
 pub mod crypto_provider;
+pub mod diagnostics;
 pub mod events;
 pub mod manager;
 pub mod node;

@@ -360,10 +360,22 @@ export const SettingsPage: React.FC = () => {
               </div>
 
               {availUpdate.notes && (
-                <div className="max-h-[112px] overflow-y-auto rounded-[8px] border border-hairline bg-canvas px-3 py-2 text-[12px] text-ink-secondary whitespace-pre-wrap leading-relaxed">
-                  {availUpdate.notes}
-                </div>
+                <section data-testid="update-highlights" className="p5-readable max-h-[152px] overflow-y-auto rounded-[8px] border border-hairline bg-canvas px-4 py-3 text-xs text-ink-secondary leading-relaxed">
+                  <h3 className="font-semibold text-ink mb-1.5">本次更新亮点</h3>
+                  <ul className="list-disc pl-4 space-y-1 break-words">
+                    {availUpdate.notes.split(/\r?\n/).map(line=>line.trim()).filter(line=>line&&!line.startsWith('#')).slice(0,16).map((line,i)=><li key={i}>{line.replace(/^[-*]\s+/,'').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/[\x60*]/g,'')}</li>)}
+                  </ul>
+                </section>
               )}
+              <label className="p5-readable flex flex-wrap gap-2 items-center text-xs font-medium text-ink">
+                <input type="checkbox" data-testid="install-on-exit" checked={!!updateStatus?.installOnExit}
+                onChange={async e=>{const enabled=e.target.checked;try{
+                  await api.installOnExit(enabled);await refreshUpdateStatus();
+                  if(enabled&&!isDownloadingOrVerifying&&!isReadyToInstall)await handleDownloadUpdate()
+                }catch{toast.error('无法设置退出更新，请稍后重试')}}}/>
+                后台下载，退出软件时自动完成替换
+                <span className="font-normal text-ink-secondary">仅本次运行有效 · 校验完成后生效 · 退出后不重启</span>
+              </label>
 
               {/* Live Streaming Download & Verification Progress */}
               {isDownloadingOrVerifying && (

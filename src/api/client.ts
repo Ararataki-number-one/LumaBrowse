@@ -107,6 +107,9 @@ async function tauriListen<T>(
 import type { AdbDevice, CompanionStatus, CloudSyncConfigView, CloudDiff, RemoteControlEvent } from './types';
 
 export const api = {
+  diagnostics:(reset=false)=>tauriInvoke<import('../pages/PhaseFive').LinkReport>('sync_run_diagnostics',{reset}),
+  copyGuide:(kind:string)=>tauriInvoke<void>('ai_copy_guide',{kind}),
+  installOnExit:(enabled:boolean)=>tauriInvoke<AppUpdateStatus>('updater_set_install_on_exit',{enabled}),
   quota: (input: Record<string,unknown>)=>tauriInvoke<import('../pages/AiQuotaPage').RadarView>('ai_quota_command',{input}),
   onQuota: (cb:(v:{kind:string;payload:{reason?:string;toName?:string}})=>void)=>tauriListen('ai-quota-changed',cb),
   onPeerEvent:(cb:(v:{nodeId:string;topic:string;kind:string})=>void)=>tauriListen('sync-peer-event',cb),

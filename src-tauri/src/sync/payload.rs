@@ -198,6 +198,8 @@ pub struct SyncedTabs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LpenvBundle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_quota_pool: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vault: Vec<SyncedVaultEntry>,
     pub schema: String,
@@ -1747,6 +1749,7 @@ mod tests {
             PullModules::all(),
         );
         let bundle = LpenvBundle {
+            ai_quota_pool: None,
             vault: vec![],
             workbench: None,
             schema: BUNDLE_SCHEMA_V2.into(),

@@ -275,6 +275,9 @@ pub fn build_rpc_handler(
         let emitter = emitter.clone();
         Box::pin(async move {
             match req.method.as_str() {
+                "pc.control" if req.params["action"] == "health_check" => {
+                    Some(health(&state, req.id, req.params).await)
+                }
                 "pc.control" if req.params["action"] == "open_url" => {
                     let result = open_url(&state, req.id, req.params).await;
                     if let Some(emit) = emitter {
@@ -295,6 +298,7 @@ pub fn build_rpc_handler(
                             "activate"
                                 | "next_ready"
                                 | "mark_cooldown"
+                                | "clear_cooldown"
                                 | "set_strategy"
                                 | "refresh_all"
                         )
@@ -438,6 +442,7 @@ fn pc_control(
     let action = p["action"].as_str().unwrap_or_default();
     let mut result = json!({"ok":true,"action":action});
     let message = match action {
+        "batch_group" => return batch_group(state, emit, id, &p),
         "status" => {
             let sessions = state.sessions.lock().unwrap().clone();
             let lib = state.library.read().unwrap();
@@ -1707,6 +1712,136 @@ pub async fn fetch_remote_tabs_from_peers(node: &SyncNode) -> Vec<RemotePeerTab>
         }
     }
     all_tabs
+}
+
+async fn health(state: &AppState, id: String, input: Value) -> RpcResponse {
+    use futures_util::{StreamExt, stream};
+    let key = match input.get("syncUuid") {
+        None => "",
+        Some(Value::String(s)) => s.trim(),
+        _ => return RpcResponse::err(id, "invalid_params", "环境标识无效"),
+    };
+    let limit = input["limit"].as_u64().unwrap_or(10).clamp(1, 10) as usize;
+    let entries: Vec<_> = state
+        .library
+        .read()
+        .unwrap()
+        .profiles
+        .iter()
+        .filter(|p| {
+            p.sync_to_phone
+                && !p.archived
+                && p.trashed == 0
+                && (key.is_empty() || p.sync_uuid == key)
+        })
+        .take(limit)
+        .map(|p| {
+            (
+                p.id,
+                p.sync_uuid.clone(),
+                public_label(&p.config.name).to_owned(),
+                p.config.proxy.clone(),
+            )
+        })
+        .collect();
+    if !key.is_empty() && entries.is_empty() {
+        return RpcResponse::err(id, "profile_not_found", "未找到已同步环境");
+    }
+    let results:Vec<Value>=stream::iter(entries).map(|(pid,uuid,name,proxy)|async move{
+ let start=std::time::Instant::now();
+ let summary=crate::network::address::mask_proxy(&proxy);
+ let info=tokio::time::timeout(Duration::from_secs(4),crate::network::probe::probe_proxy(&proxy,4)).await;
+ let latency=start.elapsed().as_millis().min(4000);
+ let timeout=info.is_err();let info=info.unwrap_or_default();
+ let exit=info.ip.parse::<std::net::IpAddr>().map(|v|v.to_string()).unwrap_or_default();
+ let healthy=info.ok&&!exit.is_empty();
+ let code=if healthy&&info.country_code.len()==2&&info.country_code.bytes().all(|b|b.is_ascii_alphabetic()){info.country_code.to_ascii_uppercase()}else{String::new()};
+ json!({"profileId":pid,"syncUuid":uuid,"name":name,"proxySummary":summary,"healthy":healthy,"latencyMs":latency,"exitIp":if healthy{exit}else{String::new()},"countryCode":code,"error":if healthy{""}else if timeout{"体检超时"}else{"出口不可用"}})
+ }).buffered(10).collect().await;
+    let checked = results.len();
+    let good = results.iter().filter(|x| x["healthy"] == true).count();
+    RpcResponse::ok(
+        id,
+        json!({"ok":true,"action":"health_check","checkedCount":checked,"healthyCount":good,"results":results,"message":format!("已完成 {checked} 个环境代理体检（{good} 正常）")}),
+    )
+}
+fn batch_group(
+    state: &Arc<AppState>,
+    emit: Option<&SyncEventEmitter>,
+    id: String,
+    input: &Value,
+) -> RpcResponse {
+    let Some(group) = input["group"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && public_label(s) == *s)
+    else {
+        return RpcResponse::err(id, "invalid_params", "请选择有效分组");
+    };
+    let Some(op @ ("open" | "close")) = input["operation"].as_str() else {
+        return RpcResponse::err(id, "invalid_action", "分组操作无效");
+    };
+    let Ok(_lock) = state.sync.group_lock.try_lock() else {
+        return RpcResponse::err(id, "busy", "已有分组操作执行中");
+    };
+    let open = op == "open";
+    let eligible = |p: &crate::core::model::Profile| {
+        p.config.group == group && !p.archived && p.trashed == 0 && p.sync_to_phone
+    };
+    let ids: Vec<_> = state
+        .library
+        .read()
+        .unwrap()
+        .profiles
+        .iter()
+        .filter(|p| eligible(p))
+        .map(|p| p.id)
+        .collect();
+    if ids.is_empty() {
+        return RpcResponse::err(id, "profile_not_found", "分组内没有已同步环境");
+    }
+    let running = state.running_ids();
+    let selected: Vec<_> = ids
+        .into_iter()
+        .filter(|i| running.contains(i) != open)
+        .collect();
+    let capped = open && selected.len() > 6;
+    let mut count = 0usize;
+    for pid in selected.into_iter().take(if open { 6 } else { usize::MAX }) {
+        if !state.library.read().unwrap().get(pid).is_ok_and(eligible)
+            || state.running_ids().contains(&pid) == open
+        {
+            continue;
+        }
+        if if open {
+            state.open_profile(None, pid).is_ok()
+        } else {
+            state.close_profile(None, pid).is_ok()
+        } {
+            count += 1
+        }
+    }
+    let msg = format!(
+        "已{} {} 个已同步窗口{}",
+        if open { "打开" } else { "关闭" },
+        count,
+        if capped {
+            "（单次最多打开 6 个）"
+        } else {
+            ""
+        }
+    );
+    if let Some(e) = emit {
+        e("state-changed", json!({"reason":"batch_group"}));
+        e(
+            "sync-pc-control-event",
+            json!({"action":"batch_group","message":msg,"atMs":now_ms()}),
+        )
+    }
+    RpcResponse::ok(
+        id,
+        json!({"ok":true,"action":"batch_group","group":group,"operation":op,"affectedCount":count,"capped":capped,"message":msg}),
+    )
 }
 
 #[cfg(test)]

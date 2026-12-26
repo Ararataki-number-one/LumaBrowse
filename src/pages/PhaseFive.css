@@ -1,0 +1,44 @@
+/* Readable status text, placeholders and disabled actions on all three themes. */
+.p5-readable {
+  --radar-text: #334155;
+  --radar-accent: #17458b;
+  --radar-ok: #085d37;
+  --radar-alert: #783509;
+}
+[data-theme='dark'] .p5-readable {
+  --radar-text: #cbd5e1;
+  --radar-accent: #b3d6ff;
+  --radar-ok: #8eecba;
+  --radar-alert: #ffc28d;
+}
+[data-theme='warm'] .p5-readable {
+  --radar-text: #594637;
+  --radar-accent: #773610;
+  --radar-ok: #2d552f;
+}
+.p5-readable .text-ink-secondary,
+.p5-readable .text-ink-muted,
+.p5-readable button:disabled,
+.p5-readable input::placeholder {
+  color: var(--radar-text);
+  opacity: 1;
+}
+.p5-readable .text-accent:not(:disabled) {
+  color: var(--radar-accent);
+}
+.p5-readable .text-success {
+  color: var(--radar-ok);
+}
+.p5-readable :is(.text-danger, .text-warning) {
+  color: var(--radar-alert);
+}
+.p5-readable button.bg-cta:not(:disabled) {
+  background: #15499a;
+  color: #fff;
+}
+[data-theme='warm'] .p5-readable button.bg-cta:not(:disabled) {
+  background: #884112;
+}
+.p5-readable pre {
+  font-family: ui-monospace, Consolas, monospace;
+}

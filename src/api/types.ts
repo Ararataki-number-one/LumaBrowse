@@ -1094,6 +1094,7 @@ export interface UpdateDownloadProgress {
 }
 
 export interface AppUpdateStatus {
+  installOnExit?:boolean;
   currentVersion: string;
   lastCheckedAt: number;
   autoCheckUpdates: boolean;
@@ -1145,6 +1146,7 @@ export interface AdbDevice {
 }
 export interface CloudSyncConfigView {
   autoSyncEnabled?: boolean;
+  includeAiPool?:boolean;
   enabled: boolean;
   provider: 's3' | 'webdav';
   endpoint: string;
@@ -1164,6 +1166,7 @@ export interface CloudSyncConfigView {
   lastError: string;
 }
 export interface CloudDiff {
+  hasAiPool?:boolean;aiPoolCount?:number;
   vaultCount?:number;
   profiles: LpenvPreviewReport;
   changes: WorkbenchSyncStats;

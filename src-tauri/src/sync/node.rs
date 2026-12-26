@@ -745,7 +745,7 @@ impl SyncShared {
                 "file_transfer",
                 "bento_sync",
                 "inbox_send",
-                "remote_tabs", "pc_control", "apollo_companion", "scrcpy_companion", "cloud_sync_age","events_stream","ai_quota_radar"
+                "remote_tabs", "pc_control", "apollo_companion", "scrcpy_companion", "cloud_sync_age","events_stream","ai_quota_radar","ai_quota_v2","pc_health","batch_group","link_diagnostics"
             ],
             "capabilityMap": {
                 "synced_browser": true,
@@ -757,7 +757,7 @@ impl SyncShared {
                 "bento_sync": true,
                 "inbox_send": true,
                 "remote_tabs": true,
-                "pc_control":true,"apollo_companion":true,"scrcpy_companion":true,"cloud_sync_age":true,"events_stream":true,"ai_quota_radar":true
+                "pc_control":true,"apollo_companion":true,"scrcpy_companion":true,"cloud_sync_age":true,"events_stream":true,"ai_quota_radar":true,"ai_quota_v2":true,"pc_health":true,"batch_group":true,"link_diagnostics":true
             }
         })
     }
@@ -765,6 +765,7 @@ impl SyncShared {
 
 /// Running LumaPocket Sync v2.0 Iroh node.
 pub struct SyncNode {
+    pub local_only: bool,
     endpoint: Endpoint,
     shared: Arc<SyncShared>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
@@ -830,6 +831,7 @@ impl SyncNode {
         });
 
         Ok(Self {
+            local_only: config.local_only,
             endpoint,
             shared,
             accept_task: Mutex::new(Some(handle)),

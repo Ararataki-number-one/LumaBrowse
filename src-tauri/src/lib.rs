@@ -123,15 +123,13 @@ pub fn run() {
     let data_dir = resolve_data_dir();
     let exe_dir = resolve_exe_dir();
     let updated_from = updater::parse_updated_from_arg(std::env::args());
-    if updated_from.is_some() {
-        let _ = updater::cleanup_old_backups(&exe_dir);
-    }
     let state = AppState::init(data_dir, exe_dir).expect("failed to initialize LumaBrowse state");
     if let Some(old_ver) = updated_from {
         state.updater.set_just_updated_from(Some(old_ver));
     }
     let state_for_setup = state.clone();
     let state_for_exit = state.clone();
+    let exit_update = state.clone();
     let last_maximized = Arc::new(AtomicBool::new(false));
     let last_maximized_setup = last_maximized.clone();
     let last_maximized_events = last_maximized.clone();
@@ -432,6 +430,8 @@ pub fn run() {
             commands::sync::sync_connect_adb_wireless,
             commands::sync::sync_launch_scrcpy,
             commands::sync::sync_open_external_url,
+            commands::sync::sync_run_diagnostics,
+            commands::sync::ai_copy_guide,
             commands::sync::ai_quota_command,
             commands::sync::cloud_sync_get_config,
             commands::sync::cloud_sync_save_config,
@@ -460,12 +460,22 @@ pub fn run() {
             // Portable In-App Auto-Updater
             commands::updater::updater_get_status,
             commands::updater::updater_check_now,
+            commands::updater::updater_set_install_on_exit,
             commands::updater::updater_download_update,
             commands::updater::updater_cancel_download,
             commands::updater::updater_skip_version,
             commands::updater::updater_install_and_restart,
             commands::updater::updater_open_staged_dir,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LumaBrowse");
+        .build(tauri::generate_context!())
+        .expect("error while building LumaBrowse")
+        .run(move |_, event| {
+            if let tauri::RunEvent::Exit = event {
+                let _ = exit_update.updater.install_pending(
+                    &exit_update.data_dir,
+                    &exit_update.exe_dir,
+                    false,
+                );
+            }
+        });
 }

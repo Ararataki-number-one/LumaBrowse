@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { inspectMore, measure, serveNotes, usageLine } from './phase5-checks.mjs';
+const phase5 = process.env.LUMA_QA_PHASE5 === '1';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -18,14 +20,17 @@ import {
 } from './e2e-v340-phase3-companions-cloud.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
-const out = path.join(process.env.LUMA_QA_ROOT ?? path.join(root, 'artifacts'), 'v3.5.0-qa');
+const out = path.join(
+  process.env.LUMA_QA_ROOT ?? path.join(root, 'artifacts'),
+  phase5 ? 'v3.6.0-qa' : 'v3.5.0-qa',
+);
 fs.mkdirSync(out, { recursive: true });
 const exe = process.argv.includes('--exe')
   ? process.argv[process.argv.indexOf('--exe') + 1]
   : path.join(root, 'src-tauri/target/release/lumabrowse.exe');
 assert(fs.existsSync(exe));
 const report = {
-  version: '3.5.0',
+  version: phase5 ? '3.6.0' : '3.5.0',
   sha256: crypto.createHash('sha256').update(fs.readFileSync(exe)).digest('hex'),
   checks: {},
   screenshots: [],
@@ -37,6 +42,7 @@ const keys = [crypto.randomUUID(), crypto.randomUUID()];
 const token = crypto.randomUUID();
 const calls = [];
 const upstream = http.createServer((req, res) => {
+  if (serveNotes(req, res)) return;
   const id = keys.indexOf((req.headers.authorization ?? '').replace('Bearer ', ''));
   calls.push({
     id,
@@ -65,10 +71,16 @@ const upstream = http.createServer((req, res) => {
   if (req.url === '/v1/responses') {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write('data: first\n\n');
+    if (phase5) {
+      res.write(usageLine.slice(0, 20));
+      res.write(usageLine.slice(20));
+    }
     setTimeout(() => res.end('data: [DONE]\n\n'), 180);
     return;
   }
-  res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+  res
+    .writeHead(200, { 'content-type': 'application/json' })
+    .end(phase5 ? '{"ok":true,"usage":{"prompt_tokens":5,"completion_tokens":6}}' : '{"ok":true}');
 });
 await new Promise((resolve, reject) => upstream.once('error', reject).listen(0, '127.0.0.1', resolve));
 const baseUrl = 'http://127.0.0.1:' + upstream.address().port;
@@ -84,6 +96,7 @@ try {
     env: {
       ...process.env,
       LUMA_DATA_DIR: data,
+      LUMA_TEST_UPDATE_MANIFEST_URL: baseUrl + '/latest.json',
       LUMA_TEST_BACKGROUND: '1',
       LUMA_TEST_CDP_PORT: String(cdp),
     },
@@ -117,12 +130,14 @@ try {
         .map((e) => e.textContent),
     );
     assert.deepEqual(cut, []);
+    if (phase5) await measure(page, name, report);
     await page.screenshot({ path: path.join(out, name + '.png') });
     report.screenshots.push(name + '.png');
   };
   await test('luma-shell').waitFor();
   const boot = await invoke(page, 'get_bootstrap_state');
-  assert.equal(boot.version, '3.5.0');
+  assert((phase5 ? ['3.6.0'] : ['3.5.0', '3.6.0']).includes(boot.version));
+  report.version = boot.version;
   const profile = boot.profiles.find((p) => !p.archived && !p.trashed);
   assert(profile);
   await page.click('[data-nav="ai-quota"]');
@@ -134,6 +149,7 @@ try {
   await form.locator('[name="name"]').fill('开发工作区');
   await form.locator('[name="apiKey"]').fill(keys[0]);
   await form.locator('[name="baseUrl"]').fill(baseUrl);
+  if (phase5) await form.locator('[name="modelFilter"]').fill('gpt-,o3-');
   await test('ai-submit').click();
   await form.waitFor({ state: 'hidden' });
   await cmd({
@@ -143,6 +159,7 @@ try {
     group: '默认组',
     provider: 'openai_compatible',
     priority: 2,
+    modelFilter: phase5 ? 'gpt-,deepseek-' : '',
     apiKey: keys[1],
     baseUrl,
   });
@@ -188,10 +205,14 @@ try {
     404,
   );
   const post = (path) =>
-    fetch(address + path, { method: 'POST', headers, body: '{"model":"qa","stream":true}' });
+    fetch(address + path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: phase5 ? 'gpt-test' : 'qa', stream: true }),
+    });
   const reply = await post('/v1/chat/completions');
   assert.equal(reply.status, 200);
-  assert.deepEqual(await reply.json(), { ok: true });
+  assert.equal((await reply.json()).ok, true);
   assert.deepEqual(
     calls.filter((c) => c.path === '/v1/chat/completions').map((c) => c.id),
     [0, 1],
@@ -199,7 +220,7 @@ try {
   assert(!calls.some((c) => c.privateHeader));
   const sse = await post('/v1/responses');
   assert.equal(sse.headers.get('content-type'), 'text/event-stream');
-  assert.equal(await sse.text(), 'data: first\n\ndata: [DONE]\n\n');
+  assert.equal(await sse.text(), 'data: first\n\n' + (phase5 ? usageLine : '') + 'data: [DONE]\n\n');
   const current = await cmd({ action: 'status' });
   assert.equal(current.accounts[0].status, 'cooldown');
   assert.equal(current.activeAccountId, current.accounts[1].id);
@@ -227,21 +248,25 @@ try {
     await setAppearance(page, theme);
     await inspect(label);
   }
-  await test('ai-add').click();
-  await inspect('04-new-account-warm');
-  await page.getByLabel('取消操作').click();
-  await setAppearance(page, 'light');
-  await test('space-workbench-btn').click();
-  await test('workbench-canvas-page').waitFor();
-  assert.equal(await test('widget-ai-quota').count(), 0);
-  await test('wb-add-widget-btn').click();
-  await test('add-widget-btn-ai-quota').click();
-  await page.keyboard.press('Escape');
-  await test('widget-ai-quota').waitFor();
-  await inspect('05-workbench-light');
-  await setAppearance(page, 'dark');
-  await inspect('06-workbench-dark');
-  report.checks.optionalWidget = true;
+  if (phase5) {
+    await inspectMore({ page, test, inspect, cmd, current, headers, address, report });
+  } else {
+    await test('ai-add').click();
+    await inspect('04-new-account-warm');
+    await page.getByLabel('取消操作').click();
+    await setAppearance(page, 'light');
+    await test('space-workbench-btn').click();
+    await test('workbench-canvas-page').waitFor();
+    assert.equal(await test('widget-ai-quota').count(), 0);
+    await test('wb-add-widget-btn').click();
+    await test('add-widget-btn-ai-quota').click();
+    await page.keyboard.press('Escape');
+    await test('widget-ai-quota').waitFor();
+    await inspect('05-workbench-light');
+    await setAppearance(page, 'dark');
+    await inspect('06-workbench-dark');
+    report.checks.optionalWidget = true;
+  }
   await cmd({ action: 'gateway', enabled: false });
   assert.equal((await cmd({ action: 'status' })).gatewayRunning, false);
   assert.deepEqual(report.errors, []);
@@ -262,4 +287,6 @@ try {
 }
 console.log('Observed foreground activations: ' + report.foregroundActivations);
 assert(report.passed);
-console.log('Phase 4 quota radar, gateway and six-screen checks PASS');
+console.log(
+  phase5 ? 'Phase 5 real-app checks PASS' : 'Phase 4 quota radar, gateway and six-screen checks PASS',
+);

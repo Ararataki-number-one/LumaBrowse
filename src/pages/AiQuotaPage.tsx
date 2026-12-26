@@ -13,10 +13,16 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
+import { Guide } from './PhaseFive';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { Button, Badge, toast } from '../components/ui';
 type Account = {
+  providerRetryUntilMs?: number;
+  modelFilter: string;
+  todayRequests: number;
+  todayTokens: number;
+  avgLatencyMs: number;
   id: string;
   name: string;
   provider: string;
@@ -38,6 +44,9 @@ type Account = {
   running: boolean;
 };
 export type RadarView = {
+  todayRequests: number;
+  todayFailovers: number;
+  todayTokens: number;
   gatewayRunning: boolean;
   gatewayPort: number;
   activeAccountId: string;
@@ -61,6 +70,8 @@ const links: Record<string, string> = {
   gemini: 'https://gemini.google.com/',
   deepseek: 'https://chat.deepseek.com/',
 };
+const isProviderBlocked = (a: Account, now: number) =>
+  (a.providerRetryUntilMs ?? 0) > now || (a.lastError === '仍需等待服务商重置' && a.resetAtMs > now);
 const labels = { ready: '就绪', low: '低额', exhausted: '已用尽', cooldown: '冷却中', error: '异常' };
 const styles = {
   ready: 'success',
@@ -96,14 +107,29 @@ function useRadar() {
   useEffect(() => {
     void reload();
     const ready = api.onQuota(() => void reload());
-    const timer = setInterval(() => tick(Date.now()), 1000);
+    let date = new Date().toDateString();
+    const timer = setInterval(() => {
+      tick(Date.now());
+      const current = new Date().toDateString();
+      if (date !== current) {
+        date = current;
+        void reload();
+      }
+    }, 1000);
     return () => {
       clearInterval(timer);
       void ready.then((stop) => stop());
     };
   }, [reload]);
   useEffect(() => {
-    if (v?.accounts.some((a) => a.status === 'cooldown' && a.cooldownUntilMs <= now)) void reload();
+    if (
+      v?.accounts.some(
+        (a) =>
+          (a.status === 'cooldown' && a.cooldownUntilMs <= now) ||
+          ((a.providerRetryUntilMs ?? 0) > 0 && a.providerRetryUntilMs! <= now),
+      )
+    )
+      void reload();
   }, [v, now, reload]);
   async function run(action: string, input: Record<string, unknown> = {}) {
     wait(true);
@@ -120,7 +146,9 @@ function useRadar() {
   }
   const list = v?.accounts ?? [];
   const active = list.find((a) => a.id === v?.activeAccountId);
-  const ready = list.filter((a) => a.enabled && ['ready', 'low'].includes(a.status)).length;
+  const ready = list.filter(
+    (a) => a.enabled && !isProviderBlocked(a, now) && ['ready', 'low'].includes(a.status),
+  ).length;
   return { v, run, now, busy, active, list, ready };
 }
 function Meter({ account: a, now }: { account: Account; now: number }) {
@@ -224,7 +252,7 @@ export function AiQuotaPage() {
     <div
       id="quota-root"
       data-testid="ai-quota-page"
-      className="flex-1 min-h-0 overflow-y-auto px-5 py-5 text-ink-secondary text-[12.5px]"
+      className="p5-readable flex-1 min-h-0 overflow-y-auto px-5 py-5 text-ink-secondary text-[12.5px]"
     >
       <div className="mx-auto max-w-[1120px] space-y-4">
         <header className={line}>
@@ -258,7 +286,7 @@ export function AiQuotaPage() {
               <strong className="text-3xl text-ink tabular-nums">{ready}</strong>
               <span>/ {list.length} 个</span>
               <Badge variant="outline" className="ml-auto">
-                {list.filter((a) => a.status === 'cooldown').length} 冷却
+                {list.filter((a) => a.status === 'cooldown' || isProviderBlocked(a, now)).length} 冷却
               </Badge>
             </div>
           </article>
@@ -298,10 +326,50 @@ export function AiQuotaPage() {
               >
                 <Copy size={13} />
               </Button>
+              <Guide port={v.gatewayPort} running={running} />
             </div>
           </article>
         </section>
-        {editing && (
+        <section
+          data-testid="ai-usage"
+          className="flex flex-wrap gap-x-6 gap-y-1 items-center rounded-lg border border-hairline bg-subtle px-4 py-3 tabular-nums"
+        >
+          <strong className="text-ink">今日用量</strong>
+          <span>
+            请求 <b className="text-ink ml-1">{v.todayRequests ?? 0}</b>
+          </span>
+          <span>
+            自动切换 <b className="text-ink ml-1">{v.todayFailovers ?? 0}</b>
+          </span>
+          <span>
+            Token <b className="text-ink ml-1">{(v.todayTokens ?? 0).toLocaleString()}</b>
+          </span>
+          <span className="ml-auto text-xs">按本机自然日统计 · 仅计入上游报告的用量</span>
+        </section>
+        {editing === 'set_filter' && (
+          <form ref={form} className={panel + ' space-y-3'} onSubmit={submit}>
+            <input type="hidden" name="accountId" value={selected?.id} />
+            <label>
+              模型前缀 · {selected?.name}
+              <input
+                name="modelFilter"
+                defaultValue={selected?.modelFilter}
+                className={control}
+                maxLength={256}
+                placeholder="gpt-,o3-（留空匹配同协议全部模型）"
+              />
+            </label>
+            <div className={line}>
+              <Button type="submit" variant="primary" size="sm">
+                保存
+              </Button>
+              <Button size="sm" onClick={() => edit('')}>
+                取消
+              </Button>
+            </div>
+          </form>
+        )}
+        {editing && editing !== 'set_filter' && (
           <form
             key={editing}
             ref={form}
@@ -443,6 +511,15 @@ export function AiQuotaPage() {
                         </label>
                       )}
                       <label>
+                        模型前缀
+                        <input
+                          name="modelFilter"
+                          className={control}
+                          placeholder="gpt-,o3-（留空不限）"
+                          maxLength={256}
+                        />
+                      </label>
+                      <label>
                         低额阈值 (%)
                         <input
                           className={control}
@@ -572,6 +649,7 @@ export function AiQuotaPage() {
               .sort((a, b) => a.priority - b.priority)
               .map((a) => {
                 const browser = a.mode === 'browser_profile';
+                const blocked = isProviderBlocked(a, now);
                 return (
                   <article
                     key={a.id}
@@ -583,8 +661,11 @@ export function AiQuotaPage() {
                       <h3 className="font-semibold text-sm text-ink break-all">{a.name}</h3>
                       <Badge>{platforms[a.provider]}</Badge>
                       {a.id === active?.id && <Badge variant="accent">主账号</Badge>}
-                      <Badge variant={a.enabled ? styles[a.status] : 'default'} className="ml-auto">
-                        {a.enabled ? labels[a.status] : '已停用'}
+                      <Badge
+                        variant={a.enabled ? (blocked ? 'warning' : styles[a.status]) : 'default'}
+                        className="ml-auto"
+                      >
+                        {a.enabled ? (blocked ? '上游限流' : labels[a.status]) : '已停用'}
                       </Badge>
                     </div>
                     <div className={line + ' text-xs'}>
@@ -598,34 +679,72 @@ export function AiQuotaPage() {
                       </code>
                       <span className="ml-auto">{browser ? '手动额度计时' : time(a.lastCheckedMs)}</span>
                     </div>
+                    {!browser && (
+                      <div className="flex gap-2 items-center flex-wrap text-xs tabular-nums">
+                        <button
+                          title="编辑模型前缀"
+                          onClick={() => show('set_filter', a)}
+                          className="max-w-[52%] rounded-md bg-subtle border border-hairline px-2 py-1 cursor-pointer hover:border-accent break-all text-ink"
+                        >
+                          {a.modelFilter || '全部模型'}
+                        </button>
+                        <span className="ml-auto">
+                          {a.todayRequests ?? 0} 次 · {(a.todayTokens ?? 0).toLocaleString()} Token ·{' '}
+                          {a.avgLatencyMs ? a.avgLatencyMs + ' ms' : '暂无延迟'}
+                        </span>
+                      </div>
+                    )}
                     <Meter account={a} now={now} />
-                    {a.lastError && <p className="text-xs">{a.lastError}</p>}
+                    {a.lastError && (
+                      <p className="text-xs">
+                        {a.lastError}
+                        {a.status === 'ready' && a.resetAtMs > now
+                          ? ' · ' + duration(a.resetAtMs, now)
+                          : ''}
+                      </p>
+                    )}
                     <div className={line}>
                       <Button
                         size="xs"
                         variant="soft"
-                        disabled={busy || !a.enabled || !['ready', 'low'].includes(a.status)}
+                        disabled={busy || !a.enabled || !['ready', 'low'].includes(a.status) || blocked}
                         onClick={() => void run('activate', { accountId: a.id })}
                       >
                         {browser ? '打开隔离窗' : '设为主账号'}
                       </Button>
                       <Button
                         size="xs"
-                        disabled={busy || !a.enabled || a.status === 'cooldown'}
+                        disabled={busy || !a.enabled || blocked || a.status === 'cooldown'}
                         onClick={() => void run(browser ? 'next_ready' : 'probe', { accountId: a.id })}
                       >
                         {browser ? '切到下一窗口' : '立刻检测'}
                       </Button>
-                      <Button
-                        size="xs"
-                        onClick={() => show('mark_cooldown', a)}
-                        disabled={
-                          a.status === 'cooldown' || a.status === 'exhausted' || a.status === 'error'
-                        }
-                      >
-                        <Clock3 size={12} />
-                        冷却
-                      </Button>
+                      {['cooldown', 'error'].includes(a.status) ? (
+                        <Button
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => void run('clear_cooldown', { accountId: a.id })}
+                        >
+                          解除冷却
+                        </Button>
+                      ) : (
+                        <>
+                          {' '}
+                          <Button
+                            size="xs"
+                            onClick={() => show('mark_cooldown', a)}
+                            disabled={
+                              blocked ||
+                              a.status === 'cooldown' ||
+                              a.status === 'exhausted' ||
+                              a.status === 'error'
+                            }
+                          >
+                            <Clock3 size={12} />
+                            冷却
+                          </Button>
+                        </>
+                      )}
                       <Button
                         size="xs"
                         className="ml-auto"

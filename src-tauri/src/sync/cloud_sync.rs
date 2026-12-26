@@ -32,6 +32,7 @@ const LOCK: &str = "无法解密，请检查口令或 Windows 账户";
 struct Settings {
     enabled: bool,
     auto_sync_enabled: bool,
+    include_ai_pool: bool,
     provider: String,
     endpoint: String,
     bucket: String,
@@ -47,6 +48,7 @@ impl Default for Settings {
         Self {
             enabled: false,
             auto_sync_enabled: false,
+            include_ai_pool: false,
             provider: "webdav".into(),
             endpoint: String::new(),
             bucket: String::new(),
@@ -469,7 +471,7 @@ fn cloud_json(bundle: &LpenvBundle) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn pack(state: &AppState, pass: &str) -> Result<(Vec<u8>, Value)> {
+fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Value)> {
     let ids: Vec<_> = state
         .library
         .read()
@@ -516,6 +518,9 @@ fn pack(state: &AppState, pass: &str) -> Result<(Vec<u8>, Value)> {
             entries
         };
     let bundle = LpenvBundle {
+        ai_quota_pool: include_ai
+            .then(|| super::ai_quota::seal_pool(state, pass))
+            .transpose()?,
         vault,
         schema: BUNDLE_SCHEMA_V2.into(),
         exported_at_ms: now_ms(),
@@ -584,8 +589,9 @@ async fn execute(
     if pass.trim().is_empty() {
         return Err("请设置 age 加密口令");
     }
+    let include_ai = config.settings.include_ai_pool;
     if matches!(action, Action::Push) {
-        let (data, stats) = tokio::task::spawn_blocking(move || pack(&state, &pass))
+        let (data, stats) = tokio::task::spawn_blocking(move || pack(&state, &pass, include_ai))
             .await
             .map_err(|_| IO)??;
         let manifest = Manifest {
@@ -624,8 +630,24 @@ async fn execute(
     *preview = None;
     let mut result = tokio::task::spawn_blocking(move || {
         let b = decrypt_lpenv_bundle(&data, Some(&pass), None).map_err(|_| LOCK)?;
+        let pool = if include_ai {
+            b.ai_quota_pool
+                .as_ref()
+                .map(|sealed| super::ai_quota::open_pool(sealed, &pass))
+                .transpose()?
+        } else {
+            None
+        };
+        let present = b.ai_quota_pool.is_some();
         APPLYING.set(true);
-        let result = restore(&state, b, action);
+        let result = restore(&state, b, action).and_then(|mut v| {
+            v["hasAiPool"] = json!(present);
+            v["aiPoolCount"] = json!(pool.as_ref().map_or(0, Vec::len));
+            if !is_preview && let Some(entries) = pool {
+                v["aiPoolAdded"] = json!(super::ai_quota::merge_pool(&state, entries)?);
+            }
+            Ok(v)
+        });
         APPLYING.set(false);
         result
     })
@@ -693,6 +715,14 @@ impl AutoCloud {
         );
         self.library_changed(&state.library.read().unwrap());
         self.board_changed(&state.workbench.read().unwrap());
+    }
+    pub fn pool_changed(&self, root: &Path) {
+        if self.enabled.load(SeqCst)
+            && !APPLYING.get()
+            && read(root).is_ok_and(|c| c.settings.include_ai_pool)
+        {
+            self.dirty.store(now_ms(), SeqCst);
+        }
     }
     pub fn library_changed(&self, lib: &crate::core::model::Library) {
         let synced = lib
@@ -842,6 +872,7 @@ mod tests {
     #[test]
     fn cloud_json_limit_counts_uncompressed_utf8_bytes() {
         let mut bundle = LpenvBundle {
+            ai_quota_pool: None,
             vault: Vec::new(),
             schema: BUNDLE_SCHEMA_V2.into(),
             exported_at_ms: 1,
@@ -901,5 +932,47 @@ mod tests {
             ),
             "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
         );
+    }
+
+    #[tokio::test]
+    async fn opt_in_pool_nested_age_and_safe_disabled_restore() -> super::super::node::SyncResult<()>
+    {
+        use crate::sync::ai_quota::{merge_pool, open_pool, seed_for_tests};
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let a = AppState::init(root.join("a"), root.clone())?;
+        let b = AppState::init(root.join("b"), root.clone())?;
+        let secret = "only-a-test-credential";
+        let gateway = "independent-test-local-token";
+        let pass = "unit-test-strong-pass";
+        seed_for_tests(&a, secret, gateway)?;
+        let old = pack(&a, pass, false)?.0;
+        let bundle = decrypt_lpenv_bundle(&old, Some(pass), None)?;
+        assert!(
+            bundle.ai_quota_pool.is_none()
+                && !serde_json::to_value(bundle)?
+                    .as_object()
+                    .unwrap()
+                    .contains_key("aiQuotaPool")
+        );
+        let data = pack(&a, pass, true)?.0;
+        let bundle = decrypt_lpenv_bundle(&data, Some(pass), None)?;
+        let sealed = bundle.ai_quota_pool.unwrap();
+        assert_eq!(sealed.as_object().unwrap().len(), 2);
+        assert_eq!(sealed["format"], "age-v1");
+        assert!(!sealed.to_string().contains(secret));
+        let entries = open_pool(&sealed, pass)?;
+        assert!(!serde_json::to_string(&entries)?.contains(gateway));
+        assert_eq!(entries[0]["apiKey"], secret);
+        assert_eq!(merge_pool(&b, entries.clone())?, 1);
+        assert_eq!(merge_pool(&b, entries)?, 0);
+        let view = b.sync.ai.view(&b, false);
+        assert!(!view.to_string().contains(secret));
+        assert_eq!(view["accounts"][0]["enabled"], false);
+        assert_eq!(view["accounts"][0]["modelFilter"], "gpt-");
+        assert!(open_pool(&sealed, "wrong").is_err());
+        a.sync.ai.stop();
+        drop((a, b));
+        let _ = fs::remove_dir_all(root);
+        Ok(())
     }
 }

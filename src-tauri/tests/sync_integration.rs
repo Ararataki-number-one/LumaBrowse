@@ -270,7 +270,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     .await?;
     assert!(info_resp.ok);
     let info = info_resp.result.unwrap();
-    assert_eq!(info["appVersion"], "3.5.0");
+    assert_eq!(info["appVersion"], "3.6.0");
     assert_eq!(info["capabilityMap"]["proxy_tunnel"], true);
     assert_eq!(info["capabilityMap"]["remote_download"], true);
     assert_eq!(info["capabilityMap"]["file_transfer"], true);
@@ -1520,8 +1520,12 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
         async move { client_rpc_call(&ep, addr, &r).await }
     };
     let info = call("device.info", json!({})).await?.result.unwrap();
-    assert_eq!(info["appVersion"], "3.5.0");
+    assert_eq!(info["appVersion"], "3.6.0");
     for k in [
+        "ai_quota_v2",
+        "pc_health",
+        "batch_group",
+        "link_diagnostics",
         "events_stream",
         "ai_quota_radar",
         "pc_control",
@@ -1680,6 +1684,22 @@ async fn events_two_way_and_scoped_replay() -> SyncResult<()> {
     use lumabrowse_lib::sync::events::subscribe;
     let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let (a, host, b, phone) = start_mutually_paired_nodes(&base, None, None).await?;
+    for reset in [false, true] {
+        let d = lumabrowse_lib::sync::diagnostics::run(&a, None, reset).await?;
+        assert_eq!(d["relayStatus"], "disabled");
+        assert_eq!(d["path"], "lan");
+        assert_eq!(d["reset"], reset);
+        assert_eq!(d["channels"].as_array().unwrap().len(), 4);
+        assert!(
+            d["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["ok"] == true),
+            "{d}"
+        );
+        assert!(!d.to_string().contains(&host.node_id().to_string()));
+    }
     a.sync.events.publish(
         Some(host.node_id()),
         "transfer",

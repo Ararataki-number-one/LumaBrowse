@@ -54,6 +54,7 @@ struct CliArgs {
     passphrase: Option<String>,
     armored: bool,
     mock_apollo: bool,
+    phase5_demo: bool,
     mock_ai_port: Option<u16>,
     gateway_port: Option<u16>,
     show_help: bool,
@@ -73,6 +74,10 @@ fn parse_args() -> Result<CliArgs, String> {
                 let val = args.get(i + 1).ok_or("missing value for --data-dir")?;
                 cfg.data_dir = Some(PathBuf::from(val));
                 i += 2;
+            }
+            "--phase5-demo" => {
+                cfg.phase5_demo = true;
+                i += 1;
             }
             "--mock-ai-port" | "--gateway-port" => {
                 let port = args
@@ -153,6 +158,9 @@ fn print_usage() {
          \n\
          Options:\n\
            --data-dir <path>           Isolated data directory (defaults to a fresh temp dir)\n\
+           --phase5-demo               Seed a disposable loopback-only set of ten synced profiles\n\
+           --mock-ai-port <port>       Local fixture service (no production accounts)\n\
+           --gateway-port <port>       Local test gateway port\n\
            --mock-apollo               Simulate running Apollo for joint tests\n\
            --seed-demo                 Seed a synced profile with Cookie + Vault 2FA + Bookmarks\n\
            --seed-workbench            Seed a sample Bento sticky-note memo + cloud bookmark + web tool\n\
@@ -293,6 +301,7 @@ fn run_export_lpenv(
     }
 
     let bundle = LpenvBundle {
+        ai_quota_pool: None,
         vault: vec![],
         workbench: None,
         schema: BUNDLE_SCHEMA_V2.to_owned(),
@@ -395,6 +404,17 @@ fn spawn_stdin_shutdown_watcher(
                             || trimmed.eq_ignore_ascii_case("exit")
                         {
                             break;
+                        }
+                        if matches!(trimmed, "diagnostics" | "reset") {
+                            let output = rt_handle
+                                .block_on(lumabrowse_lib::sync::diagnostics::run(
+                                    &state,
+                                    None,
+                                    trimmed == "reset",
+                                ))
+                                .unwrap_or_else(|_| json!({"nodeRunning":false}));
+                            eprintln!("[live_luma_rpc_bridge] {trimmed} {output}");
+                            continue;
                         }
                         if !auto_approve {
                             if let Some(req_id) = trimmed.strip_prefix("approve ") {
@@ -521,6 +541,16 @@ async fn main() -> SyncResult<()> {
     let data_dir = cfg.data_dir.unwrap_or_else(|| {
         std::env::temp_dir().join(format!("luma-live-bridge-{}", uuid::Uuid::new_v4()))
     });
+    if cfg.phase5_demo
+        && (!cfg.local_only
+            || !cfg.seed_demo
+            || (data_dir.exists() && std::fs::read_dir(&data_dir)?.next().is_some())
+            || cfg.proxy.as_deref().is_some_and(|raw| {
+                !url::Url::parse(raw).is_ok_and(|u| u.host_str() == Some("127.0.0.1"))
+            }))
+    {
+        return Err("phase5-demo requires --local-only --seed-demo, a fresh directory and optional loopback proxy".into());
+    }
     std::fs::create_dir_all(&data_dir)?;
 
     let app_dir = data_dir.clone();
@@ -538,7 +568,7 @@ async fn main() -> SyncResult<()> {
             return Err("use --seed-demo and a new disposable data directory".into());
         }
         for (priority, name) in [(1, "primary"), (2, "secondary")] {
-            command(state.clone(),json!({"action":"add","mode":"api_key","provider":"openai_compatible","name":format!("QA {priority}"),"baseUrl":format!("http://127.0.0.1:{port}/v1"),"apiKey":format!("qa-upstream-{name}"),"priority":priority}),true).await?;
+            command(state.clone(),json!({"action":"add","mode":"api_key","provider":"openai_compatible","name":format!("QA {priority}"),"baseUrl":format!("http://127.0.0.1:{port}/v1"),"apiKey":format!("qa-upstream-{name}"),"priority":priority,"modelFilter":if cfg.phase5_demo{if priority==1{"gpt-,o3-"}else{"gpt-,deepseek-"}}else{""}}),true).await?;
         }
         command(state.clone(),json!({"action":"gateway","enabled":true,"independent":true,"port":cfg.gateway_port.unwrap_or(17892),"token":"qa-local-bridge-token-350-test-only"}),true).await?;
     }
@@ -558,6 +588,37 @@ async fn main() -> SyncResult<()> {
         find_primary_sync_uuid(&state)
     };
 
+    if cfg.phase5_demo {
+        let mut lib = state.library.write().unwrap();
+        lib.prefs.check_proxy_before_open = false;
+        lib.prefs.show_startup_dashboard = false;
+        let mut first = lib.profiles[0].config.clone();
+        first.name = "东京店铺 01".into();
+        first.proxy = cfg
+            .proxy
+            .clone()
+            .unwrap_or_else(|| "http://127.0.0.1:9".into());
+        first.home = "https://example.com/".into();
+        first.pages.clear();
+        lib.profiles[0].config = first.clone();
+        lib.profiles[0].last_tabs.clear();
+        for i in 2..=11 {
+            let (group, city) = match i {
+                8 | 9 => ("日本仓", "大阪"),
+                10 => ("欧洲仓", "巴黎"),
+                11 => ("跨境主力", "本机"),
+                _ => ("跨境主力", "东京"),
+            };
+            let mut cfg = first.clone();
+            cfg.name = format!("{city}店铺 {i:02}");
+            cfg.group = group.into();
+            cfg.proxy = "http://127.0.0.1:9".into();
+            let id = lib.save_profile(0, cfg, 1)?[0];
+            lib.get_mut(id)?.sync_to_phone = i <= 10;
+        }
+        drop(lib);
+        state.persist()?;
+    }
     if cfg.seed_workbench {
         seed_demo_workbench(&state)?;
     }
@@ -739,6 +800,9 @@ async fn main() -> SyncResult<()> {
         }
     }
 
+    if cfg.phase5_demo {
+        state.close_all_profiles(None);
+    }
     state.sync.ai.stop();
     state.sync.stop().await;
     drop(node);

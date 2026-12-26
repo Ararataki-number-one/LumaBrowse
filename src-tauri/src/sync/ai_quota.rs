@@ -33,6 +33,8 @@ pub struct Radar {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Pool {
+    #[serde(default)]
+    usage: Usage,
     accounts: Vec<AiAccountEntry>,
     active: String,
     strategy: String,
@@ -46,6 +48,7 @@ struct Pool {
 impl Default for Pool {
     fn default() -> Self {
         Self {
+            usage: Usage::default(),
             accounts: vec![],
             active: String::new(),
             strategy: "priority".into(),
@@ -59,6 +62,12 @@ impl Default for Pool {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct AiAccountEntry {
+    #[serde(default, rename = "modelFilter")]
+    model_filter: String,
+    #[serde(default)]
+    usage: Usage,
+    #[serde(default)]
+    retry_until: i64,
     id: String,
     name: String,
     provider: String,
@@ -82,7 +91,17 @@ struct AiAccountEntry {
 }
 impl AiAccountEntry {
     fn ready(&self) -> bool {
-        self.enabled && matches!(self.status.as_str(), "ready" | "low")
+        self.enabled
+            && self.retry_until <= now_ms()
+            && matches!(self.status.as_str(), "ready" | "low")
+    }
+    fn supports(&self, model: Option<&str>) -> bool {
+        self.model_filter.is_empty()
+            || model.is_none_or(|m| {
+                self.model_filter
+                    .split(',')
+                    .any(|prefix| m.starts_with(prefix))
+            })
     }
     fn web(&self) -> bool {
         self.mode == "browser_profile"
@@ -116,6 +135,19 @@ impl AiAccountEntry {
     }
     fn view(&self, local: bool, state: &AppState) -> Value {
         let mut v = json!({"id":self.id,"name":self.name,"provider":self.provider,"mode":self.mode,"maskedKey":self.masked(),"profileId":self.profile,"syncUuid":self.uuid,"status":self.status,"remainingPercent":self.remaining,"balanceText":self.balance,"resetAtMs":self.reset,"cooldownUntilMs":self.cooldown,"priority":self.priority,"enabled":self.enabled,"lastCheckedMs":self.checked,"lastError":self.error});
+        v["providerRetryUntilMs"] = json!(if self.retry_until > now_ms() {
+            self.retry_until
+        } else {
+            0
+        });
+        v["modelFilter"] = json!(self.model_filter);
+        v["todayRequests"] = json!(self.usage.requests);
+        v["todayTokens"] = json!(self.usage.tokens);
+        v["avgLatencyMs"] = json!(self.usage.average());
+        if self.retry_until > now_ms() && self.status == "ready" {
+            v["resetAtMs"] = json!(self.retry_until);
+            v["lastError"] = json!("仍需等待服务商重置");
+        }
         if local {
             v["group"] = json!(self.group);
             v["lowThresholdPercent"] = json!(self.threshold);
@@ -198,7 +230,14 @@ fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
     if name.is_empty() {
         return Err(INVALID);
     }
+    let filter = clean_filter(text("modelFilter"))?;
+    if !key.is_empty() && filter.contains(key) {
+        return Err(INVALID);
+    }
     Ok(AiAccountEntry {
+        model_filter: filter,
+        usage: Usage::default(),
+        retry_until: 0,
         id: uuid::Uuid::new_v4().to_string(),
         name,
         group,
@@ -245,7 +284,14 @@ impl Radar {
     ) -> Result<T> {
         let mut guard = self.pool.lock().unwrap();
         let mut p = guard.clone();
+        p.rollover();
         let result = apply(&mut p)?;
+        let config_changed = guard.accounts.len() != p.accounts.len()
+            || guard
+                .accounts
+                .iter()
+                .zip(&p.accounts)
+                .any(|(a, b)| a.id != b.id || a.model_filter != b.model_filter);
         p.updated = now_ms();
         let secret =
             vault::protect_string(&serde_json::to_string(&p).map_err(|_| IO)?).map_err(|_| IO)?;
@@ -257,6 +303,9 @@ impl Radar {
         };
         *guard = p;
         drop(guard);
+        if config_changed {
+            state.sync.auto_cloud.pool_changed(&state.data_dir)
+        }
         state
             .sync
             .events
@@ -274,10 +323,11 @@ impl Radar {
             .as_ref()
             .is_some_and(|t| !t.is_finished());
         let mut p = self.pool.lock().unwrap();
+        p.rollover();
         for a in &mut p.accounts {
             a.revive();
         }
-        json!({"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
+        json!({"todayRequests":p.usage.requests,"todayFailovers":p.usage.failovers,"todayTokens":p.usage.tokens,"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
     }
     pub fn stop(&self) {
         if let Some(t) = self.listener.lock().unwrap().take() {
@@ -332,7 +382,10 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
                     .map_err(|_| "端口已被占用")?;
                 radar.change(&state, "quota_updated", |p| {
                     if p.accounts.iter().any(|a| {
-                        a.key == token || a.name.contains(token) || a.group.contains(token)
+                        a.key == token
+                            || a.name.contains(token)
+                            || a.group.contains(token)
+                            || a.model_filter.contains(token)
                     }) {
                         return Err(INVALID);
                     }
@@ -358,16 +411,22 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
                     || p.accounts.iter().any(|b| {
                         (!a.web() && a.key == b.key)
                             || (a.web() && b.profile == a.profile)
-                            || (!b.key.is_empty() && a.name.contains(&b.key))
+                            || (!b.key.is_empty()
+                                && (a.name.contains(&b.key)
+                                    || a.group.contains(&b.key)
+                                    || a.model_filter.contains(&b.key)))
                     })
                     || (!p.token.is_empty()
                         && (a.key == p.token
                             || a.name.contains(&p.token)
-                            || a.group.contains(&p.token)))
+                            || a.group.contains(&p.token)
+                            || a.model_filter.contains(&p.token)))
                     || (!a.key.is_empty()
-                        && p.accounts
-                            .iter()
-                            .any(|b| b.name.contains(&a.key) || b.group.contains(&a.key)))
+                        && p.accounts.iter().any(|b| {
+                            b.name.contains(&a.key)
+                                || b.group.contains(&a.key)
+                                || b.model_filter.contains(&a.key)
+                        }))
                 {
                     return Err("账号已存在或配置不安全");
                 }
@@ -403,6 +462,27 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
             p.strategy = st.into();
             p.cursor = 0;
             Ok(())
+        })?,
+        "set_filter" if local => radar.change(&state, "quota_updated", |p| {
+            let value = clean_filter(input["modelFilter"].as_str().ok_or(INVALID)?)?;
+            if (!p.token.is_empty() && value.contains(&p.token))
+                || p.accounts
+                    .iter()
+                    .any(|a| !a.key.is_empty() && value.contains(&a.key))
+            {
+                return Err(INVALID);
+            }
+            let a = p
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == id && !a.web())
+                .ok_or(INVALID)?;
+            a.model_filter = value;
+            Ok(())
+        })?,
+        "clear_cooldown" => radar.change(&state, "quota_updated", |p| {
+            let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
+            clear_cooldown(a)
         })?,
         "mark_cooldown" => radar.change(&state, "quota_updated", |p| {
             let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
@@ -650,6 +730,7 @@ fn failure(
             }
         }
         a.cool(until_ms);
+        a.retry_until = until_ms;
         "HTTP 429 限流自动切换"
     } else if status == 401 {
         a.status = "error".into();
@@ -809,6 +890,7 @@ async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
             a.enabled
                 && !a.web()
                 && (id.is_empty() || a.id == id)
+                && a.retry_until <= now_ms()
                 && a.cooldown <= now_ms()
                 && now_ms() - a.checked > 2000
         })
@@ -845,6 +927,8 @@ async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
                 .find(|x| x.id == a.id && x.checked == old && x.cooldown <= now_ms())
             {
                 a.enabled = saved.enabled;
+                a.usage = saved.usage.clone();
+                a.model_filter = saved.model_filter.clone();
                 *saved = a
             }
         }
@@ -871,12 +955,13 @@ fn denied(status: u16) -> Out {
         json!({"error":{"message":"Gateway request unavailable","status":status}}).to_string(),
     )
 }
-fn choices(p: &mut Pool, path: &str) -> Vec<AiAccountEntry> {
+fn choices(p: &mut Pool, path: &str, model: Option<&str>) -> Vec<AiAccountEntry> {
     for a in &mut p.accounts {
         a.revive();
     }
-    let accepts =
-        |a: &AiAccountEntry| !a.web() && ((path == "/v1/messages") == (a.provider == "anthropic"));
+    let accepts = |a: &AiAccountEntry| {
+        !a.web() && a.supports(model) && ((path == "/v1/messages") == (a.provider == "anthropic"))
+    };
     let primary = p
         .accounts
         .iter()
@@ -911,10 +996,7 @@ fn choices(p: &mut Pool, path: &str) -> Vec<AiAccountEntry> {
     }
     list
 }
-fn authorize(
-    radar: &Radar,
-    req: &Request<Incoming>,
-) -> std::result::Result<Vec<AiAccountEntry>, u16> {
+fn authorize(radar: &Radar, req: &Request<Incoming>) -> std::result::Result<(), u16> {
     let method = req.method();
     let path = req.uri().path();
     if req.uri().authority().is_some()
@@ -931,8 +1013,8 @@ fn authorize(
     {
         return Err(404);
     }
-    let list = {
-        let mut p = radar.pool.lock().unwrap();
+    {
+        let p = radar.pool.lock().unwrap();
         let h = req.headers();
         if p.token.is_empty()
             || h.get_all("authorization").iter().count() != 1
@@ -950,18 +1032,16 @@ fn authorize(
         }) {
             return Err(403);
         }
-        choices(&mut p, path)
-    };
-
-    Ok(list)
+    }
+    Ok(())
 }
 async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Client) -> Out {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
 
     let radar = &state.sync.ai;
-    let list = match authorize(radar, &req) {
-        Ok(list) => list,
+    match authorize(radar, &req) {
+        Ok(()) => (),
         Err(status) => {
             // Windows resets a connection closed with unread request data. Drain short rejected
             // messages before replying. Never wait for an unbounded or slow unauthenticated body.
@@ -982,11 +1062,20 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
         return denied(413);
     };
     let bytes = body.to_bytes();
-    if method == hyper::Method::POST
-        && !serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.is_object())
-    {
-        return denied(400);
-    }
+    let model = if method == hyper::Method::POST {
+        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&bytes) else {
+            return denied(400);
+        };
+        Some(
+            body.get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let list = choices(&mut radar.pool.lock().unwrap(), &path, model.as_deref());
     let mut previous = None;
     let mut last = 503;
     for mut a in list {
@@ -1014,7 +1103,10 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                 .header("content-type", "application/json")
                 .body(bytes.clone())
         }
-        let Ok(resp) = rq.send().await else {
+        let start = std::time::Instant::now();
+        let sent = rq.send().await;
+        record_attempt(&state, &a.id, previous.is_some(), start);
+        let Ok(resp) = sent else {
             let _ = radar.change(&state, "quota_updated", |p| {
                 let x = p
                     .accounts
@@ -1053,6 +1145,8 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                     .change(&state, "quota_updated", |p| {
                         let old = p.accounts.iter_mut().find(|x| x.id == id).ok_or(INVALID)?;
                         a.enabled = old.enabled;
+                        a.usage = old.usage.clone();
+                        a.model_filter = old.model_filter.clone();
                         *old = a;
                         Ok(())
                     })
@@ -1085,6 +1179,9 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                     status.as_u16()
                 });
             }
+            let mut counter = TokenCounter::default();
+            counter.read(&parsed);
+            record_tokens(&state, &a.id, counter.tokens());
             non_stream = Some(buf)
         }
         let kind = if previous.is_some() {
@@ -1111,7 +1208,11 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
         if let Some(data) = non_stream {
             return reply(status.as_u16(), data);
         }
-        let stream = stream_response.unwrap().bytes_stream().map(|chunk| {
+        let mut meter = TokenCounter::default();
+        let stream = stream_response.unwrap().bytes_stream().map(move |chunk| {
+            if let Ok(ref bytes) = chunk {
+                record_tokens(&state, &a.id, meter.feed(bytes))
+            }
             chunk
                 .map(Frame::data)
                 .map_err(|_| std::io::Error::other("stream ended"))
@@ -1150,11 +1251,321 @@ async fn serve(state: Weak<AppState>, listener: TcpListener) {
     }
 }
 
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Usage {
+    day: i32,
+    requests: u64,
+    failovers: u64,
+    tokens: u64,
+    latency_sum: u64,
+}
+fn day() -> i32 {
+    use chrono::Datelike;
+    chrono::Local::now().date_naive().num_days_from_ce()
+}
+impl Usage {
+    fn rollover(&mut self, today: i32) {
+        if self.day != today {
+            *self = Self {
+                day: today,
+                ..Self::default()
+            }
+        }
+    }
+    fn average(&self) -> u32 {
+        self.latency_sum
+            .checked_div(self.requests)
+            .unwrap_or_default()
+            .min(u32::MAX as u64) as u32
+    }
+}
+impl Pool {
+    fn rollover(&mut self) {
+        let today = day();
+        self.usage.rollover(today);
+        for a in &mut self.accounts {
+            a.usage.rollover(today)
+        }
+    }
+}
+fn clean_filter(value: &str) -> Result<String> {
+    if value.len() > 256 {
+        return Err(INVALID);
+    }
+    let mut parts = vec![];
+    for part in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if part.len() > 80
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b))
+            || part.to_ascii_lowercase().starts_with("sk-")
+        {
+            return Err(INVALID);
+        }
+        if !parts.contains(&part) {
+            parts.push(part)
+        }
+    }
+    Ok(parts.join(","))
+}
+#[derive(Default)]
+struct TokenCounter {
+    line: Vec<u8>,
+    oversized: bool,
+    input: u64,
+    output: u64,
+    total: u64,
+}
+impl TokenCounter {
+    fn read(&mut self, v: &Value) {
+        for usage in [&v["usage"], &v["message"]["usage"], &v["response"]["usage"]] {
+            let Some(map) = usage.as_object() else {
+                continue;
+            };
+            let count = |a: &str, b: &str| {
+                map.get(a)
+                    .or_else(|| map.get(b))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default()
+            };
+            self.input = self.input.max(count("prompt_tokens", "input_tokens"));
+            self.output = self.output.max(count("completion_tokens", "output_tokens"));
+            self.total = self.total.max(count("total_tokens", "total_tokens"));
+        }
+    }
+    fn tokens(&self) -> u64 {
+        self.total.max(self.input.saturating_add(self.output))
+    }
+    fn feed(&mut self, chunk: &[u8]) -> u64 {
+        let before = self.tokens();
+        for b in chunk {
+            if *b == b'\n' {
+                if !self.oversized
+                    && let Some(payload) = self.line.strip_prefix(b"data:")
+                    && let Ok(value) = serde_json::from_slice::<Value>(payload)
+                {
+                    self.read(&value)
+                }
+                self.line.clear();
+                self.oversized = false;
+            } else if self.line.len() < 256 * 1024 {
+                self.line.push(*b)
+            } else {
+                self.oversized = true
+            }
+        }
+        self.tokens().saturating_sub(before)
+    }
+}
+fn record_attempt(state: &AppState, id: &str, failover: bool, start: std::time::Instant) {
+    let ms = start.elapsed().as_millis().clamp(1, u32::MAX as u128) as u64;
+    let _ = state.sync.ai.change(state, "quota_updated", |p| {
+        let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
+        a.usage.requests = a.usage.requests.saturating_add(1);
+        a.usage.latency_sum = a.usage.latency_sum.saturating_add(ms);
+        if failover {
+            p.usage.failovers = p.usage.failovers.saturating_add(1);
+            a.usage.failovers = a.usage.failovers.saturating_add(1)
+        } else {
+            p.usage.requests = p.usage.requests.saturating_add(1)
+        }
+        Ok(())
+    });
+}
+fn record_tokens(state: &AppState, id: &str, n: u64) {
+    if n == 0 {
+        return;
+    }
+    let _ = state.sync.ai.change(state, "quota_updated", |p| {
+        let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
+        a.usage.tokens = a.usage.tokens.saturating_add(n);
+        p.usage.tokens = p.usage.tokens.saturating_add(n);
+        Ok(())
+    });
+}
+
+/// No local gateway credential, active pointer, statistics or recent activity belongs in a backup.
+pub(super) fn seal_pool(state: &AppState, pass: &str) -> Result<Value> {
+    use age::secrecy::SecretString;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let entries:Vec<_>=state.sync.ai.pool.lock().unwrap().accounts.iter().map(|a|json!({
+ "mode":a.mode,"provider":a.provider,"name":a.name,"priority":a.priority,"group":a.group,
+ "modelFilter":a.model_filter,"syncUuid":a.uuid,"windowSec":a.window,"lowThresholdPercent":a.threshold,
+ "baseUrl":if a.web(){""}else{&a.base},"url":if a.web(){&a.base}else{""},"apiKey":a.key
+ })).collect();
+    let mut encrypted = Vec::new();
+    let mut writer = age::Encryptor::with_user_passphrase(SecretString::from(pass.to_owned()))
+        .wrap_output(&mut encrypted)
+        .map_err(|_| IO)?;
+    serde_json::to_writer(
+        &mut writer,
+        &json!({"schema":"lumapocket.ai-pool.v1","entries":entries}),
+    )
+    .map_err(|_| IO)?;
+    writer.finish().map_err(|_| IO)?;
+    Ok(json!({"format":"age-v1","ciphertext":STANDARD.encode(encrypted)}))
+}
+pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<Value>> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::Read;
+    const BAD: &str = "AI 账号池密封数据无效";
+    if sealed.as_object().is_none_or(|m| m.len() != 2) || sealed["format"] != "age-v1" {
+        return Err(BAD);
+    }
+    let raw = sealed["ciphertext"]
+        .as_str()
+        .filter(|s| s.len() <= 4 * 1024 * 1024)
+        .ok_or(BAD)?;
+    let b = STANDARD.decode(raw).map_err(|_| BAD)?;
+    let id = age::scrypt::Identity::new(age::secrecy::SecretString::from(pass.to_owned()));
+    let reader = age::Decryptor::new(&b[..])
+        .map_err(|_| BAD)?
+        .decrypt(std::iter::once(&id as &dyn age::Identity))
+        .map_err(|_| BAD)?;
+    let mut data = Vec::new();
+    reader
+        .take(2 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| BAD)?;
+    if data.len() > 2 * 1024 * 1024 {
+        return Err(BAD);
+    }
+    let mut decoded: Value = serde_json::from_slice(&data).map_err(|_| BAD)?;
+    if decoded["schema"] != "lumapocket.ai-pool.v1" {
+        return Err(BAD);
+    }
+    let Value::Array(list) = decoded["entries"].take() else {
+        return Err(BAD);
+    };
+    if list.len() > 64 {
+        return Err(BAD);
+    }
+    Ok(list)
+}
+pub(super) fn merge_pool(state: &AppState, entries: Vec<Value>) -> Result<usize> {
+    let mut checked = vec![];
+    for mut raw in entries {
+        if raw["mode"] == "browser_profile" {
+            let Some(uuid) = raw["syncUuid"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let lib = state.library.read().unwrap();
+            let Some(profile) = lib
+                .find_by_sync_uuid(uuid)
+                .filter(|p| p.sync_to_phone && !p.archived && p.trashed == 0)
+            else {
+                continue;
+            };
+            raw["profileId"] = json!(profile.id);
+        }
+        let mut a = account(state, &raw)?;
+        a.enabled = false;
+        checked.push(a);
+    }
+    state.sync.ai.change(state, "quota_updated", move |pool| {
+        let mut count = 0;
+        for a in checked {
+            if pool.accounts.len() >= 64
+                || pool.accounts.iter().any(|old| {
+                    (!a.web() && a.key == old.key)
+                        || (a.web() && old.profile == a.profile)
+                        || (!old.key.is_empty()
+                            && (a.name.contains(&old.key)
+                                || a.model_filter.contains(&old.key)
+                                || a.group.contains(&old.key)))
+                        || (!a.web()
+                            && (old.name.contains(&a.key)
+                                || old.model_filter.contains(&a.key)
+                                || old.group.contains(&a.key)))
+                })
+                || (!pool.token.is_empty()
+                    && (a.key == pool.token
+                        || a.name.contains(&pool.token)
+                        || a.model_filter.contains(&pool.token)
+                        || a.group.contains(&pool.token)))
+            {
+                continue;
+            }
+            pool.accounts.push(a);
+            count += 1;
+        }
+        Ok(count)
+    })
+}
+/// Generate only on explicit local requests. Never return a gateway credential through IPC.
+pub fn copy_guide(state: &AppState, kind: &str) -> Result<()> {
+    if !state
+        .sync
+        .ai
+        .listener
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|l| !l.is_finished())
+    {
+        return Err("请先启用网关");
+    }
+    let p = state.sync.ai.pool.lock().unwrap();
+    let snippet = guide(kind, p.port, &p.token)?;
+    crate::browser::win32_layout::set_clipboard_text(&snippet).map_err(|_| "无法复制配置")
+}
+fn guide(kind: &str, port: u16, token: &str) -> Result<String> {
+    if token.is_empty() {
+        return Err("请先启用网关");
+    }
+    let root = format!("http://127.0.0.1:{port}");
+    let token = token.replace('\'', "''");
+    Ok(match kind {
+        "openai" => {
+            format!("$env:OPENAI_BASE_URL = '{root}/v1'\r\n$env:OPENAI_API_KEY = '{token}'")
+        }
+        "anthropic" => {
+            format!("$env:ANTHROPIC_BASE_URL = '{root}'\r\n$env:ANTHROPIC_AUTH_TOKEN = '{token}'")
+        }
+        "codex" => format!(
+            "model_provider = \"luma_local\"\n\n[model_providers.luma_local]\nname = \"LumaBrowse\"\nbase_url = \"{root}/v1\"\nenv_key = \"OPENAI_API_KEY\"\nwire_api = \"responses\""
+        ),
+        "curl" => format!(
+            "curl.exe --fail --silent --show-error '{root}/v1/models' -H 'Authorization: Bearer {token}'"
+        ),
+        _ => return Err(INVALID),
+    })
+}
+
+fn clear_cooldown(a: &mut AiAccountEntry) -> Result<()> {
+    if !matches!(a.status.as_str(), "cooldown" | "error") {
+        return Err("该账号没有可解除的冷却");
+    }
+    a.status = "ready".into();
+    a.error.clear();
+    a.cooldown = 0;
+    a.reset = 0;
+    a.remaining = None;
+    a.balance.clear();
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn seed_for_tests(state: &AppState, key: &str, token: &str) -> Result<String> {
+    let a = account(
+        state,
+        &json!({"name":"QA","apiKey":key,"mode":"api_key","provider":"openai","modelFilter":"gpt-"}),
+    )?;
+    let id = a.id.clone();
+    state.sync.ai.change(state, "quota_updated", |p| {
+        p.accounts.push(a);
+        p.token = token.to_owned();
+        Ok(id)
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     fn fixture() -> AiAccountEntry {
         AiAccountEntry {
+            model_filter: String::new(),
+            usage: Usage::default(),
+            retry_until: 0,
             id: "one".into(),
             name: "First".into(),
             provider: "openai".into(),
@@ -1195,15 +1606,15 @@ mod tests {
             ..Default::default()
         };
         let path = "/v1/chat/completions";
-        let list = choices(&mut p, path);
+        let list = choices(&mut p, path, None);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, "one");
-        assert_eq!(choices(&mut p, "/v1/messages").len(), 1);
+        assert_eq!(choices(&mut p, "/v1/messages", None).len(), 1);
         p.strategy = "highest_quota".into();
-        assert_eq!(choices(&mut p, path)[0].id, "two");
+        assert_eq!(choices(&mut p, path, None)[0].id, "two");
         p.strategy = "round_robin".into();
-        assert_eq!(choices(&mut p, path)[0].id, "one");
-        assert_eq!(choices(&mut p, path)[0].id, "two");
+        assert_eq!(choices(&mut p, path, None)[0].id, "one");
+        assert_eq!(choices(&mut p, path, None)[0].id, "two");
         one.cool(now_ms() - 1);
         assert!(one.revive());
         assert!(one.ready());
@@ -1353,5 +1764,122 @@ mod tests {
         ] {
             assert!(crate::sync::rpc::public_url(raw).await.is_none());
         }
+    }
+
+    #[test]
+    fn usage_frames_and_local_day_rollover() {
+        let mut m = TokenCounter::default();
+        assert_eq!(
+            m.feed(b"data: {\"message\":{\"usage\":{\"input_tokens\":7}}}\r\n"),
+            7
+        );
+        assert_eq!(m.feed(b"data: {\"usage\":{\"output_"), 0);
+        assert_eq!(m.feed(b"tokens\":5}}\n"), 5);
+        assert_eq!(m.feed(b"data: {\"usage\":{\"output_tokens\":5}}\n"), 0);
+        assert_eq!(
+            m.feed(b"data: {\"response\":{\"usage\":{\"total_tokens\":12}}}\n"),
+            0
+        );
+        assert_eq!(m.tokens(), 12);
+        let mut chat = TokenCounter::default();
+        chat.read(&json!({"usage":{"prompt_tokens":8,"completion_tokens":12}}));
+        assert_eq!(chat.tokens(), 20);
+        let mut p = Pool {
+            accounts: vec![fixture()],
+            ..Default::default()
+        };
+        p.rollover();
+        p.usage.requests = 7;
+        p.usage.failovers = 1;
+        p.usage.tokens = 500;
+        p.accounts[0].usage.tokens = 500;
+        p.accounts[0].usage.requests = 2;
+        p.accounts[0].usage.latency_sum = 31;
+        assert_eq!(p.accounts[0].usage.average(), 15);
+        p.rollover();
+        assert_eq!(p.usage.tokens, 500);
+        p.usage.day -= 1;
+        p.accounts[0].usage.day -= 1;
+        p.rollover();
+        assert_eq!(
+            p.usage.tokens + p.usage.requests + p.usage.failovers + p.accounts[0].usage.tokens,
+            0
+        );
+    }
+    #[test]
+    fn model_prefix_before_strategy_and_provider_retry() {
+        let mut first = fixture();
+        first.model_filter = clean_filter("gpt-, o3-,gpt-").unwrap();
+        assert_eq!(first.model_filter, "gpt-,o3-");
+        let mut next = first.clone();
+        next.id = "second".into();
+        next.model_filter = "deepseek-".into();
+        let mut p = Pool {
+            accounts: vec![first, next],
+            ..Default::default()
+        };
+        for strategy in ["priority", "round_robin", "highest_quota"] {
+            p.strategy = strategy.into();
+            let list = choices(&mut p, "/v1/chat/completions", Some("deepseek-chat"));
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].id, "second");
+            assert!(choices(&mut p, "/v1/chat/completions", Some("other")).is_empty());
+        }
+        p.accounts[1].retry_until = now_ms() + 5000;
+        assert!(choices(&mut p, "/v1/chat/completions", Some("deepseek-chat")).is_empty());
+        assert!(clean_filter("sk-hidden-key").is_err());
+    }
+    #[test]
+    fn local_guide_only_escapes_shell_and_keeps_token_out_of_toml() {
+        let secret = "fixture'only;$(literal)";
+        let conf = guide("codex", 17892, secret).unwrap();
+        assert!(
+            conf.contains("wire_api = \"responses\"")
+                && conf.contains("env_key = \"OPENAI_API_KEY\"")
+                && !conf.contains(secret)
+        );
+        assert!(
+            guide("openai", 17892, secret)
+                .unwrap()
+                .contains("fixture''only;$(literal)")
+        );
+        assert!(
+            guide("curl", 17892, secret)
+                .unwrap()
+                .contains("http://127.0.0.1:17892/v1/models")
+        );
+        assert!(!guide("anthropic", 17892, secret).unwrap().contains("/v1"));
+    }
+    #[tokio::test]
+    async fn pool_dpapi_usage_and_clear_cooldown_are_persistent()
+    -> super::super::node::SyncResult<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let state = AppState::init(root.clone(), root.clone())?;
+        let id = seed_for_tests(&state, "demo-random-key-0001", "")?;
+        record_attempt(&state, &id, false, std::time::Instant::now());
+        record_tokens(&state, &id, 55);
+        state.sync.ai.change(&state, "quota_updated", |p| {
+            let a = &mut p.accounts[0];
+            a.cool(now_ms() + 60_000);
+            clear_cooldown(a)?;
+            assert!(a.ready());
+            a.retry_until = now_ms() + 90_000;
+            a.cool(a.retry_until);
+            clear_cooldown(a)?;
+            assert_eq!(a.status, "ready");
+            assert!(!a.ready());
+            Ok(())
+        })?;
+        let stored = std::fs::read_to_string(root.join(STORE))?;
+        assert!(!stored.contains("demo-random-key-0001"));
+        let fresh = Radar::default();
+        fresh.init(&state);
+        let v = fresh.view(&state, false);
+        assert_eq!(v["todayRequests"], 1);
+        assert_eq!(v["accounts"][0]["todayTokens"], 55);
+        assert_eq!(v["accounts"][0]["status"], "ready");
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
     }
 }
