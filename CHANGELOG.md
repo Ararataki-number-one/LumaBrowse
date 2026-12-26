@@ -2,6 +2,17 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.3.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 2 · Workbench Sync, Resumable AirDrop & Remote Tabs)
+- Added dedicated authenticated QUIC blob-transfer ALPN **`/lumapocket/blob/1`** (`src-tauri/src/sync/blob.rs`, zero new Rust dependencies, untrusted peers rejected with QUIC `403` at `after_handshake`): 30-min peer-scoped tickets, path-traversal & Windows reserved-name sanitization, byte-offset resumable downloads (`.luma.part`), and full-file SHA-256 tamper verification.
+- Implemented all 6 Phase 2 `/lumapocket/rpc/1` methods (`src-tauri/src/sync/rpc.rs`, `src-tauri/src/sync/workbench_sync.rs`):
+  - `download.submit` & `download.status` (phone-submitted video/cloud downloads queued in desktop `TransferManager` with automatic `blobTicketId` & SHA-256 issuance on completion);
+  - `file.offer` (bidirectional AirDrop between phone and desktop workbench or isolated `<syncUuid>` directories);
+  - `workbench.sync` (bidirectional Bento Sticky Notes with lossless checklist items & `（冲突副本）` conflict copies, Cloud Drive Bookmarks, and Custom Web Tools with tombstone anti-resurrection);
+  - `inbox.send` (memory-only clipboard radar & scoped anti-collision delivery that strictly NEVER writes to the Windows system clipboard);
+  - `tabs.list` (live phone synced-browser tabs aggregated directly into desktop `Ctrl+K` Command Palette).
+- Delivered zero-AntD Phase 2 UI: optional `phone-link` (`手机互联与快传`) Bento desktop widget, dedicated `手机快传` filter tab & one-click `发到手机` button in `TransferQueuePanel`, `Ctrl+K` live `手机实时标签（电脑互通）` group, `PhoneSyncPage` Phase 2 capability grid & scoped anti-collision inbox, and `ProfileDetailDrawer` scoped send-link popover.
+- Verified **87 / 87** Rust release tests (`cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings` 0 warnings), `e2e-v330-phase2-workbench-sync` + `e2e-v320` + `e2e-v310` + `Test-Windows.ps1` (`Observed foreground activations: 0`), cross-repo joint acceptance with Android `PocketChat v4.6.0` (100% PASS), and independent `oil-ui-pro` blind visual review (**9 / 10 PASS**, `0 P0 / 0 P1 / 0 P2`, coordinator review `9.5 / 10`).
+
 ## [v3.2.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 1 · Portable Auto-Updater · Isolated Startup Dashboard)
 - Implemented **LumaPocket Sync v2.0 Phase 1** in 100% pure Rust (zero C compiler, zero GPL/AGPL static links): `iroh 1.7.0` with pure-Rust `rustls-rustcrypto` RFC 9001 / RFC 9369 / QUIC Multipath crypto provider, Windows DPAPI-encrypted Ed25519 `SecretKey`, LAN direct + public N0 DNS/Pkarr/Relay discovery, persisted `TrustedPeer` relay & direct addresses, pure-Rust vector SVG QR pairing (`lumapocket://pair/v2?...`) with interactive human confirmation, and strict QUIC `403` handshake rejection for untrusted peers.
 - Delivered full Phase 1 `/lumapocket/rpc/1` methods (`device.info`, `env.list`, `env.pull`, `env.push`, `env.handoff_acquire`, `vault.sync`) + encrypted same-IP `/lumapocket/proxy/1` tunnel backed by per-profile `ProxyBridge` with strict SSRF defense, standard `age 0.13.0` + gzip `.lpenv` cross-platform offline export/diff-preview/import (0-byte mutation to desktop 46-item fingerprints), and zero-AntD UI (`PhoneSyncPage`, subtle phone badge & anti-collision banner in `WindowsPage` with 0 extra columns, `ProfileDetailDrawer` handoff, `DataPage` `.lpenv` card).

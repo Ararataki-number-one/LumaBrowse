@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg" />
-  <img alt="Version: v3.2.0" src="https://img.shields.io/badge/Release-v3.2.0-16a34a.svg" />
+  <img alt="Version: v3.3.0" src="https://img.shields.io/badge/Release-v3.3.0-16a34a.svg" />
 </p>
 
 **LumaBrowse** 将两个彼此干净隔离的生产力空间融于同一款极致轻量、零云端绑定的原生桌面应用之中：
@@ -31,7 +31,11 @@
 | :---: | :---: |
 | ![LumaBrowse Browser Mode](docs/images/browser-mode.png) | ![LumaBrowse Cloud Drive Hub](docs/images/cloud-drive.png) |
 
-### 手机端到端互联 & 应用内双重校验自动更新
+### 手机端到端互联、工作台大互通 & 应用内双重校验自动更新
+
+| 工作台 · 手机互联与隔空快传小组件 | `Ctrl+K` · 聚合手机实时标签秒开 |
+| :---: | :---: |
+| ![LumaBrowse Phone Link Workbench](docs/images/workbench-phone-link.png) | ![LumaBrowse Remote Phone Tabs](docs/images/remote-tabs-cmdk.png) |
 
 | 手机互联 · Iroh QUIC 矢量二维码与同步清单 | 软件设置 · 双重 SHA-256 自动更新与三主题 |
 | :---: | :---: |
@@ -41,9 +45,10 @@
 
 ## 核心特性
 
-### 1. LumaPocket Sync v2.0 手机互联 & 应用内自动更新（v3.2.0 新增）
+### 1. LumaPocket Sync v2.0 手机互联（Phase 1 + Phase 2）& 应用内自动更新
 - **纯 Rust `iroh 1.7` 端到端加密互联**：支持局域网毫秒直连与公网 N0 自动打洞，Ed25519 私钥由 Windows DPAPI 加密落盘；本地矢量 SVG 二维码扫码 + 桌面弹窗人工确认，未信任设备在握手层即被 QUIC `403` 拒收。
 - **防撞号接力、同 IP 隧道与 `.lpenv` 离线包**：勾选环境一键同步至手机端「电脑互通」栏（桌面 46 项指纹保持 0 字节改动），支持实时 CDP Cookie / 标签接力防撞号、经 `/lumapocket/proxy/1` 复用电脑 `ProxyBridge` 出口实现双端 100% 同 IP（内置严格 SSRF 防护），并支持标准开源 `age`（`age-encryption.org/v1`）`.lpenv` 跨端离线加密导出与 Diff 预览导入。
+- **工作台大互通（v3.3.0 新增）**：新增受信任专享断点续传通道 `/lumapocket/blob/1`（SHA-256 逐字节校验）与 6 项跨端能力——手机远程提交电脑高速代下、双向隔空快传（传输队列一键「发到手机」与「手机快传」独立筛选）、Bento 便签/网盘收藏/网址卡双向同步（冲突保留副本不丢笔记）、防串号定向收件箱（绝不写入系统全局剪贴板）、`Ctrl+K` 聚合手机实时标签秒开及可选「手机互联与快传」桌面小组件。
 - **隔离窗口启动体检首页（`工作台`）**：每个隔离窗口启动时经本窗独立回环桥展示自包含体检页（零外部 CDN、零密码明文暴露），一眼核验窗口信息、实时出口 IP 与风险评分、实时浏览器指纹 / WebRTC / 自动化检测及 4 组硬件指纹详表（支持设置中自由开关）。
 - **便携版应用内自动更新**：双源清单（`updates/latest.json` + GitHub Releases API 兜底）、冷启动 6 秒后静默后台检查、官方 HTTPS 白名单逐跳校验、整包 ZIP + `SHA256SUMS.txt` 双重校验与防 ZipSlip、`CREATE_NO_WINDOW` 原子热替换与 `.old` 异常自动回滚，绝不触碰本地数据目录。
 
@@ -61,7 +66,7 @@
 
 ## 快速开始（下载便携版）
 
-前往 [GitHub Releases](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) 下载最新的 `LumaBrowse-v3.2.0-Windows-x64.zip`（附带 `SHA256SUMS.txt` 校验文件），解压后直接运行 `LumaBrowse.exe` 即可使用（无需安装器，全部数据加密保存在本地，后续版本支持应用内一键自动更新）。
+前往 [GitHub Releases](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) 下载最新的 `LumaBrowse-v3.3.0-Windows-x64.zip`（附带 `SHA256SUMS.txt` 校验文件），解压后直接运行 `LumaBrowse.exe` 即可使用（`v3.2.0+` 已内置应用内一键自动更新）。
 
 > 系统要求：Windows 10 / 11 x64（系统自带 Microsoft Edge WebView2 Runtime）。
 
@@ -81,7 +86,7 @@
 npm ci
 npm run build
 
-# Rust 代码格式、Clippy 零警告检查与全量单元/集成测试（78 tests）
+# Rust 代码格式、Clippy 零警告检查与全量单元/集成测试（87 tests）
 cd src-tauri
 cargo fmt --all -- --check
 cargo clippy --release --all-targets -- -D warnings
@@ -92,13 +97,13 @@ cd ..
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip
 
 # 静默后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.2.0-Windows-x64\LumaBrowse.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.3.0-Windows-x64\LumaBrowse.exe
 ```
 
 ---
 
 ## 文档与开源许可
-- 最新发版说明：[docs/releases/v3.2.0.md](docs/releases/v3.2.0.md)（历史版本：[v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
+- 最新发版说明：[docs/releases/v3.3.0.md](docs/releases/v3.3.0.md)（历史版本：[v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
 - 双端互联总契约：[docs/SYNC_PROTOCOL_V2.md](docs/SYNC_PROTOCOL_V2.md)
 - 完整变更日志：[CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)
