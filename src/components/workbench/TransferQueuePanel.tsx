@@ -5,11 +5,14 @@ import {
   FolderOpen,
   HardDrive,
   RefreshCw,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
-import type { TransferRecord } from '../../api/types';
+import type { TransferRecord, TrustedPeer } from '../../api/types';
 import { cn } from '../../lib/cn';
+import { useAppStore } from '../../store/useAppStore';
+import { useSyncUpdaterStore } from '../../store/useSyncUpdaterStore';
 import { useWorkbenchStore } from '../../store/useWorkbenchStore';
 import { formatBytes, formatDisplayPath } from '../../utils/pathDisplay';
 import { Badge, Button, SegmentedTabs, Tooltip, toast } from '../ui';
@@ -20,6 +23,8 @@ export interface TransferQueuePanelProps {
   hideTitle?: boolean;
   className?: string;
 }
+
+const EMPTY_PEERS: TrustedPeer[] = [];
 
 const STATUS_META: Record<
   string,
@@ -44,8 +49,37 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
   const removeTransfer = useWorkbenchStore((s) => s.removeTransfer);
   const clearFinishedTransfers = useWorkbenchStore((s) => s.clearFinishedTransfers);
   const openTransferLocation = useWorkbenchStore((s) => s.openTransferLocation);
+  const setSpace = useAppStore((s) => s.setSpace);
+  const setPage = useAppStore((s) => s.setPage);
+  const trustedPeers = useSyncUpdaterStore((s) => s.syncStatus?.trustedPeers ?? EMPTY_PEERS);
+  const sendFileToPeer = useSyncUpdaterStore((s) => s.sendFileToPeer);
 
   const [filter, setFilter] = useState<'all' | 'video' | 'cloud'>(defaultFilter);
+  const [sendingId, setSendingId] = useState<string | null>(null);
+
+  const handleSendToPhone = async (rec: TransferRecord) => {
+    if (!rec.outputPath) {
+      toast.warning('该传输记录缺少本地文件路径');
+      return;
+    }
+    const primaryPeer = trustedPeers[0];
+    if (!primaryPeer) {
+      toast.info('尚未配对手机设备，已为您前往「手机互联」扫码连接');
+      setSpace('browser');
+      setPage('phone-sync');
+      return;
+    }
+    setSendingId(rec.id);
+    try {
+      const scope = rec.syncUuid?.trim() ? rec.syncUuid.trim() : 'workbench';
+      const res = await sendFileToPeer(rec.outputPath, primaryPeer.nodeId, scope);
+      toast.success(`已隔空快传至「${primaryPeer.name}」：${res.fileName}`);
+    } catch (e) {
+      toast.error(`发送到手机失败：${String(e)}`);
+    } finally {
+      setSendingId(null);
+    }
+  };
 
   const transfers = overview?.transfers ?? [];
   const filtered = useMemo(() => {
@@ -80,6 +114,11 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
 
   const renderRow = (rec: TransferRecord) => {
     const isCloud = rec.source === 'cloud';
+    const isAirDrop =
+      rec.id.startsWith('tr-airdrop-') ||
+      rec.quality === '隔空快传' ||
+      rec.url.startsWith('iroh-blob://');
+    const isRemoteDownload = !isAirDrop && Boolean(rec.syncUuid && rec.syncUuid.trim().length > 0);
     const isRunning = rec.status === 'running' || rec.status === 'queued';
     const isCompleted = rec.status === 'completed';
     const canRetry = rec.status === 'failed' || rec.status === 'cancelled';
@@ -101,12 +140,20 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
             <span
               className={cn(
                 'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
-                isCloud
-                  ? 'bg-success-soft/80 border-success/25 text-success'
-                  : 'bg-accent-soft border-accent/25 text-accent'
+                isAirDrop
+                  ? 'bg-accent-soft border-accent/25 text-accent'
+                  : isCloud
+                    ? 'bg-success-soft/80 border-success/25 text-success'
+                    : 'bg-accent-soft border-accent/25 text-accent'
               )}
             >
-              {isCloud ? <Cloud className="h-3.5 w-3.5" /> : <Film className="h-3.5 w-3.5" />}
+              {isAirDrop ? (
+                <Smartphone className="h-3.5 w-3.5" />
+              ) : isCloud ? (
+                <Cloud className="h-3.5 w-3.5" />
+              ) : (
+                <Film className="h-3.5 w-3.5" />
+              )}
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -114,7 +161,21 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
                   {rec.title || rec.fileName || rec.url}
                 </span>
                 <Badge variant={st.variant}>{st.label}</Badge>
-                {rec.quality && <Badge variant="default">{rec.quality}</Badge>}
+                {isAirDrop && (
+                  <Badge variant="accent" data-testid={`transfer-origin-airdrop-${rec.id}`}>
+                    <Smartphone className="h-2.5 w-2.5" />
+                    <span>隔空快传</span>
+                  </Badge>
+                )}
+                {isRemoteDownload && (
+                  <Badge variant="success" data-testid={`transfer-origin-remote-${rec.id}`}>
+                    <Smartphone className="h-2.5 w-2.5" />
+                    <span>手机代下</span>
+                  </Badge>
+                )}
+                {rec.quality && rec.quality !== '隔空快传' && (
+                  <Badge variant="default">{rec.quality}</Badge>
+                )}
               </div>
               <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-muted flex-wrap tabular-nums">
                 <span>{rec.profileName || '本机网络（系统代理）'}</span>
@@ -179,11 +240,31 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
                 </Button>
               </Tooltip>
             )}
+            {isCompleted && rec.outputPath && (
+              <Tooltip
+                content={
+                  trustedPeers.length > 0
+                    ? `通过 Iroh 隔空快传发往手机「${trustedPeers[0].name}」`
+                    : '尚未配对手机 · 点击前往手机互联扫码连接'
+                }
+              >
+                <Button
+                  size="xs"
+                  variant="soft"
+                  loading={sendingId === rec.id}
+                  data-testid={`transfer-send-phone-${rec.id}`}
+                  onClick={() => void handleSendToPhone(rec)}
+                >
+                  {sendingId !== rec.id && <Smartphone className="h-3 w-3" />}
+                  <span>发到手机</span>
+                </Button>
+              </Tooltip>
+            )}
             {isCompleted && (
               <Tooltip content="打开所在文件夹">
                 <Button
                   size="xs"
-                  variant="soft"
+                  variant="outline"
                   data-testid={`transfer-open-${rec.id}`}
                   onClick={() =>
                     void openTransferLocation(rec.id).catch((e) => toast.error(String(e)))

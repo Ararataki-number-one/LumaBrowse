@@ -218,6 +218,7 @@ export const App: React.FC = () => {
     void init().then((fn) => {
       cleanup = fn;
       void useSyncUpdaterStore.getState().refreshSyncStatus();
+      void useSyncUpdaterStore.getState().refreshInbox();
       void useSyncUpdaterStore
         .getState()
         .refreshUpdateStatus()

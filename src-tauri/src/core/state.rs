@@ -297,6 +297,33 @@ impl AppState {
         message: impl Into<String>,
         detail: impl Into<String>,
     ) {
+        let entry = self.record_activity(level, message, detail);
+        if let Some(handle) = app {
+            let _ = handle.emit("activity-logged", &entry);
+        }
+    }
+
+    pub fn log_activity_with_emitter(
+        &self,
+        emitter: Option<&crate::sync::SyncEventEmitter>,
+        level: &str,
+        message: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
+        let entry = self.record_activity(level, message, detail);
+        if let Some(emit) = emitter
+            && let Ok(val) = serde_json::to_value(&entry)
+        {
+            emit("activity-logged", val);
+        }
+    }
+
+    fn record_activity(
+        &self,
+        level: &str,
+        message: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> ActivityEntry {
         let entry = ActivityEntry {
             id: self.next_activity_id.fetch_add(1, Ordering::Relaxed),
             at: now(),
@@ -312,9 +339,7 @@ impl AppState {
             }
         }
         self.unread_activities.fetch_add(1, Ordering::Relaxed);
-        if let Some(handle) = app {
-            let _ = handle.emit("activity-logged", &entry);
-        }
+        entry
     }
 
     pub fn emit_state_changed(&self, app: Option<&AppHandle>, reason: &str) {

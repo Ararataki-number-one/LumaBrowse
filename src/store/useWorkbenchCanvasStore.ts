@@ -56,7 +56,7 @@ export interface WorkbenchCanvasStoreState {
   editMode: boolean;
   libraryDrawerOpen: boolean;
 
-  hydrateFromBackend: (raw: unknown) => void;
+  hydrateFromBackend: (raw: unknown, force?: boolean) => void;
   setEditMode: (editing: boolean) => void;
   setLibraryDrawerOpen: (open: boolean) => void;
 
@@ -82,18 +82,58 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
   editMode: false,
   libraryDrawerOpen: false,
 
-  hydrateFromBackend: (raw) => {
-    if (get().hydratedFromBackend) return;
+  hydrateFromBackend: (raw, force = false) => {
+    const alreadyHydrated = get().hydratedFromBackend;
+    if (alreadyHydrated && !force) return;
     const parsed = parseCanvasLayout(raw);
     if (parsed) {
-      set({ layout: parsed, hydratedFromBackend: true });
+      if (persistTimer !== null) {
+        window.clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+      let nextLayout = parsed;
+      // If workbench sync ran on backend before desktop ever persisted its default balanced board,
+      // merge the synced sticky-note / web-tool widgets into the default desktop board so built-in
+      // flagship widgets are never lost!
+      const parsedMain = parsed.boards.find((b) => b.id === 'board-main') ?? parsed.boards[0];
+      const hasOnlySyncedWidgets =
+        !alreadyHydrated &&
+        parsed.boards.length === 1 &&
+        parsedMain &&
+        parsedMain.widgets.length > 0 &&
+        parsedMain.widgets.every((w) => w.type === 'sticky-note' || w.type === 'web-tool');
+
+      if (hasOnlySyncedWidgets) {
+        const current = get().layout;
+        const targetBoardId = current.activeBoardId || 'board-main';
+        nextLayout = {
+          ...current,
+          boards: current.boards.map((board) => {
+            if (board.id !== targetBoardId) return board;
+            const merged = [...board.widgets];
+            for (const sw of parsedMain.widgets) {
+              const idx = merged.findIndex((w) => w.id === sw.id);
+              if (idx >= 0) merged[idx] = { ...merged[idx], ...sw };
+              else merged.push(sw);
+            }
+            return { ...board, widgets: merged };
+          }),
+        };
+        persistCanvas(nextLayout);
+      }
+
+      set({ layout: nextLayout, hydratedFromBackend: true });
       try {
-        localStorage.setItem(CANVAS_LOCAL_STORAGE_KEY, JSON.stringify(parsed));
+        localStorage.setItem(CANVAS_LOCAL_STORAGE_KEY, JSON.stringify(nextLayout));
       } catch {
         // ignore
       }
     } else {
       set({ hydratedFromBackend: true });
+      // Seed backend with current default layout once so future phone workbench.sync merges cleanly
+      if (!force) {
+        void api.saveWorkbenchCanvasLayout(get().layout).catch(() => {});
+      }
     }
   },
 

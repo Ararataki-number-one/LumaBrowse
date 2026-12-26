@@ -3,26 +3,34 @@ import {
   ArrowRightLeft,
   Check,
   Copy,
+  Download,
+  ExternalLink,
   FileLock2,
+  FileText,
   Globe,
+  Inbox,
+  LayoutDashboard,
+  Link2,
   MonitorSmartphone,
   QrCode,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Smartphone,
+  StickyNote,
   Trash2,
   Tv,
   Wifi,
   X,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
-import type { ProfileView } from '../api/types';
+import type { InboxItem, ProfileView } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
 import { formatProfileCode, formatShortTime } from '../theme/tokens';
-import { Badge, Button, Input, Switch, Tooltip, toast } from '../components/ui';
+import { Badge, Button, Input, Select, Switch, Tooltip, toast } from '../components/ui';
 
 function shortNodeId(id: string): string {
   const s = (id || '').trim();
@@ -55,10 +63,19 @@ export const PhoneSyncPage: React.FC = () => {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const refreshState = useAppStore((s) => s.refreshState);
   const setPage = useAppStore((s) => s.setPage);
+  const setSpace = useAppStore((s) => s.setSpace);
+  const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
 
   const syncStatus = useSyncUpdaterStore((s) => s.syncStatus);
   const syncLoading = useSyncUpdaterStore((s) => s.syncLoading);
+  const inboxItems = useSyncUpdaterStore((s) => s.inboxItems);
+  const syncingWorkbench = useSyncUpdaterStore((s) => s.syncingWorkbench);
   const refreshSyncStatus = useSyncUpdaterStore((s) => s.refreshSyncStatus);
+  const refreshInbox = useSyncUpdaterStore((s) => s.refreshInbox);
+  const dismissInboxItem = useSyncUpdaterStore((s) => s.dismissInboxItem);
+  const sendInboxToPeer = useSyncUpdaterStore((s) => s.sendInboxToPeer);
+  const syncWorkbenchWithPeer = useSyncUpdaterStore((s) => s.syncWorkbenchWithPeer);
   const startPairing = useSyncUpdaterStore((s) => s.startPairing);
   const cancelPairing = useSyncUpdaterStore((s) => s.cancelPairing);
   const removeTrustedPeer = useSyncUpdaterStore((s) => s.removeTrustedPeer);
@@ -71,10 +88,14 @@ export const PhoneSyncPage: React.FC = () => {
   const [copiedNodeId, setCopiedNodeId] = useState(false);
   const [copiedUri, setCopiedUri] = useState(false);
   const [pairRemainingSec, setPairRemainingSec] = useState(0);
+  const [inboxSendScope, setInboxSendScope] = useState('clipboard');
+  const [inboxSendContent, setInboxSendContent] = useState('');
+  const [inboxSending, setInboxSending] = useState(false);
 
   useEffect(() => {
     void refreshSyncStatus();
-  }, [refreshSyncStatus]);
+    void refreshInbox();
+  }, [refreshInbox, refreshSyncStatus]);
 
   const activePairing = syncStatus?.activePairing ?? null;
 
@@ -200,7 +221,103 @@ export const PhoneSyncPage: React.FC = () => {
   const directCount = syncStatus?.directAddrs.length ?? 0;
   const hasRelay = Boolean(syncStatus?.relayUrl);
   const trustedPeers = syncStatus?.trustedPeers ?? [];
+  const primaryPeer = trustedPeers[0] ?? null;
   const pendingRequests = syncStatus?.pendingPairRequests ?? [];
+
+  const syncedProfiles = useMemo(
+    () => activeProfiles.filter((p) => p.syncToPhone),
+    [activeProfiles]
+  );
+
+  const inboxScopeOptions = useMemo(
+    () => [
+      { value: 'clipboard', label: '剪贴板雷达（通用）' },
+      ...syncedProfiles.map((p) => ({
+        value: p.syncUuid,
+        label: `定向 · ${p.config.name}`,
+      })),
+    ],
+    [syncedProfiles]
+  );
+
+  const handleSyncWorkbenchNow = async () => {
+    if (!primaryPeer) {
+      toast.info('请先扫码配对一台手机设备后再同步工作台');
+      return;
+    }
+    try {
+      const res = await syncWorkbenchWithPeer(primaryPeer.nodeId);
+      toast.success(
+        `已完成 Bento 工作台双向同步（便签 ${res.stats.memosMerged} · 网盘收藏 ${res.stats.bookmarksMerged} · 工具卡 ${res.stats.toolsMerged}）`
+      );
+    } catch (e) {
+      toast.error(`同步工作台失败：${String(e)}`);
+    }
+  };
+
+  const handleSendInbox = async () => {
+    const clean = inboxSendContent.trim();
+    if (!clean) {
+      toast.warning('请输入要发送到手机的链接或文本');
+      return;
+    }
+    if (!primaryPeer) {
+      toast.info('请先配对手机设备后再投送');
+      return;
+    }
+    const kind = /^https?:\/\//i.test(clean) ? 'url' : 'text';
+    setInboxSending(true);
+    try {
+      await sendInboxToPeer(
+        primaryPeer.nodeId,
+        inboxSendScope,
+        kind,
+        clean,
+        kind === 'url' ? '电脑定向发来的链接' : '电脑发来的文本'
+      );
+      setInboxSendContent('');
+      toast.success(
+        inboxSendScope === 'clipboard'
+          ? `已投送至「${primaryPeer.name}」剪贴板雷达`
+          : `已定向投送至手机对应隔离环境（防串号隔离）`
+      );
+    } catch (e) {
+      toast.error(`投送失败：${String(e)}`);
+    } finally {
+      setInboxSending(false);
+    }
+  };
+
+  const handleOpenInboxItem = async (item: InboxItem) => {
+    const targetProfileId =
+      item.profileId ??
+      activeProfiles.find((p) => p.syncUuid === item.scope)?.id ??
+      0;
+    try {
+      await api.openWorkbenchPluginUrl(item.content, targetProfileId);
+      toast.success(
+        item.profileName
+          ? `已在隔离环境「${item.profileName}」打开链接（未写系统剪贴板）`
+          : '已在桌面隔离环境打开链接'
+      );
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const handleCopyInboxItem = async (item: InboxItem) => {
+    if (item.scope !== 'clipboard') return;
+    try {
+      if (isTauriRuntime()) {
+        await api.copyToClipboard(item.content);
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(item.content);
+      }
+      toast.success('已复制到系统剪贴板');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
 
   return (
     <div data-testid="phone-sync-scroll" className="flex-1 min-h-0 overflow-y-auto px-5 py-3.5">
@@ -523,6 +640,183 @@ export const PhoneSyncPage: React.FC = () => {
           )}
         </section>
 
+        {/* Workbench Interop & Scoped Anti-Collision Inbox (Phase 2) */}
+        <section
+          data-testid="phone-sync-workbench-card"
+          className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Inbox className="h-4 w-4 text-accent shrink-0" />
+              <h2 className="m-0 text-[14px] font-semibold text-ink">工作台互通与定向收件箱</h2>
+              <Badge variant={inboxItems.length > 0 ? 'accent' : 'default'} className="tabular-nums">
+                {inboxItems.length}
+              </Badge>
+              <span className="text-[11.5px] text-ink-muted">
+                内存环形队列 · 防串号定向投送绝不写系统剪贴板
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {inboxItems.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="phone-sync-inbox-clear-btn"
+                  onClick={() => void dismissInboxItem('*')}
+                >
+                  清空全部
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="soft"
+                loading={syncingWorkbench}
+                data-testid="phone-sync-workbench-btn"
+                onClick={() => void handleSyncWorkbenchNow()}
+              >
+                {!syncingWorkbench && <RefreshCw className="h-3 w-3" />}
+                <span>同步工作台便签与收藏</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* Quick Inline Send-to-Phone Bar */}
+          <div className="flex flex-wrap items-center gap-2 rounded-[9px] border border-hairline bg-subtle/45 p-2">
+            <Select
+              size="sm"
+              aria-label="选择定向投送范围"
+              data-testid="phone-inbox-scope-select"
+              className="w-[188px] shrink-0"
+              value={inboxSendScope}
+              onValueChange={(v) => setInboxSendScope(v || 'clipboard')}
+              options={inboxScopeOptions}
+            />
+            <Input
+              size="sm"
+              clearable
+              containerClassName="flex-1 min-w-[220px]"
+              data-testid="phone-inbox-content-input"
+              placeholder="定向发送链接（https://...）或短文本到手机..."
+              value={inboxSendContent}
+              onChange={(e) => setInboxSendContent(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleSendInbox();
+              }}
+            />
+            <Button
+              size="sm"
+              variant="soft"
+              loading={inboxSending}
+              disabled={!primaryPeer || !inboxSendContent.trim()}
+              data-testid="phone-inbox-send-btn"
+              onClick={() => void handleSendInbox()}
+            >
+              {!inboxSending && <Send className="h-3.5 w-3.5" />}
+              <span>发送</span>
+            </Button>
+          </div>
+
+          {/* Received Inbox List */}
+          <div data-testid="phone-sync-inbox-list" className="flex flex-col gap-1.5">
+            {inboxItems.length === 0 ? (
+              <div className="rounded-[9px] border border-dashed border-hairline bg-subtle/35 px-3.5 py-2.5 text-[12px] text-ink-muted">
+                暂未收到手机投送内容 — 手机端发来的定向防串号链接与剪贴板雷达将实时送达此处（仅驻留内存，不落盘）。
+              </div>
+            ) : (
+              inboxItems.map((item) => {
+                const isScoped = item.scope !== 'clipboard';
+                const isUrl = item.kind === 'url';
+                const isTotp = item.kind === 'totp';
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`phone-inbox-item-${item.id}`}
+                    data-inbox-scope={isScoped ? 'scoped' : 'clipboard'}
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-[9px] border border-hairline bg-subtle/50 px-3 py-2"
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <span
+                        className={cn(
+                          'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
+                          isScoped
+                            ? 'bg-warning-soft/75 border-warning/25 text-warning'
+                            : 'bg-canvas border-hairline text-accent'
+                        )}
+                      >
+                        {isUrl ? (
+                          <Link2 className="h-3.5 w-3.5" />
+                        ) : isTotp ? (
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5" />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-semibold text-ink">
+                            {item.title}
+                          </span>
+                          {isScoped ? (
+                            <Badge variant="warning" className="text-[10.5px]">
+                              防串号定向（未写剪贴板）
+                            </Badge>
+                          ) : (
+                            <Badge variant="default" className="text-[10.5px]">
+                              剪贴板雷达
+                            </Badge>
+                          )}
+                          {isScoped && item.profileName && (
+                            <Badge variant="accent" className="text-[10.5px]">
+                              {item.profileName}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11.5px] text-ink-muted font-mono">
+                          {isTotp ? '••••••（敏感验证码已掩码保护）' : item.content}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isUrl && (
+                        <Button
+                          size="xs"
+                          variant="soft"
+                          data-testid={`phone-inbox-open-${item.id}`}
+                          onClick={() => void handleOpenInboxItem(item)}
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>{isScoped ? '在对应环境打开' : '打开'}</span>
+                        </Button>
+                      )}
+                      {!isScoped && !isTotp && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-testid={`phone-inbox-copy-${item.id}`}
+                          onClick={() => void handleCopyInboxItem(item)}
+                        >
+                          <Copy className="h-3 w-3" />
+                          <span>复制</span>
+                        </Button>
+                      )}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        data-testid={`phone-inbox-dismiss-${item.id}`}
+                        onClick={() => void dismissInboxItem(item.id)}
+                      >
+                        <X className="h-3 w-3" />
+                        <span>清除</span>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
         {/* Synced Environments Quick-Toggle List */}
         <section
           data-testid="sync-profiles-card"
@@ -613,7 +907,7 @@ export const PhoneSyncPage: React.FC = () => {
           )}
         </section>
 
-        {/* Companion Ecosystem Status Strip (Phase 2/3 Preview Slots, clean & understated) */}
+        {/* Companion Ecosystem Status Strip (Phase 1 & Phase 2 Ready + Phase 3 Roadmap) */}
         <section
           data-testid="sync-companion-strip"
           className="grid grid-cols-2 lg:grid-cols-4 gap-2.5"
@@ -633,6 +927,76 @@ export const PhoneSyncPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => {
+              setSpace('workbench');
+              setWorkbenchView('transfers');
+            }}
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <Download className="h-4 w-4 text-success shrink-0" />
+              <Badge variant="success" className="text-[10.5px]">
+                已就绪
+              </Badge>
+            </div>
+            <div className="text-[12.5px] font-semibold text-ink">远程代下与隔空快传</div>
+            <div className="text-[11px] text-ink-muted leading-snug">
+              手机提交直链代下 · 断点隔空快传 →
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpace('workbench');
+              setWorkbenchView('canvas');
+            }}
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <StickyNote className="h-4 w-4 text-success shrink-0" />
+              <Badge variant="success" className="text-[10.5px]">
+                已就绪
+              </Badge>
+            </div>
+            <div className="text-[12.5px] font-semibold text-ink">Bento 便签与网盘收藏同步</div>
+            <div className="text-[11px] text-ink-muted leading-snug">
+              自由便签冲突保护 · 网盘收藏互通 →
+            </div>
+          </button>
+
+          <div className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Inbox className="h-4 w-4 text-success shrink-0" />
+              <Badge variant="success" className="text-[10.5px]">
+                已就绪
+              </Badge>
+            </div>
+            <div className="text-[12.5px] font-semibold text-ink">定向防串号收件箱</div>
+            <div className="text-[11px] text-ink-muted leading-snug">
+              按 syncUuid 隔离投送，绝不污染系统剪贴板
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <LayoutDashboard className="h-4 w-4 text-success shrink-0" />
+              <Badge variant="success" className="text-[10.5px]">
+                已就绪
+              </Badge>
+            </div>
+            <div className="text-[12.5px] font-semibold text-ink">Ctrl+K 手机实时标签</div>
+            <div className="text-[11px] text-ink-muted leading-snug">
+              聚合手机实时标签 · 一键桌面打开 →
+            </div>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setPage('data')}
             className="rounded-[10px] border border-hairline bg-subtle/55 p-3 flex flex-col gap-1.5 text-left hover:border-strong hover:bg-subtle transition-colors cursor-pointer"
           >
@@ -644,7 +1008,7 @@ export const PhoneSyncPage: React.FC = () => {
             </div>
             <div className="text-[12.5px] font-semibold text-ink">标准 age 跨端加密包</div>
             <div className="text-[11px] text-ink-muted leading-snug">
-              离线 .lpenv 无损互导 · 前往数据管理 →
+              离线 .lpenv 无损互导 · 数据管理 →
             </div>
           </button>
 
@@ -652,7 +1016,7 @@ export const PhoneSyncPage: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <Tv className="h-4 w-4 text-ink-muted shrink-0" />
               <Badge variant="default" className="text-[10.5px]">
-                规划中
+                Phase 3 规划中
               </Badge>
             </div>
             <div className="text-[12.5px] font-semibold text-ink-secondary">Apollo 虚拟屏</div>
@@ -665,7 +1029,7 @@ export const PhoneSyncPage: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <MonitorSmartphone className="h-4 w-4 text-ink-muted shrink-0" />
               <Badge variant="default" className="text-[10.5px]">
-                规划中
+                Phase 3 规划中
               </Badge>
             </div>
             <div className="text-[12.5px] font-semibold text-ink-secondary">scrcpy 投屏</div>

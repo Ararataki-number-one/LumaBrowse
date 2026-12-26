@@ -32,6 +32,8 @@ pub const ALPN_PAIR: &[u8] = b"/lumapocket/pair/1";
 pub const ALPN_RPC: &[u8] = b"/lumapocket/rpc/1";
 /// ALPN for peer-to-PC proxy tunnel (trusted peers only).
 pub const ALPN_PROXY: &[u8] = b"/lumapocket/proxy/1";
+/// ALPN for resumable ticketed blob transfer (trusted peers only).
+pub const ALPN_BLOB: &[u8] = b"/lumapocket/blob/1";
 
 /// Maximum permitted length for a single framed RPC message (8 MiB per SYNC_PROTOCOL_V2.md §3.2).
 pub const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -193,6 +195,10 @@ pub type RpcMethodHandler = Arc<
 pub type ProxyConnectionHandler =
     Arc<dyn Fn(EndpointId, Connection) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Optional handler for authenticated `/lumapocket/blob/1` resumable blob transfers (Phase 2).
+pub type BlobConnectionHandler =
+    Arc<dyn Fn(EndpointId, Connection) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// Configuration for starting a [`SyncNode`].
 pub struct SyncNodeConfig {
     pub storage_dir: PathBuf,
@@ -202,6 +208,7 @@ pub struct SyncNodeConfig {
     pub pair_confirm: Option<PairConfirmHook>,
     pub rpc_handler: Option<RpcMethodHandler>,
     pub proxy_handler: Option<ProxyConnectionHandler>,
+    pub blob_handler: Option<BlobConnectionHandler>,
 }
 
 impl SyncNodeConfig {
@@ -215,6 +222,7 @@ impl SyncNodeConfig {
             pair_confirm: None,
             rpc_handler: None,
             proxy_handler: None,
+            blob_handler: None,
         }
     }
 
@@ -228,6 +236,7 @@ impl SyncNodeConfig {
             pair_confirm: None,
             rpc_handler: None,
             proxy_handler: None,
+            blob_handler: None,
         }
     }
 }
@@ -661,6 +670,7 @@ struct SyncShared {
     pair_confirm: Option<PairConfirmHook>,
     rpc_handler: Option<RpcMethodHandler>,
     proxy_handler: Option<ProxyConnectionHandler>,
+    blob_handler: Option<BlobConnectionHandler>,
 }
 
 impl SyncShared {
@@ -725,16 +735,23 @@ impl SyncShared {
                 "synced_browser",
                 "proxy_tunnel",
                 "vault_sync",
-                "lpenv_v2"
+                "lpenv_v2",
+                "remote_download",
+                "file_transfer",
+                "bento_sync",
+                "inbox_send",
+                "remote_tabs"
             ],
             "capabilityMap": {
                 "synced_browser": true,
                 "proxy_tunnel": true,
                 "vault_sync": true,
                 "lpenv_v2": true,
-                "remote_download": false,
-                "file_transfer": false,
-                "bento_sync": false,
+                "remote_download": true,
+                "file_transfer": true,
+                "bento_sync": true,
+                "inbox_send": true,
+                "remote_tabs": true,
                 "apollo_companion": false,
                 "scrcpy_companion": false
             }
@@ -765,6 +782,7 @@ impl SyncNode {
                 ALPN_PAIR.to_vec(),
                 ALPN_RPC.to_vec(),
                 ALPN_PROXY.to_vec(),
+                ALPN_BLOB.to_vec(),
             ])
             .relay_mode(config.relay_mode)
             .hooks(TrustGateHook {
@@ -796,6 +814,7 @@ impl SyncNode {
             pair_confirm: config.pair_confirm,
             rpc_handler: config.rpc_handler,
             proxy_handler: config.proxy_handler,
+            blob_handler: config.blob_handler,
         });
 
         let accept_ep = endpoint.clone();
@@ -1006,6 +1025,13 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
                         (handler)(remote_id, conn).await;
                     } else {
                         handle_proxy_connection(conn, remote_id).await;
+                    }
+                }
+                ALPN_BLOB => {
+                    if let Some(handler) = &shared.blob_handler {
+                        (handler)(remote_id, conn).await;
+                    } else {
+                        handle_blob_unconfigured(conn, remote_id).await;
                     }
                 }
                 _ => {
@@ -1260,17 +1286,32 @@ async fn handle_rpc_connection(
 }
 
 async fn handle_proxy_connection(conn: Connection, _remote_id: EndpointId) {
-    // Step 1A placeholder for trusted peers; full ProxyBridge forwarding is wired in Step 1C.
+    // Fallback when no ProxyTunnelService is attached.
     if let Ok((mut send, mut recv)) = conn.accept_bi().await {
         let _ = read_frame(&mut recv).await;
         let _ = write_json_frame(
             &mut send,
             &serde_json::json!({
                 "ok": false,
-                "error": {
-                    "code": "proxy_not_configured",
-                    "message": "Proxy tunnel handler will be activated in Step 1C"
-                }
+                "code": "proxy_not_configured",
+                "message": "Proxy tunnel handler is not configured"
+            }),
+        )
+        .await;
+        let _ = send.finish();
+    }
+    conn.closed().await;
+}
+
+async fn handle_blob_unconfigured(conn: Connection, _remote_id: EndpointId) {
+    if let Ok((mut send, mut recv)) = conn.accept_bi().await {
+        let _ = read_frame(&mut recv).await;
+        let _ = write_json_frame(
+            &mut send,
+            &serde_json::json!({
+                "ok": false,
+                "code": "blob_not_configured",
+                "message": "Blob transfer handler is not configured"
             }),
         )
         .await;
@@ -1500,6 +1541,9 @@ mod tests {
 
         // 2. Untrusted Node B calling /lumapocket/proxy/1 MUST be REJECTED
         assert_untrusted_alpn_rejected(node_b.endpoint(), host_addr.clone(), ALPN_PROXY).await;
+
+        // 2b. Untrusted Node B calling /lumapocket/blob/1 MUST be REJECTED
+        assert_untrusted_alpn_rejected(node_b.endpoint(), host_addr.clone(), ALPN_BLOB).await;
 
         // 3. Wrong pairing code on /lumapocket/pair/1 MUST be REJECTED
         let session = node_a.start_pairing_session()?;

@@ -14,6 +14,7 @@ import {
   Plus,
   Rocket,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   StickyNote,
   Trash2,
@@ -109,6 +110,8 @@ function renderWidgetHeaderIcon(type: WidgetType) {
       return <Cloud className="h-3.5 w-3.5 text-success" />;
     case 'transfer-queue':
       return <HardDrive className="h-3.5 w-3.5 text-ink-secondary" />;
+    case 'phone-link':
+      return <Smartphone className="h-3.5 w-3.5 text-success" />;
     case 'sticky-note':
       return <StickyNote className="h-3.5 w-3.5 text-warning" />;
     case 'web-tool':

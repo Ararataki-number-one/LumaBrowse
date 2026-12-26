@@ -6,6 +6,7 @@ use crate::network::{address::valid, proxy_bridge::ProxyBridge};
 use crate::plugins::{
     ProxyBridgeGuard, create_temp_cookie_file_for_profile, start_profile_proxy_bridge,
 };
+use crate::sync::SyncEventEmitter;
 use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[cfg(windows)]
@@ -89,6 +89,8 @@ pub struct MediaDownloadInput {
     pub url: String,
     pub title: Option<String>,
     pub profile_id: u32,
+    #[serde(default)]
+    pub sync_uuid: Option<String>,
     pub format_id: String,
     pub quality_label: Option<String>,
     pub subtitles: Option<bool>,
@@ -289,7 +291,7 @@ pub fn detect_media_engine(
 }
 
 pub async fn install_or_update_yt_dlp(
-    app: Option<AppHandle>,
+    emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     url_override: Option<String>,
 ) -> Result<MediaEngineStatus> {
@@ -328,8 +330,8 @@ pub async fn install_or_update_yt_dlp(
                      done: bool,
                      cancelled: bool,
                      error: &str| {
-        if let Some(ref handle) = app {
-            let _ = handle.emit(
+        if let Some(ref emit) = emitter {
+            emit(
                 "workbench-tool-progress",
                 json!({
                     "tool": "yt-dlp",
@@ -450,8 +452,8 @@ pub async fn install_or_update_yt_dlp(
         false,
         "",
     );
-    state.log_activity(
-        app.as_ref(),
+    state.log_activity_with_emitter(
+        emitter.as_ref(),
         "success",
         "已安装/更新视频解析引擎 yt-dlp",
         format!("版本 {}", status.version),

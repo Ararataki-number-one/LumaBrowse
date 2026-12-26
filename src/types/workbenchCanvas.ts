@@ -4,6 +4,7 @@ export type WidgetType =
   | 'video-downloader'
   | 'cloud-drive'
   | 'transfer-queue'
+  | 'phone-link'
   | 'sticky-note'
   | 'web-tool'
   | 'local-plugin'
@@ -102,6 +103,15 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     defaultSize: 'M',
     defaultTone: 'neutral',
     badge: '实时监控',
+    allowMultiple: false,
+  },
+  {
+    type: 'phone-link',
+    title: '手机互联与快传',
+    subtitle: '拖放文件隔空发手机 · 同步便签收藏 · 查收手机代下与定向收件箱',
+    defaultSize: 'M',
+    defaultTone: 'emerald',
+    badge: '跨端互通',
     allowMultiple: false,
   },
   {

@@ -421,7 +421,7 @@ pub fn run() {
             commands::workbench::clear_finished_transfers,
             commands::workbench::open_transfer_location,
             commands::workbench::save_workbench_canvas_layout,
-            // LumaPocket Sync v2.0 (Iroh P2P, Pairing, Proxy Tunnel & age .lpenv)
+            // LumaPocket Sync v2.0 (Iroh P2P, Pairing, Proxy Tunnel, Blob Transfer, Bento Sync & age .lpenv)
             commands::sync::sync_get_status,
             commands::sync::sync_start_pairing,
             commands::sync::sync_cancel_pairing,
@@ -434,6 +434,12 @@ pub fn run() {
             commands::sync::sync_export_lpenv,
             commands::sync::sync_preview_lpenv,
             commands::sync::sync_import_lpenv,
+            commands::sync::sync_send_file_to_peer,
+            commands::sync::sync_workbench_with_peer,
+            commands::sync::sync_send_inbox_to_peer,
+            commands::sync::sync_list_inbox,
+            commands::sync::sync_dismiss_inbox_item,
+            commands::sync::sync_fetch_remote_tabs,
             // Portable In-App Auto-Updater
             commands::updater::updater_get_status,
             commands::updater::updater_check_now,

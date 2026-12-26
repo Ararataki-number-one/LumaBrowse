@@ -3,15 +3,29 @@ import { api, type UnlistenFn } from '../api/client';
 import type {
   ActivePairingView,
   AppUpdateStatus,
+  InboxItem,
   PendingPairView,
+  RemotePeerTab,
+  SyncSendFileResult,
+  SyncSendInboxResult,
   SyncStatusView,
   UpdateDownloadProgress,
+  WorkbenchSyncResponse,
 } from '../api/types';
+import { toast } from '../components/ui';
+import { useWorkbenchStore } from './useWorkbenchStore';
 
 export interface SyncUpdaterStoreState {
   syncStatus: SyncStatusView | null;
   syncLoading: boolean;
   activePairRequest: PendingPairView | null;
+
+  // Phase 2: Scoped Inbox, Remote Phone Tabs, Workbench Sync & AirDrop Send
+  inboxItems: InboxItem[];
+  remoteTabs: RemotePeerTab[];
+  remoteTabsLoading: boolean;
+  syncingWorkbench: boolean;
+  sendingFile: boolean;
 
   updateStatus: AppUpdateStatus | null;
   updateChecking: boolean;
@@ -26,6 +40,23 @@ export interface SyncUpdaterStoreState {
   removeTrustedPeer: (nodeId: string) => Promise<boolean>;
   setActivePairRequest: (req: PendingPairView | null) => void;
 
+  refreshInbox: () => Promise<InboxItem[]>;
+  dismissInboxItem: (id: string) => Promise<boolean>;
+  sendInboxToPeer: (
+    nodeId: string,
+    scope: string,
+    kind: 'url' | 'text' | 'totp',
+    content: string,
+    title?: string
+  ) => Promise<SyncSendInboxResult>;
+  syncWorkbenchWithPeer: (nodeId: string) => Promise<WorkbenchSyncResponse>;
+  sendFileToPeer: (
+    filePath: string,
+    nodeId: string,
+    targetScope?: string
+  ) => Promise<SyncSendFileResult>;
+  fetchRemoteTabs: () => Promise<RemotePeerTab[]>;
+
   refreshUpdateStatus: () => Promise<AppUpdateStatus | null>;
   checkForUpdates: (silent?: boolean) => Promise<AppUpdateStatus | null>;
   startUpdateDownload: () => Promise<AppUpdateStatus | null>;
@@ -38,6 +69,12 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
   syncStatus: null,
   syncLoading: false,
   activePairRequest: null,
+
+  inboxItems: [],
+  remoteTabs: [],
+  remoteTabsLoading: false,
+  syncingWorkbench: false,
+  sendingFile: false,
 
   updateStatus: null,
   updateChecking: false,
@@ -69,10 +106,44 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
             reason === 'lpenv_imported' ||
             reason === 'handoff_dismissed' ||
             reason === 'env_pushed' ||
-            reason === 'handoff_acquired')
+            reason === 'handoff_acquired' ||
+            reason === 'sync_env_push' ||
+            reason === 'sync_handoff_acquire')
         ) {
           onProfilesDirty();
         }
+      }),
+      api.onSyncInboxReceived((item) => {
+        if (!item?.id) return;
+        set((state) => ({
+          inboxItems: [item, ...state.inboxItems.filter((x) => x.id !== item.id)].slice(0, 50),
+        }));
+        if (item.scope !== 'clipboard') {
+          const targetLabel = item.profileName || item.scope.slice(0, 8);
+          toast.info(
+            `收到定向投送（已隔离，未写系统剪贴板）· ${targetLabel}`,
+            item.kind === 'totp' ? '已安全放入隔离收件箱（掩码保护）' : item.title || undefined,
+            3400
+          );
+        } else {
+          const safePreview =
+            item.kind === 'totp'
+              ? item.title || '手机验证码'
+              : item.title || (item.content.length > 42 ? `${item.content.slice(0, 42)}…` : item.content);
+          toast.info(`收到手机剪贴板雷达 · ${safePreview}`, undefined, 3000);
+        }
+      }),
+      api.onSyncInboxUpdated(() => {
+        void get().refreshInbox();
+      }),
+      api.onSyncWorkbenchUpdated(() => {
+        void useWorkbenchStore.getState().loadOverview(true, true);
+      }),
+      api.onSyncFileReceived((ev) => {
+        if (ev?.fileName) {
+          toast.success(`已收到手机隔空快传文件：${ev.fileName}`, undefined, 3200);
+        }
+        void useWorkbenchStore.getState().loadOverview(true, false);
       }),
       api.onAppUpdateProgress((prog: UpdateDownloadProgress) => {
         set((state) => {
@@ -163,6 +234,64 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
   },
 
   setActivePairRequest: (req) => set({ activePairRequest: req }),
+
+  refreshInbox: async () => {
+    try {
+      const items = await api.syncListInbox();
+      const list = Array.isArray(items) ? items : [];
+      set({ inboxItems: list });
+      return list;
+    } catch {
+      return get().inboxItems;
+    }
+  },
+
+  dismissInboxItem: async (id) => {
+    const removed = await api.syncDismissInboxItem(id);
+    if (id === '*') {
+      set({ inboxItems: [] });
+    } else if (removed) {
+      set((state) => ({ inboxItems: state.inboxItems.filter((x) => x.id !== id) }));
+    }
+    return removed;
+  },
+
+  sendInboxToPeer: async (nodeId, scope, kind, content, title) => {
+    return api.syncSendInboxToPeer(nodeId, scope, kind, content, title);
+  },
+
+  syncWorkbenchWithPeer: async (nodeId) => {
+    set({ syncingWorkbench: true });
+    try {
+      const res = await api.syncWorkbenchWithPeer(nodeId);
+      await useWorkbenchStore.getState().loadOverview(true, true);
+      return res;
+    } finally {
+      set({ syncingWorkbench: false });
+    }
+  },
+
+  sendFileToPeer: async (filePath, nodeId, targetScope) => {
+    set({ sendingFile: true });
+    try {
+      return await api.syncSendFileToPeer(filePath, nodeId, targetScope);
+    } finally {
+      set({ sendingFile: false });
+    }
+  },
+
+  fetchRemoteTabs: async () => {
+    set({ remoteTabsLoading: true });
+    try {
+      const tabs = await api.syncFetchRemoteTabs();
+      const list = Array.isArray(tabs) ? tabs : [];
+      set({ remoteTabs: list, remoteTabsLoading: false });
+      return list;
+    } catch {
+      set({ remoteTabs: [], remoteTabsLoading: false });
+      return [];
+    }
+  },
 
   refreshUpdateStatus: async () => {
     try {

@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { RunningTabItem } from '../api/types';
+import type { RemotePeerTab, RunningTabItem } from '../api/types';
 import { useAppStore, type NavPage } from '../store/useAppStore';
 import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
 import { useWorkbenchCanvasStore } from '../store/useWorkbenchCanvasStore';
@@ -44,12 +44,15 @@ interface QuickCommand {
   badge?: string;
   badgeVariant?: 'default' | 'accent' | 'success';
   liveTab?: RunningTabItem;
+  remoteTab?: RemotePeerTab;
+  remoteTabIndex?: number;
   icon: React.ReactNode;
   run: () => void | Promise<void>;
 }
 
 const GROUP_ORDER = [
   '运行中跨窗标签页',
+  '手机实时标签（电脑互通）',
   '个人工作台',
   '快捷动作',
   '浏览器窗口',
@@ -78,10 +81,13 @@ export const CommandPalette: React.FC = () => {
   const [activeIdx, setActiveIdx] = useState(0);
   const [liveTabs, setLiveTabs] = useState<RunningTabItem[]>([]);
   const [tabsLoading, setTabsLoading] = useState(false);
+  const [remoteTabs, setRemoteTabs] = useState<RemotePeerTab[]>([]);
+  const [remoteTabsLoading, setRemoteTabsLoading] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const runningCount = bootstrap?.running.length ?? 0;
+  const trustedPeerCount = useSyncUpdaterStore((s) => s.syncStatus?.trustedPeers.length ?? 0);
 
   const close = useCallback(() => {
     setCommandPaletteOpen(false);
@@ -110,12 +116,36 @@ export const CommandPalette: React.FC = () => {
     if (!commandPaletteOpen) {
       setLiveTabs([]);
       setTabsLoading(false);
+      setRemoteTabs([]);
+      setRemoteTabsLoading(false);
       return;
     }
+    let cancelled = false;
     void fetchLiveTabs();
+    if (trustedPeerCount > 0) {
+      setRemoteTabsLoading(true);
+      void useSyncUpdaterStore
+        .getState()
+        .fetchRemoteTabs()
+        .then((list) => {
+          if (!cancelled) setRemoteTabs(list || []);
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteTabs([]);
+        })
+        .finally(() => {
+          if (!cancelled) setRemoteTabsLoading(false);
+        });
+    } else {
+      setRemoteTabs([]);
+      setRemoteTabsLoading(false);
+    }
     const t = window.setTimeout(() => inputRef.current?.focus(), 20);
-    return () => window.clearTimeout(t);
-  }, [commandPaletteOpen, fetchLiveTabs]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [commandPaletteOpen, fetchLiveTabs, trustedPeerCount]);
 
   const handleCloseLiveTab = useCallback(
     async (tab: RunningTabItem, e: React.MouseEvent) => {
@@ -159,6 +189,36 @@ export const CommandPalette: React.FC = () => {
         },
       });
     }
+
+    remoteTabs.forEach((rtab, rIdx) => {
+      const matchedProfile = (bootstrap?.profiles || []).find(
+        (p) => !p.archived && p.trashed === 0 && p.syncUuid === rtab.syncUuid
+      );
+      items.push({
+        id: `remote-tab-${rtab.peerNodeId}-${rtab.syncUuid}-${rIdx}`,
+        group: '手机实时标签（电脑互通）',
+        title: rtab.title || rtab.url || '手机网页标签',
+        subtitle: rtab.url,
+        badge: rtab.envName || matchedProfile?.config.name || rtab.peerName,
+        badgeVariant: 'success',
+        remoteTab: rtab,
+        remoteTabIndex: rIdx,
+        icon: <Smartphone size={14} className="text-success" />,
+        run: async () => {
+          close();
+          try {
+            await api.openWorkbenchPluginUrl(rtab.url, matchedProfile?.id ?? 0);
+            toast.success(
+              matchedProfile
+                ? `已在「${matchedProfile.config.name}」打开手机标签页`
+                : '已在桌面隔离环境打开手机标签页'
+            );
+          } catch (e) {
+            toast.error(String(e));
+          }
+        },
+      });
+    });
 
     // Personal Modular Workbench cross-space commands
     items.push({
@@ -468,6 +528,7 @@ export const CommandPalette: React.FC = () => {
     liveTabs,
     openEditProfile,
     openQuickCreate,
+    remoteTabs,
     resolvedDark,
     setActiveBoard,
     setActiveProjectFilter,
@@ -576,7 +637,9 @@ export const CommandPalette: React.FC = () => {
           onChange={(e) => setQuery(e.target.value)}
           className="flex-1 min-w-0 bg-transparent text-[14px] text-ink placeholder:text-ink-muted outline-none border-0 shadow-none"
         />
-        {tabsLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />}
+        {(tabsLoading || remoteTabsLoading) && (
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />
+        )}
         <button
           type="button"
           onClick={close}
@@ -597,22 +660,35 @@ export const CommandPalette: React.FC = () => {
         ) : (
           groupedSections.map((section) => {
             const isLiveTabsGroup = section.group === '运行中跨窗标签页';
+            const isRemoteTabsGroup = section.group === '手机实时标签（电脑互通）';
             return (
             <div key={section.group} className="flex flex-col gap-0.5">
               <div
-                data-testid={isLiveTabsGroup ? 'cmd-live-tabs-header' : `cmd-group-${section.group}`}
+                data-testid={
+                  isLiveTabsGroup
+                    ? 'cmd-live-tabs-header'
+                    : isRemoteTabsGroup
+                      ? 'cmd-remote-tabs-header'
+                      : `cmd-group-${section.group}`
+                }
                 className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[10.5px] font-semibold tracking-wider text-ink-muted select-none"
               >
                 <span
-                  data-testid={isLiveTabsGroup ? `cmd-group-${section.group}` : undefined}
+                  data-testid={
+                    isLiveTabsGroup || isRemoteTabsGroup ? `cmd-group-${section.group}` : undefined
+                  }
                   className="inline-flex items-center gap-1.5"
                 >
-                  {isLiveTabsGroup && <span className="h-1.5 w-1.5 rounded-full bg-success" />}
+                  {(isLiveTabsGroup || isRemoteTabsGroup) && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                  )}
                   <span>
                     {section.group}
                     {isLiveTabsGroup
                       ? `（${tabsLoading ? '同步中...' : `${filteredLiveTabsCount}/${liveTabs.length}`}）`
-                      : ''}
+                      : isRemoteTabsGroup
+                        ? `（${section.entries.length}）`
+                        : ''}
                   </span>
                 </span>
                 {isLiveTabsGroup && (
@@ -620,17 +696,30 @@ export const CommandPalette: React.FC = () => {
                     Enter 秒切标签 · 点击 × 关闭
                   </span>
                 )}
+                {isRemoteTabsGroup && (
+                  <span className="font-normal tracking-normal text-[10.5px] text-ink-muted">
+                    Enter 在桌面对应环境打开
+                  </span>
+                )}
               </div>
               {section.entries.map(({ item, flatIdx }) => {
                 const isActive = flatIdx === activeIdx;
                 const lt = item.liveTab;
+                const rt = item.remoteTab;
                 return (
                   <div
                     key={item.id}
                     role="button"
                     tabIndex={0}
                     data-cmd-idx={flatIdx}
-                    data-testid={lt ? `cmd-live-tab-${lt.targetId}` : undefined}
+                    data-testid={
+                      lt
+                        ? `cmd-live-tab-${lt.targetId}`
+                        : rt
+                          ? `cmd-remote-tab-${item.remoteTabIndex ?? flatIdx}`
+                          : undefined
+                    }
+                    data-remote-sync-uuid={rt ? rt.syncUuid : undefined}
                     onClick={() => void item.run()}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -672,7 +761,8 @@ export const CommandPalette: React.FC = () => {
                       )}
                       {item.badge && (
                         <Badge variant={item.badgeVariant ?? 'default'} className="tabular-nums">
-                          {item.badge}
+                          {rt && <Smartphone className="h-3 w-3 shrink-0" />}
+                          <span>{item.badge}</span>
                         </Badge>
                       )}
                       {lt && (

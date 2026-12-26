@@ -137,14 +137,14 @@ function sha256Hex(buf) {
 }
 
 function startMockUpdateServer() {
-  const version = '3.3.0-preview';
+  const version = '3.9.0-preview';
   const folder = `LumaBrowse-v${version}-Windows-x64`;
   const exeBuf = Buffer.alloc(192 * 1024, 0x5a);
-  exeBuf.write('MZ-LUMABROWSE-V330-PREVIEW-QA', 0, 'utf8');
+  exeBuf.write('MZ-LUMABROWSE-V390-PREVIEW-QA', 0, 'utf8');
   const ctlBuf = Buffer.alloc(48 * 1024, 0x4c);
-  ctlBuf.write('MZ-LUMACTL-V330-PREVIEW-QA', 0, 'utf8');
+  ctlBuf.write('MZ-LUMACTL-V390-PREVIEW-QA', 0, 'utf8');
   const wvBuf = Buffer.alloc(32 * 1024, 0x57);
-  wvBuf.write('MZ-WEBVIEW2LOADER-V330-PREVIEW-QA', 0, 'utf8');
+  wvBuf.write('MZ-WEBVIEW2LOADER-V390-PREVIEW-QA', 0, 'utf8');
   const licBuf = Buffer.from('MIT License - LumaBrowse Portable\n', 'utf8');
 
   const sumsText = [
@@ -444,8 +444,8 @@ async function main() {
 
     // Seed clean generic profiles, proxy route, 2FA account & cookies (zero personal data)
     const boot0 = await invoke(page, 'get_bootstrap_state');
-    if (boot0.version !== '3.2.0') {
-      throw new Error(`Expected app version 3.2.0, got ${boot0.version}`);
+    if (!/^3\.[2-9]\.\d+/.test(boot0.version || '')) {
+      throw new Error(`Expected app version >= 3.2.0, got ${boot0.version}`);
     }
     const baselineColumns = await page.locator('[data-testid="windows-table"] thead th').count();
 
@@ -759,8 +759,8 @@ async function main() {
     await page.waitForSelector('[data-testid="settings-update-dot"]', { timeout: 6000 });
 
     const badgeText = await page.locator('[data-testid="updater-new-version-badge"]').innerText();
-    if (!badgeText.includes('3.3.0-preview')) {
-      throw new Error(`Expected v3.3.0-preview badge, got: ${badgeText}`);
+    if (!badgeText.includes(mockUpdateServer.version)) {
+      throw new Error(`Expected v${mockUpdateServer.version} badge, got: ${badgeText}`);
     }
 
     // Trigger real streaming download + whole-ZIP SHA-256 + internal SHA256SUMS.txt verification!

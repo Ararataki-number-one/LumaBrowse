@@ -5,23 +5,43 @@ use std::sync::Arc;
 /// Transport-agnostic UI event callback so `crate::sync` stays decoupled from `tauri::AppHandle`.
 pub type SyncEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
+pub mod blob;
 pub mod crypto_provider;
 pub mod manager;
 pub mod node;
 pub mod payload;
 pub mod proxy_tunnel;
 pub mod rpc;
+pub mod workbench_sync;
 
+pub use blob::{
+    BLOB_CHUNK_BYTES, BLOB_TICKET_TTL_SECS, BlobPullProgress, BlobPullRequest, BlobPullResponse,
+    BlobPullResult, BlobService, BlobTicket, BlobTicketStore, compute_file_sha256,
+    pull_blob_from_peer, sanitize_received_filename,
+};
 pub use crypto_provider::pure_rust_quic_crypto_provider;
-pub use manager::{ActivePairingView, PendingPairView, SyncManager, SyncStatusView, render_qr_svg};
+pub use manager::{
+    ActivePairingView, InboxItem, MAX_INBOX_ITEMS, PendingPairView, SyncManager, SyncStatusView,
+    render_qr_svg,
+};
 pub use node::{
-    ALPN_PAIR, ALPN_PROXY, ALPN_RPC, CLOSE_CODE_UNSUPPORTED_ALPN, CLOSE_CODE_UNTRUSTED,
-    MAX_RPC_FRAME_BYTES, PAIRING_CODE_LEN, PAIRING_TTL_SECS, PairConfirmHook, PairRequest,
-    PairResponse, PairingSession, ParsedPairingUri, PendingPairRequest, ProxyConnectionHandler,
-    RpcError, RpcMethodHandler, RpcRequest, RpcResponse, SyncNode, SyncNodeConfig, SyncResult,
-    TrustedPeer, build_pairing_uri, client_pair, client_rpc_call, constant_time_eq,
-    generate_pairing_code, load_or_create_secret_key, load_secret_key_dpapi, parse_pairing_uri,
-    read_frame, read_json_frame, save_secret_key_dpapi, write_frame, write_json_frame,
+    ALPN_BLOB, ALPN_PAIR, ALPN_PROXY, ALPN_RPC, BlobConnectionHandler, CLOSE_CODE_UNSUPPORTED_ALPN,
+    CLOSE_CODE_UNTRUSTED, MAX_RPC_FRAME_BYTES, PAIRING_CODE_LEN, PAIRING_TTL_SECS, PairConfirmHook,
+    PairRequest, PairResponse, PairingSession, ParsedPairingUri, PendingPairRequest,
+    ProxyConnectionHandler, RpcError, RpcMethodHandler, RpcRequest, RpcResponse, SyncNode,
+    SyncNodeConfig, SyncResult, TrustedPeer, build_pairing_uri, client_pair, client_rpc_call,
+    constant_time_eq, generate_pairing_code, load_or_create_secret_key, load_secret_key_dpapi,
+    parse_pairing_uri, read_frame, read_json_frame, save_secret_key_dpapi, write_frame,
+    write_json_frame,
+};
+pub use rpc::{
+    DownloadStatusTask, RemotePeerTab, SyncedTabInfo, build_rpc_handler,
+    fetch_remote_tabs_from_peers,
+};
+pub use workbench_sync::{
+    SyncedCloudBookmark, SyncedMemo, SyncedMemoCheckItem, SyncedWebTool, WorkbenchSyncPayload,
+    WorkbenchSyncResponse, WorkbenchSyncStats, build_local_workbench_sync_payload,
+    merge_workbench_sync, seed_demo_workbench,
 };
 
 #[cfg(test)]

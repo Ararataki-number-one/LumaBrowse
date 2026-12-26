@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '3.2.0',
+  version: '3.3.0',
   dataDir: 'C:\\Users\\Demo\\AppData\\Local\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -567,10 +567,42 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       }
       return structuredClone(p) as T;
     }
+    case 'sync_list_inbox':
+    case 'sync_fetch_remote_tabs':
+      return [] as T;
+    case 'sync_dismiss_inbox_item':
+      return true as T;
+    case 'sync_workbench_with_peer':
+      return {
+        serverNowMs: Date.now(),
+        memos: [],
+        cloudBookmarks: [],
+        webTools: [],
+        stats: { memosMerged: 0, bookmarksMerged: 0, toolsMerged: 0 },
+      } as T;
+    case 'sync_send_file_to_peer':
+      return {
+        ok: true,
+        accepted: true,
+        autoPullStarted: true,
+        savedName: 'sample.bin',
+        ticketId: 'mock-ticket-1',
+        fileName: 'sample.bin',
+        sizeBytes: 1024,
+        sha256: '0'.repeat(64),
+        mime: 'application/octet-stream',
+        targetScope: String(args?.targetScope || 'workbench'),
+      } as T;
+    case 'sync_send_inbox_to_peer':
+      return {
+        id: 'mock-inbox-1',
+        delivered: true,
+        scope: String(args?.scope || 'clipboard'),
+      } as T;
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '3.2.0',
+        currentVersion: '3.3.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

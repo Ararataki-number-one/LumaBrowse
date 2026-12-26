@@ -634,6 +634,7 @@ export interface TransferRecord {
   url: string;
   profileId: number;
   profileName: string;
+  syncUuid?: string;
   quality: string;
   formatId: string;
   subtitles: boolean;
@@ -947,6 +948,126 @@ export interface LpenvImportReport {
   bookmarksAdded: number;
   vault: VaultMergeStats;
   profileIds: number[];
+}
+
+// ============================================================================
+// v3.3.0 LumaPocket Sync v2.0 Phase 2 (Blob AirDrop, Bento Sync, Scoped Inbox, Remote Tabs)
+// ============================================================================
+
+export interface InboxItem {
+  id: string;
+  scope: string;
+  kind: 'url' | 'text' | 'totp' | string;
+  content: string;
+  title: string;
+  createdAtMs: number;
+  fromNodeId: string;
+  profileId?: number | null;
+  profileName: string;
+  clipboardWritten: boolean;
+}
+
+export interface RemotePeerTab {
+  peerNodeId: string;
+  peerName: string;
+  syncUuid: string;
+  envName: string;
+  title: string;
+  url: string;
+  active: boolean;
+}
+
+export interface SyncedMemoCheckItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface SyncedMemo {
+  id: string;
+  title: string;
+  content: string;
+  items: SyncedMemoCheckItem[];
+  updatedAtMs: number;
+  deleted: boolean;
+}
+
+export interface SyncedCloudBookmark {
+  id: string;
+  title: string;
+  providerId: string;
+  providerName: string;
+  cleanUrl: string;
+  extractCode: string;
+  note: string;
+  updatedAtMs: number;
+  deleted: boolean;
+}
+
+export interface SyncedWebTool {
+  id: string;
+  title: string;
+  url: string;
+  description: string;
+  accentHex: string;
+  icon: string;
+  updatedAtMs: number;
+  deleted: boolean;
+}
+
+export interface WorkbenchSyncStats {
+  memosMerged: number;
+  bookmarksMerged: number;
+  toolsMerged: number;
+}
+
+export interface WorkbenchSyncResponse {
+  serverNowMs: number;
+  memos: SyncedMemo[];
+  cloudBookmarks: SyncedCloudBookmark[];
+  webTools: SyncedWebTool[];
+  stats: WorkbenchSyncStats;
+}
+
+export interface SyncSendFileResult {
+  ok: boolean;
+  accepted: boolean;
+  autoPullStarted: boolean;
+  savedName: string;
+  ticketId: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  mime: string;
+  targetScope: string;
+}
+
+export interface SyncSendInboxResult {
+  id: string;
+  delivered: boolean;
+  scope: string;
+}
+
+export interface SyncWorkbenchUpdatedEvent {
+  serverNowMs: number;
+  stats: WorkbenchSyncStats;
+}
+
+export interface SyncFileReceivedEvent {
+  taskId: string;
+  fileName: string;
+  savedPath: string;
+  sizeBytes: number;
+  sha256: string;
+  mime: string;
+  targetScope: string;
+  syncUuid: string;
+  fromNodeId: string;
+  resumed: boolean;
+}
+
+export interface SyncInboxUpdatedEvent {
+  dismissedId: string;
 }
 
 // ============================================================================

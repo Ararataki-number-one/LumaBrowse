@@ -3,13 +3,22 @@
 //! - Full 2-node Iroh loopback RPCs (`device.info`, `env.list`, `env.pull`, `env.push`, `env.handoff_acquire`, `vault.sync`)
 //! - AppState-backed `/lumapocket/proxy/1` strict SSRF & `sync_to_phone` gate
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64},
+};
 use std::time::Duration;
 
 use lumabrowse_lib::accounts::PlatformAccount;
+use lumabrowse_lib::browser::cdp::CdpTarget;
 use lumabrowse_lib::browser::cookies::{self, CookieItem};
-use lumabrowse_lib::core::model::{BookmarkItem, ProfileConfig, now};
-use lumabrowse_lib::core::state::AppState;
+use lumabrowse_lib::core::model::{BookmarkItem, ProfileConfig, now, now_ms};
+use lumabrowse_lib::core::state::{AppState, LiveBrowser};
+use lumabrowse_lib::sync::blob::{compute_file_sha256, pull_blob_from_peer};
 use lumabrowse_lib::sync::manager::SyncManager;
 use lumabrowse_lib::sync::node::{
     ALPN_PROXY, PairRequest, RpcRequest, SyncNode, SyncNodeConfig, SyncResult, TrustedPeer,
@@ -17,7 +26,10 @@ use lumabrowse_lib::sync::node::{
 };
 use lumabrowse_lib::sync::payload::{SyncedCookie, SyncedEnvPayload};
 use lumabrowse_lib::sync::proxy_tunnel::{ProxyTunnelReply, ProxyTunnelRequest};
-use lumabrowse_lib::sync::rpc::unpack_env_pull_result;
+use lumabrowse_lib::sync::rpc::{fetch_remote_tabs_from_peers, unpack_env_pull_result};
+use lumabrowse_lib::sync::workbench_sync::{
+    SyncedCloudBookmark, SyncedMemo, SyncedMemoCheckItem, SyncedWebTool, WorkbenchSyncResponse,
+};
 use serde_json::json;
 
 #[tokio::test]
@@ -245,7 +257,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     state.sync.respond_pair_request(&req_id, true)?;
     assert!(pair_handle.await.unwrap()?.ok);
 
-    // 1. device.info returns v3.2.0 + Phase 1 capabilityMap
+    // 1. device.info returns v3.3.0 + Phase 1 & Phase 2 capabilityMap
     let info_resp = client_rpc_call(
         node_b.endpoint(),
         host_addr.clone(),
@@ -258,9 +270,13 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     .await?;
     assert!(info_resp.ok);
     let info = info_resp.result.unwrap();
-    assert_eq!(info["appVersion"], "3.2.0");
+    assert_eq!(info["appVersion"], "3.3.0");
     assert_eq!(info["capabilityMap"]["proxy_tunnel"], true);
-    assert_eq!(info["capabilityMap"]["remote_download"], false);
+    assert_eq!(info["capabilityMap"]["remote_download"], true);
+    assert_eq!(info["capabilityMap"]["file_transfer"], true);
+    assert_eq!(info["capabilityMap"]["bento_sync"], true);
+    assert_eq!(info["capabilityMap"]["inbox_send"], true);
+    assert_eq!(info["capabilityMap"]["remote_tabs"], true);
 
     // 2. env.list returns ONLY synced profile
     let list_resp = client_rpc_call(
@@ -622,5 +638,818 @@ async fn two_node_manager_resolves_persisted_peer_addrs_and_pulls_wrapped_env() 
     drop(node_b);
     drop(state_b);
     let _ = std::fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+/// Helper: starts two full `AppState`-backed loopback nodes and pairs them mutually.
+async fn start_mutually_paired_nodes(
+    base_dir: &std::path::Path,
+    emitter_a: Option<lumabrowse_lib::sync::SyncEventEmitter>,
+    emitter_b: Option<lumabrowse_lib::sync::SyncEventEmitter>,
+) -> SyncResult<(Arc<AppState>, Arc<SyncNode>, Arc<AppState>, Arc<SyncNode>)> {
+    let data_a = base_dir.join("data-a");
+    let data_b = base_dir.join("data-b");
+    let state_a = AppState::init(data_a.clone(), base_dir.to_path_buf())?;
+    let state_b = AppState::init(data_b.clone(), base_dir.to_path_buf())?;
+
+    // Route default workbench download dir inside isolated temp folder so tests leave zero residue in ~/Downloads
+    {
+        let mut wb_a = state_a.workbench.write().unwrap();
+        wb_a.download_dir = data_a.join("downloads").display().to_string();
+    }
+    {
+        let mut wb_b = state_b.workbench.write().unwrap();
+        wb_b.download_dir = data_b.join("downloads").display().to_string();
+    }
+    state_a.persist_workbench()?;
+    state_b.persist_workbench()?;
+
+    let node_a = state_a
+        .sync
+        .ensure_started(state_a.clone(), emitter_a, Some(true))
+        .await?;
+    let node_b = state_b
+        .sync
+        .ensure_started(state_b.clone(), emitter_b, Some(true))
+        .await?;
+
+    let sess = node_a.start_pairing_session()?;
+    let addr_a = node_a.local_endpoint_addr();
+    let addrs_a: Vec<String> = addr_a.ip_addrs().map(ToString::to_string).collect();
+    let addrs_b: Vec<String> = node_b
+        .local_endpoint_addr()
+        .ip_addrs()
+        .map(ToString::to_string)
+        .collect();
+
+    let ep_b = node_b.endpoint().clone();
+    let addr_a_pair = addr_a.clone();
+    let pair_handle = tokio::spawn(async move {
+        client_pair(
+            &ep_b,
+            addr_a_pair,
+            &PairRequest {
+                code: sess.code,
+                name: "OPPO Find X8 (Phase2)".into(),
+                platform: "android".into(),
+                relay_url: None,
+                addrs: addrs_b,
+            },
+        )
+        .await
+    });
+    let req_id = loop {
+        if let Some(first) = state_a.sync.list_pending_pair_requests().first() {
+            break first.request_id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    state_a.sync.respond_pair_request(&req_id, true)?;
+    assert!(pair_handle.await.unwrap()?.ok);
+
+    // Mutually trust A on B (with A's direct addresses) so B accepts A's dialbacks over /blob/1 & /rpc/1
+    node_b.upsert_trusted_peer(TrustedPeer {
+        node_id: node_a.node_id().to_string(),
+        name: "LumaBrowse Desktop".into(),
+        platform: "windows".into(),
+        paired_at_ms: now_ms(),
+        last_seen_ms: now_ms(),
+        relay_url: None,
+        direct_addrs: addrs_a,
+    })?;
+
+    Ok((state_a, node_a, state_b, node_b))
+}
+
+#[tokio::test]
+async fn two_node_iroh_phase2_remote_download_submit_status_and_blob_pull_sha256_match()
+-> SyncResult<()> {
+    let base_dir =
+        std::env::temp_dir().join(format!("lumabrowse-p2-remote-dl-{}", uuid::Uuid::new_v4()));
+    let (state_a, node_a, state_b, node_b) =
+        start_mutually_paired_nodes(&base_dir, None, None).await?;
+    let host_addr = node_a.local_endpoint_addr();
+
+    let synced_uuid = {
+        let mut lib = state_a.library.write().unwrap();
+        lib.profiles[0].sync_to_phone = true;
+        lib.profiles[0].config.proxy.clear();
+        lib.profiles[0].sync_uuid.clone()
+    };
+
+    // Real loopback HTTP file server serving 196 KiB deterministic payload
+    let file_bytes: Vec<u8> = (0..(196 * 1024usize))
+        .map(|i| ((i.wrapping_mul(17) + 43) & 0xff) as u8)
+        .collect();
+    let expected_src = base_dir.join("expected.bin");
+    fs::write(&expected_src, &file_bytes)?;
+    let (_, expected_sha256) = compute_file_sha256(&expected_src)?;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    let served_bytes = file_bytes.clone();
+    std::thread::spawn(move || {
+        for stream_res in listener.incoming().take(2) {
+            let Ok(mut stream) = stream_res else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"remote-asset.bin\"\r\nConnection: close\r\n\r\n",
+                served_bytes.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&served_bytes);
+            let _ = stream.flush();
+        }
+    });
+
+    // 1. Cloud share page (non-direct) returns clean structured error (never panics!)
+    let share_err = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "dl-share-err".into(),
+            method: "download.submit".into(),
+            params: json!({
+                "kind": "cloud",
+                "rawText": "链接：https://pan.baidu.com/s/1AbCdEfGhIjK 提取码：xy9z",
+                "syncUuid": "",
+                "quality": "",
+                "autoPullBack": false
+            }),
+        },
+    )
+    .await?;
+    assert!(!share_err.ok);
+    assert_eq!(
+        share_err.error.as_ref().map(|e| e.code.as_str()),
+        Some("direct_url_required")
+    );
+
+    // 2. Submit real HTTP direct download from Phone -> Desktop!
+    let submit_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "dl-submit-1".into(),
+            method: "download.submit".into(),
+            params: json!({
+                "kind": "cloud",
+                "rawText": format!("帮我高速代下 http://127.0.0.1:{port}/remote-asset.bin 谢谢"),
+                "syncUuid": synced_uuid,
+                "quality": "",
+                "autoPullBack": true
+            }),
+        },
+    )
+    .await?;
+    assert!(
+        submit_resp.ok,
+        "download.submit failed: {:?}",
+        submit_resp.error
+    );
+    let submit_res = submit_resp.result.unwrap();
+    let task_id = submit_res["taskId"].as_str().unwrap().to_owned();
+    assert!(!task_id.is_empty());
+
+    // 3. Poll `download.status` until status == "completed" and valid `blobTicketId` + `sha256` appear!
+    let (blob_ticket_id, server_sha256, file_name) = {
+        let mut found = None;
+        for _ in 0..80 {
+            let st_resp = client_rpc_call(
+                node_b.endpoint(),
+                host_addr.clone(),
+                &RpcRequest {
+                    id: "dl-status-poll".into(),
+                    method: "download.status".into(),
+                    params: json!({ "taskId": task_id, "limit": 20 }),
+                },
+            )
+            .await?;
+            assert!(st_resp.ok);
+            let tasks = st_resp.result.unwrap()["tasks"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(tasks.len(), 1);
+            let t = &tasks[0];
+            assert_eq!(t["syncUuid"], synced_uuid);
+            if t["status"] == "completed" {
+                found = Some((
+                    t["blobTicketId"].as_str().unwrap_or("").to_owned(),
+                    t["sha256"].as_str().unwrap_or("").to_owned(),
+                    t["fileName"].as_str().unwrap_or("").to_owned(),
+                ));
+                break;
+            }
+            if t["status"] == "failed" {
+                panic!("remote download failed unexpectedly: {t}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        found.expect("remote download should complete within 4s")
+    };
+
+    assert!(
+        !blob_ticket_id.is_empty(),
+        "completed task must mint blobTicketId"
+    );
+    assert_eq!(server_sha256, expected_sha256);
+    assert_eq!(file_name, "remote-asset.bin");
+
+    // 4. Phone pulls the finished file over `/lumapocket/blob/1` and verifies 100% SHA-256 match!
+    let phone_dl_dir = base_dir.join("phone-downloads");
+    let pulled = pull_blob_from_peer(
+        node_b.endpoint(),
+        host_addr,
+        &blob_ticket_id,
+        &phone_dl_dir,
+        &file_name,
+        Some(&server_sha256),
+        None,
+        |_| {},
+    )
+    .await?;
+    assert_eq!(pulled.sha256, expected_sha256);
+    assert_eq!(pulled.size_bytes as usize, file_bytes.len());
+    assert_eq!(fs::read(&pulled.saved_path)?, file_bytes);
+
+    state_a.sync.stop().await;
+    state_b.sync.stop().await;
+    drop(node_a);
+    drop(node_b);
+    let _ = fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_node_iroh_phase2_file_offer_auto_pull_sanitization_isolation_and_tamper_rejection()
+-> SyncResult<()> {
+    let base_dir =
+        std::env::temp_dir().join(format!("lumabrowse-p2-file-offer-{}", uuid::Uuid::new_v4()));
+    let events_a: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_sink = events_a.clone();
+    let emitter_a = Arc::new(move |ev: &str, payload: serde_json::Value| {
+        if let Ok(mut list) = events_sink.lock() {
+            list.push((ev.to_owned(), payload));
+        }
+    });
+
+    let (state_a, node_a, state_b, node_b) =
+        start_mutually_paired_nodes(&base_dir, Some(emitter_a), None).await?;
+    let host_addr = node_a.local_endpoint_addr();
+
+    let synced_uuid = {
+        let mut lib = state_a.library.write().unwrap();
+        lib.profiles[0].sync_to_phone = true;
+        lib.profiles[0].sync_uuid.clone()
+    };
+
+    // Prepare a real file on Phone (Node B)
+    let phone_src_dir = base_dir.join("phone-src");
+    fs::create_dir_all(&phone_src_dir)?;
+    let payload: Vec<u8> = (0..(140 * 1024usize))
+        .map(|i| ((i.wrapping_mul(13) ^ 0x5A) & 0xff) as u8)
+        .collect();
+    let phone_file = phone_src_dir.join("airdrop-deck.pdf");
+    fs::write(&phone_file, &payload)?;
+
+    // Mint a ticket on Phone (Node B) bound strictly to Desktop (Node A)
+    let ticket_ok = state_b
+        .sync
+        .blob_tickets()
+        .mint_ticket(&node_a.node_id().to_string(), &phone_file)?;
+
+    // 1. Send `file.offer` with path-traversal filename `../../evil.exe` -> MUST sanitize to `evil.exe`
+    //    inside profile-isolated `<data_dir>/transfers/<syncUuid>/`!
+    let offer_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "offer-traversal-1".into(),
+            method: "file.offer".into(),
+            params: json!({
+                "ticketId": ticket_ok.ticket_id,
+                "fileName": "../../evil.exe",
+                "sizeBytes": ticket_ok.size_bytes,
+                "sha256": ticket_ok.sha256,
+                "mime": "application/octet-stream",
+                "targetScope": synced_uuid,
+            }),
+        },
+    )
+    .await?;
+    assert!(offer_resp.ok, "file.offer failed: {:?}", offer_resp.error);
+    let offer_res = offer_resp.result.unwrap();
+    assert_eq!(offer_res["accepted"], true);
+    assert_eq!(offer_res["autoPullStarted"], true);
+    assert_eq!(offer_res["savedName"], "evil.exe");
+
+    // Wait for Desktop auto-pull to complete and emit `sync-file-received`!
+    let isolated_dir = base_dir.join("data-a").join("transfers").join(&synced_uuid);
+    let expected_saved = isolated_dir.join("evil.exe");
+    for _ in 0..80 {
+        if expected_saved.is_file() {
+            let received = events_a
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(e, _)| e == "sync-file-received");
+            if received {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        expected_saved.is_file(),
+        "sanitized file must be saved strictly inside <data_dir>/transfers/<syncUuid>/evil.exe"
+    );
+    assert!(
+        !base_dir.join("data-a").join("evil.exe").exists(),
+        "path traversal MUST NOT escape isolated destination dir"
+    );
+    let (_, actual_sha) = compute_file_sha256(&expected_saved)?;
+    assert_eq!(actual_sha, ticket_ok.sha256);
+
+    // 2. Tampered SHA-256 in `file.offer` -> Desktop MUST reject, delete `.luma.part`, and mark transfer failed!
+    let bad_sha = "0000000000000000000000000000000000000000000000000000000000000000";
+    let tamper_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr,
+        &RpcRequest {
+            id: "offer-tamper-2".into(),
+            method: "file.offer".into(),
+            params: json!({
+                "ticketId": ticket_ok.ticket_id,
+                "fileName": "tampered.bin",
+                "sizeBytes": ticket_ok.size_bytes,
+                "sha256": bad_sha,
+                "mime": "application/octet-stream",
+                "targetScope": "workbench",
+            }),
+        },
+    )
+    .await?;
+    assert!(tamper_resp.ok);
+
+    let dl_dir = base_dir.join("data-a").join("downloads");
+    let mut marked_failed = false;
+    for _ in 0..80 {
+        let is_failed = {
+            let wb = state_a.workbench.read().unwrap();
+            wb.transfer_history
+                .iter()
+                .any(|t| t.file_name == "tampered.bin" && t.status == "failed")
+        };
+        if is_failed {
+            marked_failed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        marked_failed,
+        "tampered SHA-256 offer MUST mark transfer failed"
+    );
+    assert!(
+        !dl_dir.join("tampered.bin").exists(),
+        "tampered file must never be finalized"
+    );
+    assert!(
+        !dl_dir.join("tampered.bin.luma.part").exists(),
+        "tampered transfer MUST delete .luma.part"
+    );
+
+    state_a.sync.stop().await;
+    state_b.sync.stop().await;
+    drop(node_a);
+    drop(node_b);
+    let _ = fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_node_iroh_phase2_workbench_sync_bidirectional_conflict_and_tombstones()
+-> SyncResult<()> {
+    let base_dir =
+        std::env::temp_dir().join(format!("lumabrowse-p2-wb-sync-{}", uuid::Uuid::new_v4()));
+    let events_a: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let ev_sink = events_a.clone();
+    let emitter_a = Arc::new(move |ev: &str, _payload: serde_json::Value| {
+        if let Ok(mut set) = ev_sink.lock() {
+            set.insert(ev.to_owned());
+        }
+    });
+
+    let (state_a, node_a, state_b, node_b) =
+        start_mutually_paired_nodes(&base_dir, Some(emitter_a), None).await?;
+    let host_addr = node_a.local_endpoint_addr();
+
+    // Seed an existing sticky-note widget on Desktop
+    {
+        let mut wb = state_a.workbench.write().unwrap();
+        wb.canvas_layout = json!({
+            "version": 1,
+            "activeBoardId": "board-main",
+            "boards": [{
+                "id": "board-main",
+                "name": "主桌面",
+                "wallpaper": "dots",
+                "widgets": [{
+                    "id": "memo-rpc-shared",
+                    "type": "sticky-note",
+                    "title": "项目里程碑",
+                    "size": "S",
+                    "tone": "amber",
+                    "noteContent": "桌面端笔记：准备发布 v3.3.0"
+                }]
+            }]
+        });
+    }
+    state_a.persist_workbench()?;
+
+    let newer_ts = now_ms() + 120_000;
+    let wb_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "wb-sync-1".into(),
+            method: "workbench.sync".into(),
+            params: json!({
+                "memos": [
+                    SyncedMemo {
+                        id: "memo-rpc-shared".into(),
+                        title: "项目里程碑".into(),
+                        content: "手机端笔记：已完成工作台同步".into(),
+                        items: vec![SyncedMemoCheckItem {
+                            id: "chk-a".into(),
+                            text: "核对双端字段名".into(),
+                            done: true,
+                        }],
+                        updated_at_ms: newer_ts,
+                        deleted: false,
+                    }
+                ],
+                "cloudBookmarks": [
+                    SyncedCloudBookmark {
+                        id: "cbm-rpc-1".into(),
+                        title: "夸克资料合集".into(),
+                        provider_id: "quark".into(),
+                        provider_name: "夸克网盘".into(),
+                        clean_url: "https://pan.quark.cn/s/p2sync".into(),
+                        extract_code: "6688".into(),
+                        note: "phone bookmark".into(),
+                        updated_at_ms: newer_ts,
+                        deleted: false,
+                    }
+                ],
+                "webTools": [
+                    SyncedWebTool {
+                        id: "tool.p2-ai".into(),
+                        title: "AI 科研台".into(),
+                        url: "https://example.com/ai".into(),
+                        description: "跨端同步工具".into(),
+                        accent_hex: "#7C3AED".into(),
+                        icon: "sparkles".into(),
+                        updated_at_ms: newer_ts,
+                        deleted: false,
+                    }
+                ]
+            }),
+        },
+    )
+    .await?;
+    assert!(wb_resp.ok, "workbench.sync failed: {:?}", wb_resp.error);
+    let parsed: WorkbenchSyncResponse = serde_json::from_value(wb_resp.result.unwrap())?;
+    assert_eq!(parsed.stats.memos_merged, 1);
+    assert_eq!(parsed.stats.bookmarks_merged, 1);
+    assert_eq!(parsed.stats.tools_merged, 1);
+
+    // Conflict copy preserved + checklist items preserved!
+    assert!(
+        parsed
+            .memos
+            .iter()
+            .any(|m| m.title.contains("（冲突副本）") && m.content.contains("桌面端笔记"))
+    );
+    let shared = parsed
+        .memos
+        .iter()
+        .find(|m| m.id == "memo-rpc-shared")
+        .unwrap();
+    assert_eq!(shared.items.len(), 1);
+    assert_eq!(shared.items[0].text, "核对双端字段名");
+    assert!(events_a.lock().unwrap().contains("sync-workbench-updated"));
+    assert!(events_a.lock().unwrap().contains("state-changed"));
+
+    // Tombstone deletion of bookmark & tool + anti-resurrection check
+    let del_ts = newer_ts + 50_000;
+    let del_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr,
+        &RpcRequest {
+            id: "wb-sync-del".into(),
+            method: "workbench.sync".into(),
+            params: json!({
+                "memos": [],
+                "cloudBookmarks": [{
+                    "id": "cbm-rpc-1",
+                    "updatedAtMs": del_ts,
+                    "deleted": true
+                }],
+                "webTools": [{
+                    "id": "tool.p2-ai",
+                    "updatedAtMs": del_ts,
+                    "deleted": true
+                }]
+            }),
+        },
+    )
+    .await?;
+    assert!(del_resp.ok);
+    {
+        let wb = state_a.workbench.read().unwrap();
+        assert!(!wb.cloud_bookmarks.iter().any(|b| b.id == "cbm-rpc-1"));
+        assert!(!wb.custom_plugins.iter().any(|p| p.id == "tool.p2-ai"));
+    }
+
+    state_a.sync.stop().await;
+    state_b.sync.stop().await;
+    drop(node_a);
+    drop(node_b);
+    let _ = fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_node_iroh_phase2_inbox_scoped_anti_collision_and_clipboard_delivery() -> SyncResult<()>
+{
+    let base_dir =
+        std::env::temp_dir().join(format!("lumabrowse-p2-inbox-{}", uuid::Uuid::new_v4()));
+    let received_events: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = received_events.clone();
+    let emitter_a = Arc::new(move |ev: &str, payload: serde_json::Value| {
+        if ev == "sync-inbox-received"
+            && let Ok(mut list) = sink.lock()
+        {
+            list.push(payload);
+        }
+    });
+
+    let (state_a, node_a, state_b, node_b) =
+        start_mutually_paired_nodes(&base_dir, Some(emitter_a), None).await?;
+    let host_addr = node_a.local_endpoint_addr();
+
+    let (profile_id, profile_name, synced_uuid) = {
+        let mut lib = state_a.library.write().unwrap();
+        lib.profiles[0].config.name = "跨境美区店铺-01".into();
+        lib.profiles[0].sync_to_phone = true;
+        (
+            lib.profiles[0].id,
+            lib.profiles[0].config.name.clone(),
+            lib.profiles[0].sync_uuid.clone(),
+        )
+    };
+
+    // 1. Scoped delivery (`scope = <syncUuid>`) -> MUST NEVER write Windows clipboard (`clipboard_written == false`)!
+    let scoped_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "inbox-scoped-1".into(),
+            method: "inbox.send".into(),
+            params: json!({
+                "id": "msg-scoped-1",
+                "scope": synced_uuid,
+                "kind": "totp",
+                "content": "849201",
+                "title": "Amazon 2FA 验证码",
+                "createdAtMs": now_ms(),
+            }),
+        },
+    )
+    .await?;
+    assert!(scoped_resp.ok);
+    let s_res = scoped_resp.result.unwrap();
+    assert_eq!(s_res["delivered"], true);
+    assert_eq!(s_res["scope"], synced_uuid);
+
+    // 2. Global clipboard delivery (`scope = "clipboard"`)
+    let clip_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &RpcRequest {
+            id: "inbox-clip-2".into(),
+            method: "inbox.send".into(),
+            params: json!({
+                "id": "msg-clip-2",
+                "scope": "clipboard",
+                "kind": "url",
+                "content": "https://example.com/shared-article",
+                "title": "手机剪贴板链接",
+                "createdAtMs": now_ms(),
+            }),
+        },
+    )
+    .await?;
+    assert!(clip_resp.ok);
+    assert_eq!(clip_resp.result.unwrap()["scope"], "clipboard");
+
+    // 3. Oversized payload (> 64 KiB) MUST be rejected!
+    let huge = "A".repeat(65 * 1024);
+    let huge_resp = client_rpc_call(
+        node_b.endpoint(),
+        host_addr,
+        &RpcRequest {
+            id: "inbox-huge-3".into(),
+            method: "inbox.send".into(),
+            params: json!({
+                "id": "msg-huge-3",
+                "scope": "clipboard",
+                "kind": "text",
+                "content": huge,
+                "title": "Too Big",
+                "createdAtMs": now_ms(),
+            }),
+        },
+    )
+    .await?;
+    assert!(!huge_resp.ok);
+    assert_eq!(
+        huge_resp.error.as_ref().map(|e| e.code.as_str()),
+        Some("payload_too_large")
+    );
+
+    // Verify bounded in-memory ring + anti-collision invariants + zero secret leak in activity logs!
+    let inbox = state_a.sync.list_inbox();
+    assert_eq!(inbox.len(), 2);
+    let scoped_item = inbox.iter().find(|i| i.id == "msg-scoped-1").unwrap();
+    assert!(!scoped_item.clipboard_written);
+    assert_eq!(scoped_item.profile_id, Some(profile_id));
+    assert_eq!(scoped_item.profile_name, profile_name);
+    assert_eq!(scoped_item.content, "849201");
+
+    let clip_item = inbox.iter().find(|i| i.id == "msg-clip-2").unwrap();
+    assert_eq!(clip_item.scope, "clipboard");
+    assert!(!clip_item.clipboard_written);
+
+    // TOTP content MUST NEVER appear in activity logs!
+    {
+        let acts = state_a.activities.lock().unwrap();
+        assert!(
+            acts.iter()
+                .all(|a| !a.message.contains("849201") && !a.detail.contains("849201")),
+            "TOTP code MUST NEVER leak into activity logs"
+        );
+    }
+    assert_eq!(received_events.lock().unwrap().len(), 2);
+    assert!(state_a.sync.dismiss_inbox_item("msg-scoped-1"));
+    assert_eq!(state_a.sync.list_inbox().len(), 1);
+
+    state_a.sync.stop().await;
+    state_b.sync.stop().await;
+    drop(node_a);
+    drop(node_b);
+    let _ = fs::remove_dir_all(&base_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_node_iroh_phase2_tabs_list_and_remote_tab_aggregation() -> SyncResult<()> {
+    let base_dir =
+        std::env::temp_dir().join(format!("lumabrowse-p2-tabs-list-{}", uuid::Uuid::new_v4()));
+    let (state_a, node_a, state_b, node_b) =
+        start_mutually_paired_nodes(&base_dir, None, None).await?;
+
+    // On Peer B, create 1 synced profile + 1 non-synced profile and attach mock LiveBrowser sessions
+    let (synced_pid, synced_uuid, unsynced_pid) = {
+        let mut lib_b = state_b.library.write().unwrap();
+        let pid1 = lib_b.profiles[0].id;
+        lib_b.profiles[0].config.name = "手机互通主力窗".into();
+        lib_b.profiles[0].sync_to_phone = true;
+        let uuid1 = lib_b.profiles[0].sync_uuid.clone();
+
+        let ids = lib_b
+            .save_profile(
+                0,
+                ProfileConfig {
+                    name: "本地私密窗".into(),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        (pid1, uuid1, ids[0])
+    };
+
+    // Populate live session tabs (including filtered dashboard/devtools/extension/about:blank URLs!)
+    {
+        let mut sessions = state_b.sessions.lock().unwrap();
+        sessions.insert(
+            synced_pid,
+            Arc::new(LiveBrowser {
+                profile_id: synced_pid,
+                engine_family: "chromium".into(),
+                engine_label: "Chromium".into(),
+                pid: 99991,
+                cdp_port: None,
+                bridge: None,
+                alive: Arc::new(AtomicBool::new(true)),
+                control: Mutex::new(None),
+                tabs: Mutex::new(vec![
+                    CdpTarget {
+                        id: "t-dash".into(),
+                        title: "Luma Dashboard".into(),
+                        url: "http://127.0.0.1:45123/dashboard.html?token=abc".into(),
+                        ws_url: String::new(),
+                    },
+                    CdpTarget {
+                        id: "t-dev".into(),
+                        title: "DevTools".into(),
+                        url: "devtools://devtools/bundled/inspector.html".into(),
+                        ws_url: String::new(),
+                    },
+                    CdpTarget {
+                        id: "t-ext".into(),
+                        title: "Ext".into(),
+                        url: "chrome-extension://abcdef/popup.html".into(),
+                        ws_url: String::new(),
+                    },
+                    CdpTarget {
+                        id: "t-blank".into(),
+                        title: "Blank".into(),
+                        url: "about:blank".into(),
+                        ws_url: String::new(),
+                    },
+                    CdpTarget {
+                        id: "t-real-1".into(),
+                        title: "Amazon Seller Central".into(),
+                        url: "https://sellercentral.amazon.com/orders".into(),
+                        ws_url: String::new(),
+                    },
+                    CdpTarget {
+                        id: "t-real-2".into(),
+                        title: "Stripe Dashboard".into(),
+                        url: "https://dashboard.stripe.com/payments".into(),
+                        ws_url: String::new(),
+                    },
+                ]),
+                started_at: now(),
+                launch_ms: AtomicU64::new(120),
+            }),
+        );
+        sessions.insert(
+            unsynced_pid,
+            Arc::new(LiveBrowser {
+                profile_id: unsynced_pid,
+                engine_family: "chromium".into(),
+                engine_label: "Chromium".into(),
+                pid: 99992,
+                cdp_port: None,
+                bridge: None,
+                alive: Arc::new(AtomicBool::new(true)),
+                control: Mutex::new(None),
+                tabs: Mutex::new(vec![CdpTarget {
+                    id: "t-secret".into(),
+                    title: "Private Local Tab".into(),
+                    url: "https://private.internal.example/".into(),
+                    ws_url: String::new(),
+                }]),
+                started_at: now(),
+                launch_ms: AtomicU64::new(100),
+            }),
+        );
+    }
+
+    // Desktop Node A aggregates live remote tabs from paired Peer B via `fetch_remote_tabs_from_peers`!
+    let remote_tabs = fetch_remote_tabs_from_peers(&node_a).await;
+    assert_eq!(
+        remote_tabs.len(),
+        2,
+        "must filter out dashboard/devtools/extension/about:blank AND unsynced profiles: {remote_tabs:?}"
+    );
+    assert_eq!(remote_tabs[0].peer_node_id, node_b.node_id().to_string());
+    assert_eq!(remote_tabs[0].sync_uuid, synced_uuid);
+    assert_eq!(remote_tabs[0].env_name, "手机互通主力窗");
+    assert_eq!(remote_tabs[0].title, "Amazon Seller Central");
+    assert_eq!(
+        remote_tabs[0].url,
+        "https://sellercentral.amazon.com/orders"
+    );
+    assert!(remote_tabs[0].active);
+    assert_eq!(remote_tabs[1].title, "Stripe Dashboard");
+    assert!(!remote_tabs[1].active);
+
+    // Clear mock sessions before shutdown so Drop doesn't try to kill fake PIDs
+    state_b.sessions.lock().unwrap().clear();
+
+    state_a.sync.stop().await;
+    state_b.sync.stop().await;
+    drop(node_a);
+    drop(node_b);
+    let _ = fs::remove_dir_all(&base_dir);
     Ok(())
 }

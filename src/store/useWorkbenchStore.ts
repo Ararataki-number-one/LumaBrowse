@@ -25,7 +25,7 @@ export interface WorkbenchStoreState {
   transferDrawerOpen: boolean;
 
   subscribeEvents: () => Promise<UnlistenFn>;
-  loadOverview: (silent?: boolean) => Promise<WorkbenchOverview | null>;
+  loadOverview: (silent?: boolean, forceCanvasSync?: boolean) => Promise<WorkbenchOverview | null>;
   refreshMediaEngine: () => Promise<MediaEngineStatus | null>;
   setTransferDrawerOpen: (open: boolean) => void;
 
@@ -123,13 +123,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     };
   },
 
-  loadOverview: async (silent = false) => {
+  loadOverview: async (silent = false, forceCanvasSync = false) => {
     if (!silent) set({ loading: true, error: null });
     try {
       const data = await api.getWorkbenchState();
       if (data) {
         syncBootstrapPlugins(data.plugins);
-        useWorkbenchCanvasStore.getState().hydrateFromBackend(data.canvasLayout);
+        useWorkbenchCanvasStore.getState().hydrateFromBackend(data.canvasLayout, forceCanvasSync);
         set({ overview: data, loading: false, error: null });
       }
       return data ?? null;

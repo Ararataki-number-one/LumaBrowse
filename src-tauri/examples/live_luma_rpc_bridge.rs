@@ -1,11 +1,13 @@
-//! Live Windows LumaBrowse ↔ Android PocketChat Joint Acceptance RPC & `.lpenv` Bridge.
+//! Live Windows LumaBrowse ↔ Android PocketChat Joint Acceptance RPC, Blob & `.lpenv` Bridge.
 //!
 //! Compact, self-contained CLI harness backed by the real production `AppState` + `SyncManager`
-//! (`build_phase1_rpc_handler` + `ProxyTunnelService` + `TrustGateHook` + `age 0.13` `.lpenv`).
+//! (Phase 1 + Phase 2 `/lumapocket/rpc/1`, `/lumapocket/proxy/1`, `/lumapocket/blob/1`,
+//! `TrustGateHook`, and `age 0.13` `.lpenv`).
 //!
 //! Usage:
-//!   # 1. Start live Iroh RPC + Proxy Tunnel bridge (prints one-line ready JSON to stdout):
-//!   live_luma_rpc_bridge [--data-dir <path>] [--seed-demo] [--proxy <url>]
+//!   # 1. Start live Iroh RPC + Proxy Tunnel + Blob Transfer bridge (prints one-line ready JSON to stdout):
+//!   live_luma_rpc_bridge [--data-dir <path>] [--seed-demo] [--seed-workbench] [--proxy <url>]
+//!                        [--serve-blob <file>] [--offer-file <file>]
 //!                        [--auto-approve-pair] [--local-only]
 //!
 //!   # 2. Export standard age v1 `.lpenv` bundle and exit 0:
@@ -27,18 +29,23 @@ use lumabrowse_lib::core::model::{BookmarkItem, now, now_ms};
 use lumabrowse_lib::core::state::AppState;
 use lumabrowse_lib::core::storage::atomic_write;
 use lumabrowse_lib::sync::SyncEventEmitter;
-use lumabrowse_lib::sync::node::SyncResult;
+use lumabrowse_lib::sync::blob::{compute_file_sha256, sanitize_received_filename};
+use lumabrowse_lib::sync::node::{RpcRequest, SyncResult, client_rpc_call};
 use lumabrowse_lib::sync::payload::{
     BUNDLE_SCHEMA_V2, LpenvBundle, PullModules, build_env_payload, commit_lpenv_bundle,
     decrypt_lpenv_bundle, encrypt_lpenv_bundle, preview_lpenv_bundle,
 };
 use lumabrowse_lib::sync::rpc::{apply_cookies_to_profile, harvest_profile_cookies_and_tabs};
+use lumabrowse_lib::sync::workbench_sync::seed_demo_workbench;
 use serde_json::{Value, json};
 
 #[derive(Debug, Default)]
 struct CliArgs {
     data_dir: Option<PathBuf>,
     seed_demo: bool,
+    seed_workbench: bool,
+    serve_blob: Option<PathBuf>,
+    offer_file: Option<PathBuf>,
     proxy: Option<String>,
     auto_approve_pair: bool,
     local_only: bool,
@@ -67,6 +74,20 @@ fn parse_args() -> Result<CliArgs, String> {
             "--seed-demo" => {
                 cfg.seed_demo = true;
                 i += 1;
+            }
+            "--seed-workbench" => {
+                cfg.seed_workbench = true;
+                i += 1;
+            }
+            "--serve-blob" => {
+                let val = args.get(i + 1).ok_or("missing value for --serve-blob")?;
+                cfg.serve_blob = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--offer-file" => {
+                let val = args.get(i + 1).ok_or("missing value for --offer-file")?;
+                cfg.offer_file = Some(PathBuf::from(val));
+                i += 2;
             }
             "--proxy" => {
                 let val = args.get(i + 1).ok_or("missing value for --proxy")?;
@@ -113,6 +134,9 @@ fn print_usage() {
          Options:\n\
            --data-dir <path>           Isolated data directory (defaults to a fresh temp dir)\n\
            --seed-demo                 Seed a synced profile with Cookie + Vault 2FA + Bookmarks\n\
+           --seed-workbench            Seed a sample Bento sticky-note memo + cloud bookmark + web tool\n\
+           --serve-blob <file_path>    Pre-validate a file and auto-mint a /lumapocket/blob/1 ticket on pair\n\
+           --offer-file <file_path>    Auto-mint a blob ticket and send file.offer to peer upon pairing\n\
            --proxy <url>               Optional proxy URL attached to the seeded profile\n\
            --auto-approve-pair         Auto-approve valid pairing codes on /lumapocket/pair/1\n\
            --local-only                Bind 127.0.0.1:0 offline (default: false -> LAN + N0 relay)\n\
@@ -329,6 +353,7 @@ fn run_import_lpenv(state: &AppState, in_path: &Path, passphrase: Option<&str>) 
 fn spawn_stdin_shutdown_watcher(
     state: Arc<AppState>,
     auto_approve: bool,
+    rt_handle: tokio::runtime::Handle,
 ) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     std::thread::Builder::new()
@@ -355,6 +380,47 @@ fn spawn_stdin_shutdown_watcher(
                                 let _ = state.sync.respond_pair_request(req_id.trim(), false);
                             }
                         }
+                        if let Some(rest) = trimmed.strip_prefix("mint-blob ") {
+                            let mut parts = rest.trim().splitn(2, ' ');
+                            if let (Some(peer_id), Some(file_p)) = (parts.next(), parts.next()) {
+                                match state
+                                    .sync
+                                    .blob_tickets()
+                                    .mint_ticket(peer_id.trim(), Path::new(file_p.trim()))
+                                {
+                                    Ok(t) => eprintln!(
+                                        "[live_luma_rpc_bridge] blob-ticket {}",
+                                        json!({
+                                            "ticketId": t.ticket_id,
+                                            "peerNodeId": t.allowed_peer_node_id,
+                                            "fileName": t.file_name,
+                                            "sizeBytes": t.size_bytes,
+                                            "sha256": t.sha256,
+                                            "mime": t.mime,
+                                        })
+                                    ),
+                                    Err(e) => {
+                                        eprintln!("[live_luma_rpc_bridge] mint-blob error: {e}")
+                                    }
+                                }
+                            }
+                        } else if let Some(rest) = trimmed.strip_prefix("offer ") {
+                            let mut parts = rest.trim().splitn(3, ' ');
+                            if let (Some(peer_id), Some(file_p)) = (parts.next(), parts.next()) {
+                                let scope = parts.next().unwrap_or("workbench").trim().to_owned();
+                                let peer_id = peer_id.trim().to_owned();
+                                let file_path = PathBuf::from(file_p.trim());
+                                let st = state.clone();
+                                rt_handle.spawn(async move {
+                                    if let Err(e) =
+                                        send_file_offer_helper(&st, &peer_id, &file_path, &scope)
+                                            .await
+                                    {
+                                        eprintln!("[live_luma_rpc_bridge] offer error: {e}");
+                                    }
+                                });
+                            }
+                        }
                     }
                     Err(_) => break,
                 }
@@ -363,6 +429,54 @@ fn spawn_stdin_shutdown_watcher(
         })
         .ok();
     rx
+}
+
+async fn send_file_offer_helper(
+    state: &AppState,
+    peer_node_id: &str,
+    file_path: &Path,
+    target_scope: &str,
+) -> SyncResult<()> {
+    let Some(node) = state.sync.current_node() else {
+        return Err("sync node not running".into());
+    };
+    let peer_addr = state.sync.resolve_peer_addr(peer_node_id).await?;
+    let ticket = state
+        .sync
+        .blob_tickets()
+        .mint_ticket(&peer_addr.id.to_string(), file_path)?;
+    let req = RpcRequest {
+        id: format!("bridge-offer-{}", uuid::Uuid::new_v4()),
+        method: "file.offer".to_owned(),
+        params: json!({
+            "ticketId": ticket.ticket_id,
+            "fileName": ticket.file_name,
+            "sizeBytes": ticket.size_bytes,
+            "sha256": ticket.sha256,
+            "mime": ticket.mime,
+            "targetScope": target_scope,
+        }),
+    };
+    let resp = tokio::time::timeout(
+        Duration::from_secs(20),
+        client_rpc_call(node.endpoint(), peer_addr, &req),
+    )
+    .await
+    .map_err(|_| "file.offer timed out")??;
+    eprintln!(
+        "[live_luma_rpc_bridge] file-offer-sent {}",
+        json!({
+            "peerNodeId": peer_node_id,
+            "ticketId": ticket.ticket_id,
+            "fileName": ticket.file_name,
+            "sizeBytes": ticket.size_bytes,
+            "sha256": ticket.sha256,
+            "ok": resp.ok,
+            "result": resp.result,
+            "error": resp.error,
+        })
+    );
+    Ok(())
 }
 
 #[tokio::main]
@@ -395,6 +509,32 @@ async fn main() -> SyncResult<()> {
         find_primary_sync_uuid(&state)
     };
 
+    if cfg.seed_workbench {
+        seed_demo_workbench(&state)?;
+    }
+
+    let serve_blob_info = if let Some(ref p) = cfg.serve_blob {
+        let (sz, sha) = compute_file_sha256(p)?;
+        let fname = sanitize_received_filename(
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("shared-file.bin"),
+        );
+        Some(json!({
+            "filePath": p.to_string_lossy(),
+            "fileName": fname,
+            "sizeBytes": sz,
+            "sha256": sha,
+        }))
+    } else {
+        None
+    };
+
+    if let Some(ref p) = cfg.offer_file {
+        // Pre-validate --offer-file before printing ready JSON
+        let _ = compute_file_sha256(p)?;
+    }
+
     // Offline .lpenv export mode
     if let Some(ref out_path) = cfg.export_lpenv {
         let res = run_export_lpenv(&state, out_path, cfg.passphrase.as_deref(), cfg.armored);
@@ -413,13 +553,22 @@ async fn main() -> SyncResult<()> {
         return res;
     }
 
-    // Live Iroh QUIC RPC + Proxy Tunnel bridge mode
+    // Live Iroh QUIC RPC + Proxy Tunnel + Blob Transfer bridge mode
     let state_for_emit = state.clone();
     let auto_approve = cfg.auto_approve_pair;
+    let serve_blob_for_pair = cfg.serve_blob.clone();
+    let offer_file_for_pair = cfg.offer_file.clone();
+    let rt_handle = tokio::runtime::Handle::current();
+    let rt_for_emit = rt_handle.clone();
     let emitter: SyncEventEmitter = Arc::new(move |event: &str, payload: Value| {
         if event == "sync-pair-request" {
             let req_id = payload
                 .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let peer_node_id = payload
+                .get("nodeId")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
@@ -429,9 +578,53 @@ async fn main() -> SyncResult<()> {
                 .unwrap_or("unknown");
             if auto_approve && !req_id.is_empty() {
                 match state_for_emit.sync.respond_pair_request(&req_id, true) {
-                    Ok(_) => eprintln!(
-                        "[live_luma_rpc_bridge] auto-approved valid pair request id={req_id} device={dev_name}"
-                    ),
+                    Ok(_) => {
+                        eprintln!(
+                            "[live_luma_rpc_bridge] auto-approved valid pair request id={req_id} device={dev_name}"
+                        );
+                        if let Some(ref blob_path) = serve_blob_for_pair
+                            && !peer_node_id.is_empty()
+                        {
+                            match state_for_emit
+                                .sync
+                                .blob_tickets()
+                                .mint_ticket(&peer_node_id, blob_path)
+                            {
+                                Ok(t) => eprintln!(
+                                    "[live_luma_rpc_bridge] blob-ticket {}",
+                                    json!({
+                                        "ticketId": t.ticket_id,
+                                        "peerNodeId": t.allowed_peer_node_id,
+                                        "fileName": t.file_name,
+                                        "sizeBytes": t.size_bytes,
+                                        "sha256": t.sha256,
+                                        "mime": t.mime,
+                                    })
+                                ),
+                                Err(e) => eprintln!(
+                                    "[live_luma_rpc_bridge] failed to mint --serve-blob ticket: {e}"
+                                ),
+                            }
+                        }
+                        if let Some(ref offer_path) = offer_file_for_pair
+                            && !peer_node_id.is_empty()
+                        {
+                            let st = state_for_emit.clone();
+                            let pid = peer_node_id.clone();
+                            let path_clone = offer_path.clone();
+                            rt_for_emit.spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                if let Err(e) =
+                                    send_file_offer_helper(&st, &pid, &path_clone, "workbench")
+                                        .await
+                                {
+                                    eprintln!(
+                                        "[live_luma_rpc_bridge] failed to send --offer-file: {e}"
+                                    );
+                                }
+                            });
+                        }
+                    }
                     Err(e) => eprintln!(
                         "[live_luma_rpc_bridge] failed to auto-approve pair request id={req_id}: {e}"
                     ),
@@ -463,12 +656,15 @@ async fn main() -> SyncResult<()> {
 
     let ready = json!({
         "ready": true,
+        "phase2": true,
         "nodeId": node.node_id().to_string(),
         "pairUri": session.uri,
         "code": session.code,
         "relayUrl": relay_url,
         "addrs": addrs,
         "syncUuid": seeded_uuid,
+        "seededWorkbench": cfg.seed_workbench,
+        "serveBlob": serve_blob_info,
         "dataDir": data_dir.to_string_lossy(),
         "localOnly": cfg.local_only,
         "autoApprovePair": cfg.auto_approve_pair,
@@ -476,7 +672,7 @@ async fn main() -> SyncResult<()> {
     println!("{ready}");
     io::stdout().flush()?;
 
-    let stdin_rx = spawn_stdin_shutdown_watcher(state.clone(), cfg.auto_approve_pair);
+    let stdin_rx = spawn_stdin_shutdown_watcher(state.clone(), cfg.auto_approve_pair, rt_handle);
 
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {

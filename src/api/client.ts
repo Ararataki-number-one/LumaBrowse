@@ -26,6 +26,7 @@ import type {
   EnvMergeSummary,
   ExtensionEntry,
   FingerprintConfig,
+  InboxItem,
   InlineProfileUpdatePayload,
   InstalledKernel,
   IntegrityHealthReport,
@@ -55,13 +56,19 @@ import type {
   ProxyTrafficEvent,
   PruneCachesReport,
   PurgeTrashReport,
+  RemotePeerTab,
   RouteInput,
   RouteView,
   RunningSessionView,
   RunningTabItem,
   StorageUsageReport,
+  SyncFileReceivedEvent,
+  SyncInboxUpdatedEvent,
+  SyncSendFileResult,
+  SyncSendInboxResult,
   SyncStateChangedEvent,
   SyncStatusView,
+  SyncWorkbenchUpdatedEvent,
   ThemeMode,
   TotpPreview,
   TransferRecord,
@@ -69,6 +76,7 @@ import type {
   WindowRectView,
   WorkbenchOverview,
   WorkbenchPluginView,
+  WorkbenchSyncResponse,
   WorkbenchToolProgressEvent,
 } from './types';
 
@@ -473,6 +481,31 @@ export const api = {
       identityX25519: identityX25519 || null,
       selectedUuids,
     }),
+  syncSendFileToPeer: (filePath: string, nodeId: string, targetScope?: string | null) =>
+    tauriInvoke<SyncSendFileResult>('sync_send_file_to_peer', {
+      filePath,
+      nodeId,
+      targetScope: targetScope ?? null,
+    }),
+  syncWorkbenchWithPeer: (nodeId: string) =>
+    tauriInvoke<WorkbenchSyncResponse>('sync_workbench_with_peer', { nodeId }),
+  syncSendInboxToPeer: (
+    nodeId: string,
+    scope: string,
+    kind: string,
+    content: string,
+    title?: string | null
+  ) =>
+    tauriInvoke<SyncSendInboxResult>('sync_send_inbox_to_peer', {
+      nodeId,
+      scope,
+      kind,
+      content,
+      title: title ?? null,
+    }),
+  syncListInbox: () => tauriInvoke<InboxItem[]>('sync_list_inbox'),
+  syncDismissInboxItem: (id: string) => tauriInvoke<boolean>('sync_dismiss_inbox_item', { id }),
+  syncFetchRemoteTabs: () => tauriInvoke<RemotePeerTab[]>('sync_fetch_remote_tabs'),
 
   // Portable In-App Auto-Updater
   updaterGetStatus: () => tauriInvoke<AppUpdateStatus>('updater_get_status'),
@@ -512,6 +545,14 @@ export const api = {
     tauriListen<PendingPairView>('sync-pair-request', cb),
   onSyncStateChanged: (cb: (payload: SyncStateChangedEvent) => void) =>
     tauriListen<SyncStateChangedEvent>('sync-state-changed', cb),
+  onSyncInboxReceived: (cb: (payload: InboxItem) => void) =>
+    tauriListen<InboxItem>('sync-inbox-received', cb),
+  onSyncInboxUpdated: (cb: (payload: SyncInboxUpdatedEvent) => void) =>
+    tauriListen<SyncInboxUpdatedEvent>('sync-inbox-updated', cb),
+  onSyncWorkbenchUpdated: (cb: (payload: SyncWorkbenchUpdatedEvent) => void) =>
+    tauriListen<SyncWorkbenchUpdatedEvent>('sync-workbench-updated', cb),
+  onSyncFileReceived: (cb: (payload: SyncFileReceivedEvent) => void) =>
+    tauriListen<SyncFileReceivedEvent>('sync-file-received', cb),
   onAppUpdateProgress: (cb: (payload: UpdateDownloadProgress) => void) =>
     tauriListen<UpdateDownloadProgress>('app-update-progress', cb),
 };

@@ -1,7 +1,7 @@
 //! Desktop `SyncManager`: lifecycle coordination for the Iroh `SyncNode`, interactive human
 //! pairing confirmation (`sync-pair-request`), pure-Rust SVG QR rendering, and `ProxyBridgePool`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -11,7 +11,7 @@ use std::time::Duration;
 use iroh::{EndpointAddr, EndpointId};
 use qrcode::QrCode;
 use qrcode::render::svg;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -19,14 +19,36 @@ use crate::browser::win32_layout;
 use crate::core::model::now;
 use crate::core::state::AppState;
 use crate::sync::SyncEventEmitter;
+use crate::sync::blob::{BlobService, BlobTicketStore};
 use crate::sync::node::{
     PairConfirmHook, PairingSession, PendingPairRequest, SyncNode, SyncNodeConfig, SyncResult,
     TrustedPeer,
 };
 use crate::sync::proxy_tunnel::{ProxyBridgePool, ProxyTunnelService};
-use crate::sync::rpc::build_phase1_rpc_handler;
+use crate::sync::rpc::build_rpc_handler;
 
 const PAIR_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum number of recent inbox items kept in memory (NEVER persisted to disk).
+pub const MAX_INBOX_ITEMS: usize = 50;
+
+/// In-memory scoped clipboard/link/TOTP inbox item received via `/lumapocket/rpc/1` `inbox.send`.
+///
+/// SECURITY INVARIANT: Stored strictly in bounded RAM (never written to disk), and whenever
+/// `scope != "clipboard"`, NEVER written to the Windows system clipboard (`clipboard_written == false`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxItem {
+    pub id: String,
+    pub scope: String,
+    pub kind: String,
+    pub content: String,
+    pub title: String,
+    pub created_at_ms: i64,
+    pub from_node_id: String,
+    pub profile_id: Option<u32>,
+    pub profile_name: String,
+    pub clipboard_written: bool,
+}
 
 /// Pending pairing request waiting for user approval in Desktop UI.
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +127,8 @@ fn resolve_desktop_device_name(state: &AppState) -> String {
 pub struct SyncManager {
     node: Mutex<Option<Arc<SyncNode>>>,
     proxy_pool: Arc<ProxyBridgePool>,
+    blob_tickets: Arc<BlobTicketStore>,
+    inbox: Mutex<VecDeque<InboxItem>>,
     pending_pairs: Arc<Mutex<PendingMap>>,
     starting: AtomicBool,
     last_error: Mutex<Option<String>>,
@@ -122,6 +146,8 @@ impl SyncManager {
         Self {
             node: Mutex::new(None),
             proxy_pool: Arc::new(ProxyBridgePool::new()),
+            blob_tickets: Arc::new(BlobTicketStore::new()),
+            inbox: Mutex::new(VecDeque::with_capacity(MAX_INBOX_ITEMS)),
             pending_pairs: Arc::new(Mutex::new(HashMap::new())),
             starting: AtomicBool::new(false),
             last_error: Mutex::new(None),
@@ -131,6 +157,45 @@ impl SyncManager {
 
     pub fn current_node(&self) -> Option<Arc<SyncNode>> {
         self.node.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Returns the shared peer-bound blob ticket store backing `/lumapocket/blob/1`.
+    pub fn blob_tickets(&self) -> Arc<BlobTicketStore> {
+        self.blob_tickets.clone()
+    }
+
+    /// Appends an incoming inbox item into the bounded memory-only ring (`<= 50` items).
+    pub fn push_inbox_item(&self, item: InboxItem) {
+        if let Ok(mut ring) = self.inbox.lock() {
+            ring.retain(|existing| existing.id != item.id);
+            ring.push_front(item);
+            while ring.len() > MAX_INBOX_ITEMS {
+                ring.pop_back();
+            }
+        }
+    }
+
+    /// Lists all in-memory inbox items (newest first).
+    pub fn list_inbox(&self) -> Vec<InboxItem> {
+        self.inbox
+            .lock()
+            .map(|ring| ring.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Dismisses a single inbox item by `id`, or clears all items when `id == "*"`.
+    pub fn dismiss_inbox_item(&self, id: &str) -> bool {
+        let Ok(mut ring) = self.inbox.lock() else {
+            return false;
+        };
+        if id.trim() == "*" {
+            let had_any = !ring.is_empty();
+            ring.clear();
+            return had_any;
+        }
+        let before = ring.len();
+        ring.retain(|item| item.id != id);
+        ring.len() != before
     }
 
     /// Ensures the desktop Iroh `SyncNode` is running (idempotent, concurrency-safe).
@@ -161,11 +226,17 @@ impl SyncManager {
         };
 
         cfg.pair_confirm = Some(self.build_interactive_pair_hook(emitter.clone()));
-        cfg.rpc_handler = Some(build_phase1_rpc_handler(state.clone(), emitter.clone()));
+        cfg.rpc_handler = Some(build_rpc_handler(state.clone(), emitter.clone()));
 
         let tunnel_svc = ProxyTunnelService::from_app_state(state.clone(), self.proxy_pool.clone());
         cfg.proxy_handler = Some(Arc::new(move |remote_id, conn| {
             let svc = tunnel_svc.clone();
+            Box::pin(async move { svc.handle_connection(remote_id, conn).await })
+        }));
+
+        let blob_svc = BlobService::new(self.blob_tickets.clone());
+        cfg.blob_handler = Some(Arc::new(move |remote_id, conn| {
+            let svc = blob_svc.clone();
             Box::pin(async move { svc.handle_connection(remote_id, conn).await })
         }));
 

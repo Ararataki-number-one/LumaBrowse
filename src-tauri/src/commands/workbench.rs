@@ -278,7 +278,8 @@ pub async fn install_or_update_yt_dlp(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<MediaEngineStatus, String> {
-    media_engine::install_or_update_yt_dlp(Some(app), state.inner().clone(), None)
+    let emitter = crate::commands::sync::tauri_sync_emitter(app);
+    media_engine::install_or_update_yt_dlp(Some(emitter), state.inner().clone(), None)
         .await
         .map_err(err)
 }
@@ -300,12 +301,13 @@ pub async fn parse_media_url(
 }
 
 #[tauri::command]
-pub fn start_media_download(
+pub async fn start_media_download(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     input: MediaDownloadInput,
 ) -> Result<TransferRecord, String> {
-    transfers::enqueue_media_download(Some(app), state.inner().clone(), input).map_err(err)
+    let emitter = crate::commands::sync::tauri_sync_emitter(app);
+    transfers::enqueue_media_download(Some(emitter), state.inner().clone(), input).map_err(err)
 }
 
 #[tauri::command]
@@ -381,12 +383,13 @@ pub fn set_cloud_drive_profile(
 }
 
 #[tauri::command]
-pub fn start_direct_download(
+pub async fn start_direct_download(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     input: DirectDownloadInput,
 ) -> Result<TransferRecord, String> {
-    transfers::enqueue_direct_download(Some(app), state.inner().clone(), input).map_err(err)
+    let emitter = crate::commands::sync::tauri_sync_emitter(app);
+    transfers::enqueue_direct_download(Some(emitter), state.inner().clone(), input).map_err(err)
 }
 
 #[tauri::command]
@@ -396,16 +399,18 @@ pub fn list_transfers(state: State<'_, Arc<AppState>>) -> Vec<TransferRecord> {
 
 #[tauri::command]
 pub fn cancel_transfer(app: AppHandle, state: State<'_, Arc<AppState>>, id: String) -> bool {
-    transfers::cancel_transfer(Some(&app), &state, &id)
+    let emitter = crate::commands::sync::tauri_sync_emitter(app);
+    transfers::cancel_transfer(Some(&emitter), &state, &id)
 }
 
 #[tauri::command]
-pub fn retry_transfer(
+pub async fn retry_transfer(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<TransferRecord, String> {
-    transfers::retry_transfer(Some(app), state.inner().clone(), &id).map_err(err)
+    let emitter = crate::commands::sync::tauri_sync_emitter(app);
+    transfers::retry_transfer(Some(emitter), state.inner().clone(), &id).map_err(err)
 }
 
 #[tauri::command]

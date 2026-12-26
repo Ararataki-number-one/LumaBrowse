@@ -15,14 +15,21 @@ use crate::commands::err;
 use crate::core::model::{ProfileView, now_ms};
 use crate::core::state::AppState;
 use crate::core::storage::atomic_write;
-use crate::sync::manager::{ActivePairingView, SyncManager, SyncStatusView};
+use crate::sync::manager::{ActivePairingView, InboxItem, SyncManager, SyncStatusView};
 use crate::sync::node::{RpcRequest, client_rpc_call};
 use crate::sync::payload::{
     BUNDLE_SCHEMA_V2, EnvMergeSummary, LpenvBundle, LpenvImportReport, LpenvPreviewReport,
     PullModules, SyncedEnvPayload, apply_env_payload_to_existing_profile, build_env_payload,
     commit_lpenv_bundle, decrypt_lpenv_bundle, encrypt_lpenv_bundle, preview_lpenv_bundle,
 };
-use crate::sync::rpc::{apply_cookies_to_profile, harvest_profile_cookies_and_tabs};
+use crate::sync::rpc::{
+    RemotePeerTab, apply_cookies_to_profile, fetch_remote_tabs_from_peers,
+    harvest_profile_cookies_and_tabs,
+};
+use crate::sync::workbench_sync::{
+    WorkbenchSyncPayload, WorkbenchSyncResponse, build_local_workbench_sync_payload,
+    merge_workbench_sync,
+};
 
 const PEER_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -540,4 +547,320 @@ pub async fn sync_import_lpenv(
         ),
     );
     Ok(report)
+}
+
+#[tauri::command]
+pub async fn sync_send_file_to_peer(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    file_path: String,
+    node_id: String,
+    target_scope: Option<String>,
+) -> Result<Value, String> {
+    let clean_path = file_path.trim().to_owned();
+    if clean_path.is_empty() {
+        return Err("请选择要发送的本地文件".into());
+    }
+    let scope = target_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("workbench")
+        .to_owned();
+
+    let node = state
+        .sync
+        .ensure_started(
+            state.inner().clone(),
+            Some(tauri_sync_emitter(app.clone())),
+            None,
+        )
+        .await
+        .map_err(err)?;
+    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
+    if !node.is_trusted(&peer_addr.id) {
+        return Err("目标设备不在信任白名单中".into());
+    }
+
+    let peer_id_str = peer_addr.id.to_string();
+    let ticket_store = state.sync.blob_tickets();
+    let path_for_hash = clean_path.clone();
+    let ticket = tokio::task::spawn_blocking(move || {
+        ticket_store.mint_ticket(&peer_id_str, Path::new(&path_for_hash))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)?;
+
+    let req = RpcRequest {
+        id: format!("pc-offer-{}", uuid::Uuid::new_v4()),
+        method: "file.offer".to_owned(),
+        params: json!({
+            "ticketId": ticket.ticket_id,
+            "fileName": ticket.file_name,
+            "sizeBytes": ticket.size_bytes,
+            "sha256": ticket.sha256,
+            "mime": ticket.mime,
+            "targetScope": scope,
+        }),
+    };
+    let resp = tokio::time::timeout(
+        PEER_RPC_TIMEOUT,
+        client_rpc_call(node.endpoint(), peer_addr, &req),
+    )
+    .await
+    .map_err(|_| "连接手机超时，请确认手机端在线")?
+    .map_err(err)?;
+
+    if !resp.ok {
+        let msg = resp
+            .error
+            .map(|e| format!("{}: {}", e.code, e.message))
+            .unwrap_or_else(|| "手机端拒收隔空快传文件".to_owned());
+        return Err(msg);
+    }
+
+    let peer_res = resp.result.unwrap_or_else(|| json!({ "accepted": true }));
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已向手机发送隔空快传：{}", ticket.file_name),
+        format!("{} 字节 · 范围 {}", ticket.size_bytes, scope),
+    );
+    Ok(json!({
+        "ok": true,
+        "accepted": peer_res.get("accepted").and_then(Value::as_bool).unwrap_or(true),
+        "autoPullStarted": peer_res.get("autoPullStarted").and_then(Value::as_bool).unwrap_or(false),
+        "savedName": peer_res.get("savedName").and_then(Value::as_str).unwrap_or(&ticket.file_name),
+        "ticketId": ticket.ticket_id,
+        "fileName": ticket.file_name,
+        "sizeBytes": ticket.size_bytes,
+        "sha256": ticket.sha256,
+        "mime": ticket.mime,
+        "targetScope": scope,
+    }))
+}
+
+#[tauri::command]
+pub async fn sync_workbench_with_peer(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    node_id: String,
+) -> Result<WorkbenchSyncResponse, String> {
+    let node = state
+        .sync
+        .ensure_started(
+            state.inner().clone(),
+            Some(tauri_sync_emitter(app.clone())),
+            None,
+        )
+        .await
+        .map_err(err)?;
+    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
+    if !node.is_trusted(&peer_addr.id) {
+        return Err("目标设备不在信任白名单中".into());
+    }
+
+    let state_snap = state.inner().clone();
+    let local_payload =
+        tokio::task::spawn_blocking(move || build_local_workbench_sync_payload(&state_snap))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(err)?;
+
+    let req = RpcRequest {
+        id: format!("pc-wb-sync-{}", uuid::Uuid::new_v4()),
+        method: "workbench.sync".to_owned(),
+        params: serde_json::to_value(&local_payload).map_err(err)?,
+    };
+    let resp = tokio::time::timeout(
+        PEER_RPC_TIMEOUT,
+        client_rpc_call(node.endpoint(), peer_addr, &req),
+    )
+    .await
+    .map_err(|_| "同步工作台超时，请确认手机端在线")?
+    .map_err(err)?;
+
+    if !resp.ok {
+        let msg = resp
+            .error
+            .map(|e| format!("{}: {}", e.code, e.message))
+            .unwrap_or_else(|| "手机端工作台同步失败".to_owned());
+        return Err(msg);
+    }
+
+    let result = resp.result.ok_or("手机端未返回工作台同步数据")?;
+    let peer_wb: WorkbenchSyncResponse =
+        serde_json::from_value(result).map_err(|e| format!("解析手机端工作台数据失败：{e}"))?;
+
+    let state_merge = state.inner().clone();
+    let merged = tokio::task::spawn_blocking(move || {
+        merge_workbench_sync(
+            &state_merge,
+            WorkbenchSyncPayload {
+                memos: peer_wb.memos,
+                cloud_bookmarks: peer_wb.cloud_bookmarks,
+                web_tools: peer_wb.web_tools,
+            },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)?;
+
+    let _ = app.emit(
+        "sync-workbench-updated",
+        json!({
+            "serverNowMs": merged.server_now_ms,
+            "stats": merged.stats,
+        }),
+    );
+    state.emit_state_changed(Some(&app), "sync_workbench");
+    emit_sync_changed(&app, "workbench_synced");
+    state.log_activity(
+        Some(&app),
+        "success",
+        "已与手机完成 Bento 工作台双向同步",
+        format!(
+            "便签 {} · 网盘收藏 {} · 工具卡 {}",
+            merged.stats.memos_merged, merged.stats.bookmarks_merged, merged.stats.tools_merged
+        ),
+    );
+    Ok(merged)
+}
+
+#[tauri::command]
+pub async fn sync_send_inbox_to_peer(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    node_id: String,
+    scope: String,
+    kind: String,
+    content: String,
+    title: Option<String>,
+) -> Result<Value, String> {
+    if content.is_empty() {
+        return Err("投送内容不能为空".into());
+    }
+    if content.len() > 64 * 1024 {
+        return Err("投送内容超过 64 KiB 限制".into());
+    }
+    let clean_kind = kind.trim().to_ascii_lowercase();
+    if !matches!(clean_kind.as_str(), "url" | "text" | "totp") {
+        return Err("不支持的投送类型（仅支持 url / text / totp）".into());
+    }
+    let clean_scope = {
+        let s = scope.trim();
+        if s.is_empty() {
+            "clipboard".to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    let clean_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| match clean_kind.as_str() {
+            "url" => "来自电脑的链接".to_owned(),
+            "totp" => "来自电脑的验证码".to_owned(),
+            _ => "来自电脑的文本".to_owned(),
+        });
+
+    let node = state
+        .sync
+        .ensure_started(
+            state.inner().clone(),
+            Some(tauri_sync_emitter(app.clone())),
+            None,
+        )
+        .await
+        .map_err(err)?;
+    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
+    if !node.is_trusted(&peer_addr.id) {
+        return Err("目标设备不在信任白名单中".into());
+    }
+
+    let item_id = uuid::Uuid::new_v4().to_string();
+    let req = RpcRequest {
+        id: format!("pc-inbox-{}", uuid::Uuid::new_v4()),
+        method: "inbox.send".to_owned(),
+        params: json!({
+            "id": item_id,
+            "scope": clean_scope,
+            "kind": clean_kind,
+            "content": content,
+            "title": clean_title,
+            "createdAtMs": now_ms(),
+        }),
+    };
+    let resp = tokio::time::timeout(
+        PEER_RPC_TIMEOUT,
+        client_rpc_call(node.endpoint(), peer_addr, &req),
+    )
+    .await
+    .map_err(|_| "投送到手机超时，请确认手机端在线")?
+    .map_err(err)?;
+
+    if !resp.ok {
+        let msg = resp
+            .error
+            .map(|e| format!("{}: {}", e.code, e.message))
+            .unwrap_or_else(|| "手机端拒收投送内容".to_owned());
+        return Err(msg);
+    }
+
+    // Never log raw `content` so secrets/TOTP stay out of activity logs
+    state.log_activity(
+        Some(&app),
+        "info",
+        format!("已向手机投送：{clean_title}"),
+        format!("类型：{clean_kind} · 范围：{clean_scope}"),
+    );
+    let peer_res = resp
+        .result
+        .unwrap_or_else(|| json!({ "delivered": true, "scope": clean_scope }));
+    Ok(json!({
+        "id": item_id,
+        "delivered": peer_res.get("delivered").and_then(Value::as_bool).unwrap_or(true),
+        "scope": peer_res.get("scope").and_then(Value::as_str).unwrap_or(&clean_scope),
+    }))
+}
+
+#[tauri::command]
+pub fn sync_list_inbox(state: State<'_, Arc<AppState>>) -> Vec<InboxItem> {
+    state.sync.list_inbox()
+}
+
+#[tauri::command]
+pub fn sync_dismiss_inbox_item(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> bool {
+    let removed = state.sync.dismiss_inbox_item(&id);
+    if removed {
+        let _ = app.emit("sync-inbox-updated", json!({ "dismissedId": id }));
+    }
+    removed
+}
+
+#[tauri::command]
+pub async fn sync_fetch_remote_tabs(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<RemotePeerTab>, String> {
+    let Some(node) = state.sync.current_node() else {
+        let state_arc = state.inner().clone();
+        let emitter = tauri_sync_emitter(app);
+        tauri::async_runtime::spawn(async move {
+            let _ = state_arc
+                .sync
+                .ensure_started(state_arc.clone(), Some(emitter), None)
+                .await;
+        });
+        return Ok(Vec::new());
+    };
+    Ok(fetch_remote_tabs_from_peers(&node).await)
 }

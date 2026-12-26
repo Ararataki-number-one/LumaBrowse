@@ -12,11 +12,13 @@ use crate::plugins::{
     registry::TransferRecord,
     start_profile_proxy_bridge,
 };
+use crate::sync::SyncEventEmitter;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
+    future::Future,
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
@@ -25,7 +27,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
 use url::Url;
 
 static TRANSFER_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -37,6 +38,8 @@ pub struct DirectDownloadInput {
     pub title: Option<String>,
     pub file_name: Option<String>,
     pub profile_id: u32,
+    #[serde(default)]
+    pub sync_uuid: Option<String>,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
     pub save_dir: Option<String>,
@@ -125,9 +128,29 @@ pub fn format_eta(secs: u64) -> String {
     }
 }
 
-fn next_transfer_id(prefix: &str) -> String {
+pub fn next_transfer_id(prefix: &str) -> String {
     let seq = TRANSFER_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}-{}-{seq}", now())
+}
+
+fn spawn_transfer_task<F>(fut: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(fut);
+    } else {
+        let _ = std::thread::Builder::new()
+            .name("luma-transfer-rt".into())
+            .spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(fut);
+                }
+            });
+    }
 }
 
 fn resolve_save_dir(state: &AppState, override_dir: Option<&str>) -> Result<PathBuf> {
@@ -176,15 +199,17 @@ fn unique_output_path(dir: &Path, clean_name: &str) -> PathBuf {
     dir.join(format!("{stem}-{}.{ext}", now()))
 }
 
-fn emit_transfer(app: Option<&AppHandle>, rec: &TransferRecord) {
-    if let Some(handle) = app {
-        let _ = handle.emit("workbench-transfer-updated", rec);
+fn emit_transfer(emitter: Option<&SyncEventEmitter>, rec: &TransferRecord) {
+    if let Some(emit) = emitter
+        && let Ok(val) = serde_json::to_value(rec)
+    {
+        emit("workbench-transfer-updated", val);
     }
 }
 
 fn upsert_and_emit(
     state: &AppState,
-    app: Option<&AppHandle>,
+    emitter: Option<&SyncEventEmitter>,
     rec: TransferRecord,
     persist: bool,
 ) -> TransferRecord {
@@ -195,7 +220,7 @@ fn upsert_and_emit(
     if persist {
         let _ = state.persist_workbench();
     }
-    emit_transfer(app, &rec);
+    emit_transfer(emitter, &rec);
     rec
 }
 
@@ -223,7 +248,7 @@ where
 
 fn update_transfer_in_place<F>(
     state: &AppState,
-    app: Option<&AppHandle>,
+    emitter: Option<&SyncEventEmitter>,
     id: &str,
     persist: bool,
     f: F,
@@ -232,8 +257,39 @@ where
     F: FnOnce(&mut TransferRecord),
 {
     let updated = update_transfer_state(state, id, persist, f)?;
-    emit_transfer(app, &updated);
+    emit_transfer(emitter, &updated);
     Some(updated)
+}
+
+/// Registers an externally-driven transfer (e.g. Iroh `/lumapocket/blob/1` AirDrop pull)
+/// inside the unified Transfer Queue with cancellation control and live UI events.
+pub fn register_external_transfer(
+    state: &AppState,
+    emitter: Option<&SyncEventEmitter>,
+    rec: TransferRecord,
+) -> (TransferRecord, Arc<AtomicBool>) {
+    let (cancel, _) = state.transfers.register_control(&rec.id);
+    let saved = upsert_and_emit(state, emitter, rec, true);
+    (saved, cancel)
+}
+
+/// Updates an externally-driven transfer record and emits `workbench-transfer-updated`.
+pub fn update_external_transfer<F>(
+    state: &AppState,
+    emitter: Option<&SyncEventEmitter>,
+    id: &str,
+    persist: bool,
+    f: F,
+) -> Option<TransferRecord>
+where
+    F: FnOnce(&mut TransferRecord),
+{
+    update_transfer_in_place(state, emitter, id, persist, f)
+}
+
+/// Releases cancellation tracking for a completed/failed/cancelled external transfer.
+pub fn finish_external_transfer(state: &AppState, id: &str) {
+    state.transfers.unregister_control(id);
 }
 
 pub fn list_transfers(state: &AppState) -> Vec<TransferRecord> {
@@ -241,7 +297,7 @@ pub fn list_transfers(state: &AppState) -> Vec<TransferRecord> {
 }
 
 pub fn enqueue_direct_download(
-    app: Option<AppHandle>,
+    emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     input: DirectDownloadInput,
 ) -> Result<TransferRecord> {
@@ -254,15 +310,25 @@ pub fn enqueue_direct_download(
         return Err("Referer 必须为合法的 http:// 或 https:// 地址".into());
     }
     let save_dir = resolve_save_dir(&state, input.save_dir.as_deref())?;
-    let profile_name = if input.profile_id == 0 {
-        "本机网络（系统代理）".to_owned()
+    let (profile_name, resolved_sync_uuid) = if input.profile_id == 0 {
+        (
+            "本机网络（系统代理）".to_owned(),
+            input.sync_uuid.unwrap_or_default(),
+        )
     } else {
         state
             .library
             .read()
             .unwrap()
             .get(input.profile_id)
-            .map(|p| p.config.name.clone())
+            .map(|p| {
+                let uuid = input
+                    .sync_uuid
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| p.sync_uuid.clone());
+                (p.config.name.clone(), uuid)
+            })
             .map_err(|_| "所选隔离环境不存在")?
     };
 
@@ -290,6 +356,7 @@ pub fn enqueue_direct_download(
         url: url.clone(),
         profile_id: input.profile_id,
         profile_name,
+        sync_uuid: resolved_sync_uuid,
         quality: "原生直链".into(),
         format_id: String::new(),
         subtitles: false,
@@ -309,9 +376,9 @@ pub fn enqueue_direct_download(
         updated_at: now(),
     };
 
-    let saved = upsert_and_emit(&state, app.as_ref(), rec, true);
+    let saved = upsert_and_emit(&state, emitter.as_ref(), rec, true);
     spawn_direct_download_task(
-        app,
+        emitter,
         state,
         id,
         url,
@@ -326,7 +393,7 @@ pub fn enqueue_direct_download(
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_direct_download_task(
-    app: Option<AppHandle>,
+    emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     id: String,
     url: String,
@@ -337,8 +404,8 @@ fn spawn_direct_download_task(
     user_agent: String,
 ) {
     let (cancel, _) = state.transfers.register_control(&id);
-    tauri::async_runtime::spawn(async move {
-        let app_for_emit = app.clone();
+    spawn_transfer_task(async move {
+        let emitter_for_emit = emitter.clone();
         let res = execute_direct_download(
             &state,
             &id,
@@ -349,14 +416,14 @@ fn spawn_direct_download_task(
             &referer,
             &user_agent,
             cancel.clone(),
-            |rec| emit_transfer(app_for_emit.as_ref(), rec),
+            |rec| emit_transfer(emitter_for_emit.as_ref(), rec),
         )
         .await;
         state.transfers.unregister_control(&id);
 
         match res {
             Ok((output_path, final_bytes)) => {
-                update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
                     r.status = "completed".into();
                     r.percent = 100.0;
                     r.downloaded_bytes = final_bytes;
@@ -365,10 +432,15 @@ fn spawn_direct_download_task(
                     r.speed_text.clear();
                     r.eta_text.clear();
                     r.output_path = output_path.display().to_string();
+                    if r.file_name.is_empty()
+                        && let Some(name) = output_path.file_name().and_then(|n| n.to_str())
+                    {
+                        r.file_name = name.to_owned();
+                    }
                     r.error.clear();
                 });
-                state.log_activity(
-                    app.as_ref(),
+                state.log_activity_with_emitter(
+                    emitter.as_ref(),
                     "success",
                     format!(
                         "网盘直链下载完成：{}",
@@ -381,7 +453,7 @@ fn spawn_direct_download_task(
                 );
             }
             Err(e) if e.to_string() == "CANCELLED" || cancel.load(Ordering::Acquire) => {
-                update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
                     r.status = "cancelled".into();
                     r.speed_bytes_per_sec = 0;
                     r.speed_text.clear();
@@ -391,14 +463,14 @@ fn spawn_direct_download_task(
             }
             Err(e) => {
                 let msg = e.to_string();
-                update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
                     r.status = "failed".into();
                     r.speed_bytes_per_sec = 0;
                     r.speed_text.clear();
                     r.eta_text.clear();
                     r.error = msg.clone();
                 });
-                state.log_activity(app.as_ref(), "warn", "网盘直链下载失败", msg);
+                state.log_activity_with_emitter(emitter.as_ref(), "warn", "网盘直链下载失败", msg);
             }
         }
     });
@@ -637,7 +709,7 @@ where
 }
 
 pub fn enqueue_media_download(
-    app: Option<AppHandle>,
+    emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     input: MediaDownloadInput,
 ) -> Result<TransferRecord> {
@@ -649,15 +721,25 @@ pub fn enqueue_media_download(
         return Err("尚未安装 yt-dlp 解析引擎，请先点击上方「一键安装 yt-dlp」".into());
     }
     let save_dir = resolve_save_dir(&state, input.save_dir.as_deref())?;
-    let profile_name = if input.profile_id == 0 {
-        "本机网络（系统代理）".to_owned()
+    let (profile_name, resolved_sync_uuid) = if input.profile_id == 0 {
+        (
+            "本机网络（系统代理）".to_owned(),
+            input.sync_uuid.unwrap_or_default(),
+        )
     } else {
         state
             .library
             .read()
             .unwrap()
             .get(input.profile_id)
-            .map(|p| p.config.name.clone())
+            .map(|p| {
+                let uuid = input
+                    .sync_uuid
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| p.sync_uuid.clone());
+                (p.config.name.clone(), uuid)
+            })
             .map_err(|_| "所选隔离环境不存在")?
     };
 
@@ -696,6 +778,7 @@ pub fn enqueue_media_download(
         url: url.clone(),
         profile_id: input.profile_id,
         profile_name,
+        sync_uuid: resolved_sync_uuid,
         quality,
         format_id: format_id.clone(),
         subtitles,
@@ -714,9 +797,9 @@ pub fn enqueue_media_download(
         created_at: now(),
         updated_at: now(),
     };
-    let saved = upsert_and_emit(&state, app.as_ref(), rec, true);
+    let saved = upsert_and_emit(&state, emitter.as_ref(), rec, true);
     spawn_media_download_task(
-        app,
+        emitter,
         state,
         id,
         url,
@@ -730,7 +813,7 @@ pub fn enqueue_media_download(
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_media_download_task(
-    app: Option<AppHandle>,
+    emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     id: String,
     url: String,
@@ -740,15 +823,15 @@ fn spawn_media_download_task(
     save_dir: PathBuf,
 ) {
     let (cancel, child_pid) = state.transfers.register_control(&id);
-    tauri::async_runtime::spawn(async move {
-        update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+    spawn_transfer_task(async move {
+        update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
             r.status = "running".into();
             r.error.clear();
         });
 
         let mut last_emit = Instant::now() - Duration::from_secs(1);
         let state_ref = state.clone();
-        let app_ref = app.clone();
+        let emitter_ref = emitter.clone();
         let id_ref = id.clone();
 
         let res = media_engine::run_yt_dlp_download(
@@ -765,7 +848,7 @@ fn spawn_media_download_task(
                     return;
                 }
                 last_emit = Instant::now();
-                update_transfer_in_place(&state_ref, app_ref.as_ref(), &id_ref, false, |r| {
+                update_transfer_in_place(&state_ref, emitter_ref.as_ref(), &id_ref, false, |r| {
                     if let Some(p) = sample.percent {
                         r.percent = p;
                     }
@@ -792,7 +875,7 @@ fn spawn_media_download_task(
                 let final_size = (!out_path.is_empty())
                     .then(|| fs::metadata(&out_path).ok().map(|m| m.len()))
                     .flatten();
-                update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
                     r.status = "completed".into();
                     r.percent = 100.0;
                     if let Some(sz) = final_size {
@@ -804,13 +887,24 @@ fn spawn_media_download_task(
                     r.eta_text.clear();
                     if !out_path.is_empty() {
                         r.output_path = out_path.clone();
+                        if r.file_name.is_empty()
+                            && let Some(name) =
+                                Path::new(&out_path).file_name().and_then(|n| n.to_str())
+                        {
+                            r.file_name = name.to_owned();
+                        }
                     }
                     r.error.clear();
                 });
-                state.log_activity(app.as_ref(), "success", "视频下载任务已完成", out_path);
+                state.log_activity_with_emitter(
+                    emitter.as_ref(),
+                    "success",
+                    "视频下载任务已完成",
+                    out_path,
+                );
             }
             Err(e) if e.to_string() == "CANCELLED" || cancel.load(Ordering::Acquire) => {
-                update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
                     r.status = "cancelled".into();
                     r.speed_bytes_per_sec = 0;
                     r.speed_text.clear();
@@ -820,23 +914,23 @@ fn spawn_media_download_task(
             }
             Err(e) => {
                 let msg = e.to_string();
-                update_transfer_in_place(&state, app.as_ref(), &id, true, |r| {
+                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
                     r.status = "failed".into();
                     r.speed_bytes_per_sec = 0;
                     r.speed_text.clear();
                     r.eta_text.clear();
                     r.error = msg.clone();
                 });
-                state.log_activity(app.as_ref(), "warn", "视频下载任务失败", msg);
+                state.log_activity_with_emitter(emitter.as_ref(), "warn", "视频下载任务失败", msg);
             }
         }
     });
 }
 
-pub fn cancel_transfer(app: Option<&AppHandle>, state: &AppState, id: &str) -> bool {
+pub fn cancel_transfer(emitter: Option<&SyncEventEmitter>, state: &AppState, id: &str) -> bool {
     let cancelled = state.transfers.cancel_control(id);
     if cancelled {
-        let _ = update_transfer_in_place(state, app, id, true, |r| {
+        let _ = update_transfer_in_place(state, emitter, id, true, |r| {
             r.status = "cancelled".into();
             r.speed_bytes_per_sec = 0;
             r.speed_text.clear();
@@ -848,7 +942,7 @@ pub fn cancel_transfer(app: Option<&AppHandle>, state: &AppState, id: &str) -> b
 }
 
 pub fn retry_transfer(
-    app: Option<AppHandle>,
+    emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     id: &str,
 ) -> Result<TransferRecord> {
@@ -866,7 +960,7 @@ pub fn retry_transfer(
     }
 
     let save_dir = resolve_save_dir(&state, Some(&existing.save_dir))?;
-    let reset = update_transfer_in_place(&state, app.as_ref(), id, true, |r| {
+    let reset = update_transfer_in_place(&state, emitter.as_ref(), id, true, |r| {
         r.status = "queued".into();
         r.percent = 0.0;
         r.speed_bytes_per_sec = 0;
@@ -878,7 +972,7 @@ pub fn retry_transfer(
 
     if existing.source == "cloud" {
         spawn_direct_download_task(
-            app,
+            emitter,
             state,
             existing.id,
             existing.url,
@@ -890,7 +984,7 @@ pub fn retry_transfer(
         );
     } else {
         spawn_media_download_task(
-            app,
+            emitter,
             state,
             existing.id,
             existing.url,

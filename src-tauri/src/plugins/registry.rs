@@ -109,6 +109,8 @@ pub struct TransferRecord {
     pub url: String,
     pub profile_id: u32,
     pub profile_name: String,
+    #[serde(default)]
+    pub sync_uuid: String,
     pub quality: String,
     pub format_id: String,
     pub subtitles: bool,
@@ -137,6 +139,7 @@ impl Default for TransferRecord {
             url: String::new(),
             profile_id: 0,
             profile_name: String::new(),
+            sync_uuid: String::new(),
             quality: String::new(),
             format_id: String::new(),
             subtitles: false,
