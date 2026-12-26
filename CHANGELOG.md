@@ -2,6 +2,13 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.4.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 3)
+
+- Added window status, open, close, proxy switching and arrangement for trusted PocketChat peers. The local Control API remains loopback-only. Window summaries omit proxy credentials and strip paths and queries from tab URLs.
+- Added Apollo detection and setup links, optional standalone scrcpy installation and launch, and shortcuts in the phone link widget.
+- Added opt-in WebDAV and S3-compatible backups. Gzip-compressed snapshots use age v1, and Windows DPAPI protects stored secrets. Uploads enforce the 32 MiB uncompressed JSON limit supported by PocketChat. Restore verifies the snapshot digest and preserves existing desktop fingerprints.
+- Snapshot uploads replace the previous copy. Desktop imports credentials attached to selected environments only. The phone's separate global vault remains outside desktop restore.
+
 ## [v3.3.0] - 2026-12-26 (LumaPocket Sync v2.0 Phase 2 · Workbench Sync, Resumable AirDrop & Remote Tabs)
 - Added dedicated authenticated QUIC blob-transfer ALPN **`/lumapocket/blob/1`** (`src-tauri/src/sync/blob.rs`, zero new Rust dependencies, untrusted peers rejected with QUIC `403` at `after_handshake`): 30-min peer-scoped tickets, path-traversal & Windows reserved-name sanitization, byte-offset resumable downloads (`.luma.part`), and full-file SHA-256 tamper verification.
 - Implemented all 6 Phase 2 `/lumapocket/rpc/1` methods (`src-tauri/src/sync/rpc.rs`, `src-tauri/src/sync/workbench_sync.rs`):

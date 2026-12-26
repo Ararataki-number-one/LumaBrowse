@@ -1,9 +1,9 @@
 {
-    "version":  "3.3.0",
-    "tag":  "v3.3.0",
-    "publishedAt":  "2026-12-26T03:57:55Z",
-    "notes":  "# LumaBrowse v3.3.0 发布说明（LumaPocket Sync v2.0 Phase 2 · 工作台大互通）\n发布日期：2026-12-26  \n构建架构：Tauri v2（100% 纯 Rust，零 C/C++ 编译依赖）+ React 19 + TypeScript + `@base-ui/react` + Tailwind CSS v4 (OKLCH) + `redb` + Windows DPAPI + `iroh 1.7.0` + `age 0.13.0` + Win11 DWM Mica Alt  \n分发形态：Windows x64 便携版（开源 MIT，本地优先，支持应用内一键自动更新）\n## 本次版本核心升级\n### 1. 受信任专属加密大文件流协议（ALPN `/lumapocket/blob/1`）\n- **零新增原生依赖**：直接复用现有 `iroh 1.7.0` QUIC TLS 1.3 加密通道与 Ed25519 公钥鉴权，未信任设备在握手层即以 QUIC `403` 严格拦截；\n- **断点续传与双重防篡改**：签发 30 分钟有效期且严格绑定单一信任设备的 UUIDv4 下载票据（`ticketId`），支持字节偏移（`offset`）断点续传（`.luma.part`）、防路径穿越与 Windows 保留设备名清洗、全文件 SHA-256 逐字节校验（篡改或中断自动清理临时分片）。\n### 2. 六大跨端工作台互通能力（`/lumapocket/rpc/1`）\n- **手机远程代下（`download.submit` / `download.status`）**：手机端将视频或 17 家网盘直链任务交由电脑高速下载（接入电脑 `yt-dlp` / 纯 Rust 流式直链与统一传输队列），完成后自动签发 `blobTicketId` 供手机拉回，传输队列展示蓝色「手机代下」标签。\n- **双向隔空快传（`file.offer`）**：支持手机与电脑工作台 / 隔离环境之间高速双向传文件，电脑端传输队列新增独立 **「手机快传」** 筛选标签与已完成文件一键 **「发到手机」** 按钮，隔离环境文件严格分目录存放。\n- **Bento 工作台双向同步（`workbench.sync`）**：自由便签（保留手机清单 `items`、双端编辑冲突自动保留 `（冲突副本）` 绝不丢笔记）、网盘收藏夹与自定义网址工具卡全面双向同步，并内置墓碑机制防删除复活。\n- **剪贴板雷达与防串号定向收件箱（`inbox.send`）**：支持按隔离环境定向投送链接与文本，**严格不写入 Windows 系统全局剪贴板**，内存环形队列零明文落盘，支持一键在对应隔离环境打开。\n- **`Ctrl+K` 聚合手机实时标签（`tabs....",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.3.0/LumaBrowse-v3.3.0-Windows-x64.zip",
-    "sha256":  "5c02801eaf2b3f43c09871bb254ebfb995fdba487a99ed795e71a70250d865a9",
-    "sizeBytes":  11047557
+  "version": "3.4.0",
+  "tag": "v3.4.0",
+  "publishedAt": "2026-12-26T08:58:02Z",
+  "notes": "# LumaBrowse v3.4.0 · 手机遥控与加密云备份\nWindows 10 / 11 x64 便携版。配合 [PocketChat v4.7.0](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.7.0-chromium) 使用。\n## 从手机管理电脑窗口\n- 在手机工作台按需安装「电脑桌面远控」。已配对设备可以查看窗口状态、开关窗口、切换代理和排列窗口。只与可信设备配对，遥控权限覆盖电脑上的全部可用窗口。\n- 代理摘要隐藏账号密码，活动网址只显示来源。本机 Control API 仍只监听回环地址。\n- 「手机互联」可检测 Apollo 并打开配置指引。完整画面依赖另行安装和配对的 Apollo 与 Artemis 或 Moonlight。反向投屏可按需下载独立的 scrcpy，连接已授权的调试设备。\n## 在自有存储间备份和恢复\n- 云同步默认关闭。配置 WebDAV 或 S3 兼容存储后，使用同一目录和独立口令，在两端手动上传或恢复。Windows 使用 DPAPI 保存密钥和口令。请另行妥善保管口令。\n- 快照通过 gzip 和标准 age v1 加密。云端清单包含时间、设备名、大小和 SHA-256 等元数据。每次上传覆盖上一份快照，多端操作前先拉取最新内容。\n- 桌面端只备份已开启手机同步的环境与工作台，按环境交换账号和 2FA。手机全局凭据库不会自动导入电脑。新云快照压缩前的 JSON 上限为 32 MiB。\n- 桌面恢复时先核验摘要，再预览并选择环境与工作台。已存在的本机桌面指纹保持不变。\n## 安装与校验\n下载 `LumaBrowse-v3.4.0-Windows-x64.zip` 和 `SHA256SUMS.txt`，用 PowerShell 的 `Get-FileHash .\\LumaBrowse-v3.4.0-Windows-x64.zip -Algorithm SHA256` 比对摘要。解压后运行 `LumaBrowse.exe`。v3.2.0 起也可以在应用内检查更新。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.4.0/LumaBrowse-v3.4.0-Windows-x64.zip",
+  "sha256": "c1452a36b6bcb8f78905c71ff063d5b8e46977c1f3f69f28ebfb1b0d101265c2",
+  "sizeBytes": 11516496
 }
