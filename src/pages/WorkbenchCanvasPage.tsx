@@ -143,6 +143,8 @@ export const WorkbenchCanvasPage: React.FC = () => {
   const overview = useWorkbenchStore((s) => s.overview);
   const loadOverview = useWorkbenchStore((s) => s.loadOverview);
   const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
+  const setWorkspaceSpace = useAppStore((s) => s.setSpace);
+  const setPage = useAppStore((s) => s.setPage);
 
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
@@ -164,6 +166,7 @@ export const WorkbenchCanvasPage: React.FC = () => {
     if (type === 'video-downloader') return 'video-downloader' as const;
     if (type === 'cloud-drive') return 'cloud-drive' as const;
     if (type === 'transfer-queue') return 'transfers' as const;
+    if (type === 'phone-link') return 'phone-sync' as const;
     return null;
   };
 
@@ -469,12 +472,19 @@ export const WorkbenchCanvasPage: React.FC = () => {
                         </h2>
                       </div>
                       {targetView && (
-                        <Tooltip content="展开完整专业面板">
+                        <Tooltip content={targetView === 'phone-sync' ? '打开手机互联中心' : '展开完整专业面板'}>
                           <button
                             type="button"
                             data-testid={`widget-expand-${widget.id}`}
                             aria-label={`展开${widget.title}`}
-                            onClick={() => setWorkbenchView(targetView)}
+                            onClick={() => {
+                              if (targetView === 'phone-sync') {
+                                setWorkspaceSpace('browser');
+                                setPage('phone-sync');
+                              } else {
+                                setWorkbenchView(targetView);
+                              }
+                            }}
                             className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
                           >
                             <Maximize2 className="h-3.5 w-3.5" />

@@ -62,7 +62,7 @@ export const WorkbenchTransfersView: React.FC = () => {
                   统一传输队列
                 </h1>
                 <div className="text-[11.5px] text-ink-muted">
-                  统一管理「视频下载」与「网盘下载」的实时进度、断点续传与下载历史
+                  统一管理「视频下载」「网盘下载」与「手机隔空快传 / 代下」的实时进度、断点续传与下载历史
                 </div>
               </div>
             </div>

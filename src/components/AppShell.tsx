@@ -91,6 +91,7 @@ interface NavItemDef {
   label: string;
   icon: React.ReactNode;
   badge?: string | number;
+  badgeTitle?: string;
   badgeRunning?: boolean;
   statusDot?: 'success' | 'accent';
   statusDotTestId?: string;
@@ -354,22 +355,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   // Collapsible bottom "系统与工具" group
   const firstTrustedPeer = syncStatus?.trustedPeers[0] ?? null;
-  const peerShortName = firstTrustedPeer
-    ? firstTrustedPeer.name
-        .replace(/^(PocketChat|LumaBrowse)\s*[·•-]\s*/i, '')
-        .trim()
-        .slice(0, 10)
-    : '';
   const systemNav: NavItemDef[] = [
     {
       key: 'phone-sync',
       label: '手机互联',
       icon: <Smartphone size={15} strokeWidth={1.75} />,
       badge: firstTrustedPeer
-        ? peerShortName || firstTrustedPeer.name.slice(0, 8)
+        ? '已连接'
         : syncStatus && syncStatus.syncedProfilesCount > 0
           ? syncStatus.syncedProfilesCount
           : undefined,
+      badgeTitle: firstTrustedPeer ? `已配对：${firstTrustedPeer.name}` : undefined,
       badgeRunning: Boolean(firstTrustedPeer && syncStatus?.running),
       statusDot: firstTrustedPeer && syncStatus?.running ? 'success' : undefined,
       statusDotTestId: 'phone-sync-online-dot',
@@ -457,6 +453,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             )}
             {item.badge !== undefined && (
               <span
+                title={item.badgeTitle}
                 className={cn(
                   'inline-flex items-center gap-1 tabular-nums rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-semibold max-w-[82px]',
                   item.badgeRunning

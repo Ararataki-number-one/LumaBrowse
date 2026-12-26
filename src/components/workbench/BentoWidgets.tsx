@@ -35,6 +35,7 @@ import { formatProfileCode } from '../../theme/tokens';
 import type { CanvasWidgetItem } from '../../types/workbenchCanvas';
 import { formatBytes, formatDisplayPath, formatDuration } from '../../utils/pathDisplay';
 import { Badge, Button, Input, Select, Textarea, toast } from '../ui';
+import { getTransferCategory } from './TransferQueuePanel';
 
 export interface WidgetRendererProps {
   widget: CanvasWidgetItem;
@@ -520,6 +521,7 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
       ) : (
         <div className="flex flex-col gap-1.5 overflow-y-auto">
           {visible.map((rec) => {
+            const category = getTransferCategory(rec);
             const isRunning = rec.status === 'running' || rec.status === 'queued';
             const isDone = rec.status === 'completed';
             const pct = isDone ? 100 : Math.max(0, Math.min(100, rec.percent || 0));
@@ -530,7 +532,9 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    {rec.source === 'cloud' ? (
+                    {category === 'airdrop' ? (
+                      <Smartphone className="h-3.5 w-3.5 text-accent shrink-0" />
+                    ) : category === 'cloud' ? (
                       <Cloud className="h-3.5 w-3.5 text-success shrink-0" />
                     ) : (
                       <Film className="h-3.5 w-3.5 text-accent shrink-0" />
@@ -1008,13 +1012,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
   const recentRemoteTransfers = useMemo(
     () =>
       transfers
-        .filter(
-          (t) =>
-            t.id.startsWith('tr-airdrop-') ||
-            t.quality === '隔空快传' ||
-            t.url.startsWith('iroh-blob://') ||
-            Boolean(t.syncUuid)
-        )
+        .filter((t) => getTransferCategory(t) === 'airdrop' || Boolean(t.syncUuid))
         .slice(0, 2),
     [transfers]
   );

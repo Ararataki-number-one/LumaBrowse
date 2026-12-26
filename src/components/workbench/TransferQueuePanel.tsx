@@ -17,8 +17,21 @@ import { useWorkbenchStore } from '../../store/useWorkbenchStore';
 import { formatBytes, formatDisplayPath } from '../../utils/pathDisplay';
 import { Badge, Button, SegmentedTabs, Tooltip, toast } from '../ui';
 
+export function getTransferCategory(rec: TransferRecord): 'video' | 'cloud' | 'airdrop' {
+  if (
+    rec.id.startsWith('tr-airdrop-') ||
+    rec.quality === '隔空快传' ||
+    rec.url.startsWith('iroh-blob://')
+  ) {
+    return 'airdrop';
+  }
+  return rec.source === 'cloud' ? 'cloud' : 'video';
+}
+
+type TransferFilter = 'all' | ReturnType<typeof getTransferCategory>;
+
 export interface TransferQueuePanelProps {
-  defaultFilter?: 'all' | 'video' | 'cloud';
+  defaultFilter?: TransferFilter;
   compact?: boolean;
   hideTitle?: boolean;
   className?: string;
@@ -54,7 +67,7 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
   const trustedPeers = useSyncUpdaterStore((s) => s.syncStatus?.trustedPeers ?? EMPTY_PEERS);
   const sendFileToPeer = useSyncUpdaterStore((s) => s.sendFileToPeer);
 
-  const [filter, setFilter] = useState<'all' | 'video' | 'cloud'>(defaultFilter);
+  const [filter, setFilter] = useState<TransferFilter>(defaultFilter);
   const [sendingId, setSendingId] = useState<string | null>(null);
 
   const handleSendToPhone = async (rec: TransferRecord) => {
@@ -84,23 +97,19 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
   const transfers = overview?.transfers ?? [];
   const filtered = useMemo(() => {
     if (filter === 'all') return transfers;
-    return transfers.filter((t) =>
-      filter === 'video' ? t.source === 'video' || t.source === 'media' : t.source === 'cloud'
-    );
+    return transfers.filter((t) => getTransferCategory(t) === filter);
   }, [filter, transfers]);
 
   const counts = useMemo(() => {
     let active = 0;
     let finished = 0;
-    let video = 0;
-    let cloud = 0;
+    const categories = { video: 0, cloud: 0, airdrop: 0 };
     for (const t of transfers) {
       if (t.status === 'running' || t.status === 'queued') active += 1;
       else finished += 1;
-      if (t.source === 'cloud') cloud += 1;
-      else video += 1;
+      categories[getTransferCategory(t)] += 1;
     }
-    return { active, finished, video, cloud, total: transfers.length };
+    return { active, finished, ...categories, total: transfers.length };
   }, [transfers]);
 
   const handleClearFinished = async () => {
@@ -113,11 +122,9 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
   };
 
   const renderRow = (rec: TransferRecord) => {
-    const isCloud = rec.source === 'cloud';
-    const isAirDrop =
-      rec.id.startsWith('tr-airdrop-') ||
-      rec.quality === '隔空快传' ||
-      rec.url.startsWith('iroh-blob://');
+    const category = getTransferCategory(rec);
+    const isCloud = category === 'cloud';
+    const isAirDrop = category === 'airdrop';
     const isRemoteDownload = !isAirDrop && Boolean(rec.syncUuid && rec.syncUuid.trim().length > 0);
     const isRunning = rec.status === 'running' || rec.status === 'queued';
     const isCompleted = rec.status === 'completed';
@@ -140,11 +147,9 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
             <span
               className={cn(
                 'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
-                isAirDrop
-                  ? 'bg-accent-soft border-accent/25 text-accent'
-                  : isCloud
-                    ? 'bg-success-soft/80 border-success/25 text-success'
-                    : 'bg-accent-soft border-accent/25 text-accent'
+                isCloud
+                  ? 'bg-success-soft/80 border-success/25 text-success'
+                  : 'bg-accent-soft border-accent/25 text-accent'
               )}
             >
               {isAirDrop ? (
@@ -168,7 +173,7 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
                   </Badge>
                 )}
                 {isRemoteDownload && (
-                  <Badge variant="success" data-testid={`transfer-origin-remote-${rec.id}`}>
+                  <Badge variant="accent" data-testid={`transfer-origin-remote-${rec.id}`}>
                     <Smartphone className="h-2.5 w-2.5" />
                     <span>手机代下</span>
                   </Badge>
@@ -336,11 +341,12 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
           <SegmentedTabs
             aria-label="传输来源筛选"
             value={filter}
-            onValueChange={(v) => setFilter(v as 'all' | 'video' | 'cloud')}
+            onValueChange={(v) => setFilter(v as TransferFilter)}
             items={[
               { value: 'all', label: '全部传输', badge: counts.total },
               { value: 'video', label: '视频下载', badge: counts.video },
               { value: 'cloud', label: '网盘下载', badge: counts.cloud },
+              { value: 'airdrop', label: '手机快传', badge: counts.airdrop },
             ]}
           />
         </div>

@@ -974,7 +974,7 @@ export const PhoneSyncPage: React.FC = () => {
             </div>
             <div className="text-[12.5px] font-semibold text-ink">定向防串号收件箱</div>
             <div className="text-[11px] text-ink-muted leading-snug">
-              按 syncUuid 隔离投送，绝不污染系统剪贴板
+              按隔离环境定向投送，绝不污染系统剪贴板
             </div>
           </div>
 
@@ -1021,7 +1021,7 @@ export const PhoneSyncPage: React.FC = () => {
             </div>
             <div className="text-[12.5px] font-semibold text-ink-secondary">Apollo 虚拟屏</div>
             <div className="text-[11px] text-ink-muted leading-snug">
-              Phase 3 外置伴侣联动 · 手机远控虚拟桌面
+              外置伴侣联动 · 手机远控虚拟桌面
             </div>
           </div>
 
@@ -1034,7 +1034,7 @@ export const PhoneSyncPage: React.FC = () => {
             </div>
             <div className="text-[12.5px] font-semibold text-ink-secondary">scrcpy 投屏</div>
             <div className="text-[11px] text-ink-muted leading-snug">
-              Phase 3 Apache-2.0 伴侣 · 电脑键鼠控手机
+              Apache-2.0 伴侣 · 电脑键鼠控手机
             </div>
           </div>
         </section>
