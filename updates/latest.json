@@ -1,9 +1,9 @@
 {
-  "version": "3.6.2",
-  "tag": "v3.6.2",
-  "publishedAt": "2026-12-27T06:13:25Z",
-  "notes": "# LumaBrowse v3.6.2 · Wave 2 数据完整性与零 Panic 加固版\n\n2026-12-27 · Windows 10 / 11 x64\n\n**跨端使用云备份前，请将 PocketChat 同步升级至 `v4.9.2-chromium`。** 桌面端仍可读取 v1 备份。新快照采用 `lumapocket.cloud.v2`，仅支持 v1 的旧客户端无法读取。\n\n- **云备份与恢复**。按代次写入不可变快照和清单，回读校验后才更新发布指针。当前快照不可用时可预览上一份。多阶段恢复通过事务日志提交或回滚，拉取保留待上传的本地变更。\n- **Cookie 与传输**。离线 Cookie 仅在浏览器通过 CDP 确认写入后删除，失败时保留加密队列。同名文件独立续传。\n- **AI 网关**。并发 HTTP 429 保留最晚重试时间，流式计量支持多行 SSE 和跨日请求。\n- **便携更新**。回滚后逐文件复核旧版 SHA-256，全部通过才报告成功，否则保留备份。\n- **跨端容量**。云快照与离线 `.lpenv` 的 UTF-8 JSON 和 gzip 各限 32 MiB，密文或 ASCII Armor 限 48 MiB。\n- **Rust 稳定性**。全仓 59 个 Rust 源文件的生产代码已清除全部 `.unwrap()` 和 `.expect()` 调用，并加入回归检查。\n\n## 下载与校验\n\n[LumaBrowse-v3.6.2-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip) · 12041282 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/SHA256SUMS.txt)\n\nSHA-256 `ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755`\n\n解压前请用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对校验文件首行。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip",
-  "sha256": "ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755",
-  "sizeBytes": 12041282
+  "version": "3.6.3",
+  "tag": "v3.6.3",
+  "publishedAt": "2026-12-27T14:12:59Z",
+  "notes": "# LumaBrowse v3.6.3 · Wave 3 + 3.1 性能、冷启动与低功耗版\n\n2026-12-27 · Windows 10 / 11 x64\n\n本次维护版缩短了打开窗口列表的等待时间，降低了管理器最小化后的资源占用。现有界面、操作方式和手机互联协议保持不变。\n\n## 启动与日常使用\n\n- **首屏减重 20.0%**。静态 JS 和 CSS 从 828,800 降至 662,929 字节。窗口页主块从 146,509 降至 58,228 字节，减少 60.3%。分页表与虚拟表按需加载。\n- **冷启动四项均提速**。与 v3.6.2 交替启动，每版每场景 60 次。空库 p50 / p95 从 1,109 / 1,333 降至 1,068 / 1,232 ms，千窗从 1,209 / 1,402 降至 1,098 / 1,344 ms。三组共 12 项比较全部改善。\n- **千窗 Bootstrap**。重复配置改为只传差异，载荷从 2.06 MB 降至 631 KB，减少 69.3%。含还原的 IPC 中位数从 31.4 降至 11.1 ms，缩短 64.6%。\n- **最小化空闲**。管理器按需休眠。每版独占运行 10 分钟，交换顺序测两轮。进程树 CPU 时间均值从 2.664 降至 0.750 秒，减少 71.8%。私有内存采样峰值均值从 603.8 降至 478.2 MiB，减少 20.8%。四次均成功恢复原页面。\n- **大列表与验证码**。3,000 窗口滚动帧耗时 p95 为 12.6 ms，最多挂载 22 行。120 个账号持续显示 60 秒，仅批量请求 3 次 TOTP，较原每秒轮询的 60 次调度基准减少 95%。\n\n## 底层与验证\n\n接近 8 MiB 的 RPC 消息解包 p95 从 2,481.4 降至 3.3 µs，约提速 750 倍。该微基准只测已解析 JSON 的解包与反序列化，不含网络往返。项目无 AntD 依赖，已移除 24 处历史样式选择器。60 个 Rust 源文件的生产代码中，`.unwrap()` 与 `.expect()` 均为 0。140 项 Rust 测试和四套实机回归通过，前台激活 0 次。\n\n以上为本机对照结果。冷启动降幅为 3.7% 至 9.2%，仍低于原定的 15% 和 20% 目标。全量 `dist` 比 v3.6.2 增加 21,548 字节，便携 ZIP 减少 224,569 字节，部分来自压缩级别调整。[测试方法与分组数据](https://github.com/Ararataki-number-one/LumaBrowse/blob/v3.6.3/docs/performance/v3.6.3-wave3.1.md)\n\n## 下载与校验\n\n[LumaBrowse-v3.6.3-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/LumaBrowse-v3.6.3-Windows-x64.zip) · 11816713 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/SHA256SUMS.txt)\n\nSHA-256 `2222e12b435694aef0bf730bb1563a76531c4aec7680c085b394604154444c16`\n\n核对校验文件首行后解压，运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内检查更新。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/LumaBrowse-v3.6.3-Windows-x64.zip",
+  "sha256": "2222e12b435694aef0bf730bb1563a76531c4aec7680c085b394604154444c16",
+  "sizeBytes": 11816713
 }

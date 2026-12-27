@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg" />
-  <img alt="Version: v3.6.2" src="https://img.shields.io/badge/Release-v3.6.2-16a34a.svg" />
+  <img alt="Version: v3.6.3" src="https://img.shields.io/badge/Release-v3.6.3-16a34a.svg" />
 </p>
 
 **LumaBrowse** 将两个彼此干净隔离的生产力空间融于同一款极致轻量、零云端绑定的原生桌面应用之中：
@@ -67,21 +67,23 @@
 ### 3. 真 C++ 底层 46 项指纹隔离与极致性能（100% 零 AntD）
 - **真实独立外部内核**：每个隔离窗口拥有独立进程、独立 User Data Dir 与独立本地 `ProxyBridge`，绝不使用 WebView2 壳体充当隔离浏览器。
 - **双模 5 站过检**：`Fingerprint-Chromium 148` 实测均衡模式 Sannysoft **`57 / 57`**、CreepJS **`0 lies`**、IPHey **`100%`**、BrowserScan **`100%`**；零噪点模式 Pixelscan **`5/5 全绿`** + BrowserScan **`100%`**。
-- **零重型 UI 依赖与高帧率**：全站基于 **`@base-ui/react` + Tailwind CSS v4 (OKLCH)** 构建，支持 **纯净浅色 / 曜石深色 / 暖砂纸感** 三主题与 Win11 **Mica Alt** 云母材质（可切实色表面）；1,000 窗口规模虚拟滚动 **`229.1 FPS`**，冷启动 P50 **`667 ms`**。
+- **零重型 UI 依赖与高帧率**：全站基于 **`@base-ui/react` + Tailwind CSS v4 (OKLCH)** 构建，支持 **纯净浅色 / 曜石深色 / 暖砂纸感** 三主题与 Win11 **Mica Alt** 云母材质（可切实色表面）；3,000 窗口虚拟滚动帧耗时 p95 为 **12.6 ms**，最多挂载 22 行。
 
 ---
 
 ## 快速开始（下载便携版）
 
-**v3.6.2 · Wave 2 数据完整性与零 Panic 加固版**（2026-12-27）
+**v3.6.3 · Wave 3 + 3.1 性能、冷启动与低功耗版**（2026-12-27）
 
-云快照改为按代次保存，恢复中断时可依据日志回滚。离线 Cookie 等待 CDP 确认后删除，并发 429 保留最晚重试时间，便携更新回滚后逐文件核验 SHA-256。全仓 59 个 Rust 源文件的生产代码已清除全部 `.unwrap()` 和 `.expect()` 调用。
+首屏 JS 和 CSS 减少 20.0%。与 v3.6.2 相比，空库和千窗冷启动的 p50、p95 均有改善。千窗 Bootstrap 载荷减少 69.3%，IPC 中位数从 31.4 降至 11.1 ms。最小化空闲 10 分钟的进程树 CPU 时间平均减少 71.8%，私有内存采样峰值平均下降 20.8%。
+
+冷启动降幅为 3.7% 至 9.2%，低于原定目标。全量 `dist` 增加 21,548 字节，便携 ZIP 缩小 224,569 字节。详见[性能复测](docs/performance/v3.6.3-wave3.1.md)与[资源明细](docs/performance/v3.6.3-assets.md)。
 
 **跨端用户请同步升级 [PocketChat](https://github.com/Ararataki-number-one/yuanying-chat/releases) 至 `v4.9.2-chromium`。** 桌面端可读取 v1 备份，新上传的 v2 快照需要支持 v2 的客户端。
 
-[LumaBrowse-v3.6.2-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip) · 12041282 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/SHA256SUMS.txt)
+[LumaBrowse-v3.6.3-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/LumaBrowse-v3.6.3-Windows-x64.zip) · 11816713 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/SHA256SUMS.txt)
 
-SHA-256 `ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755`
+SHA-256 `2222e12b435694aef0bf730bb1563a76531c4aec7680c085b394604154444c16`
 
 核对整包摘要后解压，运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内检查更新。
 
@@ -114,13 +116,13 @@ cd ..
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip
 
 # 静默后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.2-Windows-x64\LumaBrowse.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.3-Windows-x64\LumaBrowse.exe
 ```
 
 ---
 
 ## 文档与开源许可
-- 最新发版说明：[docs/releases/v3.6.2.md](docs/releases/v3.6.2.md)（历史版本：[v3.6.1](docs/releases/v3.6.1.md) · [v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
+- 最新发版说明：[docs/releases/v3.6.3.md](docs/releases/v3.6.3.md)（历史版本：[v3.6.2](docs/releases/v3.6.2.md) · [v3.6.1](docs/releases/v3.6.1.md) · [v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
 - 双端互联总契约：[docs/SYNC_PROTOCOL_V2.md](docs/SYNC_PROTOCOL_V2.md)
 - 完整变更日志：[CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)

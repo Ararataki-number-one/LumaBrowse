@@ -2,6 +2,19 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.6.3] - 2026-12-27 (Wave 3 + 3.1 performance and idle power)
+
+- Reduced initial JS and CSS by 20.0% and the Windows page chunk by 60.3%. Removed the remaining legacy AntD selectors.
+- Overlapped database initialization, WebView2 startup and table loading. Cold-start p50 and p95 improved in all three runs for both empty and 1,000-profile libraries. Gains ranged from 3.7% to 9.2%, below the original 15% and 20% targets.
+- Sent only changed configuration fields to the desktop renderer. At 1,000 profiles, the Bootstrap payload shrank by 69.3% and median IPC time fell by 64.6%, including reconstruction.
+- Measured 71.8% less CPU time and a 20.8% lower sampled peak in private memory across two 10-minute minimized runs per version. All four runs restored the original page.
+- Kept scrolling at 12.6 ms p95 for 3,000 profiles. TOTP batching reduced calls by 95% against the previous one-second schedule. Near 8 MiB, decoding already parsed RPC JSON took about 1/750 of the previous time at p95, excluding network transit.
+- Passed 140 Rust tests with zero production `.unwrap()` or `.expect()` calls. Full `dist` grew by 21,548 bytes. The portable ZIP shrank by 224,569 bytes, partly from stronger compression. [Benchmark details](docs/performance/v3.6.3-wave3.1.md)
+
+[LumaBrowse-v3.6.3-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/LumaBrowse-v3.6.3-Windows-x64.zip) · 11816713 bytes · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/SHA256SUMS.txt)
+
+SHA-256 `2222e12b435694aef0bf730bb1563a76531c4aec7680c085b394604154444c16`
+
 ## [v3.6.2] - 2026-12-27 (Wave 2 maintenance)
 
 - Publish immutable `lumapocket.cloud.v2` snapshots and manifests only after read-back verification. The desktop still reads v1 backups. Upgrade PocketChat to `v4.9.2-chromium` before sharing v2 snapshots.
