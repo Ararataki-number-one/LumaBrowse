@@ -2,6 +2,17 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.6.1] - 2026-12-27 (Wave 1 maintenance)
+
+- Reuse one QUIC RPC connection per paired device and redial once on reuse failure. Across five loopback runs, the median total for 20 sequential calls fell from 232.53 ms to 3.13 ms (98.65%).
+- Removed all 302 production `.unwrap()` calls in the audited modules. Added poisoned-lock recovery, explicit key errors and a regression check.
+- Batch AI usage writes every two seconds or 128 updates and flush on normal exit. Trust, settings and credentials still commit immediately.
+- Bound concurrency and idle time across proxies, tunnels, file transfers and the local AI gateway. Preserve half-closed streams and clear temporary credential buffers after use.
+
+[LumaBrowse-v3.6.1-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/LumaBrowse-v3.6.1-Windows-x64.zip) · 11941287 bytes · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/SHA256SUMS.txt)
+
+SHA-256 `8d902c5760fa76566f08c41c6bc356e76a317d9ec73f048902c8cd4490d17aaa`
+
 ## [v3.6.0] - 2026-12-27 (LumaPocket Sync v2.0 Phase 5)
 
 - Added model prefix routing, daily request and failover counts, provider-reported token usage, latency metrics and local cooldown controls. The setup guide copies CLI and SDK snippets on request. Provider retry limits remain in force.

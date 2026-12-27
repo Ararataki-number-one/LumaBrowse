@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg" />
-  <img alt="Version: v3.6.0" src="https://img.shields.io/badge/Release-v3.6.0-16a34a.svg" />
+  <img alt="Version: v3.6.1" src="https://img.shields.io/badge/Release-v3.6.1-16a34a.svg" />
 </p>
 
 **LumaBrowse** 将两个彼此干净隔离的生产力空间融于同一款极致轻量、零云端绑定的原生桌面应用之中：
@@ -73,7 +73,15 @@
 
 ## 快速开始（下载便携版）
 
-前往 [GitHub Releases](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) 下载最新的 `LumaBrowse-v3.6.0-Windows-x64.zip`（附带 `SHA256SUMS.txt` 校验文件），解压后直接运行 `LumaBrowse.exe` 即可使用（`v3.2.0+` 已内置应用内一键自动更新）。
+**v3.6.1 · Wave 1 底层维护版**（2026-12-27）
+
+桌面端按设备复用 QUIC 连接，20 次串行 RPC 的本机回环总耗时中位数下降约 98.65%。本次审计的核心模块已清除全部 302 处非测试 `.unwrap()`，并增加锁中毒恢复。AI 用量合并写盘，正常退出时刷盘。代理隧道与本机网关增加并发和超时保护，敏感临时缓冲区在使用后清零。
+
+[LumaBrowse-v3.6.1-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/LumaBrowse-v3.6.1-Windows-x64.zip) · 11941287 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/SHA256SUMS.txt)
+
+SHA-256 `8d902c5760fa76566f08c41c6bc356e76a317d9ec73f048902c8cd4490d17aaa`
+
+核对整包摘要后解压，运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内检查更新。
 
 > 系统要求：Windows 10 / 11 x64（系统自带 Microsoft Edge WebView2 Runtime）。
 
@@ -104,13 +112,13 @@ cd ..
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip
 
 # 静默后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.0-Windows-x64\LumaBrowse.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.1-Windows-x64\LumaBrowse.exe
 ```
 
 ---
 
 ## 文档与开源许可
-- 最新发版说明：[docs/releases/v3.6.0.md](docs/releases/v3.6.0.md)（历史版本：[v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
+- 最新发版说明：[docs/releases/v3.6.1.md](docs/releases/v3.6.1.md)（历史版本：[v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
 - 双端互联总契约：[docs/SYNC_PROTOCOL_V2.md](docs/SYNC_PROTOCOL_V2.md)
 - 完整变更日志：[CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)
