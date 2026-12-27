@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg" />
-  <img alt="Version: v3.6.1" src="https://img.shields.io/badge/Release-v3.6.1-16a34a.svg" />
+  <img alt="Version: v3.6.2" src="https://img.shields.io/badge/Release-v3.6.2-16a34a.svg" />
 </p>
 
 **LumaBrowse** 将两个彼此干净隔离的生产力空间融于同一款极致轻量、零云端绑定的原生桌面应用之中：
@@ -50,11 +50,11 @@
 - **防撞号接力、同 IP 隧道与 `.lpenv` 离线包**：勾选环境一键同步至手机端「电脑互通」栏（桌面 46 项指纹保持 0 字节改动），支持实时 CDP Cookie / 标签接力防撞号、经 `/lumapocket/proxy/1` 复用电脑 `ProxyBridge` 出口实现双端 100% 同 IP（内置严格 SSRF 防护），并支持标准开源 `age`（`age-encryption.org/v1`）`.lpenv` 跨端离线加密导出与 Diff 预览导入。
 - **工作台大互通（v3.3.0 新增）**：新增受信任专享断点续传通道 `/lumapocket/blob/1`（SHA-256 逐字节校验）与 6 项跨端能力——手机远程提交电脑高速代下、双向隔空快传（传输队列一键「发到手机」与「手机快传」独立筛选）、Bento 便签/网盘收藏/网址卡双向同步（冲突保留副本不丢笔记）、防串号定向收件箱（绝不写入系统全局剪贴板）、`Ctrl+K` 聚合手机实时标签秒开及可选「手机互联与快传」桌面小组件。
 - **手机遥控与外置伴侣（v3.4.0）**。在 PocketChat 工作台按需安装「电脑桌面远控」，可查看、开关和排列电脑窗口，或切换代理。已配对设备可以管理所有可用窗口，请仅与可信设备配对。需要完整画面时，可用 Apollo 配合 Artemis 或 Moonlight。电脑端也可按需下载 scrcpy，反向控制已授权的手机。
-- **实时互联与下载回传**。搭配 [PocketChat v4.9.0](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.9.0-chromium)，手机可订阅窗口、工作台、收件箱、传输和 AI 状态。委托下载时选择自动拉回，电脑只向提交设备发送票据。手机还可将公开网页交给对应的已同步窗口打开。
+- **实时互联与下载回传**。搭配 [PocketChat v4.9.2-chromium](https://github.com/Ararataki-number-one/yuanying-chat/releases)，手机可订阅窗口、工作台、收件箱、传输和 AI 状态。委托下载时选择自动拉回，电脑只向提交设备发送票据。手机还可将公开网页交给对应的已同步窗口打开。
 - **连接诊断与远程体检**。在「手机互联」查看当前连接路径、延迟和四条加密通道，必要时重置连接池并刷新地址。手机可对已同步环境发起代理体检，一次最多 10 个，也可按分组开关窗口，一次最多打开 6 个。
 - **AI 额度与切号**。从侧栏进入，或在工作台按需添加组件。可按模型前缀筛选账号，查看今日请求、自动切换、上游报告的 Token 用量和账号平均延迟。可解除本地冷却，服务商限流仍然有效。公开 API 和响应头决定可展示的额度。OpenRouter 显示单个密钥的限额，DeepSeek 显示按币种划分的余额，未返回总限额时不推算百分比。隔离浏览器只使用手动冷却计时，不读取第三方应用的内部数据。
 - **可选本机网关**。默认关闭，启用时仅监听 `127.0.0.1`，客户端使用独立 Bearer 令牌。请求内容可转交给同组、同协议的其他上游。只配置合法独立授权且允许故障转移的服务，遵守共享限额与冷却期。支持优先级、轮询和最高余量三种策略，密钥和令牌由 Windows DPAPI 加密保存。接入指南可复制 CLI 或 SDK 配置，不改动外部文件。部分片段含网关令牌，请勿分享。
-- **加密云备份**。云同步和自动备份默认关闭。可另行开启 AI 账号池备份，备份使用同一口令再次加密，不含网关令牌。新增的恢复账号默认停用。在「手机互联」配置自有 WebDAV 或 S3 兼容存储。自动模式要求 HTTPS 与独立口令，变更后等待 15 秒上传，退出时尝试上传未备份的修改。每次上传覆盖上一次快照，多端编辑前先拉取最新数据。压缩前 JSON 上限为 32 MiB。请另行妥善保管口令。
+- **加密云备份**。云同步和自动备份默认关闭。可另行开启 AI 账号池备份，备份使用同一口令再次加密，不含网关令牌。新增的恢复账号默认停用。在「手机互联」配置自有 WebDAV 或 S3 兼容存储。自动模式要求 HTTPS 与独立口令，变更后等待 15 秒上传，退出时尝试上传未备份的修改。采用 `lumapocket.cloud.v2` 保存不可变快照，回读校验后再发布清单。桌面端保留历史对象，请关注云端剩余空间。多端编辑前先拉取最新数据。云快照和离线 `.lpenv` 的原始 JSON 和 gzip 各限 32 MiB，密文或 ASCII Armor 限 48 MiB。请另行妥善保管口令。
 - **升级前请注意**。云快照包含已同步环境、工作台、全局账号、2FA 与删除标记。确认云端恢复后会合并全局凭据库，即使未选中任何环境。请先核对预览并另存备份。
 - **隔离窗口启动体检首页（`工作台`）**：每个隔离窗口启动时经本窗独立回环桥展示自包含体检页（零外部 CDN、零密码明文暴露），一眼核验窗口信息、实时出口 IP 与风险评分、实时浏览器指纹 / WebRTC / 自动化检测及 4 组硬件指纹详表（支持设置中自由开关）。
 - **便携版应用内自动更新**：双源清单（`updates/latest.json` + GitHub Releases API 兜底）、冷启动 6 秒后静默后台检查、官方 HTTPS 白名单逐跳校验、整包 ZIP + `SHA256SUMS.txt` 双重校验与防 ZipSlip、`CREATE_NO_WINDOW` 原子热替换与 `.old` 异常自动回滚，不改动本地数据目录。软件设置中可直接查看更新亮点。选择后台下载并在退出时更新，正常退出后完成替换，应用保持关闭。
@@ -73,13 +73,15 @@
 
 ## 快速开始（下载便携版）
 
-**v3.6.1 · Wave 1 底层维护版**（2026-12-27）
+**v3.6.2 · Wave 2 数据完整性与零 Panic 加固版**（2026-12-27）
 
-桌面端按设备复用 QUIC 连接，20 次串行 RPC 的本机回环总耗时中位数下降约 98.65%。本次审计的核心模块已清除全部 302 处非测试 `.unwrap()`，并增加锁中毒恢复。AI 用量合并写盘，正常退出时刷盘。代理隧道与本机网关增加并发和超时保护，敏感临时缓冲区在使用后清零。
+云快照改为按代次保存，恢复中断时可依据日志回滚。离线 Cookie 等待 CDP 确认后删除，并发 429 保留最晚重试时间，便携更新回滚后逐文件核验 SHA-256。全仓 59 个 Rust 源文件的生产代码已清除全部 `.unwrap()` 和 `.expect()` 调用。
 
-[LumaBrowse-v3.6.1-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/LumaBrowse-v3.6.1-Windows-x64.zip) · 11941287 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/SHA256SUMS.txt)
+**跨端用户请同步升级 [PocketChat](https://github.com/Ararataki-number-one/yuanying-chat/releases) 至 `v4.9.2-chromium`。** 桌面端可读取 v1 备份，新上传的 v2 快照需要支持 v2 的客户端。
 
-SHA-256 `8d902c5760fa76566f08c41c6bc356e76a317d9ec73f048902c8cd4490d17aaa`
+[LumaBrowse-v3.6.2-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip) · 12041282 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/SHA256SUMS.txt)
+
+SHA-256 `ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755`
 
 核对整包摘要后解压，运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内检查更新。
 
@@ -112,13 +114,13 @@ cd ..
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip
 
 # 静默后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.1-Windows-x64\LumaBrowse.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.2-Windows-x64\LumaBrowse.exe
 ```
 
 ---
 
 ## 文档与开源许可
-- 最新发版说明：[docs/releases/v3.6.1.md](docs/releases/v3.6.1.md)（历史版本：[v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
+- 最新发版说明：[docs/releases/v3.6.2.md](docs/releases/v3.6.2.md)（历史版本：[v3.6.1](docs/releases/v3.6.1.md) · [v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
 - 双端互联总契约：[docs/SYNC_PROTOCOL_V2.md](docs/SYNC_PROTOCOL_V2.md)
 - 完整变更日志：[CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)

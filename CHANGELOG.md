@@ -2,6 +2,20 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.6.2] - 2026-12-27 (Wave 2 maintenance)
+
+- Publish immutable `lumapocket.cloud.v2` snapshots and manifests only after read-back verification. The desktop still reads v1 backups. Upgrade PocketChat to `v4.9.2-chromium` before sharing v2 snapshots.
+- Preview the previous verified snapshot if the current one fails validation. Journal multi-stage restores, roll back interrupted writes and preserve pending local changes across pulls.
+- Keep encrypted offline cookies until CDP confirms delivery. Isolate concurrent transfers with the same file name.
+- Keep the longest active HTTP 429 cooldown across concurrent responses. Account for multiline SSE usage and interrupted streams. Clear sensitive clipboard text only if the copy is unchanged.
+- Verify every original file's SHA-256 after an update rollback. Keep the backups if recovery is incomplete.
+- Apply the same `.lpenv` limits to offline and cloud transfers. Raw JSON and gzip each allow 32 MiB, and ciphertext or ASCII armor allows 48 MiB.
+- Removed all production `.unwrap()` and `.expect()` calls across 59 Rust source files. Startup errors now provide recovery guidance.
+
+[LumaBrowse-v3.6.2-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip) · 12041282 bytes · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/SHA256SUMS.txt)
+
+SHA-256 `ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755`
+
 ## [v3.6.1] - 2026-12-27 (Wave 1 maintenance)
 
 - Reuse one QUIC RPC connection per paired device and redial once on reuse failure. Across five loopback runs, the median total for 20 sequential calls fell from 232.53 ms to 3.13 ms (98.65%).

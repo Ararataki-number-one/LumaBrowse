@@ -1,9 +1,9 @@
 {
-  "version": "3.6.1",
-  "tag": "v3.6.1",
-  "publishedAt": "2026-12-27T04:51:50Z",
-  "notes": "# LumaBrowse v3.6.1 · Wave 1 底层维护版\n\n2026-12-27 · Windows 10 / 11 x64。保留现有界面与手机互联协议。\n\n- **减少重复握手**。同一设备的并发 RPC 共用一条 QUIC 连接。复用失败后自动重拨一次。五轮本机回环测试中，20 次串行调用的总耗时中位数从 232.53 ms 降至 3.13 ms，下降约 98.65%。实际速度取决于网络和设备。\n- **降低崩溃风险**。本次审计的核心模块的非测试 `.unwrap()` 从 302 处降至 0 处。增加锁中毒恢复、无效密钥错误处理和静态回归检查。\n- **减少写盘**。AI 用量统计每 2 秒或累计 128 次更新时合并保存，正常退出时刷盘。配对信任、环境配置和凭据仍立即保存。\n- **限制资源占用**。代理桥、隧道、文件传输和本机 AI 网关增加并发上限与空闲超时。单向传输结束后，另一方向仍可继续。用完后清零临时密钥、代理密码和同步口令缓冲区。\n\n## 下载与校验\n\n[LumaBrowse-v3.6.1-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/LumaBrowse-v3.6.1-Windows-x64.zip) · 11941287 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/SHA256SUMS.txt)\n\nSHA-256 `8d902c5760fa76566f08c41c6bc356e76a317d9ec73f048902c8cd4490d17aaa`\n\n用 PowerShell 执行 `Get-FileHash .\\LumaBrowse-v3.6.1-Windows-x64.zip -Algorithm SHA256`，与校验文件首行核对后解压，运行 `LumaBrowse.exe`。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.1/LumaBrowse-v3.6.1-Windows-x64.zip",
-  "sha256": "8d902c5760fa76566f08c41c6bc356e76a317d9ec73f048902c8cd4490d17aaa",
-  "sizeBytes": 11941287
+  "version": "3.6.2",
+  "tag": "v3.6.2",
+  "publishedAt": "2026-12-27T06:13:25Z",
+  "notes": "# LumaBrowse v3.6.2 · Wave 2 数据完整性与零 Panic 加固版\n\n2026-12-27 · Windows 10 / 11 x64\n\n**跨端使用云备份前，请将 PocketChat 同步升级至 `v4.9.2-chromium`。** 桌面端仍可读取 v1 备份。新快照采用 `lumapocket.cloud.v2`，仅支持 v1 的旧客户端无法读取。\n\n- **云备份与恢复**。按代次写入不可变快照和清单，回读校验后才更新发布指针。当前快照不可用时可预览上一份。多阶段恢复通过事务日志提交或回滚，拉取保留待上传的本地变更。\n- **Cookie 与传输**。离线 Cookie 仅在浏览器通过 CDP 确认写入后删除，失败时保留加密队列。同名文件独立续传。\n- **AI 网关**。并发 HTTP 429 保留最晚重试时间，流式计量支持多行 SSE 和跨日请求。\n- **便携更新**。回滚后逐文件复核旧版 SHA-256，全部通过才报告成功，否则保留备份。\n- **跨端容量**。云快照与离线 `.lpenv` 的 UTF-8 JSON 和 gzip 各限 32 MiB，密文或 ASCII Armor 限 48 MiB。\n- **Rust 稳定性**。全仓 59 个 Rust 源文件的生产代码已清除全部 `.unwrap()` 和 `.expect()` 调用，并加入回归检查。\n\n## 下载与校验\n\n[LumaBrowse-v3.6.2-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip) · 12041282 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/SHA256SUMS.txt)\n\nSHA-256 `ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755`\n\n解压前请用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对校验文件首行。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.2/LumaBrowse-v3.6.2-Windows-x64.zip",
+  "sha256": "ad4758cfc2e5edb6523f0d6628753f7650dc325718b6ab38ee628736d225c755",
+  "sizeBytes": 12041282
 }
