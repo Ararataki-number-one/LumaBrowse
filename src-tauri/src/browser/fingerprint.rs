@@ -56,8 +56,9 @@ static PRESETS: LazyLock<Option<Presets>> = LazyLock::new(|| decode_presets(SOUR
 pub(crate) fn valid_presets() -> bool {
     PRESETS.is_some()
 }
-pub fn ui_presets() -> Value {
-    serde_json::from_str(SOURCE).unwrap_or_default()
+pub fn ui_presets() -> &'static Value {
+    static UI: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(SOURCE).unwrap_or_default());
+    &UI
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

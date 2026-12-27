@@ -27,6 +27,7 @@ const IO: &str = "无法安全存取账号池";
 const NETWORK: &str = "服务暂时不可用";
 #[derive(Default)]
 pub struct Radar {
+    probe_client: std::sync::OnceLock<reqwest::Client>,
     recovering: Mutex<std::collections::HashSet<String>>,
     pub(super) pool: Arc<Mutex<Pool>>,
     listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1115,7 +1116,10 @@ async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
-    let http = client()?;
+    if radar.probe_client.get().is_none() {
+        let _ = radar.probe_client.set(client()?);
+    }
+    let http = radar.probe_client.get().ok_or(NETWORK)?;
     let results: Vec<_> = stream::iter(batch.into_iter().filter_map(|mut a| {
         let lease = radar.claim(&a.id)?;
         let http = http.clone();
@@ -1255,6 +1259,81 @@ fn authorize(radar: &Radar, req: &Request<Incoming>) -> std::result::Result<(), 
     }
     Ok(())
 }
+#[derive(Deserialize)]
+struct ModelOnly<'a> {
+    #[serde(borrow)]
+    model: Option<&'a serde_json::value::RawValue>,
+}
+fn request_model(bytes: &[u8]) -> Result<String> {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(INVALID);
+    }
+    let body: ModelOnly = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    Ok(body
+        .model
+        .and_then(|m| serde_json::from_str::<String>(m.get()).ok())
+        .unwrap_or_default())
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Tokens {
+    prompt_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+}
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    usage: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    error: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    message: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    response: Option<&'a serde_json::value::RawValue>,
+}
+impl Envelope<'_> {
+    fn apply(&self, counter: &mut TokenCounter) {
+        #[derive(Deserialize)]
+        struct Nested {
+            usage: Option<Tokens>,
+        }
+        let nested = |raw: &serde_json::value::RawValue| {
+            serde_json::from_str::<Nested>(raw.get()).ok()?.usage
+        };
+        for u in [
+            self.usage
+                .and_then(|raw| serde_json::from_str::<Tokens>(raw.get()).ok()),
+            self.message.and_then(nested),
+            self.response.and_then(nested),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            counter.reported = true;
+            counter.input = counter
+                .input
+                .max(u.prompt_tokens.or(u.input_tokens).unwrap_or_default());
+            counter.output = counter
+                .output
+                .max(u.completion_tokens.or(u.output_tokens).unwrap_or_default());
+            counter.total = counter.total.max(u.total_tokens.unwrap_or_default());
+        }
+    }
+}
+// The permit lives with the downstream Bytes, including slow local readers.
+static BODY_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(192 * 1024 * 1024);
+struct BudgetedBody {
+    bytes: Vec<u8>,
+    _permit: tokio::sync::SemaphorePermit<'static>,
+}
+impl AsRef<[u8]> for BudgetedBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
 async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Client) -> Out {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
@@ -1273,9 +1352,18 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             return denied(status);
         }
     };
+    let size = header(req.headers(), "content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(8 * 1024 * 1024);
+    if size > 8 * 1024 * 1024 {
+        return denied(413);
+    }
+    let Ok(_request) = BODY_BUDGET.try_acquire_many(size as u32) else {
+        return denied(503);
+    };
     let Ok(Ok(body)) = timeout(
         Duration::from_secs(15),
-        Limited::new(req.into_body(), 8 * 1024 * 1024).collect(),
+        Limited::new(req.into_body(), size).collect(),
     )
     .await
     else {
@@ -1283,15 +1371,10 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
     };
     let bytes = body.to_bytes();
     let model = if method == hyper::Method::POST {
-        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&bytes) else {
+        let Ok(model) = request_model(&bytes) else {
             return denied(400);
         };
-        Some(
-            body.get("model")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-        )
+        Some(model)
     } else {
         None
     };
@@ -1368,11 +1451,39 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             let Some(response) = stream_response.take() else {
                 return denied(502);
             };
-            let Ok(buf) = bounded(response, 16 * 1024 * 1024).await else {
+            let capacity = response
+                .content_length()
+                .unwrap_or(16 * 1024 * 1024)
+                .min(16 * 1024 * 1024) as usize;
+            let Ok(permit) = BODY_BUDGET.try_acquire_many(capacity as u32) else {
+                return denied(503);
+            };
+            let Ok(buf) = bounded(response, capacity).await else {
                 return denied(502);
             };
-            let parsed = serde_json::from_slice::<Value>(&buf).unwrap_or_default();
-            meter.usage.read(&parsed);
+            let envelope = serde_json::from_slice::<Envelope>(&buf).ok();
+            if let Some(e) = &envelope {
+                e.apply(&mut meter.usage)
+            }
+            let error = envelope.as_ref().and_then(|e| e.error);
+            let parsed = if let Some(raw) = error {
+                #[derive(Deserialize)]
+                struct ErrorFields {
+                    code: Option<String>,
+                    #[serde(rename = "type")]
+                    kind: Option<String>,
+                    scope: Option<String>,
+                }
+                if let Ok(f) = serde_json::from_str::<ErrorFields>(raw.get()) {
+                    json!({"error":{"code":f.code,"type":f.kind,"scope":f.scope}})
+                } else {
+                    json!({"error":true})
+                }
+            } else if envelope.is_some() {
+                json!({})
+            } else {
+                serde_json::from_slice(&buf).unwrap_or_default()
+            };
             meter.finish(true);
             let generation = a.generation;
             if let Some(reason) = failure(&mut a, status.as_u16(), &h, &parsed) {
@@ -1424,7 +1535,10 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                 });
             }
 
-            non_stream = Some(buf)
+            non_stream = Some(Bytes::from_owner(BudgetedBody {
+                bytes: buf,
+                _permit: permit,
+            }))
         }
         let kind = if previous.is_some() {
             "account_switched"
@@ -1598,6 +1712,7 @@ struct TokenCounter {
     total: u64,
 }
 impl TokenCounter {
+    #[cfg(test)]
     fn read(&mut self, v: &Value) {
         for usage in [&v["usage"], &v["message"]["usage"], &v["response"]["usage"]] {
             let Some(map) = usage.as_object() else {
@@ -1640,8 +1755,13 @@ impl TokenCounter {
                         self.event
                             .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
                         // Some providers omit the blank separator between complete JSON lines.
-                        if let Ok(v) = serde_json::from_slice(&self.event) {
-                            self.read(&v);
+                        if let Ok(v) = serde_json::from_slice::<Envelope>(&self.event) {
+                            let mut part = Self::default();
+                            v.apply(&mut part);
+                            self.input = self.input.max(part.input);
+                            self.output = self.output.max(part.output);
+                            self.total = self.total.max(part.total);
+                            self.reported |= part.reported;
                             self.event.clear();
                         }
                     }
@@ -2058,6 +2178,53 @@ mod tests {
             checked: 0,
             error: String::new(),
         }
+    }
+    #[test]
+    fn projected_request_and_sse_preserve_bytes() {
+        let mut bytes = br#"{"model":"test","input":""#.to_vec();
+        bytes.resize(8 * 1024 * 1024 - 2, b'x');
+        bytes.extend_from_slice(b"\"}");
+        assert_eq!(request_model(&bytes).unwrap(), "test");
+        assert!(request_model(b"[]").is_err());
+        assert_eq!(bytes.len(), 8 * 1024 * 1024);
+        let frame=b"data: {\"choices\":[{\"delta\":{\"content\":\"sample\"}}],\"usage\":{\"total_tokens\":42}}\n\n";
+        let loops = if std::env::var_os("LUMA_PERF_RUST").is_some() {
+            30
+        } else {
+            1
+        };
+        let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        for _ in 0..loops {
+            let t = std::time::Instant::now();
+            let old: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(old["model"], "test");
+            times[0].push(t.elapsed().as_micros());
+            drop(old);
+            let t = std::time::Instant::now();
+            assert_eq!(request_model(&bytes).unwrap(), "test");
+            times[1].push(t.elapsed().as_micros());
+            let mut before = TokenCounter::default();
+            let t = std::time::Instant::now();
+            for _ in 0..10000 {
+                let parsed = serde_json::from_slice(&frame[5..]).unwrap();
+                before.read(&parsed)
+            }
+            times[2].push(t.elapsed().as_micros());
+            let t = std::time::Instant::now();
+            let mut after = TokenCounter::default();
+            for _ in 0..10000 {
+                after.feed(frame);
+            }
+            times[3].push(t.elapsed().as_micros());
+            assert_eq!((before.tokens(), after.tokens()), (42, 42));
+        }
+        for t in &mut times {
+            t.sort_unstable()
+        }
+        println!(
+            "PERF ai_us request_full,request_projection,sse_full,sse_projection p50={:?}",
+            times.map(|t| t[(loops - 1) / 2])
+        );
     }
     #[test]
     fn out_of_order_outcomes_respect_provider_deadlines() {

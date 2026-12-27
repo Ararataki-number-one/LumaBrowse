@@ -358,6 +358,8 @@ impl UpdaterManager {
 
         match res {
             Ok(staged_root) => {
+                let path = staged_root.join("SHA256SUMS.txt");
+                let digest = tokio::task::spawn_blocking(move || sha256_file(&path)).await??;
                 let done_prog = UpdateDownloadProgress {
                     downloaded_bytes: manifest.size_bytes,
                     total_bytes: (manifest.size_bytes > 0).then_some(manifest.size_bytes),
@@ -368,7 +370,7 @@ impl UpdaterManager {
                 {
                     let mut g = self.inner.lock().or_recover();
                     g.download_state = "ready".to_owned();
-                    g.staged_digest = Some(sha256_file(&staged_root.join("SHA256SUMS.txt"))?);
+                    g.staged_digest = Some(digest);
                     g.staged_path = Some(staged_root.clone());
                     g.staged_version = Some(manifest.version.clone());
                     g.progress = Some(done_prog.clone());
@@ -1047,20 +1049,21 @@ pub async fn download_and_verify_update<F>(
 where
     F: FnMut(UpdateDownloadProgress),
 {
+    use tokio::io::AsyncWriteExt;
     let staging_root = data_dir.join("updates").join("staging");
-    fs::create_dir_all(&staging_root)?;
+    tokio::fs::create_dir_all(&staging_root).await?;
 
     let safe_ver = sanitize_version_for_path(&manifest.version);
     let part_path = staging_root.join(format!("{safe_ver}.zip.part"));
     let zip_path = staging_root.join(format!("{safe_ver}.zip"));
     let extract_dir = staging_root.join(format!("extracted-{safe_ver}"));
 
-    let cleanup = || {
-        let _ = fs::remove_file(&part_path);
-        let _ = fs::remove_file(&zip_path);
-        let _ = fs::remove_dir_all(&extract_dir);
+    let cleanup = || async {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        let _ = tokio::fs::remove_file(&zip_path).await;
+        let _ = tokio::fs::remove_dir_all(&extract_dir).await;
     };
-    cleanup();
+    cleanup().await;
 
     let (client, _bridge) = build_updater_http_client(15, None)?;
     let resp = match get_following_whitelisted_redirects(
@@ -1073,7 +1076,7 @@ where
     {
         Ok(r) => r,
         Err(e) => {
-            cleanup();
+            cleanup().await;
             return Err(e);
         }
     };
@@ -1081,10 +1084,10 @@ where
     let total_bytes = resp
         .content_length()
         .or((manifest.size_bytes > 0).then_some(manifest.size_bytes));
-    let mut out_file = match File::create(&part_path) {
-        Ok(f) => f,
+    let mut out_file = match tokio::fs::File::create(&part_path).await {
+        Ok(f) => tokio::io::BufWriter::with_capacity(128 * 1024, f),
         Err(e) => {
-            cleanup();
+            cleanup().await;
             return Err(e.into());
         }
     };
@@ -1097,26 +1100,26 @@ where
     while let Some(chunk_res) = stream.next().await {
         if cancel.load(Ordering::Acquire) {
             drop(out_file);
-            cleanup();
+            cleanup().await;
             return Err("CANCELLED".into());
         }
         let chunk = match chunk_res {
             Ok(c) => c,
             Err(e) => {
                 drop(out_file);
-                cleanup();
+                cleanup().await;
                 return Err(format!("下载中断：{e}").into());
             }
         };
-        if let Err(e) = out_file.write_all(&chunk) {
+        if let Err(e) = out_file.write_all(&chunk).await {
             drop(out_file);
-            cleanup();
+            cleanup().await;
             return Err(e.into());
         }
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         if downloaded > MAX_ZIP_EXTRACTED_BYTES {
             drop(out_file);
-            cleanup();
+            cleanup().await;
             return Err("下载体积超过 256 MiB 安全上限，已中止".into());
         }
 
@@ -1140,18 +1143,18 @@ where
 
     if cancel.load(Ordering::Acquire) {
         drop(out_file);
-        cleanup();
+        cleanup().await;
         return Err("CANCELLED".into());
     }
-    if let Err(e) = out_file.flush() {
+    if let Err(e) = out_file.flush().await {
         drop(out_file);
-        cleanup();
+        cleanup().await;
         return Err(e.into());
     }
     drop(out_file);
 
-    if let Err(e) = fs::rename(&part_path, &zip_path) {
-        cleanup();
+    if let Err(e) = tokio::fs::rename(&part_path, &zip_path).await {
+        cleanup().await;
         return Err(e.into());
     }
 
@@ -1164,41 +1167,38 @@ where
         stage: "verifying".to_owned(),
     });
 
-    let actual_zip_sha = match sha256_file(&zip_path) {
-        Ok(h) => h,
-        Err(e) => {
-            cleanup();
-            return Err(e);
+    let zip = zip_path.clone();
+    let dir = extract_dir.clone();
+    let expected = manifest.sha256.clone();
+    let verification = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+        if !sha256_file(&zip)?.eq_ignore_ascii_case(&expected) {
+            return Err("安装包整包 SHA-256 校验不匹配，已自动删除异常文件".into());
         }
-    };
-    if !actual_zip_sha.eq_ignore_ascii_case(&manifest.sha256) {
-        cleanup();
-        return Err("安装包整包 SHA-256 校验不匹配，已自动删除异常文件".into());
-    }
-
-    if cancel.load(Ordering::Acquire) {
-        cleanup();
-        return Err("CANCELLED".into());
-    }
-
-    // Verification Stage 2: Safe anti-ZipSlip / anti-bomb extraction
-    if let Err(e) = extract_update_zip_safe(&zip_path, &extract_dir) {
-        cleanup();
-        return Err(e);
-    }
-
-    // Verification Stage 3: Internal SHA256SUMS.txt verification for every file
-    let package_root = match locate_and_verify_extracted_package(&extract_dir) {
-        Ok(root) => root,
-        Err(e) => {
-            cleanup();
-            return Err(e);
+        if cancel.load(Ordering::Acquire) {
+            return Err("CANCELLED".into());
         }
-    };
-
-    // Remove the outer ZIP once extracted & doubly verified
-    let _ = fs::remove_file(&zip_path);
-    Ok(package_root)
+        extract_update_zip_safe(&zip, &dir)?;
+        let package = locate_and_verify_extracted_package(&dir)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("CANCELLED".into());
+        }
+        Ok(package)
+    })
+    .await;
+    match verification {
+        Ok(Ok(package)) => {
+            let _ = tokio::fs::remove_file(&zip_path).await;
+            Ok(package)
+        }
+        Ok(Err(e)) => {
+            cleanup().await;
+            Err(e)
+        }
+        Err(e) => {
+            cleanup().await;
+            Err(e.into())
+        }
+    }
 }
 
 /// Probes whether `dir` is writable by the current Windows user (for portable hot-swap vs manual fallback).
@@ -1809,6 +1809,72 @@ mod tests {
         assert!(validate_update_url("http://evil.com/latest.json", true).is_err());
     }
 
+    #[tokio::test]
+    async fn updater_does_not_starve_reactor() -> Result<()> {
+        let large = std::env::var_os("LUMA_PERF_RUST").is_some();
+        let mut exe = vec![
+            0u8;
+            if large {
+                100 * 1024 * 1024
+            } else {
+                1024 * 1024
+            }
+        ];
+        getrandom::fill(&mut exe).map_err(|_| "fixture")?;
+        let sums = format!(
+            "{}  LumaBrowse.exe\n{}  lumactl.exe\n{}  WebView2Loader.dll\n",
+            sha256_bytes(&exe),
+            sha256_bytes(b"ctl"),
+            sha256_bytes(b"dll")
+        );
+        let zip = build_test_zip(&[
+            ("LumaBrowse.exe", &exe),
+            ("lumactl.exe", b"ctl"),
+            ("WebView2Loader.dll", b"dll"),
+            ("SHA256SUMS.txt", sums.as_bytes()),
+        ]);
+        drop(exe);
+        let hash = sha256_bytes(&zip);
+        let len = zip.len() as u64;
+        let (port, stop) = spawn_mock_http_server(vec![("/test.zip".into(), 200, vec![], zip)]);
+        let root = temp_test_dir("reactor");
+        let manifest = UpdateManifest {
+            version: "9.1.2".into(),
+            tag: "v9.1.2".into(),
+            published_at: String::new(),
+            notes: String::new(),
+            download_url: format!("http://127.0.0.1:{port}/test.zip"),
+            sha256: hash,
+            size_bytes: len,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let work = download_and_verify_update(&root, &manifest, true, cancel.clone(), |_| {});
+        tokio::pin!(work);
+        let mut timer = tokio::time::interval(Duration::from_millis(10));
+        let mut delays = vec![];
+        loop {
+            tokio::select! {res=&mut work=>{res?;break},t=timer.tick()=>delays.push(t.elapsed().as_micros())}
+        }
+        delays.sort_unstable();
+        if delays.len() >= 100 {
+            let p99 = delays[(delays.len() * 99).div_ceil(100) - 1];
+            println!(
+                "PERF updater_bytes={len} samples={} delay_p99_us={p99}",
+                delays.len()
+            );
+            assert!(p99 <= 25000)
+        }
+        cancel.store(true, Ordering::Release);
+        assert!(
+            download_and_verify_update(&root, &manifest, true, cancel, |_| {})
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(root.join("updates/staging"))?.count(), 0);
+        stop.store(true, Ordering::Release);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
     #[tokio::test]
     async fn loopback_manifest_download_redirect_and_dual_verification_pass() {
         let zip_bytes = build_valid_portable_zip(Some("LumaBrowse-v3.3.0-Windows-x64"), false);

@@ -7,7 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const OUT_DIR = path.join(ROOT, 'artifacts', 'v2.13.0-qa');
+const OUT_DIR = path.join(process.env.LUMA_QA_ROOT || path.join(ROOT, 'artifacts'), 'v2.13.0-qa');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function parseArgs() {
@@ -502,7 +502,7 @@ async function main() {
             inp.dispatchEvent(new Event('input', { bubbles: true }));
             setTimeout(() => {
               obs.disconnect();
-              resolve(Number((performance.now() - t0).toFixed(1)));
+              reject(new Error('missing expected search result'));
             }, 600);
           }),
         item
@@ -678,7 +678,7 @@ async function main() {
               const ms = Number((performance.now() - t0).toFixed(1));
               const texts = totpCells.map((el) => (el.textContent || '').trim());
               const blanks = texts.filter((t) => t.includes('---') || !/^\d{3} \d{3}$/.test(t)).length;
-              resolve({ ms, renderedTotpCells: totpCells.length, blankFlashCount: blanks, sample: texts.slice(0, 3) });
+              resolve({ ms, renderedTotpCells: totpCells.length, blankFlashCount: blanks });
             }
           });
           obs.observe(document.body, { childList: true, subtree: true });

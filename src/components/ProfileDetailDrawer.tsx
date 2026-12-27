@@ -27,12 +27,12 @@ import type {
   CdpTarget,
   CookieParsePreview,
   ProfileCookiesView,
-  TotpPreview,
   TrustedPeer,
 } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
+import { useTotp } from '../runtime/totp';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import {
   COUNTRY_NAMES,
@@ -106,7 +106,6 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [clearCacheConfirmOpen, setClearCacheConfirmOpen] = useState(false);
   const [clearCookiesConfirmOpen, setClearCookiesConfirmOpen] = useState(false);
 
-  const [totpMap, setTotpMap] = useState<Record<string, TotpPreview>>({});
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [bmLoading, setBmLoading] = useState(false);
   const [bmTitle, setBmTitle] = useState('');
@@ -157,7 +156,7 @@ export const ProfileDetailDrawer: React.FC = () => {
 
   const linkedAccounts = useMemo(
     () => (bootstrap?.accounts || []).filter((a) => a.profileId === inspectorProfileId),
-    [bootstrap, inspectorProfileId]
+    [bootstrap?.accounts, inspectorProfileId]
   );
 
   const tabs: CdpTarget[] = liveTabsForProfile || [];
@@ -212,28 +211,7 @@ export const ProfileDetailDrawer: React.FC = () => {
     }
   }, [activeTab, inspectorProfileId, loadBookmarks, loadCookies, loadLiveTabs, runningSession]);
 
-  useEffect(() => {
-    if (!inspectorProfileId || activeTab !== 'accounts') return;
-    const totpAccounts = linkedAccounts.filter((a) => a.hasTotp);
-    if (totpAccounts.length === 0) return;
-
-    const refreshTotp = async () => {
-      const entries: Record<string, TotpPreview> = {};
-      for (const acc of totpAccounts) {
-        try {
-          const res = await api.previewAccountTotp(acc.id);
-          if (res) entries[acc.id] = res;
-        } catch {
-          // ignore
-        }
-      }
-      setTotpMap(entries);
-    };
-
-    void refreshTotp();
-    const timer = window.setInterval(() => void refreshTotp(), 1000);
-    return () => window.clearInterval(timer);
-  }, [activeTab, inspectorProfileId, linkedAccounts]);
+  const totpMap = useTotp(activeTab === 'accounts' ? linkedAccounts : null);
 
   if (!profile) {
     return null;
@@ -790,9 +768,15 @@ export const ProfileDetailDrawer: React.FC = () => {
                     data-testid="drawer-copy-summary-btn"
                     onClick={async () => {
                       const proxyInfo = profile.proxyDisplay
-                        ? `${profile.proxyDisplay}${matchedRoute?.lastIp ? ` (${matchedRoute.countryCode || ''} ${matchedRoute.lastIp})` : ''}`
+                        ? `${profile.proxyDisplay}${
+                            matchedRoute?.lastIp
+                              ? ` (${matchedRoute.countryCode || ''} ${matchedRoute.lastIp})`
+                              : ''
+                          }`
                         : '直连网络';
-                      const summary = `${formatProfileCode(profile.id)} | ${profile.config.name} | ${fp.os.toUpperCase()} Cr${fp.browserVersion} | ${proxyInfo}`;
+                      const summary = `${formatProfileCode(profile.id)} | ${
+                        profile.config.name
+                      } | ${fp.os.toUpperCase()} Cr${fp.browserVersion} | ${proxyInfo}`;
                       try {
                         if (isTauriRuntime()) {
                           await api.copyToClipboard(summary);
@@ -888,10 +872,7 @@ export const ProfileDetailDrawer: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
                   <ShieldCheck
-                    className={cn(
-                      'h-3.5 w-3.5',
-                      hasVersionMismatch ? 'text-warning' : 'text-success'
-                    )}
+                    className={cn('h-3.5 w-3.5', hasVersionMismatch ? 'text-warning' : 'text-success')}
                   />
                   <span>防关联一致性体检</span>
                 </span>
@@ -903,9 +884,7 @@ export const ProfileDetailDrawer: React.FC = () => {
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <Badge variant={kernelMeta.isFingerprintPatched ? 'success' : 'accent'}>
-                  {kernelMeta.isFingerprintPatched
-                    ? '✓ C++ 底层指纹核'
-                    : '○ CDP + Stealth 模式'}
+                  {kernelMeta.isFingerprintPatched ? '✓ C++ 底层指纹核' : '○ CDP + Stealth 模式'}
                 </Badge>
                 <Badge variant={hasVersionMismatch ? 'warning' : 'success'}>
                   {hasVersionMismatch
@@ -957,11 +936,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                     onOpenChange={setSendLinkOpen}
                     align="end"
                     trigger={
-                      <Button
-                        size="xs"
-                        variant="soft"
-                        data-testid="drawer-send-link-to-phone-btn"
-                      >
+                      <Button size="xs" variant="soft" data-testid="drawer-send-link-to-phone-btn">
                         <Link2 className="h-3 w-3" />
                         <span>发链接到手机该环境</span>
                       </Button>
@@ -985,11 +960,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                           }}
                         />
                         <div className="flex justify-end gap-1.5 pt-0.5">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setSendLinkOpen(false)}
-                          >
+                          <Button size="xs" variant="outline" onClick={() => setSendLinkOpen(false)}>
                             取消
                           </Button>
                           <Button
@@ -1118,7 +1089,9 @@ export const ProfileDetailDrawer: React.FC = () => {
                 onValueChange={(v) => setSelectedRouteId(v || '')}
                 options={(bootstrap?.routes || []).map((r) => ({
                   value: r.id,
-                  label: `${r.name} · ${r.addressDisplay}${r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : ''}`,
+                  label: `${r.name} · ${r.addressDisplay}${
+                    r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : ''
+                  }`,
                 }))}
               />
               <Input
@@ -1127,10 +1100,18 @@ export const ProfileDetailDrawer: React.FC = () => {
                 onChange={(e) => setCustomProxy(e.target.value)}
               />
               <div className="flex items-center gap-2 pt-0.5">
-                <Button variant="primary" loading={swapping} onClick={() => void handleApplyProxy(false)}>
+                <Button
+                  variant="primary"
+                  loading={swapping}
+                  onClick={() => void handleApplyProxy(false)}
+                >
                   {runningSession ? '立即热切代理' : '保存代理'}
                 </Button>
-                <Button variant="outline" loading={swapping} onClick={() => void handleApplyProxy(true)}>
+                <Button
+                  variant="outline"
+                  loading={swapping}
+                  onClick={() => void handleApplyProxy(true)}
+                >
                   切换为直连
                 </Button>
               </div>
@@ -1323,9 +1304,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                                 data-testid={`drawer-totp-code-${acc.id}`}
                                 className="tabular-nums font-mono text-[22px] font-bold tracking-[0.14em] text-accent leading-tight"
                               >
-                                {totp
-                                  ? `${totp.code.slice(0, 3)} ${totp.code.slice(3)}`
-                                  : '••• •••'}
+                                {totp ? `${totp.code.slice(0, 3)} ${totp.code.slice(3)}` : '••• •••'}
                               </div>
                               <div className="h-1 w-full overflow-hidden rounded-full bg-subtle mt-0.5">
                                 <div
@@ -1398,9 +1377,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                   <span>Cookie 管理 ({cookies?.count ?? 0})</span>
                   {cookies && (
                     <Badge
-                      variant={
-                        cookies.live ? 'success' : cookies.count > 0 ? 'warning' : 'default'
-                      }
+                      variant={cookies.live ? 'success' : cookies.count > 0 ? 'warning' : 'default'}
                       data-testid="drawer-cookie-mode-badge"
                     >
                       {cookies.live
@@ -1446,11 +1423,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                     onOpenChange={setClearCookiesConfirmOpen}
                     align="end"
                     trigger={
-                      <Button
-                        size="icon-xs"
-                        variant="danger-outline"
-                        aria-label="清空全部 Cookie"
-                      >
+                      <Button size="icon-xs" variant="danger-outline" aria-label="清空全部 Cookie">
                         <Trash2 className="h-3 w-3" />
                       </Button>
                     }
@@ -1465,11 +1438,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                           >
                             取消
                           </Button>
-                          <Button
-                            size="xs"
-                            variant="danger"
-                            onClick={() => void handleClearCookies()}
-                          >
+                          <Button size="xs" variant="danger" onClick={() => void handleClearCookies()}>
                             确认清空
                           </Button>
                         </div>
@@ -1481,7 +1450,8 @@ export const ProfileDetailDrawer: React.FC = () => {
 
               {!cookies || cookies.count === 0 ? (
                 <div className="rounded-[9px] bg-subtle border border-hairline p-3 text-[12px] text-ink-muted leading-relaxed">
-                  当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI 加密暂存并于下次启动自动经持久 CDP 注入）。
+                  当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI
+                  加密暂存并于下次启动自动经持久 CDP 注入）。
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -1549,7 +1519,8 @@ export const ProfileDetailDrawer: React.FC = () => {
         {activeTab === 'bookmarks' && (
           <div data-testid="drawer-bookmarks-panel" className="flex flex-col gap-3">
             <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12px] leading-relaxed text-ink-secondary">
-              此处配置的业务书签会在启动独立 Fingerprint-Chromium / Chrome 时无损合并写入原生书签栏（自动保留浏览器内自建书签不覆盖，并自动开启书签栏显示）。
+              此处配置的业务书签会在启动独立 Fingerprint-Chromium / Chrome
+              时无损合并写入原生书签栏（自动保留浏览器内自建书签不覆盖，并自动开启书签栏显示）。
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1606,9 +1577,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                     <div className="flex items-center gap-2 min-w-0">
                       <Bookmark className="h-3.5 w-3.5 text-accent shrink-0" />
                       <div className="min-w-0">
-                        <div className="truncate text-[12.5px] font-semibold text-ink">
-                          {bm.title}
-                        </div>
+                        <div className="truncate text-[12.5px] font-semibold text-ink">{bm.title}</div>
                         <div className="luma-selectable truncate text-[11.5px] text-ink-muted">
                           {bm.url}
                         </div>
@@ -1692,9 +1661,7 @@ export const ProfileDetailDrawer: React.FC = () => {
                 <Badge variant="accent" className="tabular-nums">
                   共 {cookiePreview.count} 条有效 Cookie
                 </Badge>
-                <Badge>
-                  {runningSession ? '实时 CDP 立即写入' : 'DPAPI 加密暂存 · 下次启动注入'}
-                </Badge>
+                <Badge>{runningSession ? '实时 CDP 立即写入' : 'DPAPI 加密暂存 · 下次启动注入'}</Badge>
               </div>
               <div className="text-ink-muted">
                 涵盖域名：{cookiePreview.domains.map(([d, n]) => `${d}(${n})`).join(' · ')}

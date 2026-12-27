@@ -7,6 +7,9 @@ import { formatBytes, resolveActualKernelMeta } from '../theme/tokens';
 import { Badge, Button, Tooltip } from './ui';
 
 export interface LumaPerfCounters {
+  pagedRows?: Record<number, number>;
+  sortRuns?: number;
+  totpBatches?: number;
   tableRenders: number;
   rowCellRenders: Record<number, number>;
   trafficCellRenders: Record<number, number>;
@@ -122,27 +125,29 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
       isRunning ? s.trafficByProfileId[profileId] : undefined
     );
     const liveTick = useTelemetryStore((s) =>
-      isRunning ? (s.trafficTicksByProfileId[profileId] ?? 0) : 0
+      isRunning ? s.trafficTicksByProfileId[profileId] ?? 0 : 0
     );
 
     recordTrafficCellRender(profileId);
 
-    const bridge = isRunning ? (liveBridge ?? initialBridge) : null;
+    const bridge = isRunning ? liveBridge ?? initialBridge : null;
     const isCamoucat = runtime === 'camoucat';
     const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion, userAgentMode);
-    const badgeVariant = isCamoucat
-      ? 'warning'
-      : kmeta.isFingerprintPatched
-        ? 'success'
-        : 'accent';
+    const badgeVariant = isCamoucat ? 'warning' : kmeta.isFingerprintPatched ? 'success' : 'accent';
     const shortTz = formatShortTimezone(timezone);
     const fpLineText = `${shortTz} · ${screenWidth}×${screenHeight}`;
     const trafficSummary = bridge
-      ? `${bridge.mode === 'direct' ? '直连' : bridge.mode.toUpperCase()} · 出 ${formatBytes(bridge.bytesUp)} / 入 ${formatBytes(bridge.bytesDown)}`
+      ? `${bridge.mode === 'direct' ? '直连' : bridge.mode.toUpperCase()} · 出 ${formatBytes(
+          bridge.bytesUp
+        )} / 入 ${formatBytes(bridge.bytesDown)}`
       : '';
     const subTitle = bridge
-      ? `${timezone || '自动时区'} · ${screenWidth}×${screenHeight} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
-      : `${kmeta.title} (${kmeta.modeTag}) · ${timezone || '自动时区'} · ${screenWidth}×${screenHeight}`;
+      ? `${
+          timezone || '自动时区'
+        } · ${screenWidth}×${screenHeight} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
+      : `${kmeta.title} (${kmeta.modeTag}) · ${
+          timezone || '自动时区'
+        } · ${screenWidth}×${screenHeight}`;
 
     if (lightweight) {
       return (

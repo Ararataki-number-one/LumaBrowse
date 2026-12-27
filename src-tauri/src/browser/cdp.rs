@@ -113,6 +113,33 @@ pub fn is_user_visible_tab_url(url: &str) -> bool {
     !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
 }
 
+// Hold a global permit in the blocking closure, including after an RPC
+// timeout. No timed-out caller can oversubscribe the blocking pool.
+pub(crate) async fn bounded_tabs(
+    port: u16,
+    per_target: Duration,
+    deadline: tokio::time::Instant,
+) -> Option<Vec<CdpTarget>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    if tokio::time::Instant::now() >= deadline {
+        return None;
+    }
+    tokio::time::timeout_at(deadline, async {
+        let permit = SLOTS.acquire().await.ok()?;
+        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            list_page_targets_with_timeout(port, per_target.min(remaining)).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub fn list_page_targets_with_timeout(port: u16, timeout: Duration) -> Result<Vec<CdpTarget>> {
     let data = discover_with_timeout(port, "/json/list", timeout)?;
     Ok(data
@@ -644,6 +671,25 @@ pub fn clear_cookies(port: u16) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn stalled_fanout_has_one_deadline() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for n in [10, 100] {
+            let start = Instant::now();
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(1800);
+            let out = futures_util::future::join_all(
+                (0..n).map(|_| bounded_tabs(port, Duration::from_millis(600), deadline)),
+            )
+            .await;
+            assert!(out.iter().all(Option::is_none));
+            println!(
+                "PERF stalled_cdp targets={n} elapsed_ms={}",
+                start.elapsed().as_millis()
+            );
+            assert!(start.elapsed() < Duration::from_millis(2200));
+        }
+    }
     #[test]
     fn rfc6455_handshake_and_endpoint_guard() {
         assert_eq!(

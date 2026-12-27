@@ -23,6 +23,26 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+// WebView2 may reclaim caches while the manager is minimized or in
+// the tray. Older runtimes simply keep their default memory policy.
+pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW as LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL, ICoreWebView2_19,
+    };
+    use windows::core::Interface;
+    let _ = window.with_webview(move |view| {
+        // SAFETY: Tauri runs the closure on the controller's owning thread.
+        unsafe {
+            if let Ok(core) = view.controller().CoreWebView2()
+                && let Ok(core) = core.cast::<ICoreWebView2_19>()
+            {
+                let _ = core.SetMemoryUsageTargetLevel(if background { LOW } else { NORMAL });
+            }
+        }
+    });
+}
+
 fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "tray_show", "显示主控台", true, None::<&str>)?;
     let arrange_item = MenuItem::with_id(
@@ -59,6 +79,7 @@ fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "tray_show" => {
                 if let Some(win) = app_handle.get_webview_window("main") {
+                    webview_memory(&win, false);
                     let _ = win.show();
                     let _ = win.unminimize();
                     let _ = win.set_focus();
@@ -94,6 +115,7 @@ fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()
             } = event
                 && let Some(win) = tray.app_handle().get_webview_window("main")
             {
+                webview_memory(&win, false);
                 let _ = win.show();
                 let _ = win.unminimize();
                 let _ = win.set_focus();
@@ -240,6 +262,7 @@ pub fn try_run() -> Result<(), StartupError> {
             }
 
             let win = builder.build()?;
+            state_for_setup.start_telemetry(app.handle().clone());
             let (theme, reduce_transparency) = {
                 let lib = state_for_setup.library.read().or_recover();
                 (lib.prefs.theme.clone(), lib.prefs.reduce_transparency)
@@ -303,6 +326,9 @@ pub fn try_run() -> Result<(), StartupError> {
                         let running_count = state_for_exit.running_ids().len();
                         if close_behavior == "tray" {
                             api.prevent_close();
+                            if let Some(web) = win.get_webview_window("main") {
+                                webview_memory(&web, true);
+                            }
                             let _ = win.hide();
                         } else if close_behavior == "ask" && running_count > 0 {
                             api.prevent_close();
@@ -321,6 +347,9 @@ pub fn try_run() -> Result<(), StartupError> {
                     }
                 }
                 WindowEvent::Resized(_) => {
+                    if let Some(web) = win.get_webview_window("main") {
+                        webview_memory(&web, win.is_minimized().unwrap_or(false));
+                    }
                     if let Ok(hwnd) = win.hwnd() {
                         let now_max = win32_layout::is_maximized(hwnd.0 as isize);
                         let prev = last_maximized_events.swap(now_max, Ordering::SeqCst);

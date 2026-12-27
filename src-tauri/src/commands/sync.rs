@@ -279,9 +279,8 @@ pub async fn sync_pull_profile_from_peer(
     }
 
     let result = resp.result.ok_or("手机端未返回环境载荷")?;
-    let payload_val = result.get("payload").cloned().unwrap_or(result);
-    let payload: SyncedEnvPayload =
-        serde_json::from_value(payload_val).map_err(|e| format!("解析手机端环境载荷失败：{e}"))?;
+    let payload: SyncedEnvPayload = crate::sync::rpc::unpack_env_pull_result(result)
+        .map_err(|e| format!("解析手机端环境载荷失败：{e}"))?;
 
     let (mut summary, cookie_items) = {
         let mut lib = state.library.write().or_recover();

@@ -312,8 +312,9 @@ pub fn batch_apply_bookmarks(
     let mut updated_profiles = 0usize;
     {
         let mut lib = state.library.write().or_recover();
-        for &pid in &profile_ids {
-            if let Ok(p) = lib.get_mut(pid) {
+        let ids: std::collections::HashSet<_> = profile_ids.iter().copied().collect();
+        for p in &mut lib.profiles {
+            if ids.contains(&p.id) {
                 p.merge_bookmarks(&items).map_err(err)?;
                 updated_profiles += 1;
             }
@@ -473,10 +474,12 @@ pub fn batch_edit_profiles(
     {
         let mut lib = state.library.write().or_recover();
         let group_to_ensure = payload.group.clone();
-        for &id in &payload.ids {
-            let Ok(p) = lib.get_mut(id) else {
+        let ids: std::collections::HashSet<_> = payload.ids.iter().copied().collect();
+        for p in &mut lib.profiles {
+            let id = p.id;
+            if !ids.contains(&id) {
                 continue;
-            };
+            }
             if p.archived {
                 continue;
             }
@@ -653,55 +656,52 @@ pub struct RunningTabItem {
 pub async fn list_all_running_tabs(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<RunningTabItem>, String> {
-    let targets: Vec<(u32, String, String, u16)> = {
-        let sessions = state.sessions.lock().or_recover();
+    use futures_util::{StreamExt, stream};
+    let sessions: Vec<_> = state
+        .sessions
+        .lock()
+        .or_recover()
+        .values()
+        .filter_map(|s| Some((s.profile_id, s.cdp_port?, s.clone())))
+        .collect();
+    let targets: Vec<_> = {
         let lib = state.library.read().or_recover();
+        let index: std::collections::HashMap<_, _> = lib
+            .profiles
+            .iter()
+            .filter(|p| !p.archived && p.trashed == 0)
+            .map(|p| (p.id, &p.config.name))
+            .collect();
         sessions
-            .values()
-            .filter_map(|s| {
-                let port = s.cdp_port?;
-                let name = lib
-                    .get(s.profile_id)
-                    .map(|p| p.config.name.clone())
-                    .unwrap_or_else(|_| format!("窗口 #{}", s.profile_id));
-                let serial = format!("LB-{:03}", s.profile_id);
-                Some((s.profile_id, name, serial, port))
-            })
+            .into_iter()
+            .filter_map(|(id, port, s)| Some((id, (*index.get(&id)?).clone(), port, s)))
             .collect()
     };
-
-    if targets.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let futs = targets
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1800);
+    let all = stream::iter(targets)
+        .map(|(profile_id, name, port, s)| async move {
+            let pages = cdp::bounded_tabs(port, std::time::Duration::from_millis(380), deadline)
+                .await
+                .unwrap_or_else(|| s.tabs.lock().or_recover().clone());
+            pages
+                .into_iter()
+                .filter(|t| cdp::is_user_visible_tab_url(&t.url))
+                .map(|t| RunningTabItem {
+                    profile_id,
+                    profile_name: name.clone(),
+                    serial: format!("LB-{profile_id:03}"),
+                    target_id: t.id,
+                    title: t.title,
+                    url: t.url,
+                })
+                .collect::<Vec<_>>()
+        })
+        .buffered(8)
+        .collect::<Vec<_>>()
+        .await
         .into_iter()
-        .map(|(profile_id, profile_name, serial, port)| {
-            tokio::task::spawn_blocking(move || {
-                let timeout = std::time::Duration::from_millis(380);
-                let Ok(pages) = cdp::list_page_targets_with_timeout(port, timeout) else {
-                    return Vec::new();
-                };
-                pages
-                    .into_iter()
-                    .filter(|t| cdp::is_user_visible_tab_url(&t.url))
-                    .map(|t| RunningTabItem {
-                        profile_id,
-                        profile_name: profile_name.clone(),
-                        serial: serial.clone(),
-                        target_id: t.id,
-                        title: t.title,
-                        url: t.url,
-                    })
-                    .collect::<Vec<_>>()
-            })
-        });
-
-    let results = futures_util::future::join_all(futs).await;
-    let mut all = Vec::new();
-    for res in results.into_iter().flatten() {
-        all.extend(res);
-    }
+        .flatten()
+        .collect();
     Ok(all)
 }
 

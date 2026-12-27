@@ -21,7 +21,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
 
 const ROOT = process.cwd();
-const OUT_DIR = path.join(ROOT, 'artifacts', 'v2.10.0-qa');
+const OUT_DIR = path.join(process.env.LUMA_QA_ROOT || path.join(ROOT, 'artifacts'), 'v2.10.0-qa');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function parseArgs() {

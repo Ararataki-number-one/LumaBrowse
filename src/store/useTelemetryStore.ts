@@ -9,6 +9,7 @@ export interface TelemetryState {
   totpByAccountId: Record<string, TotpPreview>;
 
   syncFromRunning: (running: RunningSessionView[]) => void;
+  setTrafficBatch: (batch: { profileId: number; snapshot: BridgeSnapshot }[]) => void;
   setTraffic: (profileId: number, snapshot: BridgeSnapshot) => void;
   setTabs: (profileId: number, tabs: CdpTarget[]) => void;
   setTabsCount: (profileId: number, count: number) => void;
@@ -64,6 +65,16 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
       };
     }),
 
+  setTrafficBatch: (batch) =>
+    set((state) => {
+      const trafficByProfileId = { ...state.trafficByProfileId },
+        trafficTicksByProfileId = { ...state.trafficTicksByProfileId };
+      for (const { profileId, snapshot } of batch) {
+        trafficByProfileId[profileId] = snapshot;
+        trafficTicksByProfileId[profileId] = (trafficTicksByProfileId[profileId] ?? 0) + 1;
+      }
+      return { trafficByProfileId, trafficTicksByProfileId };
+    }),
   setTraffic: (profileId, snapshot) =>
     set((state) => ({
       trafficByProfileId: {

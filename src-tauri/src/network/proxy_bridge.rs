@@ -540,13 +540,19 @@ impl State {
             let state = self.clone();
             self.traffic.connections.fetch_add(1, Relaxed);
             self.traffic.active.fetch_add(1, Relaxed);
+            let session = Session {
+                state: state.clone(),
+                client: client.clone(),
+                _global: global,
+                _local: permit,
+            };
             let worker = thread::Builder::new()
+                .stack_size(512 * 1024)
                 .name("proxy-session".into())
                 .spawn(move || {
-                    let _permits = (global, permit);
                     let mut replied = false;
                     let mut fail_ctx = FailContext::default();
-                    if let Err(e) = serve(&client, &state, &mut replied, &mut fail_ctx)
+                    if let Err(e) = serve(&client, &state, &mut replied, &mut fail_ctx, session)
                         && !state.stopped.load(Relaxed)
                         && !replied
                     {
@@ -565,10 +571,8 @@ impl State {
                             let _ = (&*client).write_all(BAD_GATEWAY);
                         }
                     }
-                    state.traffic.active.fetch_sub(1, Relaxed);
                 });
             if worker.is_err() {
-                self.traffic.active.fetch_sub(1, Relaxed);
                 *self.last_error.lock().or_recover() = "无法创建代理连接线程";
             }
         }
@@ -1146,38 +1150,140 @@ fn response(
     }
 }
 
-fn pipe(
-    mut reader: BufReader<&TcpStream>,
-    dest: &TcpStream,
-    counter: &AtomicU64,
-    last: &Mutex<Instant>,
-) -> io::Result<()> {
-    let result = (|| {
-        let mut buf = [0u8; 16384];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => return Ok(()),
-                Ok(n) => {
-                    send(dest, &buf[..n], counter)?;
-                    *last.lock().or_recover() = Instant::now();
-                }
-                Err(e)
-                    if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
-                        && last.lock().or_recover().elapsed() < IDLE =>
-                {
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    })();
-    if result.is_ok() {
-        let _ = dest.shutdown(Shutdown::Write);
-    } else {
-        let _ = dest.shutdown(Shutdown::Both);
-        let _ = reader.get_ref().shutdown(Shutdown::Both);
+struct Session {
+    state: Arc<State>,
+    client: Arc<TcpStream>,
+    _global: tokio::sync::SemaphorePermit<'static>,
+    _local: tokio::sync::OwnedSemaphorePermit,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.state.traffic.active.fetch_sub(1, Relaxed);
     }
-    result
+}
+
+// Handshake, proxy selection and HTTP parsing remain synchronous. Established
+// tunnels share a bounded reactor, with one independent FIN per direction.
+fn transfer_tunnel(session: Session, remote: Arc<TcpStream>) -> io::Result<()> {
+    static IO: OnceLock<io::Result<tokio::runtime::Runtime>> = OnceLock::new();
+    let rt = IO
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("bridge-io")
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|e| io::Error::from(e.kind()))?;
+    session.client.set_nonblocking(true)?;
+    remote.set_nonblocking(true)?;
+    let client = session.client.try_clone()?;
+    let server = remote.try_clone()?;
+    client.set_nonblocking(true)?;
+    server.set_nonblocking(true)?;
+    rt.spawn(async move {
+        // Register from the long-lived reactor, not from a handshake
+        // thread about to exit (Windows cancels pending thread I/O).
+        let Ok(a) = tokio::net::TcpStream::from_std(client) else {
+            return;
+        };
+        let Ok(b) = tokio::net::TcpStream::from_std(server) else {
+            return;
+        };
+        let activity = crate::network::idle::Activity::new();
+        let traffic = &session.state.traffic;
+        let local = EndpointIo {
+            stream: &a,
+            raw: &session.client,
+        };
+        let upstream = EndpointIo {
+            stream: &b,
+            raw: &remote,
+        };
+        let both = async {
+            tokio::try_join!(
+                pump(&local, &upstream, &traffic.up, &activity),
+                pump(&upstream, &local, &traffic.down, &activity)
+            )
+        };
+        tokio::select! {_=both=>{},_=activity.idle(IDLE)=>{}}
+    });
+    Ok(())
+}
+
+struct EndpointIo<'a> {
+    stream: &'a tokio::net::TcpStream,
+    raw: &'a TcpStream,
+}
+
+// A duplicated Winsock handle can miss an edge when data and FIN arrive
+// together. Only one pump owns each direction. Recheck the nonblocking
+// socket after a quiet second without resetting the duplex idle deadline.
+async fn transfer_io<F: std::future::Future<Output = io::Result<()>>>(
+    ready: impl Fn() -> F,
+    mut attempt: impl FnMut(bool) -> io::Result<usize>,
+) -> io::Result<usize> {
+    loop {
+        match attempt(false) {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            result => return result,
+        }
+        match tokio::time::timeout(Duration::from_secs(1), ready()).await {
+            Ok(result) => result?,
+            Err(_) => match attempt(true) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                result => return result,
+            },
+        }
+    }
+}
+
+async fn pump(
+    from: &EndpointIo<'_>,
+    to: &EndpointIo<'_>,
+    count: &AtomicU64,
+    activity: &crate::network::idle::Activity,
+) -> io::Result<()> {
+    let mut buf = vec![0u8; 8192];
+    let mut input = from.raw;
+    let mut output = to.raw;
+    loop {
+        let n = transfer_io(
+            || from.stream.readable(),
+            |probe| {
+                if probe {
+                    input.read(&mut buf)
+                } else {
+                    from.stream.try_read(&mut buf)
+                }
+            },
+        )
+        .await?;
+        if n == 0 {
+            return to.raw.shutdown(Shutdown::Write);
+        }
+        let mut tail = &buf[..n];
+        while !tail.is_empty() {
+            let written = transfer_io(
+                || to.stream.writable(),
+                |probe| {
+                    if probe {
+                        output.write(tail)
+                    } else {
+                        to.stream.try_write(tail)
+                    }
+                },
+            )
+            .await?;
+            if written == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            tail = &tail[written..];
+            count.fetch_add(written as u64, Relaxed);
+            activity.touch();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1376,6 +1482,7 @@ fn serve(
     state: &State,
     replied: &mut bool,
     fail_ctx: &mut FailContext,
+    session: Session,
 ) -> io::Result<()> {
     client.set_read_timeout(Some(Duration::from_secs(15)))?;
     client.set_write_timeout(Some(TIMEOUT))?;
@@ -1443,14 +1550,10 @@ fn serve(
             socket.set_read_timeout(Some(IDLE))?;
             socket.set_write_timeout(Some(IDLE))?;
         }
-        let last = Mutex::new(Instant::now());
-        return thread::scope(|scope| {
-            let upload =
-                thread::Builder::new().spawn_scoped(scope, || pipe(input, server, &t.up, &last))?;
-            let down = pipe(output, client, &t.down, &last);
-            upload.join().map_err(|_| ErrorKind::Other)??;
-            down
-        });
+        // Forward any payload that was coalesced with CONNECT headers.
+        send(server, input.buffer(), &t.up)?;
+        send(client, output.buffer(), &t.down)?;
+        return transfer_tunnel(session, remote);
     }
 
     send(server, &request.forward_head(upstream)?, &t.up)?;
@@ -1478,6 +1581,93 @@ fn serve(
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tunnel_budget_and_half_close() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let full = std::env::var_os("LUMA_PERF_RUST").is_some();
+        let listener = tokio::net::TcpListener::bind((LOCAL, 0)).await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    socket.read_to_end(&mut bytes).await.unwrap();
+                    socket.write_all(&bytes).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                });
+            }
+        });
+        let bridges = (0..4)
+            .map(|_| ProxyBridge::start(""))
+            .collect::<Result<Vec<_>>>()?;
+        let body = vec![0x5au8; 65536];
+        for &count in if full { &[32, 128, 512][..] } else { &[8][..] } {
+            let start = Instant::now();
+            let mut streams = Vec::new();
+            for i in 0..count {
+                let mut s = tokio::net::TcpStream::connect((LOCAL, bridges[i % 4].port())).await?;
+                s.write_all(
+                    format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await?;
+                let mut header = vec![0; ESTABLISHED.len()];
+                s.read_exact(&mut header).await?;
+                assert_eq!(header, ESTABLISHED);
+                streams.push(s);
+            }
+            let peak: u64 = bridges.iter().map(|b| b.snapshot().active).sum();
+            assert_eq!(peak, count as u64);
+            let transfer = Instant::now();
+            let jobs = streams.into_iter().map(|mut socket| {
+                let body = &body;
+                async move {
+                    socket.write_all(body).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    let mut echo = Vec::new();
+                    socket.read_to_end(&mut echo).await.unwrap();
+                    assert_eq!(&echo, body);
+                }
+            });
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                futures_util::future::join_all(jobs),
+            )
+            .await?;
+            println!(
+                "PERF bridge peak={peak} elapsed_ms={} duplex_MiB_s={:.1}",
+                start.elapsed().as_millis(),
+                count as f64 / 8. / transfer.elapsed().as_secs_f64()
+            );
+            for _ in 0..100 {
+                if bridges.iter().all(|b| b.snapshot().active == 0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(bridges.iter().all(|b| b.snapshot().active == 0));
+        }
+        if full {
+            let prior = bridges[0].snapshot().connections;
+            for i in 0..10000 {
+                // Avoid consuming the host's dynamic ports in TIME_WAIT.
+                // This phase exercises abrupt disconnects, after the FIN suite.
+                let s = tokio::net::TcpSocket::new_v4()?;
+                s.set_zero_linger()?;
+                let connection = s.connect((LOCAL, bridges[0].port()).into()).await?;
+                drop(connection);
+                if i % 32 == 31 {
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(bridges[0].snapshot().active, 0);
+            assert_eq!(bridges[0].snapshot().connections - prior, 10000);
+            println!("PERF short=10000 active=0");
+        }
+        server.abort();
+        Ok(())
+    }
     #[test]
     fn saturated_bridge_rejects_before_spawning_and_recovers() {
         let bridge = ProxyBridge::start("").unwrap();

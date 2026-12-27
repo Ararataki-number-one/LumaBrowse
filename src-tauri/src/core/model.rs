@@ -1970,49 +1970,88 @@ impl Library {
     }
 
     /// Allowlisted public metadata snapshot for `lumactl.exe` (never contains secrets, notes, URLs, or cookies).
-    pub fn public_snapshot(&self) -> Value {
-        let windows: Vec<Value> = self
+    pub(crate) fn public_bytes(&self) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Summary<'a> {
+            version: &'static str,
+            api_enabled: bool,
+            windows: Vec<Window<'a>>,
+            projects: Vec<ProjectSummary>,
+            project_layouts: &'a BTreeMap<String, String>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Window<'a> {
+            id: u32,
+            name: &'a str,
+            runtime: &'a str,
+            extensions_count: usize,
+            group: &'a str,
+            tags: &'a [String],
+            favorite: bool,
+            connection: String,
+            fingerprint: Fingerprint<'a>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fingerprint<'a> {
+            enabled: bool,
+            os: &'a str,
+            os_version: &'a str,
+            browser_version: &'a str,
+            timezone: &'a str,
+            webrtc: &'a str,
+            canvas: &'a str,
+        }
+        let windows = self
             .profiles
             .iter()
             .filter(|p| !p.archived)
             .map(|p| {
-                let label = proxy_display(&p.config.proxy);
+                let c = &p.config;
+                let label = proxy_display(&c.proxy);
                 let scheme = label.split_whitespace().next().unwrap_or_default();
                 let connection = if label.ends_with(" (已认证)") {
                     format!("{scheme} (已认证)")
                 } else {
                     scheme.to_owned()
                 };
-                let fp = &p.config.fingerprint;
-                json!({
-                    "id": p.id,
-                    "name": p.config.name,
-                    "runtime": p.config.runtime,
-                    "extensionsCount": p.config.extensions.len() + p.config.extension_ids.len(),
-                    "group": p.config.group,
-                    "tags": p.config.tags,
-                    "favorite": p.favorite,
-                    "connection": connection,
-                    "fingerprint": {
-                        "enabled": fp.enabled,
-                        "os": fp.os,
-                        "osVersion": fp.os_version,
-                        "browserVersion": fp.browser_version,
-                        "timezone": fp.timezone,
-                        "webrtc": fp.webrtc,
-                        "canvas": fp.canvas,
-                    }
-                })
+                let fp = &c.fingerprint;
+                Window {
+                    id: p.id,
+                    name: &c.name,
+                    runtime: &c.runtime,
+                    extensions_count: c.extensions.len() + c.extension_ids.len(),
+                    group: &c.group,
+                    tags: &c.tags,
+                    favorite: p.favorite,
+                    connection,
+                    fingerprint: Fingerprint {
+                        enabled: fp.enabled,
+                        os: &fp.os,
+                        os_version: &fp.os_version,
+                        browser_version: &fp.browser_version,
+                        timezone: &fp.timezone,
+                        webrtc: &fp.webrtc,
+                        canvas: &fp.canvas,
+                    },
+                }
             })
             .collect();
-        let projects = self.project_summaries(&HashSet::new());
-        json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "apiEnabled": self.prefs.api_enabled,
-            "windows": windows,
-            "projects": projects,
-            "projectLayouts": self.prefs.project_layouts,
-        })
+        Ok(serde_json::to_vec(&Summary {
+            version: env!("CARGO_PKG_VERSION"),
+            api_enabled: self.prefs.api_enabled,
+            windows,
+            projects: self.project_summaries(&HashSet::new()),
+            project_layouts: &self.prefs.project_layouts,
+        })?)
+    }
+    pub fn public_snapshot(&self) -> Value {
+        self.public_bytes()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null)
     }
 }
 

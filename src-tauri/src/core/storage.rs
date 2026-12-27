@@ -69,6 +69,39 @@ impl std::fmt::Display for NeedsRecovery {
     }
 }
 impl std::error::Error for NeedsRecovery {}
+// Stream encrypted rows one at a time. The ordinary case borrows the full
+// profile (including fingerprints, bookmarks and tab history) unchanged.
+struct Rows<'a, T>(&'a [T], fn(&T) -> Result<Option<T>>);
+impl<T: Serialize> Serialize for Rows<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeSeq};
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for row in self.0 {
+            let protected =
+                (self.1)(row).map_err(|_| S::Error::custom("DPAPI protection failed"))?;
+            seq.serialize_element(protected.as_ref().unwrap_or(row))?;
+        }
+        seq.end()
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredLibrary<'a> {
+    profiles: Rows<'a, Profile>,
+    next_id: u32,
+    groups: &'a [String],
+    templates: Rows<'a, ProfileConfig>,
+    routes: Rows<'a, Route>,
+    accounts: Rows<'a, PlatformAccount>,
+    deleted_accounts: &'a BTreeMap<String, i64>,
+    extensions: &'a [ExtensionEntry],
+    prefs: crate::core::model::Preferences,
+    version: u32,
+}
+pub(crate) struct PreparedLibrary {
+    bytes: Vec<u8>,
+    snapshot: Vec<u8>,
+}
 pub struct Storage {
     dir: PathBuf,
     db: Database,
@@ -169,10 +202,8 @@ impl Storage {
         use base64::{Engine, engine::general_purpose::STANDARD};
         self.recover_restore()?;
         let bytes = Self::library_bytes(lib)?;
-        plan.files.push((
-            "public_snapshot.json".into(),
-            serde_json::to_vec_pretty(&lib.public_snapshot())?,
-        ));
+        plan.files
+            .push(("public_snapshot.json".into(), lib.public_bytes()?));
         let mut journal = RestoreJournal {
             restore_id: plan.id,
             status: "RetryRequired".into(),
@@ -297,42 +328,60 @@ impl Storage {
             return (false, 0, 0, 0);
         };
 
-        let mut checked = 0usize;
-        let mut healthy = 0usize;
-        let mut corrupted = 0usize;
-        let mut verified_unique: HashMap<String, bool> = HashMap::new();
-        let mut check_cipher = |s: &str| {
-            if vault::is_protected(s) {
-                checked += 1;
-                let ok = if let Some(&cached) = verified_unique.get(s) {
-                    cached
-                } else {
-                    let v = vault::unprotect_string(s).is_ok();
-                    verified_unique.insert(s.to_owned(), v);
-                    v
-                };
-                if ok {
-                    healthy += 1;
-                } else {
-                    corrupted += 1;
-                }
-            }
+        let mut counts = HashMap::<&str, usize>::new();
+        let fields = raw_lib
+            .profiles
+            .iter()
+            .map(|p| p.config.proxy.as_str())
+            .chain(raw_lib.routes.iter().map(|r| r.address.as_str()))
+            .chain(
+                raw_lib
+                    .accounts
+                    .iter()
+                    .flat_map(|a| [a.password.as_str(), a.totp_secret.as_str()]),
+            )
+            .chain([
+                raw_lib.prefs.quick.proxy.as_str(),
+                raw_lib.prefs.api_token.as_str(),
+            ]);
+        for value in fields.filter(|s| vault::is_protected(s)) {
+            *counts.entry(value).or_default() += 1;
+        }
+        let checked = counts.values().sum::<usize>();
+        let unique = counts.into_iter().collect::<Vec<_>>();
+        let verify = |part: &[(&str, usize)]| {
+            part.iter()
+                .filter_map(|(s, n)| {
+                    vault::unprotect_string(s)
+                        .map(zeroize::Zeroizing::new)
+                        .ok()
+                        .map(|_| *n)
+                })
+                .sum::<usize>()
         };
-
-        for p in &raw_lib.profiles {
-            check_cipher(&p.config.proxy);
-        }
-        for r in &raw_lib.routes {
-            check_cipher(&r.address);
-        }
-        for a in &raw_lib.accounts {
-            check_cipher(&a.password);
-            check_cipher(&a.totp_secret);
-        }
-        check_cipher(&raw_lib.prefs.quick.proxy);
-        check_cipher(&raw_lib.prefs.api_token);
-
-        (true, checked, healthy, corrupted)
+        let healthy = if unique.len() < 64 {
+            verify(&unique)
+        } else {
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = unique
+                    .chunks(unique.len().div_ceil(4))
+                    .map(|part| {
+                        (
+                            part,
+                            std::thread::Builder::new().spawn_scoped(scope, move || verify(part)),
+                        )
+                    })
+                    .collect();
+                jobs.into_iter()
+                    .map(|(part, job)| {
+                        job.ok()
+                            .and_then(|j| j.join().ok())
+                            .unwrap_or_else(|| verify(part))
+                    })
+                    .sum()
+            })
+        };
+        (true, checked, healthy, checked - healthy)
     }
 
     pub fn load_library(&self) -> Result<Library> {
@@ -364,45 +413,86 @@ impl Storage {
     }
 
     fn library_bytes(lib: &Library) -> Result<Vec<u8>> {
-        let mut encrypted = lib.clone();
-        // Only this private copy is transformed. The single vault cache uses
-        // digests as keys, never credentials or whole JSON snapshots.
-        fn protect(field: &mut String, encrypt: fn(&str) -> Result<String>) -> Result<()> {
-            let clear = zeroize::Zeroizing::new(std::mem::take(field));
-            *field = encrypt(&clear)?;
+        fn replace(field: &mut String, encoder: fn(&str) -> Result<String>) -> Result<()> {
+            let plain = zeroize::Zeroizing::new(std::mem::take(field));
+            *field = encoder(&plain)?;
             Ok(())
         }
-        for proxy in encrypted
-            .profiles
-            .iter_mut()
-            .map(|p| &mut p.config.proxy)
-            .chain(encrypted.templates.iter_mut().map(|t| &mut t.proxy))
-            .chain(encrypted.routes.iter_mut().map(|r| &mut r.address))
-            .chain(std::iter::once(&mut encrypted.prefs.quick.proxy))
-        {
-            protect(proxy, vault::protect_proxy_if_secret)?;
-        }
-        protect(&mut encrypted.prefs.api_token, vault::protect_string)?;
-        for a in &mut encrypted.accounts {
-            protect(&mut a.password, vault::protect_string)?;
-            protect(&mut a.totp_secret, vault::protect_string)?;
-        }
-        Ok(serde_json::to_vec(&encrypted)?)
+        let Library {
+            profiles,
+            next_id,
+            groups,
+            templates,
+            routes,
+            accounts,
+            deleted_accounts,
+            extensions,
+            prefs,
+            version,
+        } = lib;
+        let mut prefs = prefs.clone();
+        replace(&mut prefs.quick.proxy, vault::protect_proxy_if_secret)?;
+        replace(&mut prefs.api_token, vault::protect_string)?;
+        let view = StoredLibrary {
+            profiles: Rows(profiles, |p| {
+                if !p.config.proxy.contains('@') {
+                    return Ok(None);
+                }
+                let mut row = p.clone();
+                replace(&mut row.config.proxy, vault::protect_proxy_if_secret)?;
+                Ok(Some(row))
+            }),
+            next_id: *next_id,
+            groups,
+            templates: Rows(templates, |t| {
+                if !t.proxy.contains('@') {
+                    return Ok(None);
+                }
+                let mut row = t.clone();
+                replace(&mut row.proxy, vault::protect_proxy_if_secret)?;
+                Ok(Some(row))
+            }),
+            routes: Rows(routes, |r| {
+                if !r.address.contains('@') {
+                    return Ok(None);
+                }
+                let mut row = r.clone();
+                replace(&mut row.address, vault::protect_proxy_if_secret)?;
+                Ok(Some(row))
+            }),
+            accounts: Rows(accounts, |a| {
+                let mut row = a.clone();
+                replace(&mut row.password, vault::protect_string)?;
+                replace(&mut row.totp_secret, vault::protect_string)?;
+                Ok(Some(row))
+            }),
+            deleted_accounts,
+            extensions,
+            prefs,
+            version: *version,
+        };
+        let mut bytes =
+            Vec::with_capacity(profiles.len().saturating_mul(2300).min(16 * 1024 * 1024));
+        serde_json::to_writer(&mut bytes, &view)?;
+        Ok(bytes)
+    }
+    pub(crate) fn prepare(lib: &Library) -> Result<PreparedLibrary> {
+        Ok(PreparedLibrary {
+            bytes: Self::library_bytes(lib)?,
+            snapshot: lib.public_bytes()?,
+        })
     }
     pub fn save_library(&self, lib: &Library) -> Result<()> {
-        let bytes = Self::library_bytes(lib)?;
-
+        self.commit(Self::prepare(lib)?)
+    }
+    pub(crate) fn commit(&self, prepared: PreparedLibrary) -> Result<()> {
+        let PreparedLibrary { bytes, snapshot } = prepared;
         let write_txn = self.db.begin_write()?;
-        {
-            let mut table = write_txn.open_table(STATE_TABLE)?;
-            table.insert(KEY_LIBRARY, bytes.as_slice())?;
-        }
+        write_txn
+            .open_table(STATE_TABLE)?
+            .insert(KEY_LIBRARY, bytes.as_slice())?;
         write_txn.commit()?;
-
-        // Atomically write allowlisted metadata snapshot for `lumactl.exe` (zero secrets, zero redb lock contention).
-        let snap = serde_json::to_vec_pretty(&lib.public_snapshot())?;
-        atomic_write(&self.dir.join("public_snapshot.json"), &snap)?;
-        Ok(())
+        atomic_write(&self.dir.join("public_snapshot.json"), &snapshot)
     }
 
     pub fn save_live_session(&self, session: &LiveSession) -> Result<()> {
@@ -1239,6 +1329,28 @@ mod tests {
         let saved_accs = lib.batch_save_accounts(accs)?;
         assert_eq!(saved_accs.len(), 120);
 
+        if std::env::var_os("LUMA_PERF_RUST").is_some() {
+            store.save_library(&lib)?;
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for _ in 0..30 {
+                let start = std::time::Instant::now();
+                let mut copy = lib.clone();
+                copy.map_secrets(vault::protect_proxy_if_secret, vault::protect_string)?;
+                let bytes = serde_json::to_vec(&copy)?;
+                before.push(start.elapsed().as_micros());
+                let start = std::time::Instant::now();
+                let current = Storage::library_bytes(&lib)?;
+                after.push(start.elapsed().as_micros());
+                assert_eq!(current, bytes);
+            }
+            before.sort();
+            after.sort();
+            println!(
+                "PERF projection_us legacy_p50={} current_p50={} legacy_p95={} current_p95={}",
+                before[14], after[14], before[28], after[28]
+            );
+        }
         // First persist encrypts all secrets with Windows DPAPI; second persist hits RAM DPAPI cache
         store.save_library(&lib)?;
         store.save_library(&lib)?;

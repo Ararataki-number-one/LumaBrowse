@@ -678,6 +678,7 @@ export interface WorkbenchToolProgressEvent {
 }
 
 export interface ProfileStatusEvent {
+  lastUsed?:number;
   profileId: number;
   running: boolean;
   cdpPort?: number | null;

@@ -1,3 +1,5 @@
+import { coordinator } from './bootstrap/coordinator';
+const overviewSlot = coordinator<WorkbenchOverview | null>();
 import { create } from 'zustand';
 import { api, type UnlistenFn } from '../api/client';
 import type {
@@ -51,9 +53,7 @@ export interface WorkbenchStoreState {
 
 function syncBootstrapPlugins(plugins: WorkbenchPluginView[]) {
   useAppStore.setState((state) =>
-    state.bootstrap
-      ? { bootstrap: { ...state.bootstrap, workbenchPlugins: plugins } }
-      : state
+    state.bootstrap ? { bootstrap: { ...state.bootstrap, workbenchPlugins: plugins } } : state
   );
 }
 
@@ -123,30 +123,33 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     };
   },
 
-  loadOverview: async (silent = false, forceCanvasSync = false) => {
-    if (!silent) set({ loading: true, error: null });
-    try {
-      const data = await api.getWorkbenchState();
-      if (data) {
-        syncBootstrapPlugins(data.plugins);
-        useWorkbenchCanvasStore.getState().hydrateFromBackend(data.canvasLayout, forceCanvasSync);
-        set({ overview: data, loading: false, error: null });
+  loadOverview: (silent = false, forceCanvasSync = false) =>
+    overviewSlot(async (valid) => {
+      const initial = get().overview;
+      if (!silent) set({ loading: true, error: null });
+      try {
+        const data = await api.getWorkbenchState();
+        if (!valid()) return get().overview;
+        if (data && initial?.transfers !== get().overview?.transfers)
+          data.transfers = get().overview?.transfers ?? data.transfers;
+        if (data) {
+          syncBootstrapPlugins(data.plugins);
+          useWorkbenchCanvasStore.getState().hydrateFromBackend(data.canvasLayout, forceCanvasSync);
+          set({ overview: data, loading: false, error: null });
+        }
+        return data ?? null;
+      } catch (e) {
+        set({ loading: false, error: String(e) });
+        return null;
       }
-      return data ?? null;
-    } catch (e) {
-      set({ loading: false, error: String(e) });
-      return null;
-    }
-  },
+    }),
 
   refreshMediaEngine: async () => {
     try {
       const status = await api.detectMediaEngine();
       if (status) {
         set((state) =>
-          state.overview
-            ? { overview: { ...state.overview, mediaEngine: status } }
-            : state
+          state.overview ? { overview: { ...state.overview, mediaEngine: status } } : state
         );
       }
       return status ?? null;
@@ -167,9 +170,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const plugins = await api.setWorkbenchPluginEnabled(pluginId, enabled);
     if (plugins) {
       syncBootstrapPlugins(plugins);
-      set((state) =>
-        state.overview ? { overview: { ...state.overview, plugins } } : state
-      );
+      set((state) => (state.overview ? { overview: { ...state.overview, plugins } } : state));
     }
   },
 
@@ -178,9 +179,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const plugins = await api.setWorkbenchPluginPinned(pluginId, pinned);
     if (plugins) {
       syncBootstrapPlugins(plugins);
-      set((state) =>
-        state.overview ? { overview: { ...state.overview, plugins } } : state
-      );
+      set((state) => (state.overview ? { overview: { ...state.overview, plugins } } : state));
     }
   },
 
@@ -203,9 +202,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const plugins = await api.removeWorkbenchPlugin(pluginId);
     if (plugins) {
       syncBootstrapPlugins(plugins);
-      set((state) =>
-        state.overview ? { overview: { ...state.overview, plugins } } : state
-      );
+      set((state) => (state.overview ? { overview: { ...state.overview, plugins } } : state));
     }
   },
 
@@ -251,9 +248,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     markSelfMutation('workbench_drive_profiles');
     const map = await api.setCloudDriveProfile(providerId, profileId);
     set((state) =>
-      state.overview
-        ? { overview: { ...state.overview, cloudDriveProfiles: map } }
-        : state
+      state.overview ? { overview: { ...state.overview, cloudDriveProfiles: map } } : state
     );
   },
 

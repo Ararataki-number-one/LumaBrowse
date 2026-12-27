@@ -5,7 +5,6 @@
 //! (`device.info` is served natively by `sync::node`.)
 
 use crate::core::RecoverLock;
-use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -190,8 +189,11 @@ pub struct RemotePeerTab {
 
 /// Unpacks an `env.pull` RPC result, compatibly accepting BOTH the canonical
 /// `{ "payload": SyncedEnvPayload }` wrapper and a legacy bare `SyncedEnvPayload`.
-pub fn unpack_env_pull_result(result: Value) -> Result<SyncedEnvPayload, serde_json::Error> {
-    let payload_val = result.get("payload").cloned().unwrap_or(result);
+pub fn unpack_env_pull_result(mut result: Value) -> Result<SyncedEnvPayload, serde_json::Error> {
+    let payload_val = result
+        .as_object_mut()
+        .and_then(|m| m.remove("payload"))
+        .unwrap_or(result);
     serde_json::from_value(payload_val)
 }
 
@@ -330,13 +332,11 @@ pub fn build_rpc_handler(
                     req.id,
                     req.params,
                 )),
-                "file.offer" => Some(handle_file_offer(
-                    &state,
-                    emitter.as_ref(),
-                    remote_id,
-                    req.id,
-                    req.params,
-                )),
+                "tabs.list" => Some(handle_tabs_list(&state, req.id).await),
+                "file.offer" => Some(
+                    handle_file_offer(&state, emitter.as_ref(), remote_id, req.id, req.params)
+                        .await,
+                ),
                 _ => tokio::task::spawn_blocking(move || {
                     dispatch_rpc_blocking(&state, emitter.as_ref(), remote_id, req)
                 })
@@ -377,7 +377,7 @@ fn dispatch_rpc_blocking(
         "inbox.send" => Some(handle_inbox_send(
             state, emitter, remote_id, req.id, req.params,
         )),
-        "tabs.list" => Some(handle_tabs_list(state, req.id)),
+
         _ => None,
     }
 }
@@ -574,52 +574,39 @@ fn pc_control(
 }
 
 fn handle_env_list(state: &AppState, id: String) -> RpcResponse {
-    let running_ids = state.running_ids();
-    let active_tab_map: std::collections::HashMap<u32, Vec<String>> = {
-        let mut map = std::collections::HashMap::new();
-        if let Ok(sessions) = state.sessions.lock() {
-            for (&pid, sess) in sessions.iter() {
-                let urls: Vec<String> = sess
-                    .tabs
-                    .lock()
-                    .map(|tabs| {
-                        tabs.iter()
-                            .filter(|t| {
-                                cdp::is_user_visible_tab_url(&t.url)
-                                    && !t.url.is_empty()
-                                    && !crate::browser::dashboard::is_dashboard_url(&t.url)
-                            })
-                            .map(|t| t.url.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                map.insert(pid, urls);
-            }
-        }
-        map
-    };
-
+    let sessions = state.sessions.lock().or_recover().clone();
     let Ok(lib) = state.library.read() else {
         return RpcResponse::err(id, "internal_error", "library lock poisoned");
     };
-
     let mut items = Vec::new();
-    for p in &lib.profiles {
-        if p.archived || p.trashed > 0 || !p.sync_to_phone {
-            continue;
-        }
-        let running = running_ids.contains(&p.id);
-        let active_urls = if running {
-            active_tab_map
-                .get(&p.id)
-                .cloned()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| p.last_tabs.clone())
-        } else if !p.last_tabs.is_empty() {
-            p.last_tabs.clone()
-        } else {
-            p.startup_urls()
-        };
+    for p in lib
+        .profiles
+        .iter()
+        .filter(|p| !p.archived && p.trashed == 0 && p.sync_to_phone)
+    {
+        let session = sessions.get(&p.id);
+        let running = session.is_some();
+        let active_urls = session
+            .map(|s| {
+                s.tabs
+                    .lock()
+                    .or_recover()
+                    .iter()
+                    .filter(|t| {
+                        cdp::is_user_visible_tab_url(&t.url)
+                            && !crate::browser::dashboard::is_dashboard_url(&t.url)
+                    })
+                    .map(|t| t.url.clone())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                if !running && p.last_tabs.is_empty() {
+                    p.startup_urls()
+                } else {
+                    p.last_tabs.clone()
+                }
+            });
         items.push(EnvListItem {
             sync_uuid: p.sync_uuid.clone(),
             profile_id: p.id,
@@ -688,17 +675,20 @@ fn handle_env_pull(state: &AppState, id: String, params: Value) -> RpcResponse {
     };
 
     match serde_json::to_value(payload) {
-        Ok(val) => RpcResponse::ok(id, json!({ "payload": val })),
+        Ok(val) => RpcResponse::ok(
+            id,
+            Value::Object(serde_json::Map::from_iter([("payload".into(), val)])),
+        ),
         Err(e) => RpcResponse::err(id, "serialize_error", e.to_string()),
     }
 }
 
-fn parse_env_push_params(params: Value) -> Result<(SyncedEnvPayload, bool), String> {
-    if let Some(obj) = params.as_object() {
+fn parse_env_push_params(mut params: Value) -> Result<(SyncedEnvPayload, bool), String> {
+    if let Some(obj) = params.as_object_mut() {
         let handoff = obj.get("handoff").and_then(Value::as_bool).unwrap_or(false);
-        if let Some(payload_val) = obj.get("payload") {
+        if let Some(payload_val) = obj.remove("payload") {
             let payload: SyncedEnvPayload =
-                serde_json::from_value(payload_val.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(payload_val).map_err(|e| e.to_string())?;
             return Ok((payload, handoff));
         }
         let payload: SyncedEnvPayload =
@@ -1111,12 +1101,18 @@ fn handle_download_status(
         }
     };
 
+    let missing: std::collections::HashSet<_> = records
+        .iter()
+        .filter(|r| r.sync_uuid.trim().is_empty() && r.profile_id > 0)
+        .map(|r| r.profile_id)
+        .collect();
     let profile_uuid_map: std::collections::HashMap<u32, String> = state
         .library
         .read()
         .map(|lib| {
             lib.profiles
                 .iter()
+                .filter(|p| missing.contains(&p.id))
                 .map(|p| (p.id, p.sync_uuid.clone()))
                 .collect()
         })
@@ -1192,7 +1188,7 @@ fn handle_download_status(
     RpcResponse::ok(id, json!({ "tasks": tasks }))
 }
 
-fn handle_file_offer(
+async fn handle_file_offer(
     state: &Arc<AppState>,
     emitter: Option<&SyncEventEmitter>,
     remote_id: EndpointId,
@@ -1249,7 +1245,7 @@ fn handle_file_offer(
             )
         };
 
-    if let Err(e) = fs::create_dir_all(&dest_dir) {
+    if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
         return RpcResponse::err(id, "io_error", format!("Failed to prepare dest dir: {e}"));
     }
 
@@ -1613,43 +1609,56 @@ fn is_syncable_tab_url(url: &str) -> bool {
     true
 }
 
-fn handle_tabs_list(state: &AppState, id: String) -> RpcResponse {
-    // Snapshot synced profile metadata for currently running sessions
-    let running_meta: Vec<(u32, Option<u16>, Vec<cdp::CdpTarget>)> = {
-        let Ok(sessions) = state.sessions.lock() else {
-            return RpcResponse::err(id, "internal_error", "sessions lock poisoned");
-        };
-        sessions
-            .iter()
-            .map(|(&pid, sess)| {
-                let fallback = sess.tabs.lock().map(|g| g.clone()).unwrap_or_default();
-                (pid, sess.cdp_port, fallback)
-            })
-            .collect()
-    };
-
-    let synced_profiles: std::collections::HashMap<u32, (String, String)> = {
+async fn handle_tabs_list(state: &AppState, id: String) -> RpcResponse {
+    use futures_util::{StreamExt, stream};
+    let running = state.sessions.lock().or_recover().clone();
+    let targets: Vec<_> = {
         let Ok(lib) = state.library.read() else {
             return RpcResponse::err(id, "internal_error", "library lock poisoned");
         };
-        lib.profiles
+        let index: std::collections::HashMap<_, _> = lib
+            .profiles
             .iter()
-            .filter(|p| !p.archived && p.trashed == 0 && p.sync_to_phone)
-            .map(|p| (p.id, (p.sync_uuid.clone(), p.config.name.clone())))
+            .filter(|p| p.sync_to_phone && !p.archived && p.trashed == 0)
+            .map(|p| (p.id, p))
+            .collect();
+        running
+            .into_iter()
+            .filter_map(|(pid, s)| Some((pid, index.get(&pid)?.sync_uuid.clone(), s)))
             .collect()
     };
-
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1800);
+    let results = stream::iter(targets)
+        .map(|(pid, uuid, s)| async move {
+            let live = if let Some(port) = s.cdp_port {
+                cdp::bounded_tabs(port, Duration::from_millis(600), deadline).await
+            } else {
+                None
+            };
+            (
+                pid,
+                uuid,
+                live.unwrap_or_else(|| s.tabs.lock().or_recover().clone()),
+            )
+        })
+        .buffered(8)
+        .collect::<Vec<_>>()
+        .await;
     let mut tabs = Vec::new();
-    for (pid, cdp_port, fallback_tabs) in running_meta {
-        let Some((sync_uuid, env_name)) = synced_profiles.get(&pid) else {
+    let Ok(lib) = state.library.read() else {
+        return RpcResponse::err(id, "internal_error", "library lock poisoned");
+    };
+    let visible: std::collections::HashMap<_, _> = lib
+        .profiles
+        .iter()
+        .filter(|p| p.sync_to_phone && !p.archived && p.trashed == 0)
+        .map(|p| (p.id, p))
+        .collect();
+    for (pid, sync_uuid, targets) in results {
+        let Some(p) = visible.get(&pid).filter(|p| p.sync_uuid == sync_uuid) else {
             continue;
         };
-        let targets = if let Some(port) = cdp_port {
-            cdp::list_page_targets_with_timeout(port, Duration::from_millis(600))
-                .unwrap_or(fallback_tabs)
-        } else {
-            fallback_tabs
-        };
+        let env_name = &p.config.name;
         let mut visible_idx = 0usize;
         for t in targets {
             if !is_syncable_tab_url(&t.url) {
@@ -1699,10 +1708,13 @@ pub async fn fetch_remote_tabs_from_peers(node: &SyncNode) -> Vec<RemotePeerTab>
             if !resp.ok {
                 return Vec::new();
             }
-            let Some(result) = resp.result else {
+            let Some(mut result) = resp.result else {
                 return Vec::new();
             };
-            let tabs_val = result.get("tabs").cloned().unwrap_or(Value::Array(vec![]));
+            let tabs_val = result
+                .as_object_mut()
+                .and_then(|m| m.remove("tabs"))
+                .unwrap_or(Value::Array(vec![]));
             let parsed: Vec<SyncedTabInfo> = serde_json::from_value(tabs_val).unwrap_or_default();
             parsed
                 .into_iter()
@@ -1902,6 +1914,38 @@ mod tests {
         assert_eq!(legacy.items[0].totp_secret, "JBSWY3DPEHPK3PXP");
     }
 
+    #[test]
+    fn large_payload_move_preserves_shape() {
+        let perf = std::env::var_os("LUMA_PERF_RUST").is_some();
+        for mb in [1, 4, 8] {
+            let bytes = mb * 1024 * 1024 - 1024;
+            let mut copy = Vec::new();
+            let mut moved = Vec::new();
+            for _ in 0..if perf { 30 } else { 1 } {
+                let bare = json!({"schema":ENV_SCHEMA_V2,"syncUuid":"11111111-2222-3333-4444-555555555555","revision":3,"updatedAtMs":1800000000000i64,"identity":{"name":"fixture"},"fingerprints":{"mobile":{"padding":"x".repeat(bytes)}}});
+                let wrapped = json!({"payload":bare});
+                assert!(
+                    serde_json::to_vec(&wrapped).unwrap().len()
+                        <= super::super::node::MAX_RPC_FRAME_BYTES
+                );
+                let t = std::time::Instant::now();
+                let old: SyncedEnvPayload =
+                    serde_json::from_value(wrapped.get("payload").cloned().unwrap()).unwrap();
+                copy.push(t.elapsed().as_nanos());
+                let t = std::time::Instant::now();
+                let current = unpack_env_pull_result(wrapped).unwrap();
+                moved.push(t.elapsed().as_nanos());
+                assert_eq!(current.sync_uuid, old.sync_uuid);
+            }
+            copy.sort();
+            moved.sort();
+            let p = (copy.len() * 95).div_ceil(100) - 1;
+            println!(
+                "PERF rpc_unwrap size_mib={mb} legacy_p95_ns={} current_p95_ns={}",
+                copy[p], moved[p]
+            );
+        }
+    }
     #[test]
     fn env_pull_unpack_accepts_wrapped_and_bare_payload() {
         let bare = json!({

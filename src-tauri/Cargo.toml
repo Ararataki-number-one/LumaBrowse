@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "3.6.2"
+version = "3.6.3"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -27,6 +27,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+webview2-com = "0.39"
 zeroize = "1"
 http-body-util = "0.1"
 hyper = {version = "1", features = ["server", "http1"]}
@@ -37,7 +38,7 @@ chrono = { version = "0.4", default-features = false, features = ["std","clock"]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 redb = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }

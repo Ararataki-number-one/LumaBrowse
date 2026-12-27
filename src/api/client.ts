@@ -559,6 +559,7 @@ export const api = {
     tauriListen<{ reason: string }>('state-changed', cb),
   onProfileStatusChanged: (cb: (payload: ProfileStatusEvent) => void) =>
     tauriListen<ProfileStatusEvent>('profile-status-changed', cb),
+  onTrafficBatch:(cb:(payload:ProxyTrafficEvent[])=>void)=>tauriListen<ProxyTrafficEvent[]>('proxy-traffic-batch',cb),
   onProxyTraffic: (cb: (payload: ProxyTrafficEvent) => void) =>
     tauriListen<ProxyTrafficEvent>('proxy-traffic', cb),
   onProfileTabsUpdated: (cb: (payload: ProfileTabsEvent) => void) =>

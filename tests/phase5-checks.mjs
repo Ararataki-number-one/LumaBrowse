@@ -6,8 +6,8 @@ export const usageLine =
 export const serveNotes = (req, res) => {
   if (!phase5 || req.url !== '/latest.json') return false;
   const manifest = {
-    version: '3.6.3',
-    tag: 'v3.6.3',
+    version: '3.6.4',
+    tag: 'v3.6.4',
     publishedAt: '2026-12-26T12:00:00Z',
     notes:
       '# 测试更新\n- 按模型前缀路由，展示当日请求和 Token 用量。\n- 支持四条互联通道实测，提供单机连接重置。\n- 修复示例 <strong> 标记的显示，按纯文本呈现。',

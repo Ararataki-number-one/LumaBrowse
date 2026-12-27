@@ -1,10 +1,12 @@
 //! Duplex idle deadline. Only successful non-empty I/O counts as progress.
 //! One timer covers both directions, including a blocked write after a FIN.
-use crate::core::RecoverLock;
 use std::{
     io,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -14,10 +16,17 @@ use tokio::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Activity(Arc<Mutex<Instant>>);
+pub(crate) struct Activity(Arc<Clock>);
+struct Clock {
+    start: Instant,
+    last: AtomicU64,
+}
 impl Activity {
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
+        Self(Arc::new(Clock {
+            start: Instant::now(),
+            last: AtomicU64::new(0),
+        }))
     }
     pub fn track<T>(&self, inner: T) -> Tracked<T> {
         Tracked {
@@ -25,12 +34,15 @@ impl Activity {
             activity: self.clone(),
         }
     }
-    fn touch(&self) {
-        *self.0.lock().or_recover() = Instant::now();
+    pub(crate) fn touch(&self) {
+        self.0
+            .last
+            .fetch_max(self.0.start.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
     pub async fn idle(&self, limit: Duration) {
         loop {
-            let deadline = *self.0.lock().or_recover() + limit;
+            let deadline =
+                self.0.start + Duration::from_millis(self.0.last.load(Ordering::Relaxed)) + limit;
             if deadline <= Instant::now() {
                 return;
             }

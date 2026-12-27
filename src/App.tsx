@@ -1,3 +1,5 @@
+import { createPreloader } from './runtime/routePreloader';
+import { watchTotp } from './runtime/totp';
 import React, { Suspense, lazy, useEffect } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
@@ -16,19 +18,22 @@ function lazyPreloadable(loader: () => Promise<{ default: React.FC }>) {
   let promise: Promise<{ default: React.FC }> | null = null;
   const load = () => {
     if (!promise) {
-      promise = loader().then((m) => {
-        Resolved = m.default;
-        return m;
-      });
+      promise = loader()
+        .then((m) => {
+          Resolved = m.default;
+          return m;
+        })
+        .catch((err) => {
+          promise = null;
+          throw err;
+        });
     }
     return promise;
   };
   const LazyComp = lazy(load);
-  const Wrapper: React.FC & { preload: () => void } = () =>
+  const Wrapper: React.FC & { preload: typeof load } = () =>
     Resolved ? React.createElement(Resolved) : React.createElement(LazyComp);
-  Wrapper.preload = () => {
-    void load();
-  };
+  Wrapper.preload = load;
   return Wrapper;
 }
 
@@ -48,7 +53,9 @@ const AccountsPage = lazyPreloadable(() =>
 const ExtensionsPage = lazyPreloadable(() =>
   import('./pages/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage }))
 );
-const AiQuotaPage = lazyPreloadable(()=>import('./pages/AiQuotaPage').then(m=>({default:m.AiQuotaPage})));
+const AiQuotaPage = lazyPreloadable(() =>
+  import('./pages/AiQuotaPage').then((m) => ({ default: m.AiQuotaPage }))
+);
 const PhoneSyncPage = lazyPreloadable(() =>
   import('./pages/PhoneSyncPage').then((m) => ({ default: m.PhoneSyncPage }))
 );
@@ -160,7 +167,7 @@ const PageRouter: React.FC = () => {
       {page === 'proxies' && <ProxiesPage />}
       {page === 'accounts' && <AccountsPage />}
       {page === 'extensions' && <ExtensionsPage />}
-      {page==='ai-quota' && <AiQuotaPage/>}
+      {page === 'ai-quota' && <AiQuotaPage />}
       {page === 'phone-sync' && <PhoneSyncPage />}
       {page === 'kernels' && <KernelsPage />}
       {page === 'api' && <ApiMcpPage />}
@@ -201,23 +208,31 @@ export const App: React.FC = () => {
     let cleanup: (() => void) | undefined;
     let wbCleanup: (() => void) | undefined;
     let syncCleanup: (() => void) | undefined;
-    let prefetchTimer: number | undefined;
+    let disposed = false;
+    let preloader: ReturnType<typeof createPreloader> | undefined;
+    const unwatch = watchTotp();
     let silentUpdateTimer: number | undefined;
     void useWorkbenchStore
       .getState()
       .subscribeEvents()
       .then((fn) => {
-        wbCleanup = fn;
+        if (disposed) fn();
+        else wbCleanup = fn;
       });
     void useSyncUpdaterStore
       .getState()
       .subscribeEvents(() => {
-        void useAppStore.getState().refreshState();
+        void useAppStore.getState().refreshProfiles();
       })
       .then((fn) => {
-        syncCleanup = fn;
+        if (disposed) fn();
+        else syncCleanup = fn;
       });
     void init().then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
       cleanup = fn;
       void useSyncUpdaterStore.getState().refreshSyncStatus();
       void useSyncUpdaterStore.getState().refreshInbox();
@@ -230,24 +245,26 @@ export const App: React.FC = () => {
             toast.success(`已成功更新至 v${st.currentVersion}`);
           }
         });
-      // Idle warm-up of high-frequency routes after cold start settles (0 ms impact on startup P50)
-      prefetchTimer = window.setTimeout(() => {
-        WorkbenchCanvasPage.preload();
-        VideoDownloaderView.preload();
-        CloudDriveView.preload();
-        WorkbenchTransfersView.preload();
-        WorkbenchPluginsView.preload();
-        ProxiesPage.preload();
-        AccountsPage.preload();
-        DataPage.preload();
-        ProjectsPage.preload();
-        ExtensionsPage.preload();
-        PhoneSyncPage.preload();
-        KernelsPage.preload();
-        SettingsPage.preload();
-        ApiMcpPage.preload();
-        void import('./components/VirtualWindowsTable');
-      }, 1400);
+      preloader = createPreloader({
+        create: ProfileEditorPage.preload,
+        drawer: () => import('./components/ProfileDetailDrawer'),
+        projects: ProjectsPage.preload,
+        proxies: ProxiesPage.preload,
+        accounts: AccountsPage.preload,
+        extensions: ExtensionsPage.preload,
+        'ai-quota': AiQuotaPage.preload,
+        'phone-sync': PhoneSyncPage.preload,
+        kernels: KernelsPage.preload,
+        api: ApiMcpPage.preload,
+        data: DataPage.preload,
+        settings: SettingsPage.preload,
+        canvas: WorkbenchCanvasPage.preload,
+        'video-downloader': VideoDownloaderView.preload,
+        'cloud-drive': CloudDriveView.preload,
+        transfers: WorkbenchTransfersView.preload,
+        plugins: WorkbenchPluginsView.preload,
+      });
+      Object.assign(window, { __LUMA_PRELOAD__: preloader.stats });
       // 6-second delayed silent background update check (zero cold-start blocking)
       silentUpdateTimer = window.setTimeout(() => {
         const autoCheck = useAppStore.getState().bootstrap?.prefs.autoCheckUpdates;
@@ -257,7 +274,9 @@ export const App: React.FC = () => {
       }, 6000);
     });
     return () => {
-      if (prefetchTimer !== undefined) window.clearTimeout(prefetchTimer);
+      disposed = true;
+      preloader?.dispose();
+      unwatch();
       if (silentUpdateTimer !== undefined) window.clearTimeout(silentUpdateTimer);
       cleanup?.();
       wbCleanup?.();

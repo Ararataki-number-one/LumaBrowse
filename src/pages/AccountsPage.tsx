@@ -1,4 +1,5 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useFields } from '../store/bootstrap/selectors';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -18,20 +19,17 @@ import { api } from '../api/client';
 import type { PlatformAccountInput, PlatformAccountView } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
-import { useTelemetryStore } from '../store/useTelemetryStore';
+import { useTotp, prewarmTotpCache } from '../runtime/totp';
 import { formatProfileCode } from '../theme/tokens';
 import { LumaEmptyState } from '../components/LumaEmptyState';
 import { Badge, Button, Dialog, Input, Select, Textarea, toast } from '../components/ui';
 
 export const AccountsPage: React.FC = () => {
-  const bootstrap = useAppStore((s) => s.bootstrap);
+  const bootstrap = useFields('accounts', 'profiles', 'dpapi');
   const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
-  const refreshState = useAppStore((s) => s.refreshState);
+  const refreshState = useAppStore((s) => s.refreshAccounts);
   const optimisticSaveAccount = useAppStore((s) => s.optimisticSaveAccount);
   const optimisticDeleteAccount = useAppStore((s) => s.optimisticDeleteAccount);
-  const totpMap = useTelemetryStore((s) => s.totpByAccountId);
-  const setTotpBatch = useTelemetryStore((s) => s.setTotpBatch);
-  const mergeTotpBatch = useTelemetryStore((s) => s.mergeTotpBatch);
 
   const [search, setSearch] = useState('');
   const [profileFilter, setProfileFilter] = useState<number | undefined>(undefined);
@@ -96,28 +94,7 @@ export const AccountsPage: React.FC = () => {
     [modalOpen, profiles]
   );
 
-  useEffect(() => {
-    const withTotpIds = accounts.filter((a) => a.hasTotp).map((a) => a.id);
-    if (withTotpIds.length === 0) {
-      setTotpBatch({});
-      return;
-    }
-    let cancelled = false;
-    const tick = async () => {
-      try {
-        const res = await api.batchPreviewTotp(withTotpIds);
-        if (!cancelled && res) setTotpBatch(res);
-      } catch {
-        // ignore
-      }
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 1000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [accounts, setTotpBatch]);
+  const totpMap = useTotp(accounts);
 
   const deferredSearch = useDeferredValue(search);
   const filtered = useMemo(() => {
@@ -156,8 +133,7 @@ export const AccountsPage: React.FC = () => {
       ) {
         return;
       }
-      const [plat = '', loginUrl = '', user = '', pw = '', totp = '', profRaw = '', memo = ''] =
-        cols;
+      const [plat = '', loginUrl = '', user = '', pw = '', totp = '', profRaw = '', memo = ''] = cols;
       if (!plat || !user) {
         invalid.push({ lineNo: idx + 1, reason: '缺少平台名称或账号用户名' });
         return;
@@ -193,18 +169,13 @@ export const AccountsPage: React.FC = () => {
     try {
       const created = await api.batchSaveAccounts(batchParsed.valid);
       const elapsed = Math.round(performance.now() - t0);
-      const createdTotpIds = (created ?? []).filter((a) => a.hasTotp).map((a) => a.id);
-      if (createdTotpIds.length > 0) {
-        const freshTotp = await api.batchPreviewTotp(createdTotpIds).catch(() => null);
-        if (freshTotp) {
-          mergeTotpBatch(freshTotp);
-        }
-      }
       setBatchOpen(false);
       setBatchText('');
       await refreshState();
       toast.success(
-        `单事务批量 DPAPI 加密导入 ${created?.length ?? batchParsed.valid.length} 条账号（耗时 ${elapsed} ms）`
+        `单事务批量 DPAPI 加密导入 ${
+          created?.length ?? batchParsed.valid.length
+        } 条账号（耗时 ${elapsed} ms）`
       );
     } catch (e) {
       toast.error(String(e));
@@ -234,7 +205,7 @@ export const AccountsPage: React.FC = () => {
     }
     setSaving(true);
     try {
-      const saved = await optimisticSaveAccount({
+      await optimisticSaveAccount({
         id: editing?.id,
         profileId,
         platform: platform.trim(),
@@ -246,12 +217,7 @@ export const AccountsPage: React.FC = () => {
         keepTotp: Boolean(editing && !totpSecret.trim()),
         note: note.trim(),
       });
-      if (saved?.hasTotp) {
-        const freshTotp = await api.batchPreviewTotp([saved.id]).catch(() => null);
-        if (freshTotp) {
-          mergeTotpBatch(freshTotp);
-        }
-      }
+      prewarmTotpCache(useAppStore.getState().bootstrap?.accounts ?? [], true);
       setModalOpen(false);
       toast.success(editing ? '已更新平台账号' : '已保存平台账号（密码与 2FA 已 DPAPI 加密）');
     } catch (e) {
@@ -268,7 +234,8 @@ export const AccountsPage: React.FC = () => {
         <div className="flex items-center gap-2 text-[12.5px] text-ink-secondary">
           <ShieldCheck className="h-4 w-4 text-success shrink-0" />
           <span>
-            所有平台账号密码与 TOTP 2FA 密钥均由 Windows DPAPI 硬件级加密存储，明文永不进入前端 DOM、日志或导出文件。
+            所有平台账号密码与 TOTP 2FA 密钥均由 Windows DPAPI 硬件级加密存储，明文永不进入前端
+            DOM、日志或导出文件。
           </span>
         </div>
         <Badge variant="success" className="tabular-nums shrink-0">
@@ -278,12 +245,7 @@ export const AccountsPage: React.FC = () => {
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-        <Button
-          size="sm"
-          variant="primary"
-          data-testid="account-add-btn"
-          onClick={() => openModal()}
-        >
+        <Button size="sm" variant="primary" data-testid="account-add-btn" onClick={() => openModal()}>
           <Plus className="h-3.5 w-3.5" />
           <span>新增平台账号</span>
         </Button>
@@ -430,7 +392,9 @@ export const AccountsPage: React.FC = () => {
                                 <div className="h-1.5 overflow-hidden rounded-full bg-subtle">
                                   <div
                                     style={{
-                                      width: `${Math.round((totp.remaining / Math.max(1, totp.period)) * 100)}%`,
+                                      width: `${Math.round(
+                                        (totp.remaining / Math.max(1, totp.period)) * 100
+                                      )}%`,
                                     }}
                                     className={cn(
                                       'h-full rounded-full transition-[width] duration-700 ease-linear',
@@ -656,11 +620,7 @@ export const AccountsPage: React.FC = () => {
                 onClick={() => setShowTotpSecret((v) => !v)}
                 className="text-ink-muted hover:text-ink cursor-pointer"
               >
-                {showTotpSecret ? (
-                  <EyeOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
+                {showTotpSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             }
           />
@@ -673,11 +633,7 @@ export const AccountsPage: React.FC = () => {
             onValueChange={(v) => setProfileId(v ? Number(v) : 0)}
             options={profileSelectOptions}
           />
-          <Input
-            placeholder="备注（可选）"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-          />
+          <Input placeholder="备注（可选）" value={note} onChange={(e) => setNote(e.target.value)} />
         </div>
       </Dialog>
 

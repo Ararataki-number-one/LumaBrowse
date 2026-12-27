@@ -1,3 +1,4 @@
+import { useFields, routeIndex } from '../store/bootstrap/selectors';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -36,7 +37,6 @@ import { OsIcon } from '../components/BrandLogo';
 import {
   Badge,
   Button,
-  Checkbox,
   Dialog,
   Input,
   Popover,
@@ -112,35 +112,6 @@ const SCENE_PRESETS: ScenePreset[] = [
   },
 ];
 
-const TIMEZONE_PRESETS = [
-  'Asia/Tokyo',
-  'America/New_York',
-  'America/Los_Angeles',
-  'America/Chicago',
-  'Europe/London',
-  'Europe/Berlin',
-  'Europe/Paris',
-  'Europe/Amsterdam',
-  'Asia/Singapore',
-  'Asia/Hong_Kong',
-  'Asia/Shanghai',
-  'Asia/Seoul',
-  'Australia/Sydney',
-  'America/Toronto',
-];
-
-const RESOLUTION_PRESETS = [
-  { label: '1920 × 1080 (FHD)', w: 1920, h: 1080 },
-  { label: '2560 × 1440 (2K)', w: 2560, h: 1440 },
-  { label: '1440 × 900 (Mac)', w: 1440, h: 900 },
-  { label: '1536 × 864 (Laptop)', w: 1536, h: 864 },
-  { label: '1366 × 768 (HD)', w: 1366, h: 768 },
-  { label: '3840 × 2160 (4K)', w: 3840, h: 2160 },
-];
-
-/**
- * Masks any proxy string so plaintext proxy credentials NEVER echo into the summary card DOM.
- */
 function maskProxyForSummary(raw: string): string {
   const s = raw.trim();
   if (!s) return '直连网络';
@@ -161,7 +132,10 @@ function maskProxyForSummary(raw: string): string {
 }
 
 function cloneDefaultConfig(
-  bootstrap: ReturnType<typeof useAppStore.getState>['bootstrap']
+  bootstrap: Pick<
+    NonNullable<ReturnType<typeof useAppStore.getState>['bootstrap']>,
+    'prefs' | 'profiles'
+  > | null
 ): ProfileConfig {
   const base = bootstrap?.prefs.quick;
   if (base) {
@@ -248,18 +222,29 @@ function cloneDefaultConfig(
   };
 }
 
-export const ProfileEditorPage: React.FC = () => {
-  const bootstrap = useAppStore((s) => s.bootstrap);
+const FingerprintSection = React.lazy(() => import('./FingerprintSection'));
+const ExtensionsStartupSection = React.lazy(() => import('./ExtensionsStartupSection'));
+const WindowPreferencesSection = React.lazy(() => import('./WindowPreferencesSection'));
+
+export type ProfileEditorPageModel = ReturnType<typeof useProfileEditorPageModel>;
+function useProfileEditorPageModel() {
+  const bootstrap = useFields(
+    'profiles',
+    'prefs',
+    'routes',
+    'detectedEngines',
+    'templates',
+    'projects',
+    'extensions'
+  );
   const editingProfileId = useAppStore((s) => s.editingProfileId);
   const setPage = useAppStore((s) => s.setPage);
   const refreshState = useAppStore((s) => s.refreshState);
 
   const existingProfile = useMemo(
     () =>
-      editingProfileId > 0
-        ? (bootstrap?.profiles.find((p) => p.id === editingProfileId) ?? null)
-        : null,
-    [bootstrap, editingProfileId]
+      editingProfileId > 0 ? bootstrap?.profiles.find((p) => p.id === editingProfileId) ?? null : null,
+    [bootstrap?.profiles, editingProfileId]
   );
 
   const [config, setConfig] = useState<ProfileConfig>(() =>
@@ -267,7 +252,9 @@ export const ProfileEditorPage: React.FC = () => {
   );
   const [batchCount, setBatchCount] = useState<number>(1);
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
-  const [customProxyInput, setCustomProxyInput] = useState<string>('');
+  const [customProxyInput, setCustomProxyInput] = useState(() =>
+    existingProfile?.config.proxy === KEEP_PROXY_SENTINEL ? '' : existingProfile?.config.proxy ?? ''
+  );
   const [syncGeo, setSyncGeo] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
 
@@ -288,9 +275,9 @@ export const ProfileEditorPage: React.FC = () => {
     'prefs-window': false,
   });
 
-  const toggleSection = (key: string) =>
-    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggleSection = (key: string) => setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
+  const generation = useRef(0);
   const handleProbeCustomProxy = async () => {
     const raw = customProxyInput.trim();
     if (!raw) {
@@ -299,7 +286,9 @@ export const ProfileEditorPage: React.FC = () => {
     }
     setProbingCustomProxy(true);
     try {
+      const token = ++generation.current;
       const res = await api.probeProxyAddress(raw);
+      if (token !== generation.current) return;
       if (res?.ok) {
         setConfig((prev) => ({
           ...prev,
@@ -318,7 +307,9 @@ export const ProfileEditorPage: React.FC = () => {
           },
         }));
         toast.success(
-          `代理连通 ${res.ms}ms · ${res.ip} (${res.country || res.countryCode})，已自动对齐时区 ${res.timezone}`
+          `代理连通 ${res.ms}ms · ${res.ip} (${res.country || res.countryCode})，已自动对齐时区 ${
+            res.timezone
+          }`
         );
       } else {
         toast.error(res?.error || '自定义代理探活失败');
@@ -333,7 +324,9 @@ export const ProfileEditorPage: React.FC = () => {
   const applyScenePreset = async (preset: ScenePreset) => {
     setActiveSceneId(preset.id);
     try {
+      const token = ++generation.current;
       const fp = await api.generateFingerprint(preset.os, config.fingerprint, 'all');
+      if (token !== generation.current) return;
       const nextNum = String((bootstrap?.profiles.length ?? 0) + 1).padStart(2, '0');
       setConfig((prev) => ({
         ...prev,
@@ -359,34 +352,19 @@ export const ProfileEditorPage: React.FC = () => {
     }
   };
 
-  const initializedEditKeyRef = useRef<string | null>(null);
-
   useEffect(() => {
-    const key = `${editingProfileId}:${existingProfile ? existingProfile.id : 'new'}`;
-    if (initializedEditKeyRef.current === key) return;
-    initializedEditKeyRef.current = key;
-
-    if (existingProfile) {
-      setConfig(structuredClone(existingProfile.config));
-      setBatchCount(1);
-      setSelectedRouteId('');
-      setCustomProxyInput(
-        existingProfile.config.proxy === KEEP_PROXY_SENTINEL ? '' : existingProfile.config.proxy
-      );
-    } else {
-      const next = cloneDefaultConfig(bootstrap);
-      setConfig(next);
-      setBatchCount(1);
-      setSelectedRouteId('');
-      setCustomProxyInput('');
+    const token = ++generation.current;
+    if (!existingProfile)
       void api
         .generateFingerprint('windows')
         .then((fp) => {
-          if (fp) setConfig((prev) => ({ ...prev, fingerprint: fp }));
+          if (fp && token === generation.current) setConfig((prev) => ({ ...prev, fingerprint: fp }));
         })
         .catch(() => {});
-    }
-  }, [bootstrap, existingProfile, editingProfileId]);
+    return () => {
+      generation.current++;
+    };
+  }, [existingProfile?.id]);
 
   const updateFp = <K extends keyof FingerprintConfig>(key: K, val: FingerprintConfig[K]) => {
     setConfig((prev) => ({
@@ -398,7 +376,9 @@ export const ProfileEditorPage: React.FC = () => {
   const handleRandomize = async (os?: FingerprintConfig['os'], scope = 'all') => {
     try {
       const targetOs = os ?? config.fingerprint.os;
+      const token = ++generation.current;
       const fp = await api.generateFingerprint(targetOs, config.fingerprint, scope);
+      if (token !== generation.current) return;
       if (fp) {
         setConfig((prev) => ({ ...prev, fingerprint: fp }));
         toast.success(`已生成全新 ${targetOs.toUpperCase()} 一致性指纹`);
@@ -474,15 +454,27 @@ export const ProfileEditorPage: React.FC = () => {
 
   const fp = config.fingerprint;
   const routes = bootstrap?.routes ?? [];
-  const selectedRoute =
-    routes.find((r) => r.id === selectedRouteId) ??
-    (existingProfile && !customProxyInput.trim() && existingProfile.proxyDisplay
-      ? (routes.find(
-          (r) =>
-            r.addressDisplay === existingProfile.proxyDisplay ||
-            (r.hostPort && existingProfile.proxyDisplay.includes(r.hostPort))
-        ) ?? null)
-      : null);
+  const index = useMemo(() => routeIndex(routes), [routes]);
+  const routeOptions = useMemo(
+    () =>
+      routes.map((r) => ({
+        value: r.id,
+        label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
+      })),
+    [routes]
+  );
+  const selectedRoute = useMemo(
+    () =>
+      index.byId.get(selectedRouteId) ??
+      (existingProfile && !customProxyInput.trim() && existingProfile.proxyDisplay
+        ? routes.find(
+            (r) =>
+              r.addressDisplay === existingProfile.proxyDisplay ||
+              (r.hostPort && existingProfile.proxyDisplay.includes(r.hostPort))
+          ) ?? null
+        : null),
+    [routes, index, selectedRouteId, existingProfile, customProxyInput]
+  );
   const hasAnyProxyBound = Boolean(
     selectedRoute ||
       customProxyInput.trim() ||
@@ -502,7 +494,7 @@ export const ProfileEditorPage: React.FC = () => {
   const fpConflicts = useMemo(
     () =>
       auditFingerprintConsistency(config, selectedRoute, bootstrap?.detectedEngines, hasAnyProxyBound),
-    [bootstrap?.detectedEngines, config, hasAnyProxyBound, selectedRoute]
+    [bootstrap?.detectedEngines, config.fingerprint, config.runtime, hasAnyProxyBound, selectedRoute]
   );
 
   const noiseStrategy: 'balanced' | 'zero_noise' =
@@ -567,9 +559,7 @@ export const ProfileEditorPage: React.FC = () => {
       setConfig((prev) => ({ ...prev, fingerprint: importedFp }));
       setPresetModalMode(null);
       setPresetJsonText('');
-      toast.success(
-        `已导入指纹预设（${importedFp.os.toUpperCase()} · v${importedFp.browserVersion}）`
-      );
+      toast.success(`已导入指纹预设（${importedFp.os.toUpperCase()} · v${importedFp.browserVersion}）`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -594,6 +584,129 @@ export const ProfileEditorPage: React.FC = () => {
 
   const hasErrorConflict = fpConflicts.some((c) => c.severity === 'error');
 
+  return {
+    bootstrap,
+    editingProfileId,
+    setPage,
+    refreshState,
+    existingProfile,
+    config,
+    setConfig,
+    batchCount,
+    setBatchCount,
+    routeOptions,
+    selectedRouteId,
+    setSelectedRouteId,
+    customProxyInput,
+    setCustomProxyInput,
+    syncGeo,
+    setSyncGeo,
+    saving,
+    tplModalOpen,
+    setTplModalOpen,
+    tplName,
+    setTplName,
+    deleteTplName,
+    setDeleteTplName,
+    activeSceneId,
+    probingCustomProxy,
+    auditExpanded,
+    setAuditExpanded,
+    presetModalMode,
+    setPresetModalMode,
+    presetJsonText,
+    setPresetJsonText,
+    tagInputVal,
+    setTagInputVal,
+    openSections,
+    toggleSection,
+    handleProbeCustomProxy,
+    applyScenePreset,
+    handleRandomize,
+    handleSave,
+    handleSaveTemplate,
+    fp,
+    chromiumEngine,
+    camoucatEngine,
+    kernelMeta,
+    allTagOptions,
+    fpConflicts,
+    noiseStrategy,
+    handleApplyNoiseStrategy,
+    handleAutoAlignConflicts,
+    handleOpenExportPreset,
+    handleOpenImportPreset,
+    handleConfirmImportPreset,
+    proxyPreviewLabel,
+    addCustomTag,
+    hasErrorConflict,
+    updateFp,
+  };
+}
+
+export const ProfileEditorPage: React.FC = () => {
+  const id = useAppStore((s) => s.editingProfileId);
+  return <Editor key={id} />;
+};
+function Editor() {
+  const model = useProfileEditorPageModel();
+  const {
+    bootstrap,
+    editingProfileId,
+    setPage,
+    refreshState,
+    existingProfile,
+    config,
+    setConfig,
+    batchCount,
+    setBatchCount,
+    routeOptions,
+    selectedRouteId,
+    setSelectedRouteId,
+    customProxyInput,
+    setCustomProxyInput,
+    syncGeo,
+    setSyncGeo,
+    saving,
+    tplModalOpen,
+    setTplModalOpen,
+    tplName,
+    setTplName,
+    deleteTplName,
+    setDeleteTplName,
+    activeSceneId,
+    probingCustomProxy,
+    auditExpanded,
+    setAuditExpanded,
+    presetModalMode,
+    setPresetModalMode,
+    presetJsonText,
+    setPresetJsonText,
+    tagInputVal,
+    setTagInputVal,
+    openSections,
+    toggleSection,
+    handleProbeCustomProxy,
+    applyScenePreset,
+    handleRandomize,
+    handleSave,
+    handleSaveTemplate,
+    fp,
+    chromiumEngine,
+    camoucatEngine,
+    kernelMeta,
+    allTagOptions,
+    fpConflicts,
+    noiseStrategy,
+    handleApplyNoiseStrategy,
+    handleAutoAlignConflicts,
+    handleOpenExportPreset,
+    handleOpenImportPreset,
+    handleConfirmImportPreset,
+    proxyPreviewLabel,
+    addCustomTag,
+    hasErrorConflict,
+  } = model;
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
@@ -683,10 +796,7 @@ export const ProfileEditorPage: React.FC = () => {
 
               {/* Custom Templates Bar */}
               {(bootstrap?.templates?.length ?? 0) > 0 && (
-                <div
-                  data-testid="custom-templates-bar"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
+                <div data-testid="custom-templates-bar" className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11.5px] text-ink-muted">我的自定义模板：</span>
                   {(bootstrap?.templates ?? []).map((tpl) => (
                     <span
@@ -797,12 +907,10 @@ export const ProfileEditorPage: React.FC = () => {
                         group: !v || v === '__default__' ? '' : v,
                       }))
                     }
-                    options={(bootstrap?.projects ?? [{ name: '', label: '默认项目' }]).map(
-                      (pr) => ({
-                        value: pr.name || '__default__',
-                        label: pr.label,
-                      })
-                    )}
+                    options={(bootstrap?.projects ?? [{ name: '', label: '默认项目' }]).map((pr) => ({
+                      value: pr.name || '__default__',
+                      label: pr.label,
+                    }))}
                   />
                 </div>
                 <div className="flex flex-col gap-1">
@@ -889,7 +997,9 @@ export const ProfileEditorPage: React.FC = () => {
                         id: 'chromium' as EngineFamily,
                         title: 'Fingerprint-Chromium / Chrome',
                         desc: chromiumEngine?.available
-                          ? `就绪 · ${chromiumEngine.detectedName || 'Chromium'} ${chromiumEngine.version}`
+                          ? `就绪 · ${chromiumEngine.detectedName || 'Chromium'} ${
+                              chromiumEngine.version
+                            }`
                           : '未检测到本地 Chromium 内核，可前往内核中心一键下载',
                       },
                       {
@@ -917,9 +1027,7 @@ export const ProfileEditorPage: React.FC = () => {
                         <span
                           className={cn(
                             'mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
-                            active
-                              ? 'border-accent bg-accent text-white'
-                              : 'border-strong bg-canvas'
+                            active ? 'border-accent bg-accent text-white' : 'border-strong bg-canvas'
                           )}
                         >
                           {active && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
@@ -976,10 +1084,7 @@ export const ProfileEditorPage: React.FC = () => {
                       setSelectedRouteId(v || '');
                       if (v) setCustomProxyInput('');
                     }}
-                    options={routes.map((r) => ({
-                      value: r.id,
-                      label: `${r.name} · ${r.addressDisplay}${r.countryCode ? ` [${r.countryCode}]` : ''}`,
-                    }))}
+                    options={routeOptions}
                   />
                   <div className="flex items-center gap-1.5">
                     <Input
@@ -1020,9 +1125,7 @@ export const ProfileEditorPage: React.FC = () => {
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-[12.5px] font-semibold text-ink">
-                      C++ 底层噪点策略快捷切换
-                    </div>
+                    <div className="text-[12.5px] font-semibold text-ink">C++ 底层噪点策略快捷切换</div>
                     <div className="text-[11.5px] text-ink-muted">
                       在多号防关联与高兼容零噪点直通模式间一键切换
                     </div>
@@ -1030,9 +1133,7 @@ export const ProfileEditorPage: React.FC = () => {
                   <div data-testid="noise-strategy-toggle">
                     <SegmentedTabs
                       value={noiseStrategy}
-                      onValueChange={(v) =>
-                        handleApplyNoiseStrategy(v as 'balanced' | 'zero_noise')
-                      }
+                      onValueChange={(v) => handleApplyNoiseStrategy(v as 'balanced' | 'zero_noise')}
                       items={[
                         { value: 'balanced', label: '均衡防追踪（推荐）' },
                         { value: 'zero_noise', label: '高兼容零噪点直通' },
@@ -1065,569 +1166,9 @@ export const ProfileEditorPage: React.FC = () => {
               </button>
 
               {openSections['fp-46'] && (
-                <div className="border-t border-hairline p-4 flex flex-col gap-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={fp.enabled}
-                        onCheckedChange={(v) => updateFp('enabled', v)}
-                      />
-                      <span>启用底层抗关联指纹保护</span>
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => void handleRandomize(fp.os, 'hardware')}
-                      >
-                        仅随机硬件/显卡
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        className="border-accent/35 text-accent hover:bg-accent-soft"
-                        onClick={() => void handleRandomize(fp.os, 'all')}
-                      >
-                        <Dices className="h-3 w-3" />
-                        <span>重新随机全部 46 项</span>
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Group 1: OS & Version */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">操作系统</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.os}
-                        onValueChange={(v) => {
-                          if (v) void handleRandomize(v as FingerprintConfig['os'], 'all');
-                        }}
-                        options={[
-                          { value: 'windows', label: 'Windows' },
-                          { value: 'macos', label: 'macOS' },
-                          { value: 'linux', label: 'Linux' },
-                          { value: 'android', label: 'Android' },
-                          { value: 'ios', label: 'iOS' },
-                        ]}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">系统版本</span>
-                      <Input
-                        size="sm"
-                        value={fp.osVersion}
-                        onChange={(e) => updateFp('osVersion', e.target.value)}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">浏览器主版本</span>
-                      <Select
-                        size="sm"
-                        data-testid="fp-browser-version-select"
-                        className="w-full"
-                        value={fp.browserVersion}
-                        onValueChange={(v) => {
-                          if (v) updateFp('browserVersion', v);
-                        }}
-                        options={['159', '150', '148', '146', '144', '140', '134'].map((v) => ({
-                          value: v,
-                          label: `v${v}`,
-                        }))}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">指纹种子 (Seed)</span>
-                      <Input
-                        size="sm"
-                        type="number"
-                        min={1}
-                        className="tabular-nums"
-                        value={String(fp.seed)}
-                        onChange={(e) => updateFp('seed', Number(e.target.value) || 1)}
-                      />
-                    </div>
-                  </div>
-
-                  {/* UA & Platform */}
-                  <div className="grid grid-cols-1 sm:grid-cols-[130px_1fr_130px] gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">UA 模式</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.userAgentMode}
-                        onValueChange={(v) => {
-                          if (v) updateFp('userAgentMode', v as FingerprintConfig['userAgentMode']);
-                        }}
-                        options={[
-                          { value: 'auto', label: '自动对齐' },
-                          { value: 'custom', label: '自定义' },
-                        ]}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">User-Agent</span>
-                      <Input
-                        size="sm"
-                        data-testid="fp-ua-input"
-                        value={fp.userAgent}
-                        onChange={(e) => updateFp('userAgent', e.target.value)}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">Platform</span>
-                      <Input
-                        size="sm"
-                        data-testid="fp-platform-input"
-                        value={fp.platform}
-                        onChange={(e) => updateFp('platform', e.target.value)}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Geo, Timezone, Language, WebRTC */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">时区模式 / 时区</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-[44%]"
-                          value={fp.timezoneMode}
-                          onValueChange={(v) => {
-                            if (v) updateFp('timezoneMode', v as FingerprintConfig['timezoneMode']);
-                          }}
-                          options={[
-                            { value: 'ip', label: '随 IP' },
-                            { value: 'custom', label: '自定义' },
-                            { value: 'system', label: '本机' },
-                          ]}
-                        />
-                        <Select
-                          size="sm"
-                          className="w-[56%]"
-                          value={fp.timezone}
-                          onValueChange={(v) => {
-                            if (v) updateFp('timezone', v);
-                          }}
-                          options={TIMEZONE_PRESETS.map((tz) => ({ value: tz, label: tz }))}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">语言模式 / 语言</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-[42%]"
-                          value={fp.languageMode}
-                          onValueChange={(v) => {
-                            if (v) updateFp('languageMode', v as FingerprintConfig['languageMode']);
-                          }}
-                          options={[
-                            { value: 'ip', label: '随 IP' },
-                            { value: 'custom', label: '自定义' },
-                            { value: 'system', label: '本机' },
-                          ]}
-                        />
-                        <Input
-                          size="sm"
-                          containerClassName="w-[58%]"
-                          className="w-[58%]"
-                          value={fp.languages.join(', ')}
-                          onChange={(e) =>
-                            updateFp(
-                              'languages',
-                              e.target.value
-                                .split(',')
-                                .map((s) => s.trim())
-                                .filter(Boolean)
-                            )
-                          }
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">WebRTC 策略</span>
-                      <Select
-                        size="sm"
-                        data-testid="fp-webrtc-select"
-                        className="w-full"
-                        value={fp.webrtc}
-                        onValueChange={(v) => {
-                          if (v) updateFp('webrtc', v as FingerprintConfig['webrtc']);
-                        }}
-                        options={[
-                          { value: 'disabled', label: '禁用防泄漏（推荐）' },
-                          { value: 'proxy_only', label: '仅走代理 UDP' },
-                          { value: 'replace', label: '替换出口 IP' },
-                          { value: 'real', label: '真实本机' },
-                        ]}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">地理位置权限</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.geolocationMode}
-                        onValueChange={(v) => {
-                          if (v) {
-                            updateFp('geolocationMode', v as FingerprintConfig['geolocationMode']);
-                          }
-                        }}
-                        options={[
-                          { value: 'prompt', label: '询问（匹配代理）' },
-                          { value: 'ip', label: '按 IP 自动填充' },
-                          { value: 'custom', label: '自定义经纬度' },
-                          { value: 'block', label: '拒绝访问' },
-                        ]}
-                      />
-                    </div>
-                  </div>
-
-                  {fp.geolocationMode === 'custom' && (
-                    <div className="grid grid-cols-3 gap-2.5">
-                      <Input
-                        size="sm"
-                        type="number"
-                        placeholder="纬度"
-                        value={String(fp.geoLatitude)}
-                        onChange={(e) => updateFp('geoLatitude', Number(e.target.value) || 0)}
-                      />
-                      <Input
-                        size="sm"
-                        type="number"
-                        placeholder="经度"
-                        value={String(fp.geoLongitude)}
-                        onChange={(e) => updateFp('geoLongitude', Number(e.target.value) || 0)}
-                      />
-                      <Input
-                        size="sm"
-                        type="number"
-                        placeholder="精度 (m)"
-                        value={String(fp.geoAccuracy)}
-                        onChange={(e) => updateFp('geoAccuracy', Number(e.target.value) || 35)}
-                      />
-                    </div>
-                  )}
-
-                  {fp.webrtc === 'replace' && (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <Input
-                        size="sm"
-                        placeholder="公网 IP"
-                        value={fp.webrtcPublicIp}
-                        onChange={(e) => updateFp('webrtcPublicIp', e.target.value)}
-                      />
-                      <Input
-                        size="sm"
-                        placeholder="内网 IP"
-                        value={fp.webrtcLocalIp}
-                        onChange={(e) => updateFp('webrtcLocalIp', e.target.value)}
-                      />
-                    </div>
-                  )}
-
-                  {/* Screen & Hardware */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">屏幕模式</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.screenMode}
-                        onValueChange={(v) => {
-                          if (v) updateFp('screenMode', v as FingerprintConfig['screenMode']);
-                        }}
-                        options={[
-                          { value: 'custom', label: '自定义分辨率' },
-                          { value: 'real', label: '跟随显示器' },
-                        ]}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">分辨率预设</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={`${fp.screenWidth}x${fp.screenHeight}`}
-                        onValueChange={(val) => {
-                          if (!val) return;
-                          const [w, h] = val.split('x').map(Number);
-                          if (w && h) {
-                            updateFp('screenWidth', w);
-                            updateFp('screenHeight', h);
-                          }
-                        }}
-                        options={RESOLUTION_PRESETS.map((r) => ({
-                          value: `${r.w}x${r.h}`,
-                          label: r.label,
-                        }))}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">CPU / 内存</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={String(fp.cpuCores)}
-                          onValueChange={(v) => {
-                            if (v) updateFp('cpuCores', Number(v));
-                          }}
-                          options={[2, 4, 6, 8, 12, 16, 24].map((n) => ({
-                            value: String(n),
-                            label: `${n} 核`,
-                          }))}
-                        />
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={String(fp.deviceMemory)}
-                          onValueChange={(v) => {
-                            if (v) updateFp('deviceMemory', Number(v));
-                          }}
-                          options={[4, 8, 16, 32].map((n) => ({
-                            value: String(n),
-                            label: `${n} GB`,
-                          }))}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">缩放 DPR / 色深</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={String(fp.devicePixelRatio)}
-                          onValueChange={(v) => {
-                            if (v) updateFp('devicePixelRatio', Number(v));
-                          }}
-                          options={[1, 1.25, 1.5, 2].map((n) => ({
-                            value: String(n),
-                            label: `${n}x`,
-                          }))}
-                        />
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={String(fp.colorDepth)}
-                          onValueChange={(v) => {
-                            if (v) updateFp('colorDepth', Number(v));
-                          }}
-                          options={[24, 30, 32].map((n) => ({
-                            value: String(n),
-                            label: `${n}bit`,
-                          }))}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Noise Matrix */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">Canvas 指纹</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.canvas}
-                        onValueChange={(v) => {
-                          if (v) updateFp('canvas', v as FingerprintConfig['canvas']);
-                        }}
-                        options={[
-                          { value: 'noise', label: '确定性噪点' },
-                          { value: 'real', label: '真实' },
-                          { value: 'block', label: '屏蔽读取' },
-                        ]}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">WebGL 图像 / 元数据</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={fp.webglImage}
-                          onValueChange={(v) => {
-                            if (v) updateFp('webglImage', v as FingerprintConfig['webglImage']);
-                          }}
-                          options={[
-                            { value: 'noise', label: '噪点' },
-                            { value: 'real', label: '真实' },
-                          ]}
-                        />
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={fp.webglMetadata}
-                          onValueChange={(v) => {
-                            if (v) updateFp('webglMetadata', v as FingerprintConfig['webglMetadata']);
-                          }}
-                          options={[
-                            { value: 'custom', label: '伪装' },
-                            { value: 'real', label: '真实' },
-                          ]}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">Audio / ClientRects</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={fp.audio}
-                          onValueChange={(v) => {
-                            if (v) updateFp('audio', v as FingerprintConfig['audio']);
-                          }}
-                          options={[
-                            { value: 'noise', label: '噪点' },
-                            { value: 'real', label: '真实' },
-                          ]}
-                        />
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={fp.clientRects}
-                          onValueChange={(v) => {
-                            if (v) updateFp('clientRects', v as FingerprintConfig['clientRects']);
-                          }}
-                          options={[
-                            { value: 'noise', label: '噪点' },
-                            { value: 'real', label: '真实' },
-                          ]}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">媒体设备 / 语音库</span>
-                      <div className="flex gap-1">
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={fp.mediaDevices}
-                          onValueChange={(v) => {
-                            if (v) updateFp('mediaDevices', v as FingerprintConfig['mediaDevices']);
-                          }}
-                          options={[
-                            { value: 'noise', label: '噪点' },
-                            { value: 'real', label: '真实' },
-                            { value: 'block', label: '隐藏' },
-                          ]}
-                        />
-                        <Select
-                          size="sm"
-                          className="w-1/2"
-                          value={fp.speechVoices}
-                          onValueChange={(v) => {
-                            if (v) updateFp('speechVoices', v as FingerprintConfig['speechVoices']);
-                          }}
-                          options={[
-                            { value: 'noise', label: '噪点' },
-                            { value: 'real', label: '真实' },
-                          ]}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* WebGL Strings */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">WebGL Vendor</span>
-                      <Input
-                        size="sm"
-                        value={fp.webglVendor}
-                        onChange={(e) => updateFp('webglVendor', e.target.value)}
-                      />
-                    </div>
-                    <div className="sm:col-span-2 flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">WebGL Renderer</span>
-                      <Input
-                        size="sm"
-                        value={fp.webglRenderer}
-                        onChange={(e) => updateFp('webglRenderer', e.target.value)}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Device / MAC / DNT / Fonts */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">设备名称 (Hostname)</span>
-                      <Input
-                        size="sm"
-                        value={fp.deviceName}
-                        onChange={(e) => updateFp('deviceName', e.target.value)}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">MAC 地址标识</span>
-                      <Input
-                        size="sm"
-                        value={fp.macAddress}
-                        onChange={(e) => updateFp('macAddress', e.target.value)}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">Do Not Track</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.doNotTrack}
-                        onValueChange={(v) => {
-                          if (v) updateFp('doNotTrack', v as FingerprintConfig['doNotTrack']);
-                        }}
-                        options={[
-                          { value: 'default', label: '默认（不发送）' },
-                          { value: 'on', label: '开启 (1)' },
-                          { value: 'off', label: '关闭 (0)' },
-                        ]}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">字体伪装模式</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={fp.fontsMode}
-                        onValueChange={(v) => {
-                          if (v) updateFp('fontsMode', v as FingerprintConfig['fontsMode']);
-                        }}
-                        options={[
-                          { value: 'custom', label: '白名单字体集' },
-                          { value: 'real', label: '真实系统字体' },
-                        ]}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-5 pt-1">
-                    <label className="inline-flex items-center gap-2 text-[12.5px] text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={fp.portScanProtection}
-                        onCheckedChange={(v) => updateFp('portScanProtection', v)}
-                      />
-                      <span>本机端口扫描防护</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-[12.5px] text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={fp.hardwareAcceleration}
-                        onCheckedChange={(v) => updateFp('hardwareAcceleration', v)}
-                      />
-                      <span>启用 GPU 硬件加速</span>
-                    </label>
-                  </div>
-                </div>
+                <React.Suspense fallback={null}>
+                  <FingerprintSection {...model} />
+                </React.Suspense>
               )}
             </section>
 
@@ -1652,89 +1193,9 @@ export const ProfileEditorPage: React.FC = () => {
               </button>
 
               {openSections['ext-startup'] && (
-                <div className="border-t border-hairline p-4 flex flex-col gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[12px] font-medium text-ink">从扩展库挂载扩展</span>
-                    {(bootstrap?.extensions?.length ?? 0) === 0 ? (
-                      <div className="rounded-[8px] bg-subtle border border-hairline px-3 py-2 text-[12px] text-ink-muted">
-                        扩展库暂无扩展，可在左侧「扩展库」导入 .crx 或解压目录
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-2 rounded-[8px] bg-subtle border border-hairline p-2.5">
-                        {(bootstrap?.extensions ?? []).map((ext) => {
-                          const checked = config.extensionIds.includes(ext.id);
-                          return (
-                            <label
-                              key={ext.id}
-                              className="inline-flex items-center gap-1.5 rounded-[7px] bg-canvas border border-hairline px-2 py-1 text-[12px] cursor-pointer"
-                            >
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={(v) =>
-                                  setConfig((prev) => ({
-                                    ...prev,
-                                    extensionIds: v
-                                      ? [...prev.extensionIds, ext.id]
-                                      : prev.extensionIds.filter((id) => id !== ext.id),
-                                  }))
-                                }
-                              />
-                              <span className="text-ink">
-                                {ext.name} v{ext.version}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div className="sm:col-span-2 flex flex-col gap-1">
-                      <span className="text-[12px] font-medium text-ink">启动主页 URL</span>
-                      <Input
-                        placeholder="留空则打开空白页，例如 https://sellercentral.amazon.com"
-                        value={config.home}
-                        onChange={(e) => setConfig((prev) => ({ ...prev, home: e.target.value }))}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[12px] font-medium text-ink">默认搜索引擎</span>
-                      <Select
-                        className="w-full"
-                        value={config.engine}
-                        onValueChange={(v) => {
-                          if (v) setConfig((prev) => ({ ...prev, engine: v as ProfileConfig['engine'] }));
-                        }}
-                        options={[
-                          { value: 'google', label: 'Google' },
-                          { value: 'bing', label: 'Bing' },
-                          { value: 'duckduckgo', label: 'DuckDuckGo' },
-                          { value: 'baidu', label: 'Baidu' },
-                          { value: 'yahoo', label: 'Yahoo' },
-                        ]}
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[12px] font-medium text-ink">
-                      额外启动标签页（每行一个 URL）
-                    </span>
-                    <Textarea
-                      rows={3}
-                      placeholder="https://browserleaks.com/ip"
-                      value={config.pages.join('\n')}
-                      onChange={(e) =>
-                        setConfig((prev) => ({
-                          ...prev,
-                          pages: e.target.value
-                            .split('\n')
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        }))
-                      }
-                    />
-                  </div>
-                </div>
+                <React.Suspense fallback={null}>
+                  <ExtensionsStartupSection {...model} />
+                </React.Suspense>
               )}
             </section>
 
@@ -1756,95 +1217,9 @@ export const ProfileEditorPage: React.FC = () => {
               </button>
 
               {openSections['prefs-window'] && (
-                <div className="border-t border-hairline p-4 flex flex-col gap-3">
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">窗口宽度</span>
-                      <Input
-                        size="sm"
-                        type="number"
-                        min={640}
-                        max={3840}
-                        value={String(config.width)}
-                        onChange={(e) =>
-                          setConfig((prev) => ({ ...prev, width: Number(e.target.value) || 1280 }))
-                        }
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">窗口高度</span>
-                      <Input
-                        size="sm"
-                        type="number"
-                        min={480}
-                        max={2160}
-                        value={String(config.height)}
-                        onChange={(e) =>
-                          setConfig((prev) => ({ ...prev, height: Number(e.target.value) || 840 }))
-                        }
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11.5px] text-ink-secondary">启动位置</span>
-                      <Select
-                        size="sm"
-                        className="w-full"
-                        value={config.placement}
-                        onValueChange={(v) => {
-                          if (v) {
-                            setConfig((prev) => ({
-                              ...prev,
-                              placement: v as ProfileConfig['placement'],
-                            }));
-                          }
-                        }}
-                        options={[
-                          { value: 'default', label: '默认位置' },
-                          { value: 'center', label: '屏幕居中' },
-                          { value: 'maximized', label: '启动最大化' },
-                          { value: 'left', label: '左侧半屏' },
-                          { value: 'right', label: '右侧半屏' },
-                        ]}
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-4">
-                    <label className="inline-flex items-center gap-2 text-[12px] text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={config.bridgeAlways}
-                        onCheckedChange={(v) =>
-                          setConfig((prev) => ({ ...prev, bridgeAlways: v }))
-                        }
-                      />
-                      <span>始终启用本地代理桥接（支持热切代理）</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-[12px] text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={config.restore}
-                        onCheckedChange={(v) => setConfig((prev) => ({ ...prev, restore: v }))}
-                      />
-                      <span>启动恢复上次标签页</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-[12px] text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={config.mute}
-                        onCheckedChange={(v) => setConfig((prev) => ({ ...prev, mute: v }))}
-                      />
-                      <span>窗口静音</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-[12px] text-ink cursor-pointer">
-                      <Switch
-                        size="sm"
-                        checked={config.blockImages}
-                        onCheckedChange={(v) => setConfig((prev) => ({ ...prev, blockImages: v }))}
-                      />
-                      <span>省流模式（屏蔽图片）</span>
-                    </label>
-                  </div>
-                </div>
+                <React.Suspense fallback={null}>
+                  <WindowPreferencesSection {...model} />
+                </React.Suspense>
               )}
             </section>
           </div>
@@ -2172,4 +1547,4 @@ export const ProfileEditorPage: React.FC = () => {
       </Dialog>
     </div>
   );
-};
+}

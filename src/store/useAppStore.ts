@@ -1,3 +1,8 @@
+import { coordinator } from './bootstrap/coordinator';
+import { share, reconcile } from './bootstrap/reconcile';
+import { revisions } from './bootstrap/revisions';
+import { prewarmTotpCache } from '../runtime/totp';
+import { loadInitialTable } from '../runtime/tableViews';
 import { create } from 'zustand';
 import { api, isTauriRuntime, type UnlistenFn } from '../api/client';
 import type {
@@ -56,18 +61,12 @@ let proxyProbeOkCount = 0;
 let proxyProbeFailCount = 0;
 
 // Overlap Rust bootstrap IPC + maximized query with React initial mount for faster cold start
-let earlyBootPromise: Promise<[BootstrapState, boolean]> | null =
-  isTauriRuntime()
-    ? Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)])
-    : null;
+let earlyBootPromise: Promise<[BootstrapState, boolean]> | null = isTauriRuntime()
+  ? Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)])
+  : null;
 
 export type WorkspaceSpace = 'browser' | 'workbench';
-export type WorkbenchView =
-  | 'canvas'
-  | 'video-downloader'
-  | 'cloud-drive'
-  | 'transfers'
-  | 'plugins';
+export type WorkbenchView = 'canvas' | 'video-downloader' | 'cloud-drive' | 'transfers' | 'plugins';
 
 export type NavPage =
   | 'windows'
@@ -158,6 +157,8 @@ export interface AppStoreState {
 
   init: () => Promise<() => void>;
   refreshState: () => Promise<void>;
+  refreshProfiles: () => Promise<void>;
+  refreshAccounts: () => Promise<void>;
   setSpace: (space: WorkspaceSpace) => void;
   setWorkbenchView: (view: WorkbenchView) => void;
   openWorkbench: (view?: WorkbenchView) => void;
@@ -192,17 +193,10 @@ export interface AppStoreState {
   optimisticDeleteAccount: (id: string) => Promise<void>;
 }
 
-function prewarmTotpCache(accounts: PlatformAccountView[]) {
-  const ids = accounts.filter((a) => a.hasTotp).map((a) => a.id);
-  if (ids.length === 0) return;
-  void api
-    .batchPreviewTotp(ids)
-    .then((res) => {
-      if (res) useTelemetryStore.getState().setTotpBatch(res);
-    })
-    .catch(() => {});
-}
-
+const full = coordinator<void>(),
+  profiles = coordinator<void>(),
+  accounts = coordinator<void>();
+const mutation = revisions<number>();
 function applyThemeAttr(theme: ResolvedTheme, reduceTransparency: boolean) {
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', theme);
@@ -255,8 +249,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const bootTask =
         earlyBootPromise ??
         Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)]);
-      earlyBootPromise = null;
-      const [data, maximized] = await bootTask;
+      earlyBootPromise = bootTask;
+      const [data, maximized] = await bootTask.finally(() => {
+        earlyBootPromise = null;
+      });
+      if (get().page === 'windows' && get().space === 'browser')
+        await loadInitialTable(data.prefs.perPage);
       const resolved = resolveThemeMode(data.prefs.theme);
       const reduce = Boolean(data.prefs.reduceTransparency);
       applyThemeAttr(resolved, reduce);
@@ -279,6 +277,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (payload?.reason && consumeSelfMutation(payload.reason)) {
           return;
         }
+        const reason = payload?.reason ?? '';
+        if (
+          reason.startsWith('workbench_') ||
+          reason === 'sync_workbench' ||
+          reason.startsWith('updater_')
+        )
+          return;
+        if (
+          [
+            'inline_update',
+            'sync_set_profile_enabled',
+            'sync_dismiss_handoff_notice',
+            'hot_swap_proxy',
+            'batch_group',
+          ].includes(reason)
+        ) {
+          void get().refreshProfiles();
+          return;
+        }
+        if (['save_account', 'delete_account', 'batch_save_accounts'].includes(reason)) {
+          void get().refreshAccounts();
+          return;
+        }
         scheduleRefresh();
       }),
       api.onProfileStatusChanged((ev) => {
@@ -289,6 +310,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
         set((state) => {
           if (!state.bootstrap) return state;
+          const { profiles, projects } = state.bootstrap;
+          const profile = profiles.find((p) => p.id === ev.profileId);
           const prev = state.bootstrap.running.filter((r) => r.profileId !== ev.profileId);
           const existing = state.bootstrap.running.find((r) => r.profileId === ev.profileId);
           const nextRunning = ev.running
@@ -312,12 +335,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             bootstrap: {
               ...state.bootstrap,
               running: nextRunning,
+              profiles:
+                ev.lastUsed && profile
+                  ? profiles.map((p) => (p === profile ? { ...p, lastUsed: ev.lastUsed! } : p))
+                  : profiles,
+              projects:
+                profile && Boolean(existing) !== ev.running
+                  ? projects.map((pr) =>
+                      pr.name === profile.config.group
+                        ? { ...pr, running: Math.max(0, pr.running + (ev.running ? 1 : -1)) }
+                        : pr
+                    )
+                  : projects,
             },
           };
         });
-        scheduleRefresh();
       }),
       // High-frequency 1 Hz telemetry updates go exclusively to useTelemetryStore (zero main store / table re-renders!)
+      api.onTrafficBatch((batch) => useTelemetryStore.getState().setTrafficBatch(batch)),
       api.onProxyTraffic((ev) => {
         useTelemetryStore.getState().setTraffic(ev.profileId, ev.snapshot);
       }),
@@ -379,9 +414,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             bootstrap: {
               ...state.bootstrap,
               activities,
-              unreadActivities: state.activityDrawerOpen
-                ? 0
-                : state.bootstrap.unreadActivities + 1,
+              unreadActivities: state.activityDrawerOpen ? 0 : state.bootstrap.unreadActivities + 1,
             },
           };
         });
@@ -425,25 +458,66 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
   },
 
-  refreshState: async () => {
-    try {
-      const data = await api.getBootstrapState();
-      const resolved = resolveThemeMode(data.prefs.theme);
-      const reduce = Boolean(data.prefs.reduceTransparency);
-      applyThemeAttr(resolved, reduce);
-      useTelemetryStore.getState().syncFromRunning(data.running);
-      prewarmTotpCache(data.accounts);
-      set({
-        bootstrap: data,
-        resolvedTheme: resolved,
-        resolvedDark: resolved === 'dark',
-        reduceTransparency: reduce,
-        error: null,
-      });
-    } catch (e) {
-      set({ error: String(e) });
-    }
-  },
+  refreshProfiles: () =>
+    profiles(async (valid) => {
+      const old = get().bootstrap?.profiles;
+      try {
+        const next = await api.listProfiles(),
+          b = get().bootstrap;
+        if (valid() && b && b.profiles === old)
+          set({ bootstrap: { ...b, profiles: share(b.profiles, next) } });
+      } catch {
+        if (valid()) await get().refreshState();
+      }
+    }),
+  refreshAccounts: () =>
+    accounts(async (valid) => {
+      const old = get().bootstrap?.accounts;
+      try {
+        const next = await api.listAccounts(),
+          b = get().bootstrap;
+        if (valid() && b && b.accounts === old) {
+          const list = share(b.accounts, next);
+          prewarmTotpCache(list, true);
+          set({
+            bootstrap: {
+              ...b,
+              accounts: list,
+              dpapi: {
+                ...b.dpapi,
+                encryptedAccounts: list.filter((a) => a.hasPassword || a.hasTotp).length,
+              },
+            },
+          });
+        }
+      } catch {
+        if (valid()) await get().refreshState();
+      }
+    }),
+  refreshState: () =>
+    full(async (valid) => {
+      try {
+        const base = get().bootstrap;
+        const response = await api.getBootstrapState();
+        if (!valid()) return;
+        const current = get().bootstrap;
+        const data = base && current ? reconcile(current, base, response) : response;
+        const resolved = resolveThemeMode(data.prefs.theme);
+        const reduce = Boolean(data.prefs.reduceTransparency);
+        applyThemeAttr(resolved, reduce);
+        useTelemetryStore.getState().syncFromRunning(data.running);
+        prewarmTotpCache(data.accounts);
+        set({
+          bootstrap: data,
+          resolvedTheme: resolved,
+          resolvedDark: resolved === 'dark',
+          reduceTransparency: reduce,
+          error: null,
+        });
+      } catch (e) {
+        set({ error: String(e) });
+      }
+    }),
 
   setSpace: (space) => set({ space }),
 
@@ -544,7 +618,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     markSelfMutation('save_prefs');
     try {
       const saved = await api.savePrefs(next);
-      if (saved) {
+      if (saved && get().bootstrap?.prefs === next) {
         const resolved = resolveThemeMode(saved.theme);
         const reduce = Boolean(saved.reduceTransparency);
         applyThemeAttr(resolved, reduce);
@@ -572,6 +646,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   optimisticInlineUpdate: async (payload) => {
+    const current = mutation(payload.id);
     const prevBoot = get().bootstrap;
     const prevProfiles = prevBoot?.profiles;
     const prevTags = prevBoot?.prefs.tags;
@@ -619,7 +694,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     markSelfMutation('inline_update');
     try {
       const updated = await api.inlineUpdateProfile(payload);
-      if (updated) {
+      if (current() && updated) {
         set((state) => {
           if (!state.bootstrap) return state;
           return {
@@ -633,13 +708,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return updated;
     } catch (err) {
       bumpRollbackCounter();
-      if (prevProfiles) {
+      if (current() && prevProfiles) {
         set((state) => {
           if (!state.bootstrap) return state;
           return {
             bootstrap: {
               ...state.bootstrap,
-              profiles: prevProfiles,
+              profiles: state.bootstrap.profiles.map((p) =>
+                p.id === payload.id ? prevProfiles.find((x) => x.id === p.id) ?? p : p
+              ),
               prefs: prevTags ? { ...state.bootstrap.prefs, tags: prevTags } : state.bootstrap.prefs,
             },
           };
@@ -656,7 +733,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const order = new Map<number, number>();
       orderedIds.forEach((id, idx) => order.set(id, idx));
       const nextProfiles = [...prevBoot.profiles].sort(
-        (a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+        (a, b) =>
+          (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER)
       );
       set({ bootstrap: { ...prevBoot, profiles: nextProfiles } });
     }
@@ -666,7 +744,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch (err) {
       bumpRollbackCounter();
       if (prevProfiles) {
-        set((state) => (state.bootstrap ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles } } : state));
+        set((state) =>
+          state.bootstrap ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles } } : state
+        );
       }
       throw err;
     }
@@ -695,7 +775,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (prevProfiles) {
         set((state) =>
           state.bootstrap
-            ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles }, selectedProfileIds: prevSelected }
+            ? {
+                bootstrap: { ...state.bootstrap, profiles: prevProfiles },
+                selectedProfileIds: prevSelected,
+              }
             : state
         );
       }
@@ -726,7 +809,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (prevProfiles) {
         set((state) =>
           state.bootstrap
-            ? { bootstrap: { ...state.bootstrap, profiles: prevProfiles }, selectedProfileIds: prevSelected }
+            ? {
+                bootstrap: { ...state.bootstrap, profiles: prevProfiles },
+                selectedProfileIds: prevSelected,
+              }
             : state
         );
       }
@@ -769,7 +855,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch (err) {
       bumpRollbackCounter();
       if (prevRoutes) {
-        set((state) => (state.bootstrap ? { bootstrap: { ...state.bootstrap, routes: prevRoutes } } : state));
+        set((state) =>
+          state.bootstrap ? { bootstrap: { ...state.bootstrap, routes: prevRoutes } } : state
+        );
       }
       throw err;
     }
@@ -794,7 +882,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch (err) {
       bumpRollbackCounter();
       if (prevRoutes) {
-        set((state) => (state.bootstrap ? { bootstrap: { ...state.bootstrap, routes: prevRoutes } } : state));
+        set((state) =>
+          state.bootstrap ? { bootstrap: { ...state.bootstrap, routes: prevRoutes } } : state
+        );
       }
       throw err;
     }

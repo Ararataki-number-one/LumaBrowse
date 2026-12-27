@@ -1,3 +1,7 @@
+import { coordinator } from './bootstrap/coordinator';
+const refreshSyncStatusSlot = coordinator<SyncStatusView | null>();
+const refreshInboxSlot = coordinator<InboxItem[]>();
+const refreshUpdateStatusSlot = coordinator<AppUpdateStatus | null>();
 import { create } from 'zustand';
 import { api, type UnlistenFn } from '../api/client';
 import type {
@@ -17,7 +21,7 @@ import { useWorkbenchStore } from './useWorkbenchStore';
 
 export interface SyncUpdaterStoreState {
   phoneSection: string;
-  setPhoneSection: (id:string)=>void;
+  setPhoneSection: (id: string) => void;
   syncStatus: SyncStatusView | null;
   syncLoading: boolean;
   activePairRequest: PendingPairView | null;
@@ -70,7 +74,7 @@ export interface SyncUpdaterStoreState {
 export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => ({
   syncStatus: null,
   phoneSection: '',
-  setPhoneSection: (phoneSection) => set({phoneSection}),
+  setPhoneSection: (phoneSection) => set({ phoneSection }),
   syncLoading: false,
   activePairRequest: null,
 
@@ -96,12 +100,17 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     };
 
     const unlisteners: UnlistenFn[] = await Promise.all([
-      api.onQuota(({kind,payload})=>{if(kind==='account_switched') toast.info('AI 主账号已切换',payload.toName)}),
-      api.onPeerEvent(({topic,nodeId})=>{
+      api.onQuota(({ kind, payload }) => {
+        if (kind === 'account_switched') toast.info('AI 主账号已切换', payload.toName);
+      }),
+      api.onPeerEvent(({ topic, nodeId }) => {
         scheduleSyncRefresh();
-        if(topic==='workbench'&&!get().syncingWorkbench) void get().syncWorkbenchWithPeer(nodeId).catch(()=>{});
-        if(topic==='env')onProfilesDirty?.();
-        if(topic==='inbox')void get().refreshInbox();
+        if (topic === 'workbench' && !get().syncingWorkbench)
+          void get()
+            .syncWorkbenchWithPeer(nodeId)
+            .catch(() => {});
+        if (topic === 'env') onProfilesDirty?.();
+        if (topic === 'inbox') void get().refreshInbox();
       }),
       api.onSyncPairRequest((req) => {
         set({ activePairRequest: req });
@@ -140,7 +149,8 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
           const safePreview =
             item.kind === 'totp'
               ? item.title || '手机验证码'
-              : item.title || (item.content.length > 42 ? `${item.content.slice(0, 42)}…` : item.content);
+              : item.title ||
+                (item.content.length > 42 ? `${item.content.slice(0, 42)}…` : item.content);
           toast.info(`收到手机剪贴板雷达 · ${safePreview}`, undefined, 3000);
         }
       }),
@@ -192,31 +202,36 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     };
   },
 
-  refreshSyncStatus: async () => {
-    set({ syncLoading: true });
-    try {
-      const status = await api.syncGetStatus();
-      if (status) {
-        set((state) => ({
-          syncStatus: status,
-          syncLoading: false,
-          activePairRequest:
-            state.activePairRequest &&
-            status.pendingPairRequests.some(
-              (r) => r.requestId === state.activePairRequest?.requestId
-            )
-              ? state.activePairRequest
-              : status.pendingPairRequests[0] ?? null,
-        }));
-      } else {
+  refreshSyncStatus: () =>
+    refreshSyncStatusSlot(async (valid) => {
+      const base = get().syncStatus;
+      set({ syncLoading: true });
+      try {
+        const status = await api.syncGetStatus();
+        if (!valid()) return get().syncStatus;
+        if (base !== get().syncStatus) {
+          set({ syncLoading: false });
+          return get().syncStatus;
+        }
+        if (status) {
+          set((state) => ({
+            syncStatus: status,
+            syncLoading: false,
+            activePairRequest:
+              state.activePairRequest &&
+              status.pendingPairRequests.some((r) => r.requestId === state.activePairRequest?.requestId)
+                ? state.activePairRequest
+                : status.pendingPairRequests[0] ?? null,
+          }));
+        } else {
+          set({ syncLoading: false });
+        }
+        return status ?? null;
+      } catch {
         set({ syncLoading: false });
+        return null;
       }
-      return status ?? null;
-    } catch {
-      set({ syncLoading: false });
-      return null;
-    }
-  },
+    }),
 
   startPairing: async () => {
     const view = await api.syncStartPairing();
@@ -246,16 +261,18 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
 
   setActivePairRequest: (req) => set({ activePairRequest: req }),
 
-  refreshInbox: async () => {
-    try {
-      const items = await api.syncListInbox();
-      const list = Array.isArray(items) ? items : [];
-      set({ inboxItems: list });
-      return list;
-    } catch {
-      return get().inboxItems;
-    }
-  },
+  refreshInbox: () =>
+    refreshInboxSlot(async (valid) => {
+      const base = get().inboxItems;
+      try {
+        const items = await api.syncListInbox();
+        const list = Array.isArray(items) ? items : [];
+        if (valid() && base === get().inboxItems) set({ inboxItems: list });
+        return list;
+      } catch {
+        return get().inboxItems;
+      }
+    }),
 
   dismissInboxItem: async (id) => {
     const removed = await api.syncDismissInboxItem(id);
@@ -304,17 +321,20 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     }
   },
 
-  refreshUpdateStatus: async () => {
-    try {
-      const status = await api.updaterGetStatus();
-      if (status) {
-        set({ updateStatus: status, updateError: status.lastError ?? null });
+  refreshUpdateStatus: () =>
+    refreshUpdateStatusSlot(async (valid) => {
+      const base = get().updateStatus;
+      try {
+        const status = await api.updaterGetStatus();
+        if (!valid() || base !== get().updateStatus) return get().updateStatus;
+        if (status) {
+          set({ updateStatus: status, updateError: status.lastError ?? null });
+        }
+        return status ?? null;
+      } catch {
+        return null;
       }
-      return status ?? null;
-    } catch {
-      return null;
-    }
-  },
+    }),
 
   checkForUpdates: async (silent = false) => {
     set({ updateChecking: true, ...(silent ? {} : { updateError: null }) });

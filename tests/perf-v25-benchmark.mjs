@@ -7,7 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const OUT_DIR = path.join(ROOT, 'artifacts', 'v2.5.0-perf');
+const OUT_DIR = path.join(process.env.LUMA_QA_ROOT || path.join(ROOT, 'artifacts'), 'v2.5.0-perf');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function parseArgs() {
@@ -74,7 +74,7 @@ async function waitForCondition(fn, timeoutMs = 15000, intervalMs = 150, desc = 
 function forceKillPid(pid) {
   if (!pid) return;
   try {
-    execFileSync('taskkill', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore' });
+    execFileSync('taskkill', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
   } catch {
     // already exited
   }
@@ -96,7 +96,10 @@ if ($p) {
 } else {
   '{"workingSetMb":0,"privateMb":0,"handles":0,"threads":0,"orphanChrome":0}'
 }`;
-  const raw = execFileSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim();
+  const raw = execFileSync('powershell', ['-NoProfile', '-Command', ps], {
+    encoding: 'utf8',
+    windowsHide: true,
+  }).trim();
   return JSON.parse(raw);
 }
 
@@ -127,7 +130,9 @@ function startEchoServer() {
   const server = http.createServer((req, res) => {
     hits.push({ url: req.url, at: Date.now() });
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(`<!doctype html><html><body><h1>PerfEcho ${req.url}</h1><p>${'x'.repeat(2048)}</p></body></html>`);
+    res.end(
+      `<!doctype html><html><body><h1>PerfEcho ${req.url}</h1><p>${'x'.repeat(2048)}</p></body></html>`
+    );
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -136,30 +141,7 @@ function startEchoServer() {
   });
 }
 
-function startForegroundWatcher(logFile) {
-  const script = path.join(ROOT, 'scripts', 'Watch-Foreground.ps1');
-  return spawn(
-    'powershell',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Output', logFile, '-IntervalMs', '100'],
-    { stdio: 'ignore', windowsHide: true }
-  );
-}
-
-function checkForegroundActivations(logFile, trackedPids) {
-  if (!fs.existsSync(logFile)) return { count: 0, matches: [] };
-  const pidSet = new Set(trackedPids.map(String));
-  const lines = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean);
-  const matches = [];
-  for (const line of lines) {
-    const parts = line.split('\t');
-    const pid = parts[1];
-    const procName = (parts[2] || '').toLowerCase();
-    if (pidSet.has(pid) || procName.includes('lumabrowse')) {
-      matches.push(line);
-    }
-  }
-  return { count: matches.length, matches };
-}
+import { startForegroundWatcher } from './e2e-v340-phase3-companions-cloud.mjs';
 
 async function launchAppTimed(exePath, dataDir, trackedPids) {
   const cdpPort = await getFreePort();
@@ -241,9 +223,10 @@ async function main() {
   if (!fs.existsSync(exePath)) throw new Error(`Executable not found: ${exePath}`);
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luma-v25-perf-'));
-  const fgLog = path.join(tempRoot, 'fg.log');
+  let fg;
   const trackedPids = new Set();
-  const watcher = startForegroundWatcher(fgLog);
+  const watcher = startForegroundWatcher();
+  await watcher.ready;
   const echo = await startEchoServer();
 
   const report = {
@@ -285,13 +268,18 @@ async function main() {
       p50Ms: percentile(startupRuns, 50),
       maxMs: Math.max(...startupRuns),
     };
-    console.log('Benchmark 1 PASSED:', JSON.stringify(report.benchmarks.coldStartup), 'mainEntryKb=', report.bundle.mainEntryKb);
+    console.log(
+      'Benchmark 1 PASSED:',
+      JSON.stringify(report.benchmarks.coldStartup),
+      'mainEntryKb=',
+      report.bundle.mainEntryKb
+    );
 
     // Check 1380px zero horizontal scrollbar BEFORE bulk scale
     await app.page.waitForTimeout(350);
     const scrollbarCheck1380 = await app.page.evaluate(() => {
       const table = document.querySelector('[data-testid="windows-table"], .luma-table-wrap table');
-      const content = table?.parentElement || document.querySelector('.luma-table-wrap .ant-table-content');
+      const content = table?.parentElement;
       const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
       return {
         viewport: { w: window.innerWidth, h: window.innerHeight },
@@ -310,7 +298,9 @@ async function main() {
     // =========================================================================
     // BENCHMARK 3 (run while 4 rows visible): High-Frequency Telemetry 0 Mis-Render Proof
     // =========================================================================
-    console.log('Benchmark 2/4: High-Frequency 1Hz Telemetry 0 Mis-Render Proof (Real Chromium 148)...');
+    console.log(
+      'Benchmark 2/4: High-Frequency 1Hz Telemetry 0 Mis-Render Proof (Real Chromium 148)...'
+    );
     const bootInit = await app.invoke('get_bootstrap_state');
     // Create 3 more profiles so rows 1..4 are visible together
     await app.invoke('save_profile', {
@@ -347,7 +337,12 @@ async function main() {
       tableRenders: window.__LUMA_PERF__?.tableRenders ?? 0,
       rowCellRenders: { ...(window.__LUMA_PERF__?.rowCellRenders ?? {}) },
       trafficCellRenders: { ...(window.__LUMA_PERF__?.trafficCellRenders ?? {}) },
-      tick: Number(document.querySelector('[data-testid="live-traffic-1"]')?.closest('[data-traffic-tick]')?.getAttribute('data-traffic-tick') || 0),
+      tick: Number(
+        document
+          .querySelector('[data-testid="live-traffic-1"]')
+          ?.closest('[data-traffic-tick]')
+          ?.getAttribute('data-traffic-tick') || 0
+      ),
     }));
 
     // Trigger real live HTTP traffic on profile 1 while waiting for >= 10 real 1Hz proxy-traffic ticks
@@ -426,7 +421,9 @@ async function main() {
     // =========================================================================
     // BENCHMARK 3: 8-Round Real Fingerprint-Chromium Memory & Win32 Handle Leak Stress
     // =========================================================================
-    console.log('Benchmark 3/4: 8-Round Real Chromium Open->Navigate->Close Memory & Handle Leak Test...');
+    console.log(
+      'Benchmark 3/4: 8-Round Real Chromium Open->Navigate->Close Memory & Handle Leak Test...'
+    );
     const leakRounds = [];
     for (let round = 1; round <= 8; round++) {
       await app.invoke('open_profile', { id: 1 });
@@ -488,13 +485,21 @@ async function main() {
     };
     console.log(
       'Benchmark 3 PASSED:',
-      JSON.stringify({ handleDrift, rssDriftMb, orphanChrome: finalRound.orphanChrome, finalHandles: finalRound.handles, finalRssMb: finalRound.workingSetMb })
+      JSON.stringify({
+        handleDrift,
+        rssDriftMb,
+        orphanChrome: finalRound.orphanChrome,
+        finalHandles: finalRound.handles,
+        finalRssMb: finalRound.workingSetMb,
+      })
     );
 
     // =========================================================================
     // BENCHMARK 4: 500 Profiles + 150 Proxies + 60 Accounts Virtual Scroll 60fps & <25ms Search
     // =========================================================================
-    console.log('Benchmark 4/4: 500 Profiles + 150 Proxies + 60 Accounts Scale + Virtual Scroll FPS + Search P95...');
+    console.log(
+      'Benchmark 4/4: 500 Profiles + 150 Proxies + 60 Accounts Scale + Virtual Scroll FPS + Search P95...'
+    );
     const tBulk500 = performance.now();
     await app.invoke('save_profile', {
       id: 0,
@@ -512,7 +517,8 @@ async function main() {
     // Single-transaction import of 150 authenticated proxies
     const proxyLines = Array.from(
       { length: 150 },
-      (_, i) => `socks5://user${i}:PassKey_${i}@10.20.${Math.floor(i / 250)}.${(i % 250) + 1}:${20000 + i}`
+      (_, i) =>
+        `socks5://user${i}:PassKey_${i}@10.20.${Math.floor(i / 250)}.${(i % 250) + 1}:${20000 + i}`
     ).join('\n');
     const tProxies150 = performance.now();
     const importedProxies = await app.invoke('batch_import_routes', {
@@ -520,7 +526,8 @@ async function main() {
       group: '压测代理池',
     });
     const singleTxn150ProxiesMs = Math.round(performance.now() - tProxies150);
-    if (importedProxies !== 150) throw new Error(`Expected 150 proxies imported, got ${importedProxies}`);
+    if (importedProxies !== 150)
+      throw new Error(`Expected 150 proxies imported, got ${importedProxies}`);
 
     // Seed 60 DPAPI-encrypted platform accounts
     const tAcc60 = performance.now();
@@ -551,7 +558,9 @@ async function main() {
     // Switch to Virtual Scroll Mode (`全部 (虚拟滚动)`) and move pointer away so no hover tooltip sits over topbar
     await app.page.locator('[data-testid="virtual-scroll-toggle"]').click();
     await app.page.mouse.move(10, 10);
-    await app.page.locator('[data-testid="virtual-table-body"]').waitFor({ state: 'visible', timeout: 8000 });
+    await app.page
+      .locator('[data-testid="virtual-table-body"]')
+      .waitFor({ state: 'visible', timeout: 8000 });
     await app.page.waitForTimeout(350);
 
     const virtualStats = await app.page.evaluate(() => {
@@ -715,11 +724,11 @@ async function main() {
   } finally {
     if (app) await gracefulStop(app);
     echo.server.close();
-    watcher.kill();
+    fg = await watcher.stopAndCount(trackedPids);
+    console.log(`Observed foreground activations: ${fg.count}`);
     await new Promise((r) => setTimeout(r, 300));
   }
 
-  const fg = checkForegroundActivations(fgLog, Array.from(trackedPids));
   report.foregroundActivations = fg;
   report.finishedAt = new Date().toISOString();
   fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
@@ -733,7 +742,9 @@ async function main() {
 
   if (fg.count > 0) throw new Error(`Foreground focus stolen! ${JSON.stringify(fg.matches)}`);
   if (report.consoleErrors.length > 0 || report.pageErrors.length > 0) {
-    throw new Error(`Console/Page errors: ${JSON.stringify({ c: report.consoleErrors, p: report.pageErrors })}`);
+    throw new Error(
+      `Console/Page errors: ${JSON.stringify({ c: report.consoleErrors, p: report.pageErrors })}`
+    );
   }
   console.log(`ALL_V25_PERF_BENCHMARKS_PASSED screenshots=${report.screenshots.length}`);
 }

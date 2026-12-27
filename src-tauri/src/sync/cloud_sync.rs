@@ -263,6 +263,7 @@ pub async fn save(state: &AppState, mut input: CloudInput) -> Result<CloudSyncCo
         .auto_cloud
         .enabled
         .store(c.settings.auto_sync_enabled, SeqCst);
+    state.sync.auto_cloud.wake.notify_one();
 
     *preview = None;
     Ok(c.view())
@@ -1006,6 +1007,7 @@ use std::sync::{
 thread_local! {static APPLYING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 #[derive(Default)]
 pub struct AutoCloud {
+    wake: Arc<tokio::sync::Notify>,
     enabled: AtomicBool,
     progress: Mutex<BackupProgress>,
     owner: OnceLock<Weak<AppState>>,
@@ -1041,6 +1043,7 @@ impl AutoCloud {
     fn update(&self, change: impl FnOnce(&mut BackupProgress)) {
         let mut p = self.progress.lock().or_recover();
         change(&mut p);
+        self.wake.notify_one();
         if let Some(state) = self.owner.get().and_then(Weak::upgrade)
             && let Ok(bytes) = serde_json::to_vec(&*p)
         {
@@ -1146,8 +1149,22 @@ pub async fn watch_changes(owner: Weak<AppState>) {
         if state.sync.auto_cloud.exiting.load(SeqCst) {
             break;
         }
-        let failed = auto_upload(state, false).await;
-        tokio::time::sleep(std::time::Duration::from_secs(if failed { 60 } else { 1 })).await;
+        let auto = &state.sync.auto_cloud;
+        let wake = auto.wake.clone();
+        let at = auto.pending();
+        let wait = if !auto.enabled.load(SeqCst) || at == 0 {
+            60000
+        } else if now_ms().saturating_sub(at) < 15000 {
+            at.saturating_add(15000)
+                .saturating_sub(now_ms())
+                .clamp(1, 15000) as u64
+        } else if auto_upload(state.clone(), false).await {
+            60000
+        } else {
+            1000
+        };
+        drop(state);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(wait), wake.notified()).await;
     }
 }
 async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {

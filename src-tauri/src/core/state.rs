@@ -176,6 +176,13 @@ fn check_proxy_tcp_reachable(raw_proxy: &str) -> Result<()> {
 }
 
 pub struct AppState {
+    telemetry_wake: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    commits: AtomicU64,
+    writer: Mutex<()>,
+    preference_writer: tokio::sync::Mutex<()>,
+    preference_revision: AtomicU64,
+    saved_preferences: AtomicU64,
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
     pub storage: Mutex<Storage>,
@@ -202,26 +209,40 @@ pub struct AppState {
 
 impl AppState {
     pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
-        let storage = Storage::open(&data_dir)?;
-        let installed = engine_manager::list_installed_with_shared(&data_dir);
-        let initial_detected =
-            engines::detect_engines(&exe_dir, &BTreeMap::new(), &BTreeMap::new(), &installed);
-        let detected_major = initial_detected
-            .iter()
-            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
-            .map(|e| e.version.clone());
-        let library = storage.load_library_aligned(detected_major.as_deref())?;
-        let detected_final =
-            if library.prefs.engine_paths.is_empty() && library.prefs.active_kernels.is_empty() {
-                initial_detected
+        let existing = data_dir.join("lumabrowse.redb").try_exists()?;
+        // Kernel discovery does not depend on redb. Only seed a new library
+        // after discovering the Chromium major version.
+        let (storage, installed, library, detected_final) = thread::scope(|scope| -> Result<_> {
+            let scan = thread::Builder::new()
+                .name("kernel-discovery".into())
+                .spawn_scoped(scope, || {
+                    engine_manager::list_installed_with_shared(&data_dir)
+                })?;
+            let storage = Storage::open(&data_dir)?;
+            let loaded = if existing {
+                Some(storage.load_library()?)
             } else {
-                engines::detect_engines(
-                    &exe_dir,
-                    &library.prefs.engine_paths,
-                    &library.prefs.active_kernels,
-                    &installed,
-                )
+                None
             };
+            let installed = scan.join().map_err(|_| "kernel discovery failed")?;
+            let empty = BTreeMap::new();
+            let (paths, active) = loaded
+                .as_ref()
+                .map(|lib| (&lib.prefs.engine_paths, &lib.prefs.active_kernels))
+                .unwrap_or((&empty, &empty));
+            let engines = engines::detect_engines(&exe_dir, paths, active, &installed);
+            let library = match loaded {
+                Some(lib) => lib,
+                None => {
+                    let major = engines
+                        .iter()
+                        .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+                        .map(|e| e.version.as_str());
+                    storage.load_library_aligned(major)?
+                }
+            };
+            Ok((storage, installed, library, engines))
+        })?;
         let (recovery, corrupt_notice) = storage.load_live_session_checked();
         let mut boot_activities = Vec::new();
         let mut next_id = 1u64;
@@ -250,6 +271,13 @@ impl AppState {
         let unread_init = boot_activities.len() as u64;
         let workbench = registry::load_workbench_state(&data_dir);
         let state = Arc::new(Self {
+            telemetry_wake: Arc::default(),
+            #[cfg(test)]
+            commits: AtomicU64::new(0),
+            writer: Mutex::new(()),
+            preference_writer: tokio::sync::Mutex::new(()),
+            preference_revision: AtomicU64::new(0),
+            saved_preferences: AtomicU64::new(0),
             data_dir,
             exe_dir,
             storage: Mutex::new(storage),
@@ -285,15 +313,106 @@ impl AppState {
         Ok(())
     }
 
+    pub(crate) fn start_telemetry(self: &Arc<Self>, app: AppHandle) {
+        #[derive(Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct Sample {
+            profile_id: u32,
+            snapshot: BridgeSnapshot,
+            tick: u64,
+        }
+        let owner = Arc::downgrade(self);
+        let wake = self.telemetry_wake.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut tick = 0u64;
+            let mut check = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(state) = owner.upgrade() else { break };
+                tick = tick.wrapping_add(1);
+                let bridges: Vec<_> = state
+                    .sessions
+                    .lock()
+                    .or_recover()
+                    .values()
+                    .filter_map(|s| Some((s.profile_id, s.bridge.clone()?)))
+                    .collect();
+                if !bridges.is_empty() {
+                    let batch: Vec<_> = bridges
+                        .into_iter()
+                        .map(|(profile_id, bridge)| Sample {
+                            profile_id,
+                            snapshot: bridge.snapshot(),
+                            tick,
+                        })
+                        .collect();
+                    let _ = app.emit("proxy-traffic-batch", batch);
+                } else {
+                    let _ = tokio::time::timeout(Duration::from_secs(30), wake.notified()).await;
+                }
+                if check.elapsed() >= Duration::from_secs(30) {
+                    check = Instant::now();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let missing = state
+                            .detected_engines_cache
+                            .lock()
+                            .or_recover()
+                            .as_ref()
+                            .is_some_and(|engines| {
+                                engines.iter().any(|e| {
+                                    e.available && !Path::new(&e.path).is_file()
+                                        || !e.custom_path.is_empty()
+                                            && !e.fallback_notice.is_empty()
+                                            && Path::new(&e.custom_path).is_file()
+                                })
+                            });
+                        if missing {
+                            state.invalidate_engine_cache()
+                        }
+                    })
+                    .await;
+                }
+            }
+        });
+    }
     pub fn invalidate_engine_cache(&self) {
         *self.installed_kernels_cache.lock().or_recover() = None;
         *self.detected_engines_cache.lock().or_recover() = None;
     }
 
     pub fn persist(&self) -> Result<()> {
-        let lib = self.library.read().or_recover();
-        self.storage.lock().or_recover().save_library(&lib)?;
-        self.sync.auto_cloud.library_changed(&lib);
+        // Serialize writers before taking the library read lock. Reserve the
+        // storage lock in the same order as cloud restore, then release the
+        // library before redb commit, sync_all and replacement.
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| "storage writer unavailable")?;
+        let generation = self.preference_revision.load(Ordering::Acquire);
+        let lib = self.library.read().map_err(|_| "library unavailable")?;
+        let prepared = Storage::prepare(&lib)?;
+        let storage = self.storage.lock().map_err(|_| "storage unavailable")?;
+        drop(lib);
+        storage.commit(prepared)?;
+        #[cfg(test)]
+        self.commits.fetch_add(1, Ordering::Relaxed);
+        drop(storage);
+        self.saved_preferences.store(generation, Ordering::Release);
+        self.sync
+            .auto_cloud
+            .library_changed(&self.library.read().or_recover());
+        Ok(())
+    }
+
+    // Each waiter acknowledges only after a snapshot covering its revision.
+    pub async fn persist_preferences(self: &Arc<Self>) -> Result<()> {
+        let ticket = self.preference_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let _batch = self.preference_writer.lock().await;
+        if self.saved_preferences.load(Ordering::Acquire) < ticket {
+            let state = self.clone();
+            tokio::task::spawn_blocking(move || state.persist()).await??;
+        }
         Ok(())
     }
 
@@ -382,15 +501,7 @@ impl AppState {
         {
             let guard = self.detected_engines_cache.lock().or_recover();
             if let Some(ref cached) = *guard {
-                let paths_still_valid = cached.iter().all(|e| {
-                    (!e.available || Path::new(&e.path).is_file())
-                        && (e.custom_path.is_empty()
-                            || !e.fallback_notice.is_empty()
-                            || Path::new(&e.custom_path).is_file())
-                });
-                if paths_still_valid {
-                    return cached.clone();
-                }
+                return cached.clone();
             }
         }
         let (paths, active) = {
@@ -778,7 +889,7 @@ impl AppState {
                     "cdpPort": cdp_port,
                     "bridgePort": view.bridge_port,
                     "pid": pid,
-                    "tabsCount": 0,
+                    "lastUsed":now(),"tabsCount": 0,
                     "engineLabel": resolved.label,
                 }),
             );
@@ -791,6 +902,7 @@ impl AppState {
         );
 
         // Spawn process watcher + traffic stats emitter
+        self.telemetry_wake.notify_one();
         self.spawn_process_watcher(child, session.clone(), app.cloned());
 
         // Spawn persistent CDP session for Chromium engines (C++ native pass-through or fallback Stealth + pending cookies + live tabs)
@@ -818,7 +930,6 @@ impl AppState {
         let _ = thread::Builder::new()
             .name(format!("watch-{}", session.profile_id))
             .spawn(move || {
-                let mut tick = 0u64;
                 loop {
                     if !session.alive.load(Ordering::Acquire) {
                         break;
@@ -826,20 +937,6 @@ impl AppState {
                     match child.try_wait() {
                         Ok(Some(_)) | Err(_) => break,
                         Ok(None) => {}
-                    }
-                    tick += 1;
-                    // Smooth 1 Hz live bridge telemetry updates (isolated in frontend useTelemetryStore)
-                    if tick.is_multiple_of(4)
-                        && let Some(ref b) = session.bridge
-                        && let Some(ref handle) = app
-                    {
-                        let _ = handle.emit(
-                            "proxy-traffic",
-                            json!({
-                                "profileId": session.profile_id,
-                                "snapshot": b.snapshot(),
-                            }),
-                        );
                     }
                     thread::sleep(Duration::from_millis(250));
                 }
@@ -1263,7 +1360,13 @@ impl AppState {
     }
 
     pub fn flush_all(&self) -> Result<()> {
-        self.sync.ai.flush(&self.data_dir).map_err(Into::into)
+        self.sync.ai.flush(&self.data_dir)?;
+        if self.saved_preferences.load(Ordering::Acquire)
+            < self.preference_revision.load(Ordering::Acquire)
+        {
+            self.persist()?
+        }
+        Ok(())
     }
 
     pub fn stop_and_flush(&self) {
@@ -1304,5 +1407,44 @@ impl AppState {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
         }
+    }
+}
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    #[tokio::test]
+    async fn preference_burst_commits_once_and_reopens() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let state = AppState::init(root.clone(), root.clone())?;
+        let saves = (0..20).map(|i| {
+            let state = state.clone();
+            async move {
+                state
+                    .library
+                    .write()
+                    .or_recover()
+                    .prefs
+                    .column_widths
+                    .insert("name".into(), 100 + i);
+                state.persist_preferences().await
+            }
+        });
+        futures_util::future::try_join_all(saves).await?;
+        assert_eq!(state.commits.load(Ordering::Relaxed), 1);
+        drop(state);
+        let fresh = AppState::init(root.clone(), root.clone())?;
+        assert_eq!(
+            fresh
+                .library
+                .read()
+                .or_recover()
+                .prefs
+                .column_widths
+                .get("name"),
+            Some(&119)
+        );
+        drop(fresh);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
     }
 }

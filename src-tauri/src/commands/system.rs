@@ -411,7 +411,7 @@ pub struct BootstrapState {
     pub control_api: ControlApiStatus,
     pub dpapi: DpapiStatus,
     pub recovery: Option<crate::core::model::LiveSession>,
-    pub fingerprint_presets: Value,
+    pub fingerprint_presets: &'static Value,
     pub workbench_plugins: Vec<crate::plugins::registry::WorkbenchPluginView>,
 }
 
@@ -459,7 +459,7 @@ pub fn get_prefs(state: State<'_, Arc<AppState>>) -> Value {
 }
 
 #[tauri::command]
-pub fn save_prefs(
+pub async fn save_prefs(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     mut prefs: Preferences,
@@ -472,10 +472,14 @@ pub fn save_prefs(
             prefs.quick.proxy = lib.prefs.quick.proxy.clone();
         }
         prefs.check().map_err(err)?;
+        let changed = lib.prefs.engine_paths != prefs.engine_paths
+            || lib.prefs.active_kernels != prefs.active_kernels;
         lib.prefs = prefs;
+        if changed {
+            state.invalidate_engine_cache();
+        }
     }
-    state.persist().map_err(err)?;
-    state.invalidate_engine_cache();
+    state.persist_preferences().await.map_err(err)?;
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {
@@ -494,6 +498,7 @@ pub fn window_minimize(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {
+        crate::webview_memory(&win, true);
         win32_layout::minimize_window(hwnd.0 as isize);
     }
     Ok(())
@@ -536,6 +541,7 @@ pub fn window_hide_to_tray(
     if !win32_layout::background_test_mode()
         && let Some(win) = app.get_webview_window("main")
     {
+        crate::webview_memory(&win, true);
         let _ = win.hide();
     }
     let running = state.running_ids().len();
@@ -567,7 +573,7 @@ pub fn window_is_maximized(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub fn window_set_theme(
+pub async fn window_set_theme(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     theme: String,
@@ -580,7 +586,7 @@ pub fn window_set_theme(
         lib.prefs.theme = theme.clone();
         lib.prefs.reduce_transparency
     };
-    state.persist().map_err(err)?;
+    state.persist_preferences().await.map_err(err)?;
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {
@@ -591,7 +597,7 @@ pub fn window_set_theme(
 }
 
 #[tauri::command]
-pub fn set_window_appearance(
+pub async fn set_window_appearance(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     theme: String,
@@ -605,7 +611,7 @@ pub fn set_window_appearance(
         lib.prefs.theme = theme.clone();
         lib.prefs.reduce_transparency = reduce_transparency;
     }
-    state.persist().map_err(err)?;
+    state.persist_preferences().await.map_err(err)?;
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {

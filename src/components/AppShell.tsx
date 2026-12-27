@@ -58,7 +58,7 @@ const PAGE_TITLES: Record<NavPage, string> = {
   proxies: '代理 IP',
   accounts: '平台账号',
   extensions: '扩展库',
-  'ai-quota':'AI 额度与切号',
+  'ai-quota': 'AI 额度与切号',
   'phone-sync': '手机互联',
   kernels: '内核中心',
   api: 'API & AI MCP',
@@ -74,7 +74,7 @@ const WORKBENCH_TITLES: Record<WorkbenchView, string> = {
   plugins: '插件与模块管理',
 };
 
-const SYS_PAGES: NavPage[] = ['phone-sync','ai-quota', 'kernels', 'data', 'api', 'settings'];
+const SYS_PAGES: NavPage[] = ['phone-sync', 'ai-quota', 'kernels', 'data', 'api', 'settings'];
 const SIDEBAR_SYS_OPEN_KEY = 'luma_sidebar_sys_open_v1';
 
 function loadSidebarSysOpen(): boolean {
@@ -160,21 +160,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
   const version = useAppStore((s) => s.bootstrap?.version ?? '3.4.0');
   const syncStatus = useSyncUpdaterStore((s) => s.syncStatus);
-  const hasUnskippedUpdate = useSyncUpdaterStore((s) =>
-    Boolean(s.updateStatus?.hasUnskippedUpdate)
-  );
+  const hasUnskippedUpdate = useSyncUpdaterStore((s) => Boolean(s.updateStatus?.hasUnskippedUpdate));
   const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
   const detectedEngines = useAppStore((s) => s.bootstrap?.detectedEngines);
   const controlApiRunning = useAppStore((s) => Boolean(s.bootstrap?.controlApi.running));
-  const activeProfilesCount = useAppStore((s) => {
-    const list = s.bootstrap?.profiles;
+  const list = useAppStore((s) => s.bootstrap?.profiles);
+  const activeProfilesCount = useMemo(() => {
     if (!list) return 0;
     let cnt = 0;
     for (let i = 0; i < list.length; i++) {
       if (list[i].trashed === 0 && !list[i].archived) cnt += 1;
     }
     return cnt;
-  });
+  }, [list]);
   const runningCount = useAppStore((s) => s.bootstrap?.running.length ?? 0);
   const routesCount = useAppStore((s) => s.bootstrap?.routes.length ?? 0);
   const accountsCount = useAppStore((s) => s.bootstrap?.accounts.length ?? 0);
@@ -193,18 +191,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const setThemeMode = useAppStore((s) => s.setThemeMode);
   const setReduceTransparency = useAppStore((s) => s.setReduceTransparency);
 
-  const wbOverview = useWorkbenchStore((s) => s.overview);
+  const transferCount = useWorkbenchStore((s) => s.overview?.transfers.length ?? 0);
+  const pluginCount = useWorkbenchStore((s) => s.overview?.plugins.length);
+  const downloadDir = useWorkbenchStore((s) => s.overview?.downloadDir);
   const wbLayout = useWorkbenchCanvasStore((s) => s.layout);
   const setActiveBoard = useWorkbenchCanvasStore((s) => s.setActiveBoard);
   const createBoard = useWorkbenchCanvasStore((s) => s.createBoard);
   const deleteBoard = useWorkbenchCanvasStore((s) => s.deleteBoard);
 
-  const activeTransfersCount = useMemo(
-    () =>
-      (wbOverview?.transfers ?? []).filter(
-        (t) => t.status === 'running' || t.status === 'queued'
-      ).length,
-    [wbOverview?.transfers]
+  const activeTransfersCount = useWorkbenchStore(
+    (s) =>
+      s.overview?.transfers.reduce(
+        (n, t) => n + Number(t.status === 'running' || t.status === 'queued'),
+        0
+      ) ?? 0
   );
 
   const activeBoard = useMemo(
@@ -316,7 +316,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const readyKernelLabel = detectedChromium?.available
     ? detectedChromium.isFingerprintPatched
       ? `FP-Chromium ${detectedChromium.version.split('.')[0] || ''}`.trim()
-      : `${detectedChromium.detectedName || 'Chromium'} ${detectedChromium.version.split('.')[0] || ''}`.trim()
+      : `${detectedChromium.detectedName || 'Chromium'} ${
+          detectedChromium.version.split('.')[0] || ''
+        }`.trim()
     : detectedCamoucat?.available
       ? `Camoucat ${detectedCamoucat.version}`
       : '未安装内核';
@@ -373,8 +375,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       statusDotTestId: 'phone-sync-online-dot',
     },
     {
-      key:'ai-quota',label:'AI 额度与切号',icon:<Radar size={15} strokeWidth={1.75}/>,
-    },{
+      key: 'ai-quota',
+      label: 'AI 额度与切号',
+      icon: <Radar size={15} strokeWidth={1.75} />,
+    },
+    {
       key: 'kernels',
       label: '内核中心',
       icon: <Cpu size={15} strokeWidth={1.75} />,
@@ -460,9 +465,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 title={item.badgeTitle}
                 className={cn(
                   'inline-flex items-center gap-1 tabular-nums rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-semibold max-w-[82px]',
-                  item.badgeRunning
-                    ? 'bg-success-soft text-success'
-                    : 'bg-subtle text-ink-muted'
+                  item.badgeRunning ? 'bg-success-soft text-success' : 'bg-subtle text-ink-muted'
                 )}
               >
                 {item.statusDot && (
@@ -525,8 +528,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       badge:
         activeTransfersCount > 0
           ? activeTransfersCount
-          : (wbOverview?.transfers.length || 0) > 0
-            ? wbOverview?.transfers.length
+          : (transferCount || 0) > 0
+            ? transferCount
             : undefined,
       badgeActive: activeTransfersCount > 0,
     },
@@ -534,7 +537,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       key: 'plugins',
       label: '插件与模块',
       icon: <Blocks size={15} strokeWidth={1.75} />,
-      badge: wbOverview?.plugins.length,
+      badge: pluginCount,
     },
   ];
 
@@ -671,10 +674,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Dual-Space Isolated Switcher: Browser vs Personal Modular Workbench */}
         <div className={cn('shrink-0 pb-2 pt-0.5', sidebarCollapsed ? 'px-2' : 'px-3')}>
           {sidebarCollapsed ? (
-            <Tooltip
-              content={space === 'browser' ? '切换到个人工作台' : '切回浏览器空间'}
-              side="right"
-            >
+            <Tooltip content={space === 'browser' ? '切换到个人工作台' : '切回浏览器空间'} side="right">
               <button
                 type="button"
                 data-testid="space-switcher-collapsed"
@@ -905,8 +905,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   )}
 
                   {wbLayout.boards.map((board) => {
-                    const active =
-                      workbenchView === 'canvas' && wbLayout.activeBoardId === board.id;
+                    const active = workbenchView === 'canvas' && wbLayout.activeBoardId === board.id;
                     return (
                       <div
                         key={board.id}
@@ -1042,7 +1041,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     </span>
                   </div>
                   <div className="truncate text-[11px] font-mono text-ink-muted">
-                    {formatDisplayPath(wbOverview?.downloadDir)}
+                    {formatDisplayPath(downloadDir)}
                   </div>
                 </div>
                 <button
@@ -1186,11 +1185,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 >
                   <Palette size={14} />
                   <span className="hidden xl:inline">
-                    {resolvedTheme === 'warm'
-                      ? '暖砂'
-                      : resolvedTheme === 'dark'
-                        ? '曜石'
-                        : '浅色'}
+                    {resolvedTheme === 'warm' ? '暖砂' : resolvedTheme === 'dark' ? '曜石' : '浅色'}
                   </span>
                 </button>
               }
