@@ -10,6 +10,7 @@ pub mod sync;
 pub mod updater;
 
 use crate::browser::win32_layout;
+use crate::core::RecoverLock;
 use crate::core::state::AppState;
 use std::path::PathBuf;
 use std::sync::{
@@ -102,14 +103,15 @@ fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()
     Ok(())
 }
 
-fn resolve_data_dir() -> PathBuf {
+fn resolve_data_dir() -> Result<PathBuf, StartupError> {
     if let Some(custom) = std::env::var_os("LUMA_DATA_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(custom);
+        return Ok(PathBuf::from(custom));
     }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("LumaBrowse-v2")
+        .filter(|p| p.is_absolute())
+        .ok_or(StartupError::DataDirectory)?;
+    Ok(base.join("LumaBrowse-v2"))
 }
 
 fn resolve_exe_dir() -> PathBuf {
@@ -119,11 +121,71 @@ fn resolve_exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[derive(Debug, PartialEq)]
+pub enum StartupError {
+    DataDirectory,
+    DatabaseBusy,
+    DatabaseRecovery,
+    State,
+    Tauri,
+}
+impl StartupError {
+    fn hint(&self) -> &'static str {
+        match self {
+            Self::DataDirectory => "数据目录不可用，请检查权限和剩余空间后重试。",
+            Self::DatabaseBusy => "本地数据库正在使用，请关闭其他实例后重试。",
+            Self::DatabaseRecovery => {
+                "本地数据库需要恢复。请先备份数据目录，再从可用备份恢复。请勿删除原库。"
+            }
+            Self::State => "无法读取本地状态或内置预设。请检查当前 Windows 账户并保留原始数据。",
+            Self::Tauri => "应用初始化失败，请检查 WebView2 运行环境后重试。",
+        }
+    }
+}
+fn initialize(data: PathBuf, exe: PathBuf) -> Result<Arc<AppState>, StartupError> {
+    std::fs::create_dir_all(&data).map_err(|_| StartupError::DataDirectory)?;
+    if !browser::fingerprint::valid_presets() {
+        return Err(StartupError::State);
+    }
+    AppState::init(data, exe).map_err(|e| {
+        if let Some(err) = e.downcast_ref::<redb::DatabaseError>() {
+            return if matches!(err, redb::DatabaseError::DatabaseAlreadyOpen) {
+                StartupError::DatabaseBusy
+            } else {
+                StartupError::DatabaseRecovery
+            };
+        }
+        if e.is::<std::io::Error>() {
+            StartupError::DataDirectory
+        } else if e.is::<core::storage::NeedsRecovery>() {
+            StartupError::DatabaseRecovery
+        } else {
+            StartupError::State
+        }
+    })
+}
 pub fn run() {
-    let data_dir = resolve_data_dir();
+    if let Err(error) = try_run() {
+        let hint = error.hint();
+        if std::env::var_os("LUMA_TEST_BACKGROUND").is_none() {
+            use windows::{
+                Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
+                core::{HSTRING, w},
+            };
+            // SAFETY: strings live through this synchronous Windows dialog.
+            unsafe {
+                MessageBoxW(None, &HSTRING::from(hint), w!("LumaBrowse"), MB_ICONERROR);
+            }
+        }
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{hint}");
+    }
+}
+pub fn try_run() -> Result<(), StartupError> {
+    let data_dir = resolve_data_dir()?;
     let exe_dir = resolve_exe_dir();
     let updated_from = updater::parse_updated_from_arg(std::env::args());
-    let state = AppState::init(data_dir, exe_dir).expect("failed to initialize LumaBrowse state");
+    let state = initialize(data_dir, exe_dir)?;
     if let Some(old_ver) = updated_from {
         state.updater.set_just_updated_from(Some(old_ver));
     }
@@ -179,7 +241,7 @@ pub fn run() {
 
             let win = builder.build()?;
             let (theme, reduce_transparency) = {
-                let lib = state_for_setup.library.read().unwrap();
+                let lib = state_for_setup.library.read().or_recover();
                 (lib.prefs.theme.clone(), lib.prefs.reduce_transparency)
             };
             if let Ok(hwnd) = win.hwnd() {
@@ -193,7 +255,12 @@ pub fn run() {
                 let _ = setup_system_tray(app, state_for_setup.clone());
             }
             // Auto-start Control API only if explicitly enabled by user preferences
-            let api_enabled = state_for_setup.library.read().unwrap().prefs.api_enabled;
+            let api_enabled = state_for_setup
+                .library
+                .read()
+                .or_recover()
+                .prefs
+                .api_enabled;
             if api_enabled {
                 let _ = state_for_setup.start_or_stop_control_api(
                     Some(app.handle().clone()),
@@ -229,7 +296,7 @@ pub fn run() {
                         let close_behavior = state_for_exit
                             .library
                             .read()
-                            .unwrap()
+                            .or_recover()
                             .prefs
                             .close_behavior
                             .clone();
@@ -468,9 +535,10 @@ pub fn run() {
             commands::updater::updater_open_staged_dir,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building LumaBrowse")
+        .map_err(|_| StartupError::Tauri)?
         .run(move |_, event| {
             if let tauri::RunEvent::Exit = event {
+                win32_layout::clear_sensitive_clipboard();
                 exit_update.stop_and_flush();
                 let _ = exit_update.updater.install_pending(
                     &exit_update.data_dir,
@@ -479,4 +547,32 @@ pub fn run() {
                 );
             }
         });
+    Ok(())
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    #[test]
+    fn busy_corrupt_and_unavailable_are_distinct() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let state = initialize(root.clone(), root.clone()).unwrap();
+        assert_eq!(
+            initialize(root.clone(), root.clone()).err(),
+            Some(StartupError::DatabaseBusy)
+        );
+        drop(state);
+        let db = root.join("lumabrowse.redb");
+        std::fs::write(&db, b"").unwrap();
+        assert_eq!(
+            initialize(root.clone(), root.clone()).err(),
+            Some(StartupError::DatabaseRecovery)
+        );
+        assert_eq!(
+            initialize(db.clone(), root.clone()).err(),
+            Some(StartupError::DataDirectory)
+        );
+        assert_eq!(std::fs::metadata(db).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

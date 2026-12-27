@@ -628,7 +628,10 @@ pub fn set_cookies(port: u16, items: &[CookieItem]) -> Result<usize> {
         }
         cookies.push(param);
     }
-    browser_client(port)?.call("Storage.setCookies", json!({"cookies": cookies}))?;
+    let reply = browser_client(port)?.call("Storage.setCookies", json!({"cookies": cookies}))?;
+    if !reply.is_object() || reply["success"] == false {
+        return Err("CDP 未确认 Cookie 写入".into());
+    }
     Ok(items.len())
 }
 

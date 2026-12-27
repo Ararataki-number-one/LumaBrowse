@@ -1096,7 +1096,7 @@ pub fn sync_chromium_bookmarks(profile_dir: &Path, profile: &Profile) -> Result<
         if bar.get("children").and_then(Value::as_array).is_none() {
             bar["children"] = json!([]);
         }
-        let children = bar["children"].as_array_mut().unwrap();
+        let children = bar["children"].as_array_mut().ok_or("无效的书签列表")?;
         let existing_urls: std::collections::HashSet<String> = children
             .iter()
             .filter_map(|c| c.get("url").and_then(Value::as_str).map(str::to_owned))

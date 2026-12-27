@@ -1166,7 +1166,7 @@ export interface CloudSyncConfigView {
   lastError: string;
 }
 export interface CloudDiff {
-  hasAiPool?:boolean;aiPoolCount?:number;
+  fallback?:boolean;hasAiPool?:boolean;aiPoolCount?:number;
   vaultCount?:number;
   profiles: LpenvPreviewReport;
   changes: WorkbenchSyncStats;

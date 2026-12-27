@@ -795,14 +795,12 @@ impl AppState {
 
         // Spawn persistent CDP session for Chromium engines (C++ native pass-through or fallback Stealth + pending cookies + live tabs)
         if let Some(port) = cdp_port {
-            let pending = cookies::take_pending(&self.data_dir, profile_id);
             self.spawn_cdp_worker(
                 port,
                 launch_started,
                 profile,
                 resolved.is_fingerprint_patched,
                 session,
-                pending,
                 app.cloned(),
             );
         }
@@ -884,7 +882,6 @@ impl AppState {
         profile: crate::core::model::Profile,
         is_fingerprint_patched: bool,
         session: Arc<LiveBrowser>,
-        pending_cookies: Vec<cookies::CookieItem>,
         app: Option<AppHandle>,
     ) {
         let script = if is_fingerprint_patched {
@@ -937,8 +934,10 @@ impl AppState {
                         );
                     }
                 }
-                if !pending_cookies.is_empty() {
-                    let _ = cdp::set_cookies(port, &pending_cookies);
+                if ready && session.alive.load(Ordering::Acquire) {
+                    let _ = cookies::deliver(&state.data_dir, session.profile_id, |items| {
+                        cdp::set_cookies(port, items)
+                    });
                 }
                 let alive_flag = session.alive.clone();
                 let _ = cdp::run_fingerprint_session(

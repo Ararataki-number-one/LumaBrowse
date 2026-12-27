@@ -1,6 +1,7 @@
 //! Universal Link & Media Downloader Engine (100% MIT pure-Rust subprocess orchestrator).
 //! Manages external `yt-dlp.exe`, `ffmpeg.exe`, and `node.exe` strictly with `CREATE_NO_WINDOW`,
 //! short-lived RAII `ProxyBridgeGuard`, and short-lived RAII `TempCookieFile` (zero plaintext leftovers).
+use crate::core::RecoverLock;
 use crate::core::{state::AppState, vault::Result};
 use crate::network::{address::valid, proxy_bridge::ProxyBridge};
 use crate::plugins::{
@@ -290,6 +291,23 @@ pub fn detect_media_engine(
     }
 }
 
+fn replace_engine(part: &Path, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消安装".into());
+    }
+    let backup = dest.with_extension("exe.previous");
+    if dest.try_exists()? {
+        let tmp = dest.with_extension("exe.previous.part");
+        fs::copy(dest, &tmp)?;
+        fs::File::options().write(true).open(&tmp)?.sync_all()?;
+        fs::rename(tmp, backup)?;
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消安装".into());
+    }
+    fs::rename(part, dest)?;
+    Ok(())
+}
 pub async fn install_or_update_yt_dlp(
     emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
@@ -297,7 +315,7 @@ pub async fn install_or_update_yt_dlp(
 ) -> Result<MediaEngineStatus> {
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        let mut slot = state.ytdlp_install_cancel.lock().unwrap();
+        let mut slot = state.ytdlp_install_cancel.lock().or_recover();
         if slot.is_some() {
             return Err("yt-dlp 正在下载安装中，请稍候".into());
         }
@@ -307,7 +325,7 @@ pub async fn install_or_update_yt_dlp(
     struct ClearSlot(Arc<AppState>);
     impl Drop for ClearSlot {
         fn drop(&mut self) {
-            *self.0.ytdlp_install_cancel.lock().unwrap() = None;
+            *self.0.ytdlp_install_cancel.lock().or_recover() = None;
         }
     }
     let _clear = ClearSlot(state.clone());
@@ -431,15 +449,12 @@ pub async fn install_or_update_yt_dlp(
     }
 
     // Atomic replace on Windows
-    if dest.exists() {
-        let _ = fs::remove_file(&dest);
-    }
-    fs::rename(&part, &dest)?;
+    replace_engine(&part, &dest, &cancel)?;
 
     let dl_dir = state
         .workbench
         .read()
-        .unwrap()
+        .or_recover()
         .effective_download_dir(&state.data_dir);
     let status = detect_media_engine(&state.data_dir, &dl_dir, false);
     emit_prog(
@@ -462,7 +477,7 @@ pub async fn install_or_update_yt_dlp(
 }
 
 pub fn cancel_yt_dlp_install(state: &AppState) -> bool {
-    if let Some(ref flag) = *state.ytdlp_install_cancel.lock().unwrap() {
+    if let Some(ref flag) = *state.ytdlp_install_cancel.lock().or_recover() {
         flag.store(true, Ordering::Release);
         return true;
     }
@@ -956,6 +971,20 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn engine_cancel_and_failed_replace_preserve_old() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let dest = root.join("engine");
+        fs::write(&dest, b"old").unwrap();
+        for cancel in [true, false] {
+            assert!(
+                replace_engine(&root.join("missing"), &dest, &AtomicBool::new(cancel)).is_err()
+            );
+            assert_eq!(fs::read(&dest).unwrap(), b"old");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
     use super::*;
 
     #[test]

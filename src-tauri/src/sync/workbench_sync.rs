@@ -18,6 +18,7 @@ use crate::core::model::{label, multiline_note, now, now_ms};
 use crate::core::state::AppState;
 use crate::core::storage::atomic_write;
 use crate::network::address::valid;
+use crate::plugins::registry::WorkbenchState;
 use crate::plugins::registry::{CloudBookmark, WorkbenchPlugin};
 use crate::sync::node::SyncResult;
 
@@ -118,20 +119,23 @@ struct WorkbenchSyncState {
     mirrored_tool_ids: HashSet<String>,
 }
 
-fn load_sync_state(data_dir: &Path) -> WorkbenchSyncState {
+fn load_sync_state(data_dir: &Path) -> SyncResult<WorkbenchSyncState> {
     let path = data_dir.join(WORKBENCH_SYNC_STATE_FILE);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return WorkbenchSyncState {
-            version: 1,
-            ..Default::default()
-        };
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WorkbenchSyncState {
+                version: 1,
+                ..Default::default()
+            });
+        }
+        Err(e) => return Err(e.into()),
     };
-    let mut state: WorkbenchSyncState =
-        serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_default();
+    let mut state: WorkbenchSyncState = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
     if state.version == 0 {
         state.version = 1;
     }
-    state
+    Ok(state)
 }
 
 fn save_sync_state(data_dir: &Path, sync_state: &WorkbenchSyncState) -> SyncResult<()> {
@@ -283,11 +287,8 @@ fn ensure_canvas_layout_object(layout: &mut Value) {
 }
 
 /// Captures local desktop edits, additions, and deletions from `WorkbenchState` into `sync_state`.
-fn snapshot_desktop_into_sync_state(state: &AppState, sync_state: &mut WorkbenchSyncState) {
+fn snapshot_desktop_into_sync_state(wb: &WorkbenchState, sync_state: &mut WorkbenchSyncState) {
     let ts_now = now_ms();
-    let Ok(wb) = state.workbench.read() else {
-        return;
-    };
 
     // 1. Snapshot sticky-note widgets & web-tool widgets from `canvas_layout`
     let mut seen_canvas_memos = HashSet::new();
@@ -586,8 +587,9 @@ fn snapshot_desktop_into_sync_state(state: &AppState, sync_state: &mut Workbench
 /// Builds the full local desktop `WorkbenchSyncPayload` (including tombstones) for
 /// desktop-initiated `workbench.sync` RPC calls.
 pub fn build_local_workbench_sync_payload(state: &AppState) -> SyncResult<WorkbenchSyncPayload> {
-    let mut sync_state = load_sync_state(&state.data_dir);
-    snapshot_desktop_into_sync_state(state, &mut sync_state);
+    let wb = state.workbench.write().map_err(|_| "workbench lock")?;
+    let mut sync_state = load_sync_state(&state.data_dir)?;
+    snapshot_desktop_into_sync_state(&wb, &mut sync_state);
     save_sync_state(&state.data_dir, &sync_state)?;
     Ok(collect_sorted_payload(&sync_state))
 }
@@ -625,18 +627,13 @@ fn collect_sorted_payload(sync_state: &WorkbenchSyncState) -> WorkbenchSyncPaylo
 /// Mirrors merged `WorkbenchSyncState` back into `AppState.workbench` (`canvas_layout`,
 /// `cloud_bookmarks`, `custom_plugins`) and persists both state files atomically.
 fn mirror_sync_state_to_desktop(
-    state: &AppState,
+    wb: &mut WorkbenchState,
     sync_state: &mut WorkbenchSyncState,
 ) -> SyncResult<()> {
     let has_live_canvas_items = sync_state.memos.values().any(|m| !m.deleted)
         || sync_state.web_tools.values().any(|t| !t.deleted);
 
     {
-        let mut wb = state
-            .workbench
-            .write()
-            .map_err(|_| "workbench lock poisoned")?;
-
         // 1. Mirror memos -> `canvas_layout` `sticky-note` widgets
         if has_live_canvas_items || !wb.canvas_layout.is_null() {
             ensure_canvas_layout_object(&mut wb.canvas_layout);
@@ -875,8 +872,6 @@ fn mirror_sync_state_to_desktop(
         }
     }
 
-    save_sync_state(&state.data_dir, sync_state)?;
-    state.persist_workbench()?;
     Ok(())
 }
 
@@ -885,21 +880,31 @@ pub fn merge_workbench_sync(
     state: &AppState,
     incoming: WorkbenchSyncPayload,
 ) -> SyncResult<WorkbenchSyncResponse> {
-    merge_mode(state, incoming, true)
+    let mut wb = state.workbench.write().map_err(|_| "workbench lock")?;
+    let (response, bytes) = plan_merge(&state.data_dir, &mut wb, incoming)?;
+    atomic_write(&state.data_dir.join(WORKBENCH_SYNC_STATE_FILE), &bytes)?;
+    drop(wb);
+    state.persist_workbench()?;
+    Ok(response)
 }
 pub(super) fn simulate_merge(
     state: &AppState,
     incoming: WorkbenchSyncPayload,
 ) -> SyncResult<WorkbenchSyncStats> {
-    Ok(merge_mode(state, incoming, false)?.stats)
+    let mut wb = state
+        .workbench
+        .read()
+        .map_err(|_| "workbench lock")?
+        .clone();
+    Ok(plan_merge(&state.data_dir, &mut wb, incoming)?.0.stats)
 }
-fn merge_mode(
-    state: &AppState,
+pub(super) fn plan_merge(
+    root: &Path,
+    wb: &mut WorkbenchState,
     incoming: WorkbenchSyncPayload,
-    commit: bool,
-) -> SyncResult<WorkbenchSyncResponse> {
-    let mut sync_state = load_sync_state(&state.data_dir);
-    snapshot_desktop_into_sync_state(state, &mut sync_state);
+) -> SyncResult<(WorkbenchSyncResponse, Vec<u8>)> {
+    let mut sync_state = load_sync_state(root)?;
+    snapshot_desktop_into_sync_state(wb, &mut sync_state);
 
     let ts_now = now_ms();
     let mut stats = WorkbenchSyncStats::default();
@@ -1218,18 +1223,19 @@ fn merge_mode(
         }
     }
 
-    if commit {
-        mirror_sync_state_to_desktop(state, &mut sync_state)?;
-    }
+    mirror_sync_state_to_desktop(wb, &mut sync_state)?;
 
     let merged = collect_sorted_payload(&sync_state);
-    Ok(WorkbenchSyncResponse {
-        server_now_ms: now_ms(),
-        memos: merged.memos,
-        cloud_bookmarks: merged.cloud_bookmarks,
-        web_tools: merged.web_tools,
-        stats,
-    })
+    Ok((
+        WorkbenchSyncResponse {
+            server_now_ms: now_ms(),
+            memos: merged.memos,
+            cloud_bookmarks: merged.cloud_bookmarks,
+            web_tools: merged.web_tools,
+            stats,
+        },
+        serde_json::to_vec_pretty(&sync_state)?,
+    ))
 }
 
 /// Seeds a sample sticky-note memo (with checklist), cloud bookmark, and web tool card

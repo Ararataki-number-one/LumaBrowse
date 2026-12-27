@@ -25,7 +25,46 @@ pub type CloudWorkbenchBundle = super::workbench_sync::WorkbenchSyncPayload;
 pub const ENV_SCHEMA_V2: &str = "lumapocket.env.v2";
 pub const BUNDLE_SCHEMA_V2: &str = "lumapocket.bundle.v2";
 pub const MAX_SYNC_COOKIES: usize = 2000;
-pub const MAX_LPENV_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_LPENV_RAW_JSON_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_LPENV_GZIP_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_LPENV_CIPHERTEXT_BYTES: usize = 48 * 1024 * 1024;
+pub const MAX_LPENV_BYTES: usize = MAX_LPENV_CIPHERTEXT_BYTES;
+struct LimitedWriter(usize, zeroize::Zeroizing<Vec<u8>>);
+impl LimitedWriter {
+    fn new(limit: usize) -> Self {
+        Self(limit, zeroize::Zeroizing::default())
+    }
+}
+impl Write for LimitedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.0 - self.1.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                "lpenv_size_limit",
+            ));
+        }
+        self.1.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+pub(super) fn bundle_bytes(bundle: &LpenvBundle) -> SyncResult<zeroize::Zeroizing<Vec<u8>>> {
+    let mut out = LimitedWriter::new(MAX_LPENV_RAW_JSON_BYTES);
+    serde_json::to_writer(&mut out, bundle)?;
+    Ok(out.1)
+}
+pub fn read_bundle(path: &str) -> SyncResult<Vec<u8>> {
+    let mut out = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_LPENV_BYTES as u64 + 1)
+        .read_to_end(&mut out)?;
+    if out.len() > MAX_LPENV_BYTES {
+        return Err("lpenv_ciphertext_limit".into());
+    }
+    Ok(out)
+}
 const CONFLICT_SUFFIX: &str = "（冲突副本）";
 
 /// Standardized cross-platform environment payload shared by online RPC and offline `.lpenv`.
@@ -1223,10 +1262,7 @@ pub fn encrypt_lpenv_bundle(
         return Err("标准 age 格式不支持同时混用口令与公钥接收者，请二选一".into());
     }
 
-    let json_bytes = zeroize::Zeroizing::new(serde_json::to_vec(bundle)?);
-    if json_bytes.len() > MAX_LPENV_BYTES {
-        return Err("导出包体积超出 64 MB 限制".into());
-    }
+    let json_bytes = bundle_bytes(bundle)?;
     encrypt_lpenv_json(&json_bytes, pass, pubkey, armored)
 }
 
@@ -1237,11 +1273,16 @@ pub(super) fn encrypt_lpenv_json(
     pubkey: Option<&str>,
     armored: bool,
 ) -> SyncResult<Vec<u8>> {
-    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    if json_bytes.len() > MAX_LPENV_RAW_JSON_BYTES {
+        return Err("lpenv_json_limit".into());
+    }
+    let mut gz = GzEncoder::new(
+        LimitedWriter::new(MAX_LPENV_GZIP_BYTES),
+        Compression::default(),
+    );
     gz.write_all(json_bytes)?;
-    let compressed = zeroize::Zeroizing::new(gz.finish()?);
-
-    let mut out = Vec::new();
+    let compressed = gz.finish()?.1;
+    let mut out = LimitedWriter::new(MAX_LPENV_CIPHERTEXT_BYTES);
     let encryptor = if let Some(p) = pass {
         age::Encryptor::with_user_passphrase(SecretString::from(p.to_owned()))
     } else {
@@ -1274,7 +1315,7 @@ pub(super) fn encrypt_lpenv_json(
         writer.finish()?;
     }
 
-    Ok(out)
+    Ok(std::mem::take(&mut *out.1))
 }
 
 /// Decrypts a standard `age 0.13` (binary or ASCII-armored) + gzip `.lpenv` bundle.
@@ -1284,7 +1325,7 @@ pub fn decrypt_lpenv_bundle(
     identity_secret: Option<&str>,
 ) -> SyncResult<LpenvBundle> {
     if raw.is_empty() || raw.len() > MAX_LPENV_BYTES {
-        return Err("无效的 .lpenv 文件或体积超出 64 MB 限制".into());
+        return Err("lpenv_ciphertext_limit: 文件无效或超过 48 MiB".into());
     }
 
     let pass = passphrase.map(str::trim).filter(|s| !s.is_empty());
@@ -1324,7 +1365,7 @@ pub fn decrypt_lpenv_bundle(
             .decrypt(id_refs.into_iter())
             .map_err(|_| "解密失败：口令或私钥不匹配")?;
         reader
-            .take(MAX_LPENV_BYTES as u64 + 1)
+            .take(MAX_LPENV_GZIP_BYTES as u64 + 1)
             .read_to_end(&mut compressed)?;
     } else {
         let decryptor = age::Decryptor::new(raw).map_err(|_| "不是有效的 age 加密 .lpenv 文件")?;
@@ -1332,19 +1373,19 @@ pub fn decrypt_lpenv_bundle(
             .decrypt(id_refs.into_iter())
             .map_err(|_| "解密失败：口令或私钥不匹配")?;
         reader
-            .take(MAX_LPENV_BYTES as u64 + 1)
+            .take(MAX_LPENV_GZIP_BYTES as u64 + 1)
             .read_to_end(&mut compressed)?;
     }
-    if compressed.len() > MAX_LPENV_BYTES {
-        return Err("解压前载荷超过 64 MB 安全限制".into());
+    if compressed.len() > MAX_LPENV_GZIP_BYTES {
+        return Err("lpenv_gzip_limit: 超过 32 MiB".into());
     }
 
     let gz = GzDecoder::new(compressed.as_slice());
     let mut json_bytes = zeroize::Zeroizing::new(Vec::new());
-    gz.take(MAX_LPENV_BYTES as u64 + 1)
+    gz.take(MAX_LPENV_RAW_JSON_BYTES as u64 + 1)
         .read_to_end(&mut json_bytes)?;
-    if json_bytes.len() > MAX_LPENV_BYTES {
-        return Err("解压后 .lpenv 载荷超过 64 MB 安全限制".into());
+    if json_bytes.len() > MAX_LPENV_RAW_JSON_BYTES {
+        return Err("lpenv_json_limit: 超过 32 MiB".into());
     }
 
     let mut bundle: LpenvBundle =
@@ -1474,6 +1515,20 @@ pub fn commit_lpenv_bundle(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounded_writers_reject_next_byte() {
+        for limit in [
+            MAX_LPENV_RAW_JSON_BYTES,
+            MAX_LPENV_GZIP_BYTES,
+            MAX_LPENV_CIPHERTEXT_BYTES,
+        ] {
+            let mut w = LimitedWriter::new(limit);
+            w.write_all(&vec![0; limit - 1]).unwrap();
+            w.write_all(&[1]).unwrap();
+            assert!(w.write_all(&[2]).is_err());
+            assert_eq!(w.1.len(), limit);
+        }
+    }
     use super::*;
 
     #[test]

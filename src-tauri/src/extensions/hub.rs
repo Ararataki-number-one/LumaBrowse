@@ -109,19 +109,23 @@ pub fn inspect_unpacked(dir: &Path) -> Result<(String, String, String)> {
     Ok((clean_title(name, 160), version, description))
 }
 
-fn word(header: &[u8], pos: usize) -> usize {
-    u32::from_le_bytes(header[pos..pos + 4].try_into().unwrap()) as usize
+fn word(header: &[u8], pos: usize) -> Result<usize> {
+    let bytes = header
+        .get(pos..)
+        .and_then(|s| s.first_chunk::<4>())
+        .ok_or("CRX 文件头不完整")?;
+    Ok(u32::from_le_bytes(*bytes) as usize)
 }
 
 pub fn parse_crx_zip_offset(bytes: &[u8]) -> Result<usize> {
     if bytes.len() < 12 || !bytes.starts_with(b"Cr24") {
         return Err("CRX 文件头无效".into());
     }
-    let offset = match word(bytes, 4) {
+    let offset = match word(bytes, 4)? {
         2 if bytes.len() >= 16 => 16usize
-            .checked_add(word(bytes, 8))
-            .and_then(|n| n.checked_add(word(bytes, 12))),
-        3 => 12usize.checked_add(word(bytes, 8)),
+            .checked_add(word(bytes, 8)?)
+            .and_then(|n| n.checked_add(word(bytes, 12).ok()?)),
+        3 => 12usize.checked_add(word(bytes, 8)?),
         _ => return Err("仅支持 CRX2 或 CRX3".into()),
     };
     offset

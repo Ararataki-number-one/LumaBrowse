@@ -184,9 +184,6 @@ fn netscape(raw: &str) -> Result<Vec<CookieItem>> {
             same_site: "lax".into(),
             expires: Some(expiry.parse::<i64>().map_err(|_| "Cookie 到期时间无效")? as f64),
         });
-        if items.len() > MAX_ITEMS {
-            break;
-        }
     }
     Ok(items)
 }
@@ -195,7 +192,6 @@ fn header(raw: &str, default_domain: &str) -> Result<Vec<CookieItem>> {
     let host = domain(&header_host(default_domain)?)?;
     raw.trim_matches(' ')
         .split_terminator(';')
-        .take(MAX_ITEMS + 1)
         .map(|pair| {
             let (name, value) = pair
                 .trim_matches(' ')
@@ -231,7 +227,11 @@ pub fn parse(raw: &str, default_domain: &str) -> Result<(String, Vec<CookieItem>
         ("header", header(raw, default_domain)?)
     };
     if !(1..=MAX_ITEMS).contains(&items.len()) {
-        return Err("每次请导入 1～2000 条 Cookie".into());
+        return Err(format!(
+            "每批限 1～2000 条 Cookie，新增 0，替换 0，跳过 {}，失败 0",
+            items.len()
+        )
+        .into());
     }
     for item in &mut items {
         item.normalize()?;
@@ -240,7 +240,7 @@ pub fn parse(raw: &str, default_domain: &str) -> Result<(String, Vec<CookieItem>
 }
 
 pub fn to_json(items: &[CookieItem]) -> String {
-    serde_json::to_string_pretty(items).expect("CookieItem serialization")
+    serde_json::to_string_pretty(items).unwrap_or_else(|_| "[]".into())
 }
 
 pub fn to_netscape(items: &[CookieItem]) -> String {
@@ -299,43 +299,144 @@ fn pending_path(data_dir: &Path, profile_id: u32) -> std::path::PathBuf {
         .join(format!("{profile_id}.dpapi"))
 }
 
-pub fn stage_pending(data_dir: &Path, profile_id: u32, items: &[CookieItem]) -> Result<()> {
-    let mut existing = read_pending(data_dir, profile_id).unwrap_or_default();
-    for item in items {
-        existing
-            .retain(|c| !(c.domain == item.domain && c.name == item.name && c.path == item.path));
-        existing.push(item.clone());
+use crate::core::{RecoverLock, storage::atomic_write};
+use std::sync::{Mutex, MutexGuard};
+
+static QUEUES: [Mutex<()>; 128] = [const { Mutex::new(()) }; 128];
+pub(crate) fn lock_queues(ids: impl Iterator<Item = u32>) -> Vec<MutexGuard<'static, ()>> {
+    ids.map(|id| id as usize % QUEUES.len())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|i| QUEUES[i].lock().or_recover())
+        .collect()
+}
+#[derive(Serialize, Deserialize, Default, PartialEq)]
+enum Delivery {
+    #[default]
+    Pending,
+    Applying,
+    Acknowledged,
+    RetryPending,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct Batch {
+    revision: u64,
+    state: Delivery,
+    items: Vec<CookieItem>,
+}
+#[derive(Default, Serialize, Debug)]
+pub struct Received {
+    pub accepted: usize,
+    pub replaced: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+impl Received {
+    pub fn count(&self) -> usize {
+        self.accepted + self.replaced
     }
-    if existing.len() > MAX_ITEMS {
-        existing.truncate(MAX_ITEMS);
+}
+fn load(path: &Path) -> Result<Batch> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Batch::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let plain = zeroize::Zeroizing::new(vault::unprotect_string(&raw)?);
+    let mut batch: Batch = if plain.trim_start().starts_with('[') {
+        Batch {
+            items: serde_json::from_str(&plain)?,
+            ..Default::default()
+        }
+    } else {
+        serde_json::from_str(&plain)?
+    };
+    if batch.state == Delivery::Acknowledged {
+        batch.items.clear();
     }
-    let json = serde_json::to_string(&existing)?;
-    let cipher = vault::protect_string(&json)?;
-    let path = pending_path(data_dir, profile_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    Ok(batch)
+}
+fn encode(b: &Batch) -> Result<Vec<u8>> {
+    let plain = zeroize::Zeroizing::new(serde_json::to_string(b)?);
+    Ok(vault::protect_string(&plain)?.into_bytes())
+}
+/// Caller holds the corresponding queue lock through commit.
+pub(crate) fn prepare(root: &Path, id: u32, items: &[CookieItem]) -> Result<(Vec<u8>, Received)> {
+    let mut b = load(&pending_path(root, id))?;
+    let mut result = Received::default();
+    for mut item in items.iter().cloned() {
+        if item.normalize().is_err() {
+            result.failed += 1;
+            continue;
+        }
+        if let Some(old) = b
+            .items
+            .iter_mut()
+            .find(|c| c.domain == item.domain && c.name == item.name && c.path == item.path)
+        {
+            *old = item;
+            result.replaced += 1;
+        } else if b.items.len() < MAX_ITEMS {
+            b.items.push(item);
+            result.accepted += 1;
+        } else {
+            result.skipped += 1;
+        }
     }
-    fs::write(path, cipher)?;
+    b.state = Delivery::Pending;
+    b.revision = b
+        .revision
+        .checked_add(1)
+        .ok_or("cookie revision exhausted")?;
+    Ok((encode(&b)?, result))
+}
+pub fn stage_pending(root: &Path, id: u32, items: &[CookieItem]) -> Result<Received> {
+    let _locks = lock_queues(std::iter::once(id));
+    let (bytes, result) = prepare(root, id, items)?;
+    if result.count() > 0 {
+        atomic_write(&pending_path(root, id), &bytes)?;
+    }
+    Ok(result)
+}
+pub fn read_pending(root: &Path, id: u32) -> Result<Vec<CookieItem>> {
+    let _locks = lock_queues(std::iter::once(id));
+    Ok(load(&pending_path(root, id))?.items)
+}
+pub fn deliver(
+    root: &Path,
+    id: u32,
+    apply: impl FnOnce(&[CookieItem]) -> Result<usize>,
+) -> Result<()> {
+    let _locks = lock_queues(std::iter::once(id));
+    let path = pending_path(root, id);
+    let mut b = load(&path)?;
+    if b.state == Delivery::Acknowledged {
+        fs::remove_file(path)?;
+        return Ok(());
+    }
+    if b.items.is_empty() {
+        return Ok(());
+    }
+    b.state = Delivery::Applying;
+    atomic_write(&path, &encode(&b)?)?;
+    let ok = apply(&b.items).is_ok_and(|n| n == b.items.len());
+    if load(&path)?.revision != b.revision {
+        return Err("Cookie 暂存已更新".into());
+    }
+    b.state = if ok {
+        Delivery::Acknowledged
+    } else {
+        Delivery::RetryPending
+    };
+    atomic_write(&path, &encode(&b)?)?;
+    if !ok {
+        return Err("Cookie 写入待重试".into());
+    }
+    fs::remove_file(path)?;
     Ok(())
 }
-
-pub fn read_pending(data_dir: &Path, profile_id: u32) -> Result<Vec<CookieItem>> {
-    let path = pending_path(data_dir, profile_id);
-    if !path.is_file() {
-        return Ok(vec![]);
-    }
-    let raw = fs::read_to_string(path)?;
-    let plain = vault::unprotect_string(&raw)?;
-    Ok(serde_json::from_str(&plain)?)
-}
-
-pub fn take_pending(data_dir: &Path, profile_id: u32) -> Vec<CookieItem> {
-    let items = read_pending(data_dir, profile_id).unwrap_or_default();
-    clear_pending(data_dir, profile_id);
-    items
-}
-
 pub fn clear_pending(data_dir: &Path, profile_id: u32) {
+    let _locks = lock_queues(std::iter::once(profile_id));
     let _ = fs::remove_file(pending_path(data_dir, profile_id));
 }
 
@@ -343,6 +444,37 @@ pub fn clear_pending(data_dir: &Path, profile_id: u32) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn queue_serializes_imports_and_retries_after_crash() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, base) = parse("a=1", "example.com")?;
+        std::thread::scope(|s| {
+            for n in 0..2 {
+                let mut batch = vec![base[0].clone(); 1000];
+                for (i, c) in batch.iter_mut().enumerate() {
+                    c.name = format!("k{n}_{i}");
+                }
+                let dir = &root;
+                s.spawn(move || assert_eq!(stage_pending(dir, 1, &batch).unwrap().accepted, 1000));
+            }
+        });
+        let mut changed = base[0].clone();
+        changed.name = "k0_1".into();
+        let r = stage_pending(&root, 1, &[changed, base[0].clone()])?;
+        assert_eq!((r.replaced, r.skipped, r.count()), (1, 1, 1));
+        let path = pending_path(&root, 1);
+        let mut b = load(&path)?;
+        b.state = Delivery::Applying;
+        atomic_write(&path, &encode(&b)?)?;
+        assert!(deliver(&root, 1, |_| Ok(0)).is_err());
+        deliver(&root, 1, |items| {
+            assert_eq!(items.len(), 2000);
+            Ok(items.len())
+        })?;
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
     #[test]
     fn parses_all_three_formats_and_masks() {
         let (_, json_items) = parse(
@@ -367,8 +499,9 @@ mod tests {
         let disk = fs::read_to_string(pending_path(&dir, 9)).unwrap();
         assert!(!disk.contains("secret1234"));
         assert!(disk.starts_with(vault::PREFIX));
-        let taken = take_pending(&dir, 9);
-        assert_eq!(taken, json_items);
+        assert!(deliver(&dir, 9, |_| Err("CDP offline".into())).is_err());
+        assert_eq!(read_pending(&dir, 9).unwrap(), json_items);
+        deliver(&dir, 9, |items| Ok(items.len())).unwrap();
         assert!(read_pending(&dir, 9).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }

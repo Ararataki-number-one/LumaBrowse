@@ -1238,18 +1238,6 @@ fn backup_path_for(target: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn rollback_swap(backups: &[(PathBuf, PathBuf)], installed_new: &[PathBuf]) {
-    for newly_placed in installed_new.iter().rev() {
-        let _ = fs::remove_file(newly_placed);
-    }
-    for (orig, bak) in backups.iter().rev() {
-        if bak.exists() {
-            let _ = fs::remove_file(orig);
-            let _ = fs::rename(bak, orig);
-        }
-    }
-}
-
 /// Pure-Rust atomic file swap with `.old` backups and full rollback on any mid-swap error.
 /// Returns the list of `.old` backup paths created on success.
 pub fn apply_staged_files_atomic(install_dir: &Path, staged_root: &Path) -> Result<Vec<PathBuf>> {
@@ -1278,48 +1266,110 @@ where
         return Err("暂存目录为空，拒绝覆盖安装".into());
     }
 
-    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut installed_new: Vec<PathBuf> = Vec::new();
-
-    // Phase 1: Backup every existing destination file to `<file>.old`
+    let receipt = install_dir.join(".luma-install-transaction.json");
+    if receipt.try_exists()? {
+        let prior: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+        if !matches!(prior["status"].as_str(), Some("installed" | "rolled_back")) {
+            return Err("recovery_required".into());
+        }
+    }
+    let mut rows = Vec::new();
     for rel in &rel_files {
         let dest = install_dir.join(rel);
-        if dest.exists() {
+        if dest == receipt || backup_path_for(&dest).try_exists()? {
+            return Err("存在同名旧备份，已取消更新".into());
+        }
+        let old = if dest.try_exists()? {
+            Some(sha256_file(&dest)?)
+        } else {
+            None
+        };
+        rows.push(json!({"path":rel,"oldSha256":old,"newSha256":sha256_file(&staged_root.join(rel))?,"state":"prepared"}));
+    }
+    let checkpoint = |status: &str, files: &[Value]| -> Result<()> {
+        crate::core::storage::atomic_write(
+            &receipt,
+            &serde_json::to_vec(&json!({"status":status,"files":files}))?,
+        )
+    };
+    checkpoint("prepared", &rows)?;
+    let mut backups = Vec::new();
+    let apply = (|| -> Result<()> {
+        for (i, rel) in rel_files.iter().enumerate() {
+            let dest = install_dir.join(rel);
+            if rows[i]["oldSha256"].is_string() {
+                let bak = backup_path_for(&dest);
+                fs::rename(&dest, &bak)?;
+                backups.push(bak);
+                rows[i]["state"] = json!("backed_up");
+                checkpoint("applying", &rows)?;
+            }
+        }
+        for (i, rel) in rel_files.iter().enumerate() {
+            before_install_file(rel)?;
+            let dest = install_dir.join(rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = File::create_new(&dest)?;
+            rows[i]["state"] = json!("placing");
+            std::io::copy(&mut File::open(staged_root.join(rel))?, &mut file)?;
+            file.sync_all()?;
+            drop(file);
+            if rows[i]["newSha256"] != sha256_file(&dest)? {
+                return Err("新文件校验失败".into());
+            }
+            rows[i]["state"] = json!("placed");
+            checkpoint("applying", &rows)?;
+        }
+        checkpoint("installed", &rows)
+    })();
+    if let Err(error) = apply {
+        let mut restored = true;
+        for (rel, row) in rel_files.iter().zip(&mut rows) {
+            let dest = install_dir.join(rel);
             let bak = backup_path_for(&dest);
-            if bak.exists() {
-                rollback_swap(&backups, &installed_new);
-                return Err("存在同名旧备份，已取消更新".into());
-            }
-            if let Err(e) = fs::rename(&dest, &bak) {
-                rollback_swap(&backups, &installed_new);
-                return Err(format!("备份旧文件 {} 失败：{e}", rel.display()).into());
-            }
-            backups.push((dest, bak));
+            let valid = (|| -> Result<bool> {
+                if let Some(old) = row["oldSha256"].as_str() {
+                    if backups.contains(&bak) {
+                        if sha256_file(&bak)? != old {
+                            return Ok(false);
+                        }
+                        fs::copy(&bak, &dest)?;
+                    }
+                    Ok(sha256_file(&dest)? == old)
+                } else {
+                    if matches!(row["state"].as_str(), Some("placed" | "placing")) {
+                        fs::remove_file(&dest)?;
+                    }
+                    Ok(!dest.try_exists()?)
+                }
+            })()
+            .unwrap_or(false);
+            restored &= valid;
+            row["state"] = json!(if valid {
+                "restored"
+            } else {
+                "recovery_required"
+            });
         }
+        checkpoint(
+            if restored {
+                "rolled_back"
+            } else {
+                "recovery_required"
+            },
+            &rows,
+        )?;
+        if !restored {
+            return Err("recovery_required".into());
+        }
+        for backup in backups {
+            let _ = fs::remove_file(backup);
+        }
+        return Err(error);
     }
-
-    // Phase 2: Copy verified staged files into place; rollback everything on ANY failure
-    for rel in &rel_files {
-        let src = staged_root.join(rel);
-        let dest = install_dir.join(rel);
-        if let Err(e) = before_install_file(rel) {
-            rollback_swap(&backups, &installed_new);
-            return Err(e);
-        }
-        if let Some(parent) = dest.parent()
-            && let Err(e) = fs::create_dir_all(parent)
-        {
-            rollback_swap(&backups, &installed_new);
-            return Err(format!("创建目录失败：{e}").into());
-        }
-        if let Err(e) = fs::copy(&src, &dest) {
-            rollback_swap(&backups, &installed_new);
-            return Err(format!("写入新文件 {} 失败：{e}", rel.display()).into());
-        }
-        installed_new.push(dest);
-    }
-
-    Ok(backups.into_iter().map(|(_, bak)| bak).collect())
+    Ok(backups)
 }
 
 // Only move the files in the verified manifest. The process runs without a console and waits
@@ -1352,6 +1402,34 @@ function Read-Digest([string]$file) {
  try { [BitConverter]::ToString($sha.ComputeHash($s)).Replace('-','') }
  finally { $s.Dispose();$sha.Dispose() }
 }
+$journal=Join-Path $PSScriptRoot 'install-transaction.json'
+$marker=Join-Path $PSScriptRoot 'last-install-status.txt'
+function Save-Transaction([string]$status) {
+ $files=@(foreach($row in $rows){@{path=$row.Rel;oldSha256=$row.Old;newSha256=$row.Hash;state=$row.State}})
+ $bytes=[Text.Encoding]::UTF8.GetBytes((@{status=$status;files=$files}|ConvertTo-Json -Depth 5 -Compress))
+ $temp=$journal+'.'+[guid]::NewGuid().ToString('N')
+ $s=[IO.File]::Open($temp,'CreateNew','Write','None')
+ try{$s.Write($bytes,0,$bytes.Length);$s.Flush($true)}finally{$s.Dispose()}
+ if([IO.File]::Exists($journal)){[IO.File]::Replace($temp,$journal,$temp+".prev");[IO.File]::Delete($temp+".prev")}else{[IO.File]::Move($temp,$journal)}
+}
+if([IO.File]::Exists($journal)){
+ $last=[IO.File]::ReadAllText($journal)|ConvertFrom-Json
+ if($last.status -notin @('installed','rolled_back')){
+  # Interrupted helpers never authorize a new swap until every original
+  # is independently verified. A manual recovery can unblock the next run.
+  $verified=$last.files.Count -gt 0
+  foreach($file in $last.files){
+   try{
+    $target=[IO.Path]::GetFullPath((Join-Path $installRoot $file.path))
+    if(!$target.StartsWith(($installRoot+'\'),[StringComparison]::OrdinalIgnoreCase)){throw 'Invalid path'}
+    if($file.oldSha256){if((Read-Digest $target) -ne $file.oldSha256){$verified=$false}}
+    elseif(Test-Path -LiteralPath $target){$verified=$false}
+   }catch{$verified=$false}
+  }
+  if(!$verified){[IO.File]::WriteAllText($marker,'recovery_required');exit 4}
+ }
+}
+$prepared=$false
 try {
  Assert-Physical $stagedRoot
  Assert-Physical $installRoot
@@ -1384,9 +1462,12 @@ try {
    $cursor = [IO.Path]::GetDirectoryName($cursor)
   }
   if ((Test-Path -LiteralPath "$dest.old") -or (Test-Path -LiteralPath $dest -PathType Container)) { throw 'Existing backup or directory' }
-  [void]$rows.Add(@{ Src=$f.FullName; Dest=$dest; Temp=($dest+'.'+[guid]::NewGuid().ToString('N')+'.part'); Hash=$expected[$rel] })
+  $old=if([IO.File]::Exists($dest)){Read-Digest $dest}else{$null}
+  [void]$rows.Add(@{ Rel=$rel;Old=$old;State="prepared"; Src=$f.FullName; Dest=$dest; Temp=($dest+'.'+[guid]::NewGuid().ToString('N')+'.part'); Hash=$expected[$rel] })
  }
  if ($count -ne $expected.Count) { throw 'Missing file' }
+ Save-Transaction "prepared"
+ $prepared=$true
  foreach ($row in $rows) {
   $dir = [IO.Path]::GetDirectoryName($row.Dest)
   [void][IO.Directory]::CreateDirectory($dir)
@@ -1397,21 +1478,41 @@ try {
   if ([IO.File]::Exists($row.Dest)) {
    [IO.File]::Move($row.Dest,$row.Dest+'.old')
    [void]$backups.Add($row.Dest)
+   $row.State="backed_up"; Save-Transaction "applying"
   }
   [IO.File]::Move($row.Temp,$row.Dest)
   [void]$placed.Add($row.Dest)
+  $row.State="placed"; Save-Transaction "applying"
  }
  foreach($row in $rows){if ((Read-Digest $row.Dest) -ne $row.Hash){throw 'Post-install checksum mismatch'}}
+ Save-Transaction 'installed'
  if ($Relaunch -eq '1') {
   Start-Process -FilePath (Join-Path $installRoot 'LumaBrowse.exe') -WorkingDirectory $installRoot -ArgumentList @('--updated-from',$OldVersion)
  }
 } catch {
- for ($i=$placed.Count-1;$i -ge 0;$i--) { Remove-Item -LiteralPath $placed[$i] -Force -ErrorAction SilentlyContinue }
- for ($i=$backups.Count-1;$i -ge 0;$i--) {
-  $target=$backups[$i]
-  if (![IO.File]::Exists($target)) { [IO.File]::Move($target+'.old',$target) }
+ $result='recovery_required'
+ if ($prepared) {
+  foreach($target in $backups){
+   try{
+    $item=$rows | Where-Object {$_.Dest -eq $target} | Select-Object -First 1
+    if((Read-Digest ($target+'.old')) -ne $item.Old){continue}
+    [IO.File]::Copy($target+'.old',$target,$true)
+   }catch{}
+  }
+  foreach($row in $rows){
+   if(!$row.Old -and $placed.Contains($row.Dest)){
+    try{if((Read-Digest $row.Dest) -eq $row.Hash){[IO.File]::Delete($row.Dest)}}catch{}
+   }
+   try{
+    $valid=if($row.Old){(Read-Digest $row.Dest) -eq $row.Old}else{!(Test-Path -LiteralPath $row.Dest)}
+    $row.State=if($valid){'restored'}else{'recovery_required'}
+   }catch{$row.State='recovery_required'}
+  }
+  if($rows.Count -gt 0 -and !($rows | Where-Object {$_.State -ne 'restored'})){$result='rolled_back'}
+  try{Save-Transaction $result}catch{$result='recovery_required'}
+  if($result -eq 'rolled_back'){foreach($target in $backups){Remove-Item -LiteralPath ($target+'.old') -Force -ErrorAction SilentlyContinue}}
  }
- [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'last-install-status.txt'),'rolled_back')
+ [IO.File]::WriteAllText($marker,$result)
  exit 2
 } finally {
  foreach ($row in $rows) { Remove-Item -LiteralPath $row.Temp -Force -ErrorAction SilentlyContinue }
@@ -1912,6 +2013,79 @@ mod tests {
         let _ = fs::remove_dir_all(&data_dir);
     }
 
+    #[test]
+    fn helper_verifies_rollback_and_retains_locked_backup() -> Result<()> {
+        use std::os::windows::process::CommandExt;
+        for locked in [false, true] {
+            let root = temp_test_dir("helper-lock");
+            let install = root.join("install");
+            let stage = root.join("stage");
+            fs::create_dir_all(&install)?;
+            fs::create_dir_all(&stage)?;
+            fs::write(install.join("sample"), b"old")?;
+            fs::write(stage.join("sample"), b"new")?;
+            let sums = stage.join("SHA256SUMS.txt");
+            fs::write(&sums, format!("{}  sample\n", sha256_bytes(b"new")))?;
+            let script = root.join("apply.ps1");
+            let hook = if locked {
+                r#"$held=[IO.File]::Open((Join-Path $installRoot 'sample'),'Open','Read','Read'); throw 'simulated failure'"#
+            } else {
+                "throw 'simulated failure'"
+            };
+            fs::write(
+                &script,
+                APPLY_UPDATE_PS1.replace("Save-Transaction 'installed'", hook),
+            )?;
+            let output = std::process::Command::new("powershell.exe")
+                .env_remove("PSModulePath")
+                .creation_flags(0x08000000)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(script)
+                .args(["-ParentPid", "2147483647", "-InstallDir"])
+                .arg(&install)
+                .arg("-StagedDir")
+                .arg(stage)
+                .args([
+                    "-OldVersion",
+                    "1",
+                    "-ExpectedManifest",
+                    &sha256_file(&sums)?,
+                    "-Relaunch",
+                    "0",
+                ])
+                .output()?;
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let expected = if locked {
+                "recovery_required"
+            } else {
+                "rolled_back"
+            };
+            assert_eq!(
+                fs::read_to_string(root.join("last-install-status.txt"))?,
+                expected
+            );
+            let j: Value =
+                serde_json::from_slice(&fs::read(root.join("install-transaction.json"))?)?;
+            assert_eq!(j["status"], expected);
+            assert_eq!(
+                fs::read(install.join(if locked { "sample.old" } else { "sample" }))?,
+                b"old"
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+        Ok(())
+    }
     #[test]
     fn atomic_swap_succeeds_with_cleanup_and_rolls_back_byte_for_byte_on_error() {
         let root = temp_test_dir("atomic-swap");

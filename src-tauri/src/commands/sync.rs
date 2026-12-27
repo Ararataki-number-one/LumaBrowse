@@ -1,7 +1,6 @@
 //! Tauri IPC commands for LumaPocket Sync v2.0 ("手机互联") & standard `age` `.lpenv` bundles.
 
 use crate::core::RecoverLock;
-use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -284,7 +283,7 @@ pub async fn sync_pull_profile_from_peer(
     let payload: SyncedEnvPayload =
         serde_json::from_value(payload_val).map_err(|e| format!("解析手机端环境载荷失败：{e}"))?;
 
-    let (summary, cookie_items) = {
+    let (mut summary, cookie_items) = {
         let mut lib = state.library.write().or_recover();
         let res =
             apply_env_payload_to_existing_profile(&mut lib, profile_id, &payload, true, false)
@@ -296,7 +295,7 @@ pub async fn sync_pull_profile_from_peer(
         res
     };
 
-    apply_cookies_to_profile(&state, profile_id, &cookie_items)?;
+    summary.total_cookies = apply_cookies_to_profile(&state, profile_id, &cookie_items)?;
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "sync_pull_from_peer");
     emit_sync_changed(&app, "profile_pulled");
@@ -505,7 +504,8 @@ pub async fn sync_preview_lpenv(
     let identity_x25519 = zeroize::Zeroizing::new(identity_x25519);
     let state_arc = state.inner().clone();
     tokio::task::spawn_blocking(move || -> Result<LpenvPreviewReport, String> {
-        let raw = fs::read(input_path.trim()).map_err(|e| format!("读取 .lpenv 文件失败：{e}"))?;
+        let raw = crate::sync::payload::read_bundle(input_path.trim())
+            .map_err(|e| format!("读取 .lpenv 文件失败：{e}"))?;
         let bundle = decrypt_lpenv_bundle(&raw, passphrase.as_deref(), identity_x25519.as_deref())
             .map_err(err)?;
         let lib = state_arc.library.read().or_recover();
@@ -528,7 +528,8 @@ pub async fn sync_import_lpenv(
     let identity_x25519 = zeroize::Zeroizing::new(identity_x25519);
     let state_arc = state.inner().clone();
     let report = tokio::task::spawn_blocking(move || -> Result<LpenvImportReport, String> {
-        let raw = fs::read(input_path.trim()).map_err(|e| format!("读取 .lpenv 文件失败：{e}"))?;
+        let raw = crate::sync::payload::read_bundle(input_path.trim())
+            .map_err(|e| format!("读取 .lpenv 文件失败：{e}"))?;
         let bundle = decrypt_lpenv_bundle(&raw, passphrase.as_deref(), identity_x25519.as_deref())
             .map_err(err)?;
 
@@ -538,7 +539,9 @@ pub async fn sync_import_lpenv(
         };
 
         for (pid, cookie_items) in cookies_per_profile {
-            let _ = apply_cookies_to_profile(&state_arc, pid, &cookie_items);
+            if apply_cookies_to_profile(&state_arc, pid, &cookie_items)? != cookie_items.len() {
+                return Err("Cookie 暂存容量不足，部分未导入".into());
+            }
         }
 
         state_arc.persist().map_err(err)?;
@@ -1027,6 +1030,9 @@ pub async fn cloud_sync_pull_commit(
     )
     .await
     .map_err(err)?;
+    if v["status"] != "Committed" && v["status"] != "Partial" {
+        return Ok(v);
+    }
     state.emit_state_changed(Some(&app), "cloud_restore");
     emit_sync_changed(&app, "cloud_restore");
     let _ = app.emit("sync-workbench-updated", json!({"stats":v["workbench"]}));

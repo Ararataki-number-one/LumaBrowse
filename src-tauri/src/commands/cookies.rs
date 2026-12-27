@@ -165,10 +165,20 @@ pub fn import_profile_cookies(
         .get(&profile_id)
         .and_then(|s| s.cdp_port);
     let count = if let Some(p) = port {
+        let _guard = cookies::lock_queues(std::iter::once(profile_id));
         cdp::set_cookies(p, &items).map_err(err)?
     } else {
-        cookies::stage_pending(&state.data_dir, profile_id, &items).map_err(err)?;
-        items.len()
+        let received = cookies::stage_pending(&state.data_dir, profile_id, &items).map_err(err)?;
+        state.log_activity(
+            Some(&app),
+            "info",
+            "Cookie 暂存",
+            format!(
+                "新增 {} · 替换 {} · 跳过 {} · 失败 {}",
+                received.accepted, received.replaced, received.skipped, received.failed
+            ),
+        );
+        received.count()
     };
     if count > 0 {
         if let Ok(mut lib) = state.library.write()
@@ -326,10 +336,17 @@ pub fn copy_cookies_between_profiles(
             .get(&tid)
             .and_then(|s| s.cdp_port);
         if let Some(port) = tport {
+            let _guard = cookies::lock_queues(std::iter::once(tid));
             cdp::set_cookies(port, &matched).map_err(err)?;
             live_synced_targets += 1;
         } else {
-            cookies::stage_pending(&state.data_dir, tid, &matched).map_err(err)?;
+            let r = cookies::stage_pending(&state.data_dir, tid, &matched).map_err(err)?;
+            if r.count() != matched.len() {
+                return Err(format!(
+                    "窗口 #{tid} 新增 {}，替换 {}，跳过 {}，失败 {}",
+                    r.accepted, r.replaced, r.skipped, r.failed
+                ));
+            }
             queued_offline_targets += 1;
         }
         if let Ok(mut lib) = state.library.write()

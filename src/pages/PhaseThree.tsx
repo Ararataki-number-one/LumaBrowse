@@ -481,7 +481,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
           预览并从云端恢复
         </Button>
         <span className="ml-auto text-ink-muted">
-          已同步环境、全局账号和工作台 · 上传覆盖前一份快照
+          已同步环境、全局账号和工作台 · 上传保留历史快照
         </span>
       </div>
       {diff && (
@@ -490,7 +490,7 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
           data-testid="cloud-diff"
         >
           <div className={row}>
-            <strong className="text-ink">恢复预览</strong>
+            <strong className="text-ink">{diff.fallback ? "当前快照不可用，正在预览上一份备份" : "恢复预览"}</strong>
             <Badge variant="success">SHA-256 已验证</Badge>
             <span>
               新增 {diff.profiles.newCount} · 更新 {diff.profiles.updateCount} · 保留本机指纹
@@ -510,8 +510,11 @@ function CloudCard({ initial }: { initial: CloudSyncConfigView }) {
               disabled={disabled || (!wb && !ids.length && !diff.vaultCount && !diff.aiPoolCount)}
               onClick={() =>
                 void perform('恢复完成', async () => {
-                  await api.restoreCloud(ids, wb);
+                  const result = await api.restoreCloud(ids, wb);
+                  if (result.status === "RolledBack") throw new Error("恢复已回滚，可重试");
+                  if (result.status === "RetryRequired") throw new Error("请重启应用完成恢复检查");
                   preview(undefined);
+                  if (result.status === "Partial") throw new Error("本地恢复已提交，部分 Cookie 将在下次启动窗口时重试");
                 })
               }
             >

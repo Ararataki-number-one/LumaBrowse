@@ -225,7 +225,7 @@ pub fn open_workbench_plugin_url(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let _ = win32_layout::set_clipboard_text(code);
+        let _ = win32_layout::set_sensitive_clipboard(code);
     }
 
     let target_profile_id = if profile_id > 0 {

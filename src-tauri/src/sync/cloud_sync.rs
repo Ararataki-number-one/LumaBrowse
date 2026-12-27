@@ -1,8 +1,8 @@
-//! Encrypted two-object backup. Only the manifest and age ciphertext cross the HTTP boundary.
+//! Immutable encrypted generations. Only the verified pointer publishes a new snapshot.
 use super::{
     payload::*,
-    rpc::{apply_cookies_to_profile, harvest_profile_cookies_and_tabs},
-    workbench_sync::{build_local_workbench_sync_payload, merge_workbench_sync, simulate_merge},
+    rpc::harvest_profile_cookies_and_tabs,
+    workbench_sync::{build_local_workbench_sync_payload, simulate_merge},
 };
 use crate::core::RecoverLock;
 use crate::{
@@ -19,9 +19,9 @@ type Result<T> = std::result::Result<T, &'static str>;
 const CONFIG: &str = "cloud_sync_config.json";
 const MANIFEST: &str = "manifest.json";
 const SNAP: &str = "vault-snapshot.lpenv";
-const SCHEMA: &str = "lumapocket.cloud.v1";
+const SCHEMA: &str = "lumapocket.cloud.v2";
 // PocketChat limits decompressed cloud JSON to 32 MiB. Keep old snapshots readable.
-const MAX_CLOUD_JSON_BYTES: usize = 32 * 1024 * 1024;
+
 const CLOUD_TOO_LARGE: &str = "云快照原始数据超过手机可恢复的 32 MiB 上限，请减少同步环境后重试";
 const IO: &str = "无法读写云同步配置";
 const NET: &str = "连接失败，请检查服务地址和网络";
@@ -116,7 +116,15 @@ impl Config {
     }
 }
 pub fn get(state: &AppState) -> Result<CloudSyncConfigView> {
-    Ok(read(&state.data_dir)?.view())
+    let mut view = read(&state.data_dir)?.view();
+    view["lastRestore"] = state
+        .storage
+        .lock()
+        .map_err(|_| IO)?
+        .restore_status()
+        .map_err(|_| IO)?
+        .unwrap_or(Value::Null);
+    Ok(view)
 }
 impl Drop for CloudInput {
     fn drop(&mut self) {
@@ -255,9 +263,7 @@ pub async fn save(state: &AppState, mut input: CloudInput) -> Result<CloudSyncCo
         .auto_cloud
         .enabled
         .store(c.settings.auto_sync_enabled, SeqCst);
-    if !c.settings.auto_sync_enabled {
-        state.sync.auto_cloud.dirty.store(0, SeqCst);
-    }
+
     *preview = None;
     Ok(c.view())
 }
@@ -355,6 +361,15 @@ impl<'a> CloudSyncClient<'a> {
         u
     }
     async fn request(&self, m: Method, path: &str, body: Vec<u8>) -> Result<reqwest::Response> {
+        self.conditional(m, path, body, None).await
+    }
+    async fn conditional(
+        &self,
+        m: Method,
+        path: &str,
+        body: Vec<u8>,
+        condition: Option<&str>,
+    ) -> Result<reqwest::Response> {
         let s = &self.c.settings;
         let url = self.url(path);
         let mut r = self.http.request(m.clone(), url.clone());
@@ -381,6 +396,16 @@ impl<'a> CloudSyncClient<'a> {
                 r = r.header("Depth", "0")
             }
         }
+        if let Some(tag) = condition {
+            r = r.header(
+                if tag == "*" {
+                    "If-None-Match"
+                } else {
+                    "If-Match"
+                },
+                tag,
+            );
+        }
         let resp = r.body(body).send().await.map_err(|_| NET)?;
         if matches!(resp.status().as_u16(), 401 | 403) {
             return Err(AUTH);
@@ -398,6 +423,18 @@ impl<'a> CloudSyncClient<'a> {
                     .await?;
                 if !r.status().is_success() && !matches!(r.status().as_u16(), 405 | 301) {
                     return Err("无法创建 WebDAV 目录");
+                }
+            }
+            for sub in ["snapshots/", "manifests/"] {
+                let r = self
+                    .request(
+                        Method::from_bytes(b"MKCOL").map_err(|_| NET)?,
+                        &format!("{dir}{sub}"),
+                        vec![],
+                    )
+                    .await?;
+                if !r.status().is_success() && !matches!(r.status().as_u16(), 405 | 301) {
+                    return Err(NET);
                 }
             }
         }
@@ -428,21 +465,22 @@ impl<'a> CloudSyncClient<'a> {
             Err(NET)
         }
     }
-    async fn put(&self, file: &str, data: Vec<u8>) -> Result<()> {
+    async fn put(&self, file: &str, data: Vec<u8>, condition: Option<&str>) -> Result<()> {
         let r = self
-            .request(
+            .conditional(
                 Method::PUT,
                 &format!("{}{file}", self.c.settings.prefix),
                 data,
+                condition,
             )
             .await?;
-        if r.status().is_success() {
-            Ok(())
-        } else {
-            Err("上传失败，请检查远端目录与写入权限")
+        match r.status().as_u16() {
+            200..=299 => Ok(()),
+            409 | 412 => Err(CONFLICT),
+            _ => Err("上传失败，请检查远端目录与写入权限"),
         }
     }
-    async fn fetch(&self, file: &str, limit: usize) -> Result<Vec<u8>> {
+    async fn get(&self, file: &str, limit: usize) -> Result<Option<Object>> {
         let mut r = self
             .request(
                 Method::GET,
@@ -450,29 +488,193 @@ impl<'a> CloudSyncClient<'a> {
                 vec![],
             )
             .await?;
-        if !r.status().is_success() {
-            return Err("未找到可用的云端备份");
+        if r.status() == 404 {
+            return Ok(None);
         }
-        let mut b = Vec::new();
+        if r.status() != 200 {
+            return Err(NET);
+        }
+        let etag = r
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| s.starts_with('"') && s.ends_with('"'))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
         while let Some(chunk) = r.chunk().await.map_err(|_| NET)? {
-            if b.len() + chunk.len() > limit {
+            if bytes.len() + chunk.len() > limit {
                 return Err("远端文件过大");
             }
-            b.extend_from_slice(&chunk)
+            bytes.extend_from_slice(&chunk);
         }
-        Ok(b)
+        Ok(Some(Object { bytes, etag }))
+    }
+    async fn pointer(&self) -> Result<Option<Object>> {
+        self.get(MANIFEST, 64 * 1024).await
+    }
+    async fn verified(&self, s: &Snapshot) -> Result<Vec<u8>> {
+        let data = self
+            .get(&s.path, s.size)
+            .await?
+            .ok_or("未找到可用的云端备份")?
+            .bytes;
+        if data.len() != s.size || sha(&data) != s.digest {
+            return Err("SHA-256 校验失败，已拒绝恢复");
+        }
+        Ok(data)
+    }
+    async fn fetch_snapshot(&self, m: &Value) -> Result<(Snapshot, Vec<u8>, bool)> {
+        let current = Snapshot::parse(m, false)?;
+        match self.verified(&current).await {
+            Ok(data) => Ok((current, data, false)),
+            Err(e) if m["schema"] == SCHEMA && m["previousSnapshotPath"].is_string() => {
+                let previous = Snapshot::parse(m, true)?;
+                let data = self.verified(&previous).await.map_err(|_| e)?;
+                Ok((previous, data, true))
+            }
+            Err(e) => Err(e),
+        }
+    }
+    async fn publish(&self, data: Vec<u8>, stats: &Value) -> Result<Value> {
+        self.ensure().await?;
+        let base = self.pointer().await?;
+        let previous = if let Some(old) = &base {
+            let m: Value = serde_json::from_slice(&old.bytes).map_err(|_| INVALID)?;
+            Some(self.fetch_snapshot(&m).await?.0)
+        } else {
+            None
+        };
+        let at = now_ms();
+        let generation = format!("{at}-{:08x}", uuid::Uuid::new_v4().as_fields().0);
+        let path = format!("snapshots/{generation}.lpenv");
+        let archive = format!("manifests/{generation}.json");
+        let digest = sha(&data);
+        let mut m = json!({"schema":SCHEMA,"version":2,"updatedAtMs":at,"deviceName":"LumaBrowse-Desktop",
+            "format":"age-v1","generation":generation,"snapshotPath":path,"manifestPath":archive,
+            "sha256":digest,"snapshotSha256":digest,"sizeBytes":data.len(),"envCount":stats["environments"],
+            "summary":stats,"nodeId":stats["nodeId"],"vaultCount":stats["vaultCount"],"aiQuotaCount":stats["aiQuotaCount"],"previousGeneration":null});
+        if let Some(prev) = previous {
+            m["previousGeneration"] = json!(prev.generation);
+            m["previousSnapshotPath"] = json!(prev.path);
+            m["previousSha256"] = json!(prev.digest);
+            m["previousSizeBytes"] = json!(prev.size);
+        }
+        let snapshot = Snapshot::parse(&m, false)?;
+        self.put(&path, data, Some("*")).await?;
+        self.verified(&snapshot).await?;
+        let raw = serde_json::to_vec(&m).map_err(|_| IO)?;
+        self.put(&archive, raw.clone(), Some("*")).await?;
+        if self
+            .get(&archive, 65536)
+            .await?
+            .is_none_or(|o| o.bytes != raw)
+        {
+            return Err(INVALID);
+        }
+        // DAV stores without strong ETags only support an optimistic recheck.
+        let condition = match &base {
+            None => Some("*"),
+            Some(o) => o.etag.as_deref(),
+        };
+        if condition.is_none()
+            && self.pointer().await?.as_ref().map(|o| &o.bytes) != base.as_ref().map(|o| &o.bytes)
+        {
+            return Err(CONFLICT);
+        }
+        let published = self.put(MANIFEST, raw.clone(), condition).await;
+        if published == Err(CONFLICT) {
+            return Err(CONFLICT);
+        }
+        // Recover a lost acknowledgement only if the exact pointer is visible.
+        if self.pointer().await?.is_none_or(|o| o.bytes != raw) {
+            return Err(published.err().unwrap_or(CONFLICT));
+        }
+        // Preserve the entire immutable chain. No deletion without a safe
+        // listing/lease protocol across all writers.
+        Ok(m)
     }
 }
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Manifest {
-    schema: String,
-    updated_at_ms: i64,
-    device_name: String,
-    snapshot_sha256: String,
-    size_bytes: usize,
-    format: String,
+const CONFLICT: &str = "云端备份已发生并发变更，请重新预览";
+const INVALID: &str = "云端清单无效";
+struct Object {
+    bytes: Vec<u8>,
+    etag: Option<String>,
+}
+struct Snapshot {
+    generation: Option<String>,
+    path: String,
+    digest: String,
+    size: usize,
+}
+fn valid_generation(g: &str) -> bool {
+    g.split_once('-').is_some_and(|(time, suffix)| {
+        (10..=16).contains(&time.len())
+            && time.bytes().all(|b| b.is_ascii_digit())
+            && suffix.len() == 8
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+impl Snapshot {
+    fn parse(m: &Value, previous: bool) -> Result<Self> {
+        let legacy = m.get("schema").is_none() || m["schema"] == "lumapocket.cloud.v1";
+        if (!legacy && m["schema"] != SCHEMA) || m.get("format").is_some_and(|v| v != "age-v1") {
+            return Err(INVALID);
+        }
+        let (generation, path, digest, size) = if previous {
+            (
+                &m["previousGeneration"],
+                &m["previousSnapshotPath"],
+                &m["previousSha256"],
+                &m["previousSizeBytes"],
+            )
+        } else {
+            if m.get("sha256").is_some()
+                && m.get("snapshotSha256").is_some()
+                && m["sha256"] != m["snapshotSha256"]
+            {
+                return Err(INVALID);
+            }
+            (
+                &m["generation"],
+                &m["snapshotPath"],
+                m.get("sha256").unwrap_or(&m["snapshotSha256"]),
+                &m["sizeBytes"],
+            )
+        };
+        let size = size
+            .as_u64()
+            .filter(|n| (1..=MAX_LPENV_BYTES as u64).contains(n))
+            .ok_or(INVALID)? as usize;
+        let digest = digest
+            .as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or(INVALID)?
+            .to_ascii_lowercase();
+        if legacy || (previous && generation.is_null() && path == SNAP) {
+            return Ok(Self {
+                generation: None,
+                path: SNAP.into(),
+                size,
+                digest,
+            });
+        }
+        let g = generation
+            .as_str()
+            .filter(|g| valid_generation(g))
+            .ok_or(INVALID)?;
+        let expected = format!("snapshots/{g}.lpenv");
+        if path != &expected || (!previous && m["manifestPath"] != format!("manifests/{g}.json")) {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            generation: Some(g.into()),
+            path: expected,
+            digest,
+            size,
+        })
+    }
 }
 pub enum Action {
     Test,
@@ -481,13 +683,7 @@ pub enum Action {
     Restore(Vec<String>, bool),
 }
 fn cloud_json(bundle: &LpenvBundle) -> Result<Zeroizing<Vec<u8>>> {
-    let bytes = serde_json::to_vec(bundle)
-        .map(Zeroizing::new)
-        .map_err(|_| "生成云快照失败")?;
-    if bytes.len() > MAX_CLOUD_JSON_BYTES {
-        return Err(CLOUD_TOO_LARGE);
-    }
-    Ok(bytes)
+    bundle_bytes(bundle).map_err(|_| CLOUD_TOO_LARGE)
 }
 fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Value)> {
     let ids: Vec<_> = state
@@ -515,7 +711,7 @@ fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Valu
         }
     }
     let wb = build_local_workbench_sync_payload(state).map_err(|_| IO)?;
-    let stats = json!({"environments":environments.len(),"memos":wb.memos.len(),"cloudBookmarks":wb.cloud_bookmarks.len(),"webTools":wb.web_tools.len()});
+    let mut stats = json!({"environments":environments.len(),"memos":wb.memos.len(),"cloudBookmarks":wb.cloud_bookmarks.len(),"webTools":wb.web_tools.len()});
     let vault =
         {
             let lib = state.library.read().or_recover();
@@ -535,10 +731,23 @@ fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Valu
             }));
             entries
         };
+    let (ai_quota_pool, count) = if include_ai {
+        let (sealed, n) = super::ai_quota::seal_pool(state, pass)?;
+        (Some(sealed), n)
+    } else {
+        (None, 0)
+    };
+    stats["vaultCount"] = json!(vault.len());
+    stats["aiQuotaCount"] = json!(count);
+    stats["nodeId"] = json!(
+        state
+            .sync
+            .current_node()
+            .map(|n| n.node_id().to_string())
+            .unwrap_or_default()
+    );
     let bundle = LpenvBundle {
-        ai_quota_pool: include_ai
-            .then(|| super::ai_quota::seal_pool(state, pass))
-            .transpose()?,
+        ai_quota_pool,
         vault,
         schema: BUNDLE_SCHEMA_V2.into(),
         exported_at_ms: now_ms(),
@@ -552,30 +761,118 @@ fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Valu
     }
     Ok((data, stats))
 }
-fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<Value> {
+fn restore(
+    state: &AppState,
+    mut bundle: LpenvBundle,
+    action: Action,
+    entries: Option<Vec<super::ai_quota::SensitiveJson>>,
+) -> Result<Value> {
     let wb = bundle.workbench.take().unwrap_or_default();
     if let Action::Restore(selected, include) = action {
-        let ((report, cookies), vault) = {
-            let mut lib = state.library.write().or_recover();
-            let mut next = lib.clone();
-            bundle
-                .environments
-                .retain(|p| selected.contains(&p.sync_uuid));
-            let report = commit_lpenv_bundle(&mut next, &bundle, &[]).map_err(|_| MERGE)?;
-            let vault = merge_vault_entries(&mut next, &bundle.vault, None);
-            *lib = next;
-            (report, vault)
+        use crate::{
+            browser::{cdp, cookies},
+            core::storage::RestorePlan,
         };
-        state.persist().map_err(|_| MERGE)?;
-        for (pid, items) in cookies {
-            apply_cookies_to_profile(state, pid, &items).map_err(|_| MERGE)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut library = state.library.write().map_err(|_| MERGE)?;
+        let mut board = state.workbench.write().map_err(|_| MERGE)?;
+        let mut pool = state.sync.ai.pool.lock().map_err(|_| MERGE)?;
+        let mut next = library.clone();
+        let mut next_board = board.clone();
+        let mut next_pool = pool.clone();
+        let mut plan = RestorePlan {
+            id: id.clone(),
+            files: vec![],
+        };
+        if selected
+            .iter()
+            .any(|s| !bundle.environments.iter().any(|p| &p.sync_uuid == s))
+        {
+            return Err(MERGE);
         }
+        bundle
+            .environments
+            .retain(|p| selected.contains(&p.sync_uuid));
+        let (report, batches) = commit_lpenv_bundle(&mut next, &bundle, &[]).map_err(|_| MERGE)?;
+        let vault = merge_vault_entries(&mut next, &bundle.vault, None);
         let stats = if include {
-            merge_workbench_sync(state, wb).map_err(|_| MERGE)?.stats
+            let (response, metadata) =
+                super::workbench_sync::plan_merge(&state.data_dir, &mut next_board, wb)
+                    .map_err(|_| MERGE)?;
+            plan.files
+                .push(("workbench_sync_state.json".into(), metadata));
+            plan.files.push((
+                "workbench_state.json".into(),
+                serde_json::to_vec_pretty(&next_board).map_err(|_| MERGE)?,
+            ));
+            response.stats
         } else {
             Default::default()
         };
-        Ok(json!({"profiles":report,"workbench":stats,"vault":vault}))
+        let added = if let Some(entries) = entries {
+            let added = super::ai_quota::plan_pool(&next, &mut next_pool, entries)?;
+            if added > 0 {
+                plan.files
+                    .push(("quota_pool.dpapi".into(), next_pool.encoded()?));
+            }
+            added
+        } else {
+            0
+        };
+        let guards = cookies::lock_queues(batches.iter().map(|(id, _)| *id));
+        let mut seen = std::collections::HashSet::new();
+        for (pid, items) in &batches {
+            if items.is_empty() {
+                continue;
+            }
+            if !seen.insert(*pid) {
+                return Err(MERGE);
+            }
+            let (bytes, r) = cookies::prepare(&state.data_dir, *pid, items).map_err(|_| MERGE)?;
+            if r.count() != items.len() {
+                return Err("Cookie 容量或格式不符，恢复未提交");
+            }
+            plan.files
+                .push((format!("pending_cookies/{pid}.dpapi"), bytes));
+        }
+        let status = state
+            .storage
+            .lock()
+            .map_err(|_| MERGE)?
+            .commit_restore(&next, plan, None)
+            .map_err(|_| MERGE)?;
+        if status != "Committed" {
+            return Ok(json!({"restoreId":id,"status":status}));
+        }
+        *library = next;
+        *board = next_board;
+        *pool = next_pool;
+        state.sync.auto_cloud.library_changed(&library);
+        state.sync.auto_cloud.board_changed(&board);
+        drop((guards, pool, board, library));
+        // Browser I/O happens after durable commit. A failed live write stays
+        // encrypted in the queue and retries independently of conflict merges.
+        let mut pending = 0;
+        for pid in seen {
+            let port = state
+                .sessions
+                .lock()
+                .or_recover()
+                .get(&pid)
+                .and_then(|s| s.cdp_port);
+            if let Some(port) = port
+                && cookies::deliver(&state.data_dir, pid, |items| cdp::set_cookies(port, items))
+                    .is_err()
+            {
+                pending += 1;
+            }
+        }
+        if pending > 0 {
+            let _ = state.storage.lock().or_recover().mark_partial(&id);
+        }
+        Ok(
+            json!({"restoreId":id,"status":if pending>0{"Partial"}else{"Committed"},"pendingProfiles":pending,"profiles":report,"workbench":stats,"vault":vault,"aiPoolAdded":added}),
+        )
     } else {
         let mut profiles = preview_lpenv_bundle(&state.library.read().or_recover(), &bundle);
         for e in &mut profiles.environments {
@@ -612,40 +909,18 @@ async fn execute(
         let (data, stats) = tokio::task::spawn_blocking(move || pack(&state, &pass, include_ai))
             .await
             .map_err(|_| IO)??;
-        let manifest = Manifest {
-            schema: SCHEMA.into(),
-            updated_at_ms: now_ms(),
-            device_name: "LumaBrowse-Desktop".into(),
-            snapshot_sha256: sha(&data),
-            size_bytes: data.len(),
-            format: "age-v1".into(),
-        };
-        client.ensure().await?;
-        client.put(SNAP, data).await?;
-        client
-            .put(MANIFEST, serde_json::to_vec(&manifest).map_err(|_| IO)?)
-            .await?;
+        let manifest = client.publish(data, &stats).await?;
         *preview = None;
         return Ok(json!({"manifest":manifest,"stats":stats}));
     }
-    let invalid = "云端清单无效";
-    let manifest: Manifest =
-        serde_json::from_slice(&client.fetch(MANIFEST, 16384).await?).map_err(|_| invalid)?;
-    if manifest.schema != SCHEMA
-        || manifest.format != "age-v1"
-        || manifest.size_bytes > MAX_LPENV_BYTES
-    {
-        return Err(invalid);
-    }
-    let data = client.fetch(SNAP, MAX_LPENV_BYTES).await?;
-    if sha(&data) != manifest.snapshot_sha256 || data.len() != manifest.size_bytes {
-        return Err("SHA-256 校验失败，已拒绝恢复");
-    }
+    let head = client.pointer().await?.ok_or("未找到可用的云端备份")?;
+    let m = serde_json::from_slice(&head.bytes).map_err(|_| INVALID)?;
+    let (snapshot, data, fallback) = client.fetch_snapshot(&m).await?;
     let is_preview = matches!(action, Action::Preview);
-    if !is_preview && preview.as_ref() != Some(&manifest.snapshot_sha256) {
+    let ticket = format!("{}:{}", sha(&head.bytes), snapshot.digest);
+    if !is_preview && preview.as_ref() != Some(&ticket) {
         return Err("快照已变更，请重新预览");
     }
-    *preview = None;
     let mut result = tokio::task::spawn_blocking(move || {
         let b = decrypt_lpenv_bundle(&data, Some(&pass), None).map_err(|_| LOCK)?;
         let pool = if include_ai {
@@ -658,13 +933,11 @@ async fn execute(
         };
         let present = b.ai_quota_pool.is_some();
         APPLYING.set(true);
-        let result = restore(&state, b, action).and_then(|mut v| {
+        let count = pool.as_ref().map_or(0, Vec::len);
+        let result = restore(&state, b, action, pool).map(|mut v| {
             v["hasAiPool"] = json!(present);
-            v["aiPoolCount"] = json!(pool.as_ref().map_or(0, Vec::len));
-            if !is_preview && let Some(entries) = pool {
-                v["aiPoolAdded"] = json!(super::ai_quota::merge_pool(&state, entries)?);
-            }
-            Ok(v)
+            v["aiPoolCount"] = json!(count);
+            v
         });
         APPLYING.set(false);
         result
@@ -672,9 +945,13 @@ async fn execute(
     .await
     .map_err(|_| IO)??;
     if is_preview {
-        *preview = Some(manifest.snapshot_sha256.clone())
+        *preview = Some(ticket)
+    } else if result["status"] == "Committed" || result["status"] == "Partial" {
+        *preview = None;
     }
-    result["snapshotSha256"] = json!(manifest.snapshot_sha256);
+    result["snapshotSha256"] = json!(snapshot.digest);
+    result["fallback"] = json!(fallback);
+    result["snapshotPath"] = json!(snapshot.path);
     Ok(result)
 }
 pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
@@ -685,18 +962,18 @@ pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
         Action::Restore(..) => "pull",
         _ => "",
     };
-    let dirty = state.sync.auto_cloud.dirty.load(SeqCst);
+    let generation = state
+        .sync
+        .auto_cloud
+        .progress
+        .lock()
+        .or_recover()
+        .local_generation;
     let result = execute(state.clone(), &c, action, &mut preview).await;
-    if result.is_ok() && !dir.is_empty() {
-        let _ = state
-            .sync
-            .auto_cloud
-            .dirty
-            .compare_exchange(dirty, 0, SeqCst, SeqCst);
-    }
     c.last_error = result.as_ref().err().copied().unwrap_or_default().into();
     if let Ok(v) = &result
         && !dir.is_empty()
+        && (dir == "push" || matches!(v["status"].as_str(), Some("Committed" | "Partial")))
     {
         c.last_direction = dir.into();
         c.last_sync_at_ms = now_ms();
@@ -705,28 +982,87 @@ pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
             .or_else(|| v["manifest"]["snapshotSha256"].as_str())
             .unwrap_or_default()
             .into();
+        state.sync.auto_cloud.update(|p| {
+            p.confirmed(
+                (dir == "push").then_some(generation),
+                c.last_snapshot_sha256.clone(),
+            )
+        });
     }
-    c.persist(&state.data_dir)?;
+    if c.persist(&state.data_dir).is_err() {
+        if let Ok(mut v) = result {
+            v["metadataWarning"] = json!(IO);
+            return Ok(v);
+        }
+        return Err(IO);
+    }
     result
 }
 
 use std::sync::{
     Mutex, OnceLock, Weak,
-    atomic::{AtomicBool, AtomicI64, Ordering::SeqCst},
+    atomic::{AtomicBool, Ordering::SeqCst},
 };
 thread_local! {static APPLYING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 #[derive(Default)]
 pub struct AutoCloud {
     enabled: AtomicBool,
-    dirty: AtomicI64,
+    progress: Mutex<BackupProgress>,
     owner: OnceLock<Weak<AppState>>,
     library: Mutex<Option<String>>,
     board: Mutex<Option<String>>,
     exiting: AtomicBool,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct BackupProgress {
+    local_generation: u64,
+    uploaded_generation: u64,
+    last_change_at_ms: i64,
+    remote_revision: Option<String>,
+}
+impl BackupProgress {
+    fn changed(&mut self, now: i64) {
+        self.local_generation = self.local_generation.saturating_add(1);
+        self.last_change_at_ms = now;
+    }
+    fn confirmed(&mut self, generation: Option<u64>, revision: String) {
+        if let Some(g) = generation {
+            self.uploaded_generation = self.uploaded_generation.max(g.min(self.local_generation));
+        }
+        self.remote_revision = Some(revision);
+    }
+    fn due(&self, now: i64, exit: bool) -> bool {
+        self.local_generation > self.uploaded_generation
+            && (exit || now.saturating_sub(self.last_change_at_ms) >= 15000)
+    }
+}
+const PROGRESS: &str = "backup_progress.json";
 impl AutoCloud {
+    fn update(&self, change: impl FnOnce(&mut BackupProgress)) {
+        let mut p = self.progress.lock().or_recover();
+        change(&mut p);
+        if let Some(state) = self.owner.get().and_then(Weak::upgrade)
+            && let Ok(bytes) = serde_json::to_vec(&*p)
+        {
+            let _ = atomic_write(&state.data_dir.join(PROGRESS), &bytes);
+        }
+    }
+    fn pending(&self) -> i64 {
+        let p = self.progress.lock().or_recover();
+        if p.due(now_ms(), true) {
+            p.last_change_at_ms
+        } else {
+            0
+        }
+    }
+
     pub fn init(&self, state: &Arc<AppState>) {
         let _ = self.owner.set(Arc::downgrade(state));
+        if let Ok(raw) = fs::read(state.data_dir.join(PROGRESS))
+            && let Ok(saved) = serde_json::from_slice(&raw)
+        {
+            *self.progress.lock().or_recover() = saved;
+        }
         self.enabled.store(
             read(&state.data_dir).is_ok_and(|c| c.settings.auto_sync_enabled),
             SeqCst,
@@ -739,7 +1075,7 @@ impl AutoCloud {
             && !APPLYING.get()
             && read(root).is_ok_and(|c| c.settings.include_ai_pool)
         {
-            self.dirty.store(now_ms(), SeqCst);
+            self.update(|p| p.changed(now_ms()));
         }
     }
     pub fn library_changed(&self, lib: &crate::core::model::Library) {
@@ -779,11 +1115,11 @@ impl AutoCloud {
             state.sync.events.publish(None, topic, kind, json!({}));
         }
         if self.enabled.load(SeqCst) && !APPLYING.get() {
-            self.dirty.store(now_ms(), SeqCst);
+            self.update(|p| p.changed(now_ms()));
         }
     }
     pub fn on_exit(&self) {
-        if self.exiting.swap(true, SeqCst) || self.dirty.load(SeqCst) == 0 {
+        if self.exiting.swap(true, SeqCst) || self.pending() == 0 {
             return;
         }
         if let Some(state) = self.owner.get().and_then(Weak::upgrade) {
@@ -816,15 +1152,16 @@ pub async fn watch_changes(owner: Weak<AppState>) {
 }
 async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {
     let auto = &state.sync.auto_cloud;
-    let at = auto.dirty.load(SeqCst);
-    if at == 0 || (!exit && now_ms() - at < 15000) {
+    let start = auto.progress.lock().or_recover().clone();
+    if !start.due(now_ms(), exit) {
         return false;
     }
     let mut preview = state.sync.cloud.lock().await;
     let Ok(mut c) = read(&state.data_dir) else {
         return true;
     };
-    if auto.dirty.load(SeqCst) != at
+    if auto.progress.lock().or_recover().local_generation != start.local_generation
+        || auto.pending() == 0
         || !c.settings.enabled
         || !c.settings.auto_sync_enabled
         || c.pass.is_empty()
@@ -841,7 +1178,7 @@ async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {
             .as_str()
             .unwrap_or_default()
             .into();
-        let _ = auto.dirty.compare_exchange(at, 0, SeqCst, SeqCst);
+        auto.update(|p| p.confirmed(Some(start.local_generation), c.last_snapshot_sha256.clone()));
     }
     let _ = c.persist(&state.data_dir);
     result.is_err()
@@ -851,6 +1188,43 @@ async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn generation_and_digest_validation() {
+        for g in ["1234567890-1234567a", "1798365000000-a1b2c3d4"] {
+            assert!(valid_generation(g));
+        }
+        for g in [
+            "../1234567890-aaaaaaaa",
+            "1234567890-1234567A",
+            "1234567890-1234567/",
+            "1234-12345678",
+        ] {
+            assert!(!valid_generation(g));
+        }
+        let mut m = json!({"sha256":"a".repeat(64),"sizeBytes":1});
+        assert_eq!(Snapshot::parse(&m, false).unwrap().path, SNAP);
+        m["schema"] = json!(SCHEMA);
+        m["generation"] = json!("1234567890-00000000");
+        m["snapshotPath"] = json!("snapshots/../escape");
+        assert!(Snapshot::parse(&m, false).is_err());
+    }
+    #[test]
+    fn pull_preserves_pending_generation_and_upload_captures_only_its_start() {
+        let mut p = BackupProgress::default();
+        p.confirmed(None, "pull".into());
+        assert!(!p.due(20000, true));
+        p.changed(100);
+        p.confirmed(None, "pull2".into());
+        assert!(p.due(101, true));
+        assert!(!p.due(15099, false));
+        assert!(p.due(15100, false));
+        let captured = p.local_generation;
+        p.changed(100);
+        p.confirmed(Some(captured), "upload".into());
+        assert!(p.due(101, true));
+        p.confirmed(Some(p.local_generation), "upload2".into());
+        assert!(!p.due(20000, true));
+    }
     #[tokio::test]
     async fn auto_upload_off_by_default_debounced_and_no_restore_echo() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -868,13 +1242,13 @@ mod tests {
             .deleted_accounts
             .insert("test".into(), 123);
         a.persist().unwrap();
-        let at = auto.dirty.load(SeqCst);
+        let at = auto.pending();
         assert!(at > 0);
         assert!(!auto_upload(a.clone(), false).await);
-        assert_eq!(auto.dirty.load(SeqCst), at);
-        auto.dirty.store(0, SeqCst);
+        assert_eq!(auto.pending(), at);
+        auto.update(|p| p.confirmed(Some(p.local_generation), "r".into()));
         a.persist().unwrap();
-        assert_eq!(auto.dirty.load(SeqCst), 0);
+        assert_eq!(auto.pending(), 0);
         APPLYING.set(true);
         a.library
             .write()
@@ -883,7 +1257,7 @@ mod tests {
             .insert("restored".into(), 321);
         a.persist().unwrap();
         APPLYING.set(false);
-        assert_eq!(auto.dirty.load(SeqCst), 0);
+        assert_eq!(auto.pending(), 0);
         drop(a);
         let _ = fs::remove_dir_all(root);
     }

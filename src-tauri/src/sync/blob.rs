@@ -681,9 +681,52 @@ async fn read_bounded_json<T: for<'de> Deserialize<'de>>(recv: &mut RecvStream) 
     Ok(serde_json::from_str(text)?)
 }
 
+struct TransferKey(String);
+impl TransferKey {
+    fn new(peer: EndpointId, name: &str, digest: Option<&str>, task: &str) -> Self {
+        let mut h = Sha256::new();
+        for part in [
+            peer.to_string().as_bytes(),
+            name.as_bytes(),
+            digest.unwrap_or_default().as_bytes(),
+            task.as_bytes(),
+        ] {
+            h.update(part.len().to_le_bytes());
+            h.update(part);
+        }
+        Self(format!("{:x}", h.finalize()))
+    }
+    fn part(&self, dir: &Path) -> PathBuf {
+        dir.join(format!(".{}.luma.part", self.0))
+    }
+}
+fn publish_part(part: &Path, dir: &Path, name: &str) -> SyncResult<PathBuf> {
+    for _ in 0..1024 {
+        let dest = unique_dest_path(dir, name);
+        // MoveFileW never replaces an existing file, including a name won
+        // by a different task between the existence check and this call.
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileW(src: *const u16, dst: *const u16) -> i32;
+        }
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let (src, dst) = (wide(part), wide(&dest));
+        // SAFETY: both buffers are NUL-terminated and live for the call.
+        if unsafe { MoveFileW(src.as_ptr(), dst.as_ptr()) } != 0 {
+            return Ok(dest);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(e.into());
+        }
+    }
+    Err("无法分配唯一文件名".into())
+}
+
 /// Resumable client helper that pulls a ticketed file from a trusted peer over `/lumapocket/blob/1`.
 ///
-/// - Resumes automatically from `<dest_dir>/<clean_name>.luma.part` if it already exists.
+/// - Resumes automatically from `a private, task-bound part file` if it already exists.
 /// - Resets offset to `0` automatically if existing `.luma.part` exceeds server `sizeBytes`.
 /// - Verifies full-file SHA-256 against `expected_sha256` (if provided) and the server header;
 ///   deletes `.luma.part` on hash mismatch or cancellation.
@@ -697,6 +740,34 @@ pub async fn pull_blob_from_peer<F>(
     file_name_hint: &str,
     expected_sha256: Option<&str>,
     cancel: Option<Arc<AtomicBool>>,
+    on_progress: F,
+) -> SyncResult<BlobPullResult>
+where
+    F: FnMut(BlobPullProgress),
+{
+    pull_blob_task(
+        endpoint,
+        peer_addr,
+        ticket_id,
+        dest_dir,
+        file_name_hint,
+        expected_sha256,
+        cancel,
+        ticket_id,
+        on_progress,
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn pull_blob_task<F>(
+    endpoint: &Endpoint,
+    peer_addr: EndpointAddr,
+    ticket_id: &str,
+    dest_dir: &Path,
+    file_name_hint: &str,
+    expected_sha256: Option<&str>,
+    cancel: Option<Arc<AtomicBool>>,
+    task_id: &str,
     mut on_progress: F,
 ) -> SyncResult<BlobPullResult>
 where
@@ -706,7 +777,8 @@ where
     reject_link(dest_dir)?;
 
     let clean_name = sanitize_received_filename(file_name_hint);
-    let part_path = dest_dir.join(format!("{clean_name}.luma.part"));
+    let part_path =
+        TransferKey::new(peer_addr.id, &clean_name, expected_sha256, task_id).part(dest_dir);
     if part_path.exists() {
         reject_link(&part_path)?;
     }
@@ -925,8 +997,7 @@ where
             percent: 100.0,
         });
 
-        let saved_path = unique_dest_path(dest_dir, &final_name);
-        fs::rename(&part_path, &saved_path)?;
+        let saved_path = publish_part(&part_path, dest_dir, &final_name)?;
         let saved_file_name = saved_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1165,7 +1236,13 @@ mod tests {
 
         // 6. Resumed transfer from offset > 0 (pre-populate first 100 KiB in .luma.part)!
         let resume_offset = 100 * 1024usize;
-        let part_resume = dst_dir.join("resumed-video.mp4.luma.part");
+        let part_resume = TransferKey::new(
+            host_addr.id,
+            "resumed-video.mp4",
+            Some(&expected_sha),
+            &ticket_for_b.ticket_id,
+        )
+        .part(&dst_dir);
         fs::write(&part_resume, &payload[..resume_offset])?;
         let resume_res = pull_blob_from_peer(
             node_b.endpoint(),
@@ -1185,7 +1262,13 @@ mod tests {
         assert!(!part_resume.exists());
 
         // 7. Oversized stale .luma.part automatically resets offset to 0 and succeeds!
-        let oversized_part = dst_dir.join("reset-video.mp4.luma.part");
+        let oversized_part = TransferKey::new(
+            host_addr.id,
+            "reset-video.mp4",
+            Some(&expected_sha),
+            &ticket_for_b.ticket_id,
+        )
+        .part(&dst_dir);
         fs::write(&oversized_part, vec![0xEEu8; payload.len() + 4096])?;
         let reset_res = pull_blob_from_peer(
             node_b.endpoint(),
@@ -1217,6 +1300,36 @@ mod tests {
         assert_eq!(dedup_res.file_name, "demo-video (1).mp4");
         assert_eq!(fs::read(&dedup_res.saved_path)?, payload);
 
+        let second = base_dir.join("second.bin");
+        fs::write(&second, b"distinct")?;
+        let other = store.mint_ticket(&node_b.node_id().to_string(), &second)?;
+        let (a, b) = tokio::try_join!(
+            pull_blob_task(
+                node_b.endpoint(),
+                host_addr.clone(),
+                &ticket_for_b.ticket_id,
+                &dst_dir,
+                "same.bin",
+                Some(&expected_sha),
+                None,
+                "a",
+                |_| {}
+            ),
+            pull_blob_task(
+                node_b.endpoint(),
+                host_addr.clone(),
+                &other.ticket_id,
+                &dst_dir,
+                "same.bin",
+                Some(&other.sha256),
+                None,
+                "b",
+                |_| {}
+            )
+        )?;
+        assert_ne!(a.saved_path, b.saved_path);
+        assert_eq!(fs::read(a.saved_path)?, payload);
+        assert_eq!(fs::read(b.saved_path)?, b"distinct");
         node_c.shutdown().await;
         node_b.shutdown().await;
         node_a.shutdown().await;

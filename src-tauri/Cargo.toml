@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "3.6.1"
+version = "3.6.2"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"

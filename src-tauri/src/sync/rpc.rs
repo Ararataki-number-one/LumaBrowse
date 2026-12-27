@@ -33,7 +33,7 @@ use crate::plugins::{
     transfers::{self, DirectDownloadInput},
 };
 use crate::sync::SyncEventEmitter;
-use crate::sync::blob::{pull_blob_from_peer, sanitize_received_filename};
+use crate::sync::blob::{pull_blob_task, sanitize_received_filename};
 use crate::sync::manager::InboxItem;
 use crate::sync::node::{RpcMethodHandler, RpcRequest, RpcResponse, SyncNode};
 use crate::sync::payload::{
@@ -243,8 +243,15 @@ pub fn apply_cookies_to_profile(
     profile_id: u32,
     items: &[CookieItem],
 ) -> Result<usize, String> {
+    receive_cookies(state, profile_id, items).map(|r| r.count())
+}
+fn receive_cookies(
+    state: &AppState,
+    profile_id: u32,
+    items: &[CookieItem],
+) -> Result<cookies::Received, String> {
     if items.is_empty() {
-        return Ok(0);
+        return Ok(Default::default());
     }
     let cdp_port = state
         .sessions
@@ -252,10 +259,15 @@ pub fn apply_cookies_to_profile(
         .ok()
         .and_then(|s| s.get(&profile_id).and_then(|b| b.cdp_port));
     if let Some(port) = cdp_port {
-        cdp::set_cookies(port, items).map_err(|e| e.to_string())
+        let _guard = cookies::lock_queues(std::iter::once(profile_id));
+        cdp::set_cookies(port, items)
+            .map(|accepted| cookies::Received {
+                accepted,
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())
     } else {
-        cookies::stage_pending(&state.data_dir, profile_id, items).map_err(|e| e.to_string())?;
-        Ok(items.len())
+        cookies::stage_pending(&state.data_dir, profile_id, items).map_err(|e| e.to_string())
     }
 }
 
@@ -707,7 +719,7 @@ fn handle_env_push(
         Err(e) => return RpcResponse::err(id, "invalid_params", e),
     };
 
-    let (summary, cookie_items) = {
+    let (mut summary, cookie_items) = {
         let Ok(mut lib) = state.library.write() else {
             return RpcResponse::err(id, "internal_error", "library lock poisoned");
         };
@@ -728,9 +740,12 @@ fn handle_env_push(
         }
     };
 
-    if let Err(e) = apply_cookies_to_profile(state, summary.profile_id, &cookie_items) {
-        return RpcResponse::err(id, "cookie_apply_failed", e);
-    }
+    let mut received = match receive_cookies(state, summary.profile_id, &cookie_items) {
+        Ok(n) => n,
+        Err(e) => return RpcResponse::err(id, "cookie_apply_failed", e),
+    };
+    received.skipped += payload.cookies.len().saturating_sub(cookie_items.len());
+    summary.total_cookies = received.count();
 
     if let Err(e) = state.persist() {
         return RpcResponse::err(id, "persist_failed", e.to_string());
@@ -752,7 +767,10 @@ fn handle_env_push(
     emit_sync_updated(emitter, "sync_env_push");
 
     match serde_json::to_value(summary) {
-        Ok(val) => RpcResponse::ok(id, val),
+        Ok(mut val) => {
+            val["cookieDelivery"] = json!(received);
+            RpcResponse::ok(id, val)
+        }
         Err(e) => RpcResponse::err(id, "serialize_error", e.to_string()),
     }
 }
@@ -1281,7 +1299,7 @@ fn handle_file_offer(
         let emitter_prog = emitter_bg.clone();
         let task_id_prog = task_id_bg.clone();
 
-        let res = pull_blob_from_peer(
+        let res = pull_blob_task(
             node.endpoint(),
             peer_addr,
             &ticket_id,
@@ -1289,6 +1307,7 @@ fn handle_file_offer(
             &saved_name_bg,
             Some(&expected_sha256),
             Some(cancel.clone()),
+            &task_id_bg,
             |prog| {
                 let speed_text = transfers::format_speed(prog.speed_bytes_per_sec);
                 let eta_text =

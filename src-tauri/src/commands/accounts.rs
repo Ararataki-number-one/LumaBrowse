@@ -138,7 +138,7 @@ pub fn copy_account_password(state: State<'_, Arc<AppState>>, id: String) -> Res
         }
         acc.password.clone()
     };
-    win32_layout::set_clipboard_text(&password).map_err(err)
+    win32_layout::set_sensitive_clipboard(&password).map_err(err)
 }
 
 #[tauri::command]
@@ -189,7 +189,7 @@ pub fn copy_account_totp(
     id: String,
 ) -> Result<TotpPreview, String> {
     let preview = preview_account_totp(state, id)?;
-    win32_layout::set_clipboard_text(&preview.code).map_err(err)?;
+    win32_layout::set_sensitive_clipboard(&preview.code).map_err(err)?;
     Ok(preview)
 }
 

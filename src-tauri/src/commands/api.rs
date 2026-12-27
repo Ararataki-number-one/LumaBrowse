@@ -41,7 +41,7 @@ pub fn copy_control_api_token(state: State<'_, Arc<AppState>>) -> Result<(), Str
     if token.is_empty() {
         return Err("尚未生成本地 API Token，请先启用本地控制 API".into());
     }
-    win32_layout::set_clipboard_text(&token).map_err(err)
+    win32_layout::set_sensitive_clipboard(&token).map_err(err)
 }
 
 #[tauri::command]

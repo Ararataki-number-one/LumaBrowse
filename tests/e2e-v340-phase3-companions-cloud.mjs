@@ -502,18 +502,14 @@ async function main() {
     await test('cloud-sync-card').getByText('连接成功').waitFor({ timeout: 12000 });
     await click('立即加密上传');
     await test('cloud-last').waitFor({ timeout: 45000 });
-    const file = fixtureServer.objects.get('/lumapocket-sync/vault-snapshot.lpenv');
     const manifestText = fixtureServer.objects.get('/lumapocket-sync/manifest.json').toString();
     const manifest = JSON.parse(manifestText);
-    assert.deepEqual(Object.keys(manifest).sort(), [
-      'deviceName',
-      'format',
-      'schema',
-      'sizeBytes',
-      'snapshotSha256',
-      'updatedAtMs',
-    ]);
-    assert.equal(manifest.schema, 'lumapocket.cloud.v1');
+    assert.equal(manifest.schema, 'lumapocket.cloud.v2');
+    assert.match(manifest.generation, /^[0-9]{10,16}-[0-9a-f]{8}$/);
+    assert.equal(manifest.snapshotPath, 'snapshots/' + manifest.generation + '.lpenv');
+    const file = fixtureServer.objects.get('/lumapocket-sync/' + manifest.snapshotPath);
+    assert.equal(manifest.sha256, sha256Buf(file));
+    assert.equal(fixtureServer.objects.get('/lumapocket-sync/' + manifest.manifestPath).toString(), manifestText);
     assert.equal(manifest.format, 'age-v1');
     assert.equal(manifest.snapshotSha256, sha256Buf(file));
     assert.equal(manifest.sizeBytes, file.length);

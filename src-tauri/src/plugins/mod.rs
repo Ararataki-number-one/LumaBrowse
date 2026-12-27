@@ -14,6 +14,7 @@ use crate::browser::{
     cdp,
     cookies::{self, CookieItem},
 };
+use crate::core::RecoverLock;
 use crate::core::{state::AppState, vault::Result};
 use crate::network::proxy_bridge::ProxyBridge;
 use std::{
@@ -97,7 +98,7 @@ pub fn load_profile_cookies_in_memory(state: &AppState, profile_id: u32) -> Vec<
     let cdp_port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port);
     if let Some(port) = cdp_port
@@ -217,7 +218,7 @@ pub fn start_profile_proxy_bridge(
     let (raw_proxy, profile_name) = if profile_id == 0 {
         (String::new(), "本机网络（系统代理）".to_owned())
     } else {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let p = lib.get(profile_id)?;
         (p.config.proxy.clone(), p.config.name.clone())
     };
@@ -279,12 +280,12 @@ mod tests {
             let guard = TempCookieFile::from_items(&items)
                 .unwrap()
                 .expect("should create temp cookie file");
-            *path_for_closure.lock().unwrap() = guard.path().to_path_buf();
+            *path_for_closure.lock().or_recover() = guard.path().to_path_buf();
             assert!(guard.path().is_file());
             panic!("simulated panic during media download");
         }));
         assert!(res.is_err());
-        let saved_path = shared_path.lock().unwrap().clone();
+        let saved_path = shared_path.lock().or_recover().clone();
         assert!(!saved_path.as_os_str().is_empty());
         assert!(
             !saved_path.exists(),

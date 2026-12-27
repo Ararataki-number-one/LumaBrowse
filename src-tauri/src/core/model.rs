@@ -1546,10 +1546,12 @@ impl Library {
         let mut removed = 0usize;
 
         for indices in grouped.values() {
-            let best_idx = *indices
+            let Some(&best_idx) = indices
                 .iter()
                 .min_by_key(|&&idx| route_score(&self.routes[idx]))
-                .unwrap();
+            else {
+                continue;
+            };
             keep_flags[best_idx] = true;
             let winner_addr = self.routes[best_idx].address.clone();
             let mut merged_group = self.routes[best_idx].group.clone();

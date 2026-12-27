@@ -140,7 +140,7 @@ export const api = {
   pushCloud: () => tauriInvoke('cloud_sync_push_now'),
   previewCloud: () => tauriInvoke<CloudDiff>('cloud_sync_preview_pull'),
   restoreCloud: (selectedUuids: string[], includeWorkbench: boolean) =>
-    tauriInvoke('cloud_sync_pull_commit', { selectedUuids, includeWorkbench }),
+    tauriInvoke<{status?: string;restoreId?:string}>('cloud_sync_pull_commit', { selectedUuids, includeWorkbench }),
   // System & Window
   getBootstrapState: () => {
     if (typeof window !== 'undefined') {

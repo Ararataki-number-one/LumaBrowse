@@ -1,6 +1,7 @@
 //! Local isolated-browser startup dashboard (`工作台`) served safely on each profile's loopback
 //! `ProxyBridge` with per-launch CSPRNG token authentication, zero external CDN dependencies,
 //! and strict credential masking (proxy username/password NEVER enter `DashboardSnapshot`).
+use crate::core::RecoverLock;
 use crate::core::model::{Profile, Route};
 use crate::network::{address, probe::ProbeResult};
 use serde::{Deserialize, Serialize};
@@ -79,14 +80,14 @@ impl DashboardServerContext {
     }
 
     pub fn snapshot_json(&self) -> String {
-        let snap = self.snapshot.lock().unwrap().clone();
+        let snap = self.snapshot.lock().or_recover().clone();
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into())
     }
 
     pub fn run_live_probe_json(&self) -> String {
         let (probe, proxy_override) = (self.probe_fn)();
         let updated_snap = {
-            let mut snap = self.snapshot.lock().unwrap();
+            let mut snap = self.snapshot.lock().or_recover();
             if let Some((mode, masked)) = proxy_override {
                 snap.proxy_mode = mode;
                 snap.proxy_masked = masked;

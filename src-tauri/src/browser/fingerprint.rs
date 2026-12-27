@@ -7,15 +7,57 @@ use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
-fn presets() -> &'static Value {
-    static PRESETS: LazyLock<Value> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("fingerprint_presets.json")).expect("bundled presets")
-    });
-    &PRESETS
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Presets {
+    os_list: Vec<System>,
+    browser_versions: Vec<String>,
+    languages: Vec<Language>,
+    gpus: std::collections::HashMap<String, Vec<Gpu>>,
+    font_sets: std::collections::HashMap<String, Vec<String>>,
 }
-
+#[derive(Deserialize)]
+struct System {
+    id: String,
+    versions: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Language {
+    code: String,
+    chain: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Gpu {
+    vendor: String,
+    renderer: String,
+}
+const SOURCE: &str = include_str!("fingerprint_presets.json");
+fn decode_presets(raw: &str) -> Option<Presets> {
+    let p: Presets = serde_json::from_str(raw).ok()?;
+    let valid = p.os_list.iter().any(|s| s.id == "windows")
+        && !p.browser_versions.is_empty()
+        && p.os_list.iter().all(|s| {
+            !s.versions.is_empty()
+                && p.gpus.get(&s.id).is_some_and(|g| !g.is_empty())
+                && p.font_sets.get(&s.id).is_some_and(|f| !f.is_empty())
+        })
+        && [
+            "en-US", "en-GB", "de-DE", "fr-FR", "zh-CN", "ja-JP", "ko-KR",
+        ]
+        .iter()
+        .all(|lang| {
+            p.languages
+                .iter()
+                .any(|l| l.code == *lang && !l.chain.is_empty())
+        });
+    valid.then_some(p)
+}
+static PRESETS: LazyLock<Option<Presets>> = LazyLock::new(|| decode_presets(SOURCE));
+pub(crate) fn valid_presets() -> bool {
+    PRESETS.is_some()
+}
 pub fn ui_presets() -> Value {
-    presets().clone()
+    serde_json::from_str(SOURCE).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -111,12 +153,11 @@ impl Default for FingerprintConfig {
             audio: "noise".into(),
             client_rects: "noise".into(),
             fonts_mode: "custom".into(),
-            fonts: presets()["fontSets"]["windows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap().into())
-                .collect(),
+            fonts: PRESETS
+                .as_ref()
+                .and_then(|p| p.font_sets.get("windows"))
+                .cloned()
+                .unwrap_or_default(),
             media_devices: "noise".into(),
             media_microphones: 1,
             media_cameras: 1,
@@ -205,9 +246,7 @@ impl SplitMix64 {
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.next() as usize % items.len()]
     }
-    fn preset<'a>(&mut self, items: &'a Value) -> &'a Value {
-        self.pick(items.as_array().unwrap())
-    }
+
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let mut z = self.0;
@@ -264,22 +303,22 @@ impl FingerprintConfig {
             seed = new_seed();
         }
         let mut rng = SplitMix64(seed);
-        let p = presets();
-        let systems = p["osList"].as_array().unwrap();
+        let Some(p) = PRESETS.as_ref() else { return fp };
+        let systems = &p.os_list;
         let target = os.filter(|s| !s.is_empty()).unwrap_or(&fp.os);
         let system = systems
             .iter()
-            .find(|s| s["id"] == target)
+            .find(|s| s.id == target)
             .unwrap_or(&systems[0]);
-        let id = system["id"].as_str().unwrap();
+        let id = system.id.as_str();
         let all = scope == "all" || id != fp.os;
         if all || scope == "ua" {
             fp.os = id.into();
-            fp.os_version = rng.preset(&system["versions"]).as_str().unwrap().into();
+            fp.os_version = rng.pick(&system.versions).clone();
             if let Some(major) = align_kernel_major.and_then(extract_major_version) {
                 fp.browser_version = major;
             } else {
-                fp.browser_version = rng.preset(&p["browserVersions"]).as_str().unwrap().into();
+                fp.browser_version = rng.pick(&p.browser_versions).clone();
             }
             fp.user_agent_mode = "auto".into();
             fp.update_ua();
@@ -298,13 +337,9 @@ impl FingerprintConfig {
                 ("Asia/Tokyo", "ja-JP", 35.6762, 139.6503),
                 ("Asia/Seoul", "ko-KR", 37.5665, 126.978),
             ]);
-            let language = p["languages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|l| l["code"] == lang)
-                .unwrap();
-            fp.languages = serde_json::from_value(language["chain"].clone()).unwrap();
+            if let Some(l) = p.languages.iter().find(|l| l.code == lang) {
+                fp.languages = l.chain.clone();
+            }
             fp.timezone = zone.into();
             (fp.geo_latitude, fp.geo_longitude) = (lat, lon);
         }
@@ -315,21 +350,19 @@ impl FingerprintConfig {
     fn vary_device(&mut self, rng: &mut SplitMix64, scope: &str) {
         let os = self.os.as_str();
         let all = matches!(scope, "all" | "batch");
-        if all || scope == "webgl" {
-            let gpu = rng.preset(&presets()["gpus"][os]);
-            self.webgl_vendor = gpu["vendor"].as_str().unwrap().into();
-            self.webgl_renderer = gpu["renderer"].as_str().unwrap().into();
+        let Some(p) = PRESETS.as_ref() else { return };
+        if (all || scope == "webgl")
+            && let Some(options) = p.gpus.get(os).filter(|v| !v.is_empty())
+        {
+            let gpu = rng.pick(options);
+            self.webgl_vendor = gpu.vendor.clone();
+            self.webgl_renderer = gpu.renderer.clone();
         }
-        let bundled_fonts = || {
-            let fonts = serde_json::json!(self.fonts);
-            presets()["fontSets"]
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|set| set == &fonts)
-        };
-        if scope == "all" || (scope == "batch" && bundled_fonts()) {
-            self.fonts = serde_json::from_value(presets()["fontSets"][os].clone()).unwrap();
+        if (scope == "all"
+            || scope == "batch" && p.font_sets.values().any(|set| set == &self.fonts))
+            && let Some(fonts) = p.font_sets.get(os)
+        {
+            self.fonts = fonts.clone();
         }
         if all || scope == "hardware" {
             let pairs: &[(u16, u16)] = match os {
@@ -568,5 +601,15 @@ mod tests {
         fp.align_to_kernel_major("159.0.8154.108");
         assert_eq!(fp.browser_version, "159");
         assert!(fp.user_agent.contains("Chrome/159.0.0.0"));
+    }
+}
+
+#[cfg(test)]
+mod preset_validation {
+    use super::*;
+    #[test]
+    fn missing_fields_fail_closed() {
+        assert!(valid_presets());
+        assert!(decode_presets("{}").is_none());
     }
 }

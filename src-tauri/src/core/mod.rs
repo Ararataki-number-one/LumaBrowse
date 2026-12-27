@@ -65,22 +65,12 @@ mod tests {
                 }
                 let compact: String = code.split_whitespace().collect();
                 assert!(
-                    !compact.contains(".unwrap()"),
+                    !compact.contains(".unwrap()") && !compact.contains(".expect("),
                     "unchecked unwrap in {}",
                     path.display()
                 );
             }
         }
-        for name in [
-            "sync",
-            "commands",
-            "network/proxy_bridge.rs",
-            "automation/control_api.rs",
-            "plugins/transfers.rs",
-            "updater/mod.rs",
-            "core/state.rs",
-        ] {
-            check(&Path::new("src").join(name));
-        }
+        check(Path::new("src"));
     }
 }

@@ -61,26 +61,202 @@ struct RawSecretsProjection {
     prefs: RawPrefsSecrets,
 }
 
+#[derive(Debug)]
+pub struct NeedsRecovery;
+impl std::fmt::Display for NeedsRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("database recovery required")
+    }
+}
+impl std::error::Error for NeedsRecovery {}
 pub struct Storage {
     dir: PathBuf,
     db: Database,
+}
+
+const RESTORE: &str = "cloud_restore";
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreJournal {
+    restore_id: String,
+    status: String,
+    before: Vec<(String, Option<String>)>,
+}
+pub(crate) struct RestorePlan {
+    pub id: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+impl Storage {
+    fn journal(&self) -> Result<Option<RestoreJournal>> {
+        let tx = self.db.begin_read()?;
+        let table = tx.open_table(STATE_TABLE)?;
+        table
+            .get(RESTORE)?
+            .map(|v| Ok(serde_json::from_slice(v.value())?))
+            .transpose()
+    }
+    fn checkpoint(&self, j: &RestoreJournal) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        tx.open_table(STATE_TABLE)?
+            .insert(RESTORE, serde_json::to_vec(j)?.as_slice())?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(crate) fn restore_status(&self) -> Result<Option<Value>> {
+        Ok(self
+            .journal()?
+            .map(|j| serde_json::json!({"restoreId":j.restore_id,"status":j.status})))
+    }
+    pub(crate) fn mark_partial(&self, id: &str) -> Result<()> {
+        if let Some(mut j) = self.journal()?
+            && j.restore_id == id
+            && j.status == "Committed"
+        {
+            j.status = "Partial".into();
+            self.checkpoint(&j)?;
+        }
+        Ok(())
+    }
+    fn recover_restore(&self) -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let Some(mut journal) = self.journal()? else {
+            return Ok(());
+        };
+        if journal.status != "RetryRequired" {
+            return Ok(());
+        }
+        for (name, old) in journal.before.iter().rev() {
+            let path = self.dir.join(name);
+            if !matches!(
+                name.as_str(),
+                "public_snapshot.json"
+                    | "quota_pool.dpapi"
+                    | "workbench_state.json"
+                    | "workbench_sync_state.json"
+            ) && !name
+                .strip_prefix("pending_cookies/")
+                .and_then(|s| s.strip_suffix(".dpapi"))
+                .is_some_and(|s| s.parse::<u32>().is_ok())
+            {
+                return Err("invalid restore journal".into());
+            }
+            match old {
+                Some(encoded) => {
+                    let bytes = STANDARD.decode(encoded)?;
+                    if fs::read(&path).ok().as_ref() != Some(&bytes) {
+                        atomic_write(&path, &bytes)?;
+                    }
+                }
+                None => match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                },
+            }
+        }
+        journal.before.clear();
+        journal.status = "RolledBack".into();
+        self.checkpoint(&journal)
+    }
+    /// File before-images are durable before the first replacement. Library
+    /// and the final status share a single redb commit, including on restart.
+    pub(crate) fn commit_restore(
+        &self,
+        lib: &Library,
+        mut plan: RestorePlan,
+        fault: Option<(usize, bool)>,
+    ) -> Result<&'static str> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        self.recover_restore()?;
+        let bytes = Self::library_bytes(lib)?;
+        plan.files.push((
+            "public_snapshot.json".into(),
+            serde_json::to_vec_pretty(&lib.public_snapshot())?,
+        ));
+        let mut journal = RestoreJournal {
+            restore_id: plan.id,
+            status: "RetryRequired".into(),
+            before: vec![],
+        };
+        for (name, _) in &plan.files {
+            let old = match fs::read(self.dir.join(name)) {
+                Ok(b) => Some(STANDARD.encode(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            journal.before.push((name.clone(), old));
+        }
+        self.checkpoint(&journal)?;
+        let commit = (|| -> Result<()> {
+            for (i, (name, data)) in plan.files.iter().enumerate() {
+                atomic_write(&self.dir.join(name), data)?;
+                if fault.is_some_and(|(at, _)| at == i) {
+                    return Err("restore interrupted".into());
+                }
+            }
+            let tx = self.db.begin_write()?;
+            journal.status = "Committed".into();
+            journal.before.clear();
+            {
+                let mut table = tx.open_table(STATE_TABLE)?;
+                table.insert(KEY_LIBRARY, bytes.as_slice())?;
+                table.insert(RESTORE, serde_json::to_vec(&journal)?.as_slice())?;
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if commit.is_ok() {
+            return Ok("Committed");
+        }
+        #[cfg(test)]
+        if matches!(fault, Some((_, true))) {
+            return Ok("RetryRequired");
+        }
+        if self.recover_restore().is_err() {
+            return Ok("RetryRequired");
+        }
+        Ok(
+            if self.journal()?.is_some_and(|j| j.status == "Committed") {
+                "Committed"
+            } else {
+                "RolledBack"
+            },
+        )
+    }
 }
 
 impl Storage {
     pub fn open(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;
         let db_path = dir.join("lumabrowse.redb");
-        let db = Database::create(&db_path)?;
+        let existing = db_path.try_exists()?;
+        let db = if existing {
+            if fs::metadata(&db_path)?.len() == 0 {
+                return Err(NeedsRecovery.into());
+            }
+            Database::open(&db_path)?
+        } else {
+            Database::create(&db_path)?
+        };
+        if existing {
+            let tx = db.begin_read()?;
+            let table = tx.open_table(STATE_TABLE).map_err(|_| NeedsRecovery)?;
+            if table.get(KEY_LIBRARY)?.is_none() {
+                return Err(NeedsRecovery.into());
+            }
+        }
         // Ensure table exists inside an initial write transaction.
         let write_txn = db.begin_write()?;
         {
             let _ = write_txn.open_table(STATE_TABLE)?;
         }
         write_txn.commit()?;
-        Ok(Self {
+        let storage = Self {
             dir: dir.to_path_buf(),
             db,
-        })
+        };
+        storage.recover_restore()?;
+        Ok(storage)
     }
 
     pub fn dir(&self) -> &Path {
@@ -187,7 +363,7 @@ impl Storage {
         Ok(seeded)
     }
 
-    pub fn save_library(&self, lib: &Library) -> Result<()> {
+    fn library_bytes(lib: &Library) -> Result<Vec<u8>> {
         let mut encrypted = lib.clone();
         // Only this private copy is transformed. The single vault cache uses
         // digests as keys, never credentials or whole JSON snapshots.
@@ -211,7 +387,10 @@ impl Storage {
             protect(&mut a.password, vault::protect_string)?;
             protect(&mut a.totp_secret, vault::protect_string)?;
         }
-        let bytes = serde_json::to_vec(&encrypted)?;
+        Ok(serde_json::to_vec(&encrypted)?)
+    }
+    pub fn save_library(&self, lib: &Library) -> Result<()> {
+        let bytes = Self::library_bytes(lib)?;
 
         let write_txn = self.db.begin_write()?;
         {
@@ -741,6 +920,56 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn restore_failure_and_restart_replay_before_images() -> Result<()> {
+        for fail in 0..5 {
+            let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            for name in ["live", "restart"] {
+                let root = base.join(name);
+                let store = Storage::open(&root)?;
+                let mut next = store.load_library()?;
+                let old = next.profiles[0].config.name.clone();
+                next.profiles[0].config.name = "after".into();
+                let files = [
+                    "pending_cookies/1.dpapi",
+                    "workbench_state.json",
+                    "workbench_sync_state.json",
+                    "quota_pool.dpapi",
+                ];
+                for path in files {
+                    atomic_write(&root.join(path), b"before")?;
+                }
+                let plan = || RestorePlan {
+                    id: "test".into(),
+                    files: files
+                        .iter()
+                        .map(|p| (p.to_string(), b"after".to_vec()))
+                        .collect(),
+                };
+                let status =
+                    store.commit_restore(&next, plan(), Some((fail, name == "restart")))?;
+                assert_eq!(
+                    status,
+                    if name == "live" {
+                        "RolledBack"
+                    } else {
+                        "RetryRequired"
+                    }
+                );
+                drop(store);
+                let store = Storage::open(&root)?;
+                assert_eq!(store.load_library()?.profiles[0].config.name, old);
+                assert_eq!(store.restore_status()?.unwrap()["status"], "RolledBack");
+                for path in files {
+                    assert_eq!(fs::read(root.join(path))?, b"before");
+                }
+                assert_eq!(store.commit_restore(&next, plan(), None)?, "Committed");
+                assert_eq!(store.load_library()?.profiles[0].config.name, "after");
+            }
+            let _ = fs::remove_dir_all(base);
+        }
+        Ok(())
+    }
     #[test]
     fn redb_dpapi_persistence_and_v12_migration() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("luma-v2-redb-{}", now()));

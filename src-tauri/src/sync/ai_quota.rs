@@ -27,14 +27,15 @@ const IO: &str = "无法安全存取账号池";
 const NETWORK: &str = "服务暂时不可用";
 #[derive(Default)]
 pub struct Radar {
-    pool: Arc<Mutex<Pool>>,
+    recovering: Mutex<std::collections::HashSet<String>>,
+    pub(super) pool: Arc<Mutex<Pool>>,
     listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
     manage: tokio::sync::Mutex<()>,
     probing: tokio::sync::Mutex<()>,
     emit: Mutex<Option<SyncEventEmitter>>,
 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Pool {
+pub(super) struct Pool {
     #[serde(skip)]
     pending: u32,
     #[serde(skip)]
@@ -73,6 +74,10 @@ impl Default for Pool {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct AiAccountEntry {
+    #[serde(skip)]
+    generation: u64,
+    #[serde(default)]
+    recovery: bool,
     #[serde(default, rename = "modelFilter")]
     model_filter: String,
     #[serde(default)]
@@ -119,6 +124,7 @@ impl AiAccountEntry {
     }
     fn revive(&mut self) -> bool {
         if self.status == "cooldown" && self.cooldown <= now_ms() {
+            self.recovery = true;
             self.cooldown = 0;
             self.reset = 0;
             self.status = "ready".into();
@@ -132,8 +138,10 @@ impl AiAccountEntry {
     }
     fn cool(&mut self, until: i64) {
         self.status = "cooldown".into();
-        self.cooldown = until;
-        self.reset = until
+        self.cooldown = self.cooldown.max(until);
+        self.reset = self.cooldown;
+        self.recovery = true;
+        self.generation = self.generation.saturating_add(1);
     }
     fn masked(&self) -> String {
         if self.key.is_empty() {
@@ -209,6 +217,9 @@ fn base(provider: &str, custom: &str) -> Result<String> {
         .into())
 }
 fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
+    account_for(&state.library.read().or_recover(), p)
+}
+fn account_for(lib: &crate::core::model::Library, p: &Value) -> Result<AiAccountEntry> {
     let text = |k: &str| p[k].as_str().unwrap_or_default();
     let name = safe_label(text("name"))?;
     let group = safe_label(text("group"))?;
@@ -217,7 +228,6 @@ fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
     let web = text("mode") == "browser_profile";
     let (endpoint, profile, uuid) = if web {
         let id = u32::try_from(p["profileId"].as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?;
-        let lib = state.library.read().or_recover();
         let window = lib.get(id).map_err(|_| INVALID)?;
         if window.archived
             || window.trashed != 0
@@ -252,6 +262,8 @@ fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
         model_filter: filter,
         usage: Usage::default(),
         retry_until: 0,
+        generation: 0,
+        recovery: false,
         id: uuid::Uuid::new_v4().to_string(),
         name,
         group,
@@ -315,10 +327,13 @@ impl Drop for Pool {
 }
 
 impl Pool {
-    fn save(&mut self, root: &std::path::Path) -> Result<()> {
+    pub(super) fn encoded(&self) -> Result<Vec<u8>> {
         let data = Zeroizing::new(serde_json::to_string(self).map_err(|_| IO)?);
         let secret = vault::protect_string(&data).map_err(|_| IO)?;
-        atomic_write(&root.join(STORE), secret.as_bytes()).map_err(|_| IO)?;
+        Ok(secret.into_bytes())
+    }
+    fn save(&mut self, root: &std::path::Path) -> Result<()> {
+        atomic_write(&root.join(STORE), &self.encoded()?).map_err(|_| IO)?;
         self.pending = 0;
         Ok(())
     }
@@ -816,7 +831,8 @@ fn rate(a: &mut AiAccountEntry, h: &reqwest::header::HeaderMap) {
                     a.reset
                 } else {
                     now_ms() + 300000
-                })
+                });
+                a.retry_until = a.retry_until.max(a.cooldown);
             }
         }
     }
@@ -863,7 +879,7 @@ fn failure(
             }
         }
         a.cool(until_ms);
-        a.retry_until = until_ms;
+        a.retry_until = a.retry_until.max(until_ms);
         "HTTP 429 限流自动切换"
     } else if status == 401 {
         a.status = "error".into();
@@ -1010,6 +1026,73 @@ async fn probe(http: &reqwest::Client, a: &mut AiAccountEntry) -> Result<()> {
     }
     Ok(())
 }
+/// Only health fields cross the asynchronous boundary. Never replace usage,
+/// credentials, filters, or manual configuration with a stale request copy.
+struct AccountOutcome<'a> {
+    observed: &'a AiAccountEntry,
+    probe: bool,
+}
+impl AccountOutcome<'_> {
+    fn merge(self, current: &mut AiAccountEntry) {
+        let a = self.observed;
+        let stale = current.generation != a.generation;
+        current.retry_until = current.retry_until.max(a.retry_until);
+        current.recovery |= a.recovery;
+        let auth = |a: &AiAccountEntry| a.error.starts_with("HTTP 401");
+        if !auth(a)
+            && (stale || !self.probe)
+            && (auth(current) || current.status == "exhausted" && a.status != "exhausted")
+        {
+            return;
+        }
+        if stale && !auth(a) && a.status != "exhausted" && a.status != "cooldown" {
+            return;
+        }
+        if current.cooldown > now_ms()
+            && !matches!(a.status.as_str(), "cooldown" | "exhausted")
+            && !auth(a)
+        {
+            return;
+        }
+        current.generation = current.generation.saturating_add(1);
+        current.checked = current.checked.max(a.checked);
+        current.status.clone_from(&a.status);
+        current.error.clone_from(&a.error);
+        current.remaining = a.remaining;
+        current.balance.clone_from(&a.balance);
+        current.cooldown = if a.status == "cooldown" {
+            current.cooldown.max(a.cooldown).max(current.retry_until)
+        } else {
+            0
+        };
+        current.reset = a.reset.max(current.cooldown).max(current.retry_until);
+        if self.probe && a.ready() {
+            current.retry_until = 0;
+            current.recovery = false;
+        }
+    }
+}
+struct RecoveryLease<'a> {
+    radar: &'a Radar,
+    id: String,
+}
+impl Drop for RecoveryLease<'_> {
+    fn drop(&mut self) {
+        self.radar.recovering.lock().or_recover().remove(&self.id);
+    }
+}
+impl Radar {
+    fn claim(&self, id: &str) -> Option<RecoveryLease<'_>> {
+        self.recovering
+            .lock()
+            .or_recover()
+            .insert(id.to_owned())
+            .then(|| RecoveryLease {
+                radar: self,
+                id: id.into(),
+            })
+    }
+}
 async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
     let radar = &state.sync.ai;
     let _lock = radar.probing.try_lock().map_err(|_| "正在检测")?;
@@ -1033,36 +1116,34 @@ async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
         return Ok(());
     }
     let http = client()?;
-    let results: Vec<_> = stream::iter(batch)
-        .map(|mut a| {
-            let http = http.clone();
-            async move {
-                let checked = a.checked;
-                if let Err(e) = timeout(Duration::from_secs(15), probe(&http, &mut a))
-                    .await
-                    .unwrap_or(Err(NETWORK))
-                {
-                    a.status = "error".into();
-                    a.error = e.into();
-                }
-                a.checked = now_ms();
-                (a, checked)
-            }
-        })
-        .buffer_unordered(4)
-        .collect()
-        .await;
-    radar.change(state, "quota_updated", |p| {
-        for (mut a, old) in results {
-            if let Some(saved) = p
-                .accounts
-                .iter_mut()
-                .find(|x| x.id == a.id && x.checked == old && x.cooldown <= now_ms())
+    let results: Vec<_> = stream::iter(batch.into_iter().filter_map(|mut a| {
+        let lease = radar.claim(&a.id)?;
+        let http = http.clone();
+        Some(async move {
+            let generation = a.generation;
+            if let Err(e) = timeout(Duration::from_secs(15), probe(&http, &mut a))
+                .await
+                .unwrap_or(Err(NETWORK))
             {
-                a.enabled = saved.enabled;
-                a.usage = saved.usage.clone();
-                a.model_filter = saved.model_filter.clone();
-                *saved = a
+                a.status = "error".into();
+                a.error = e.into();
+            }
+            a.checked = now_ms();
+            a.generation = generation;
+            (a, lease)
+        })
+    }))
+    .buffer_unordered(4)
+    .collect()
+    .await;
+    radar.change(state, "quota_updated", |p| {
+        for (a, _lease) in results {
+            if let Some(saved) = p.accounts.iter_mut().find(|x| x.id == a.id) {
+                AccountOutcome {
+                    observed: &a,
+                    probe: true,
+                }
+                .merge(saved)
             }
         }
         Ok(())
@@ -1227,10 +1308,18 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             .or_recover()
             .accounts
             .iter()
-            .any(|x| x.id == a.id && x.ready())
+            .any(|x| x.id == a.id && x.ready() && (x.generation == a.generation || !x.recovery))
         {
             continue;
         }
+        let _lease = if a.recovery || a.retry_until > 0 {
+            let Some(lease) = radar.claim(&a.id) else {
+                continue;
+            };
+            Some(lease)
+        } else {
+            None
+        };
         let target = match a.provider.as_str() {
             "openrouter" => format!("/api{path}"),
             "gemini" => format!("/v1beta/openai{}", path.trim_start_matches("/v1")),
@@ -1244,9 +1333,9 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                 .header("content-type", "application/json")
                 .body(bytes.clone())
         }
-        let start = std::time::Instant::now();
+        let mut meter = RequestMeter::new(state.clone(), a.id.clone(), previous.is_some());
         let sent = rq.send().await;
-        record_attempt(&state, &a.id, previous.is_some(), start);
+        meter.header_ms = Some(meter.elapsed_ms());
         let Ok(resp) = sent else {
             let _ = radar.change(&state, "quota_updated", |p| {
                 let x = p
@@ -1254,6 +1343,10 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                     .iter_mut()
                     .find(|x| x.id == a.id && x.ready())
                     .ok_or(INVALID)?;
+                if x.generation != a.generation {
+                    return Ok(());
+                }
+                x.generation = x.generation.saturating_add(1);
                 x.error = NETWORK.into();
                 x.status = "error".into();
                 x.checked = now_ms();
@@ -1261,6 +1354,7 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             });
             return denied(502);
         };
+        meter.phase = Phase::HeadersReceived;
         let status = resp.status();
         let h = resp.headers().clone();
         if status.is_redirection() {
@@ -1278,7 +1372,11 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                 return denied(502);
             };
             let parsed = serde_json::from_slice::<Value>(&buf).unwrap_or_default();
+            meter.usage.read(&parsed);
+            meter.finish(true);
+            let generation = a.generation;
             if let Some(reason) = failure(&mut a, status.as_u16(), &h, &parsed) {
+                a.generation = generation;
                 last = if status.is_success() {
                     429
                 } else {
@@ -1288,10 +1386,11 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                 if radar
                     .change(&state, "quota_updated", |p| {
                         let old = p.accounts.iter_mut().find(|x| x.id == id).ok_or(INVALID)?;
-                        a.enabled = old.enabled;
-                        a.usage = old.usage.clone();
-                        a.model_filter = old.model_filter.clone();
-                        *old = a;
+                        AccountOutcome {
+                            observed: &a,
+                            probe: false,
+                        }
+                        .merge(old);
                         Ok(())
                     })
                     .is_err()
@@ -1324,9 +1423,7 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                     status.as_u16()
                 });
             }
-            let mut counter = TokenCounter::default();
-            counter.read(&parsed);
-            record_tokens(&state, &a.id, counter.tokens());
+
             non_stream = Some(buf)
         }
         let kind = if previous.is_some() {
@@ -1340,6 +1437,12 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
                 .iter_mut()
                 .find(|x| x.id == a.id && x.ready())
                 .ok_or(INVALID)?;
+            if old.generation != a.generation {
+                return Ok(());
+            }
+            old.generation = old.generation.saturating_add(1);
+            old.retry_until = 0;
+            old.recovery = false;
             old.checked = now_ms();
             old.error.clear();
             rate(old, &h);
@@ -1353,17 +1456,28 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
         if let Some(data) = non_stream {
             return reply(status.as_u16(), data);
         }
-        let mut meter = TokenCounter::default();
+        meter.phase = Phase::Streaming;
         let Some(response) = stream_response else {
             return denied(502);
         };
-        let stream = response.bytes_stream().map(move |chunk| {
-            if let Ok(ref bytes) = chunk {
-                record_tokens(&state, &a.id, meter.feed(bytes))
+        let mut upstream = response.bytes_stream();
+        let stream = stream::poll_fn(move |cx| {
+            use std::task::Poll;
+            match upstream.poll_next_unpin(cx) {
+                Poll::Ready(Some(Ok(bytes))) => {
+                    meter.usage.feed(&bytes);
+                    Poll::Ready(Some(Ok(Frame::data(bytes))))
+                }
+                Poll::Ready(Some(Err(_))) => {
+                    meter.finish(false);
+                    Poll::Ready(Some(Err(std::io::Error::other("stream ended"))))
+                }
+                Poll::Ready(None) => {
+                    meter.finish(true);
+                    Poll::Ready(None)
+                }
+                Poll::Pending => Poll::Pending,
             }
-            chunk
-                .map(Frame::data)
-                .map_err(|_| std::io::Error::other("stream ended"))
         });
         return Response::builder()
             .status(status)
@@ -1408,7 +1522,12 @@ async fn serve(state: Weak<AppState>, listener: TcpListener) {
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct Usage {
+    completed: u64,
+    interrupted: u64,
+    unreported: u64,
+    previous: Option<Box<Usage>>,
     day: i32,
     requests: u64,
     failovers: u64,
@@ -1422,7 +1541,10 @@ fn day() -> i32 {
 impl Usage {
     fn rollover(&mut self, today: i32) {
         if self.day != today {
+            self.previous = None;
+            let old = std::mem::take(self);
             *self = Self {
+                previous: (old.day != 0).then(|| Box::new(old)),
                 day: today,
                 ..Self::default()
             }
@@ -1466,6 +1588,9 @@ fn clean_filter(value: &str) -> Result<String> {
 }
 #[derive(Default)]
 struct TokenCounter {
+    event: Vec<u8>,
+    reported: bool,
+    discard_event: bool,
     line: Vec<u8>,
     oversized: bool,
     input: u64,
@@ -1478,6 +1603,7 @@ impl TokenCounter {
             let Some(map) = usage.as_object() else {
                 continue;
             };
+            self.reported = true;
             let count = |a: &str, b: &str| {
                 map.get(a)
                     .or_else(|| map.get(b))
@@ -1496,11 +1622,29 @@ impl TokenCounter {
         let before = self.tokens();
         for b in chunk {
             if *b == b'\n' {
-                if !self.oversized
-                    && let Some(payload) = self.line.strip_prefix(b"data:")
-                    && let Ok(value) = serde_json::from_slice::<Value>(payload)
+                let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+                if self.oversized {
+                    self.discard_event = true;
+                } else if line.is_empty() {
+                    self.event.clear();
+                    self.discard_event = false;
+                } else if !self.discard_event
+                    && let Some(data) = line.strip_prefix(b"data:")
                 {
-                    self.read(&value)
+                    if self.event.len() + data.len() + 1 > 256 * 1024 {
+                        self.discard_event = true;
+                    } else {
+                        if !self.event.is_empty() {
+                            self.event.push(b'\n');
+                        }
+                        self.event
+                            .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                        // Some providers omit the blank separator between complete JSON lines.
+                        if let Ok(v) = serde_json::from_slice(&self.event) {
+                            self.read(&v);
+                            self.event.clear();
+                        }
+                    }
                 }
                 self.line.clear();
                 self.oversized = false;
@@ -1513,6 +1657,112 @@ impl TokenCounter {
         self.tokens().saturating_sub(before)
     }
 }
+#[derive(PartialEq)]
+enum Phase {
+    Started,
+    HeadersReceived,
+    Streaming,
+    Completed,
+    Interrupted,
+}
+struct RequestMeter {
+    state: Arc<AppState>,
+    account: String,
+    phase: Phase,
+    usage: TokenCounter,
+    started_day: i32,
+    header_ms: Option<u64>,
+    start: std::time::Instant,
+    failover: bool,
+}
+impl RequestMeter {
+    fn new(state: Arc<AppState>, account: String, failover: bool) -> Self {
+        Self {
+            state,
+            account,
+            phase: Phase::Started,
+            usage: TokenCounter::default(),
+            started_day: day(),
+            header_ms: None,
+            start: std::time::Instant::now(),
+            failover,
+        }
+    }
+    fn elapsed_ms(&self) -> u64 {
+        self.start.elapsed().as_millis().clamp(1, u32::MAX as u128) as u64
+    }
+    fn finish(&mut self, complete: bool) {
+        if matches!(self.phase, Phase::Completed | Phase::Interrupted) {
+            return;
+        }
+        self.phase = if complete {
+            Phase::Completed
+        } else {
+            Phase::Interrupted
+        };
+        let _ = self
+            .state
+            .sync
+            .ai
+            .metrics(&self.state, "quota_updated", |p| {
+                let a = p
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == self.account)
+                    .ok_or(INVALID)?;
+                for (u, global) in [(&mut p.usage, true), (&mut a.usage, false)] {
+                    u.record(self, global);
+                }
+                Ok(())
+            });
+    }
+}
+impl Drop for RequestMeter {
+    fn drop(&mut self) {
+        self.finish(false)
+    }
+}
+impl Usage {
+    // Late completions are attributed to the request start date, never
+    // incrementing today's counters with yesterday's tokens.
+    fn record(&mut self, m: &RequestMeter, global: bool) {
+        if self.day != m.started_day {
+            let old = self.previous.get_or_insert_with(|| {
+                Box::new(Usage {
+                    day: m.started_day,
+                    ..Default::default()
+                })
+            });
+            if old.day != m.started_day {
+                **old = Usage {
+                    day: m.started_day,
+                    ..Default::default()
+                };
+            }
+            old.record(m, global);
+            return;
+        }
+        if !global || !m.failover {
+            self.requests = self.requests.saturating_add(1);
+        }
+        if m.failover {
+            self.failovers = self.failovers.saturating_add(1);
+        }
+        self.latency_sum = self
+            .latency_sum
+            .saturating_add(m.header_ms.unwrap_or_else(|| m.elapsed_ms()));
+        self.tokens = self.tokens.saturating_add(m.usage.tokens());
+        if m.phase == Phase::Completed {
+            self.completed = self.completed.saturating_add(1)
+        } else {
+            self.interrupted = self.interrupted.saturating_add(1)
+        }
+        if !m.usage.reported {
+            self.unreported = self.unreported.saturating_add(1)
+        }
+    }
+}
+#[cfg(test)]
 fn record_attempt(state: &AppState, id: &str, failover: bool, start: std::time::Instant) {
     let ms = start.elapsed().as_millis().clamp(1, u32::MAX as u128) as u64;
     let _ = state.sync.ai.metrics(state, "quota_updated", |p| {
@@ -1528,6 +1778,7 @@ fn record_attempt(state: &AppState, id: &str, failover: bool, start: std::time::
         Ok(())
     });
 }
+#[cfg(test)]
 fn record_tokens(state: &AppState, id: &str, n: u64) {
     if n == 0 {
         return;
@@ -1541,7 +1792,7 @@ fn record_tokens(state: &AppState, id: &str, n: u64) {
 }
 
 /// No local gateway credential, active pointer, statistics or recent activity belongs in a backup.
-pub(super) fn seal_pool(state: &AppState, pass: &str) -> Result<Value> {
+pub(super) fn seal_pool(state: &AppState, pass: &str) -> Result<(Value, usize)> {
     use age::secrecy::SecretString;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let entries:Vec<_>=state.sync.ai.pool.lock().or_recover().accounts.iter().map(|a|json!({
@@ -1549,6 +1800,7 @@ pub(super) fn seal_pool(state: &AppState, pass: &str) -> Result<Value> {
  "modelFilter":a.model_filter,"syncUuid":a.uuid,"windowSec":a.window,"lowThresholdPercent":a.threshold,
  "baseUrl":if a.web(){""}else{&a.base},"url":if a.web(){&a.base}else{""},"apiKey":a.key
  })).collect();
+    let count = entries.len();
     let entries = SensitiveJson(Value::Array(entries));
     let mut encrypted = Vec::new();
     let mut writer = age::Encryptor::with_user_passphrase(SecretString::from(pass.to_owned()))
@@ -1568,7 +1820,10 @@ pub(super) fn seal_pool(state: &AppState, pass: &str) -> Result<Value> {
     )
     .map_err(|_| IO)?;
     writer.finish().map_err(|_| IO)?;
-    Ok(json!({"format":"age-v1","ciphertext":STANDARD.encode(encrypted)}))
+    Ok((
+        json!({"format":"age-v1","ciphertext":STANDARD.encode(encrypted)}),
+        count,
+    ))
 }
 pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<SensitiveJson>> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1611,14 +1866,25 @@ pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<SensitiveJson>
     }
     Ok(list)
 }
+#[cfg(test)]
 pub(super) fn merge_pool(state: &AppState, entries: Vec<SensitiveJson>) -> Result<usize> {
+    let lib = state.library.read().or_recover();
+    state
+        .sync
+        .ai
+        .change(state, "quota_updated", |p| plan_pool(&lib, p, entries))
+}
+pub(super) fn plan_pool(
+    lib: &crate::core::model::Library,
+    pool: &mut Pool,
+    entries: Vec<SensitiveJson>,
+) -> Result<usize> {
     let mut checked = vec![];
     for mut raw in entries {
         if raw["mode"] == "browser_profile" {
             let Some(uuid) = raw["syncUuid"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let lib = state.library.read().or_recover();
             let Some(profile) = lib
                 .find_by_sync_uuid(uuid)
                 .filter(|p| p.sync_to_phone && !p.archived && p.trashed == 0)
@@ -1627,39 +1893,37 @@ pub(super) fn merge_pool(state: &AppState, entries: Vec<SensitiveJson>) -> Resul
             };
             raw.0["profileId"] = json!(profile.id);
         }
-        let mut a = account(state, &raw)?;
+        let mut a = account_for(lib, &raw)?;
         a.enabled = false;
         checked.push(a);
     }
-    state.sync.ai.change(state, "quota_updated", move |pool| {
-        let mut count = 0;
-        for a in checked {
-            if pool.accounts.len() >= 64
-                || pool.accounts.iter().any(|old| {
-                    (!a.web() && a.key == old.key)
-                        || (a.web() && old.profile == a.profile)
-                        || (!old.key.is_empty()
-                            && (a.name.contains(&old.key)
-                                || a.model_filter.contains(&old.key)
-                                || a.group.contains(&old.key)))
-                        || (!a.web()
-                            && (old.name.contains(&a.key)
-                                || old.model_filter.contains(&a.key)
-                                || old.group.contains(&a.key)))
-                })
-                || (!pool.token.is_empty()
-                    && (a.key == pool.token
-                        || a.name.contains(&pool.token)
-                        || a.model_filter.contains(&pool.token)
-                        || a.group.contains(&pool.token)))
-            {
-                continue;
-            }
-            pool.accounts.push(a);
-            count += 1;
+    let mut count = 0;
+    for a in checked {
+        if pool.accounts.len() >= 64
+            || pool.accounts.iter().any(|old| {
+                (!a.web() && a.key == old.key)
+                    || (a.web() && old.profile == a.profile)
+                    || (!old.key.is_empty()
+                        && (a.name.contains(&old.key)
+                            || a.model_filter.contains(&old.key)
+                            || a.group.contains(&old.key)))
+                    || (!a.web()
+                        && (old.name.contains(&a.key)
+                            || old.model_filter.contains(&a.key)
+                            || old.group.contains(&a.key)))
+            })
+            || (!pool.token.is_empty()
+                && (a.key == pool.token
+                    || a.name.contains(&pool.token)
+                    || a.model_filter.contains(&pool.token)
+                    || a.group.contains(&pool.token)))
+        {
+            continue;
         }
-        Ok(count)
-    })
+        pool.accounts.push(a);
+        count += 1;
+    }
+    Ok(count)
 }
 /// Generate only on explicit local requests. Never return a gateway credential through IPC.
 pub fn copy_guide(state: &AppState, kind: &str) -> Result<()> {
@@ -1676,7 +1940,7 @@ pub fn copy_guide(state: &AppState, kind: &str) -> Result<()> {
     }
     let p = state.sync.ai.pool.lock().or_recover();
     let snippet = Zeroizing::new(guide(kind, p.port, &p.token)?);
-    crate::browser::win32_layout::set_clipboard_text(&snippet).map_err(|_| "无法复制配置")
+    crate::browser::win32_layout::set_sensitive_clipboard(&snippet).map_err(|_| "无法复制配置")
 }
 fn guide(kind: &str, port: u16, token: &str) -> Result<String> {
     if token.is_empty() {
@@ -1703,6 +1967,7 @@ fn guide(kind: &str, port: u16, token: &str) -> Result<String> {
 }
 
 fn clear_cooldown(a: &mut AiAccountEntry) -> Result<()> {
+    a.generation = a.generation.saturating_add(1);
     if !matches!(a.status.as_str(), "cooldown" | "error") {
         return Err("该账号没有可解除的冷却");
     }
@@ -1770,6 +2035,8 @@ mod tests {
             model_filter: String::new(),
             usage: Usage::default(),
             retry_until: 0,
+            generation: 0,
+            recovery: false,
             id: "one".into(),
             name: "First".into(),
             provider: "openai".into(),
@@ -1791,6 +2058,104 @@ mod tests {
             checked: 0,
             error: String::new(),
         }
+    }
+    #[test]
+    fn out_of_order_outcomes_respect_provider_deadlines() {
+        let account = Mutex::new(fixture());
+        let barrier = std::sync::Barrier::new(2);
+        let now = now_ms();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut long = fixture();
+                long.retry_until = now + 90000;
+                long.cool(long.retry_until);
+                AccountOutcome {
+                    observed: &long,
+                    probe: false,
+                }
+                .merge(&mut account.lock().unwrap());
+                barrier.wait();
+            });
+            let mut short = fixture();
+            short.retry_until = now + 10000;
+            short.cool(short.retry_until);
+            barrier.wait();
+            let mut a = account.lock().unwrap();
+            AccountOutcome {
+                observed: &short,
+                probe: false,
+            }
+            .merge(&mut a);
+            AccountOutcome {
+                observed: &fixture(),
+                probe: true,
+            }
+            .merge(&mut a);
+            assert_eq!(a.retry_until, now + 90000);
+            assert_eq!(a.cooldown, now + 90000);
+            for (status, expected) in [(402, "exhausted"), (401, "error")] {
+                let mut failed = fixture();
+                failure(&mut failed, status, &Default::default(), &Value::Null);
+                AccountOutcome {
+                    observed: &failed,
+                    probe: false,
+                }
+                .merge(&mut a);
+                AccountOutcome {
+                    observed: &short,
+                    probe: false,
+                }
+                .merge(&mut a);
+                assert_eq!(a.status, expected);
+                assert_eq!(a.retry_until, now + 90000);
+            }
+        });
+        let r = Radar::default();
+        let lease = r.claim("one").unwrap();
+        assert!(r.claim("one").is_none());
+        assert!(r.claim("two").is_some());
+        drop(lease);
+        assert!(r.claim("one").is_some());
+    }
+    #[test]
+    fn multiline_sse_utf8_cancellation_and_midnight() -> super::super::node::SyncResult<()> {
+        let event = "data: {\"text\":\"你好\",\r\ndata: \"usage\":{\"total_tokens\":42}}\r\n\r\n"
+            .as_bytes();
+        for boundary in 0..=event.len() {
+            let mut meter = TokenCounter::default();
+            meter.feed(&event[..boundary]);
+            meter.feed(&event[boundary..]);
+            assert_eq!(meter.tokens(), 42);
+            assert_eq!(meter.feed(event), 0);
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let state = AppState::init(root.clone(), root.clone())?;
+        let id = seed_for_tests(&state, "day-boundary-fixture", "")?;
+        {
+            let mut m = RequestMeter::new(state.clone(), id.clone(), false);
+            m.started_day -= 1;
+            m.phase = Phase::Streaming;
+            m.usage.feed(event);
+        }
+        {
+            let mut m = RequestMeter::new(state.clone(), id, false);
+            m.finish(true);
+        }
+        let pool = state.sync.ai.pool.lock().unwrap();
+        let prev = pool.usage.previous.as_ref().unwrap();
+        assert_eq!((prev.interrupted, prev.tokens), (1, 42));
+        assert_eq!(
+            (
+                pool.usage.tokens,
+                pool.usage.completed,
+                pool.usage.unreported
+            ),
+            (0, 1, 1)
+        );
+        drop(pool);
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
     }
     #[test]
     fn independent_groups_protocol_and_selection() {
