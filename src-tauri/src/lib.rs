@@ -471,6 +471,7 @@ pub fn run() {
         .expect("error while building LumaBrowse")
         .run(move |_, event| {
             if let tauri::RunEvent::Exit = event {
+                exit_update.stop_and_flush();
                 let _ = exit_update.updater.install_pending(
                     &exit_update.data_dir,
                     &exit_update.exe_dir,

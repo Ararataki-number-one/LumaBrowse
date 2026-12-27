@@ -10,6 +10,7 @@ use crate::browser::{
     engines::{self, ChromeControl, DetectedEngine, EngineKind, LaunchSpec},
     fingerprint_script, win32_layout,
 };
+use crate::core::RecoverLock;
 use crate::core::{
     model::{ActivityEntry, Library, LiveSession, LiveWindow, ProfileConfig, now},
     storage::Storage,
@@ -105,7 +106,7 @@ pub struct LiveBrowser {
 impl LiveBrowser {
     pub fn view(&self) -> RunningSessionView {
         let bridge_snap = self.bridge.as_ref().map(|b| b.snapshot());
-        let tabs_count = self.tabs.lock().unwrap().len();
+        let tabs_count = self.tabs.lock().or_recover().len();
         let ms = self.launch_ms.load(Ordering::Acquire);
         RunningSessionView {
             profile_id: self.profile_id,
@@ -278,20 +279,20 @@ impl AppState {
     }
 
     pub fn persist_workbench(&self) -> Result<()> {
-        let wb = self.workbench.read().unwrap().clone();
+        let wb = self.workbench.read().or_recover();
         registry::save_workbench_state(&self.data_dir, &wb)?;
         self.sync.auto_cloud.board_changed(&wb);
         Ok(())
     }
 
     pub fn invalidate_engine_cache(&self) {
-        *self.installed_kernels_cache.lock().unwrap() = None;
-        *self.detected_engines_cache.lock().unwrap() = None;
+        *self.installed_kernels_cache.lock().or_recover() = None;
+        *self.detected_engines_cache.lock().or_recover() = None;
     }
 
     pub fn persist(&self) -> Result<()> {
-        let lib = self.library.read().unwrap().clone();
-        self.storage.lock().unwrap().save_library(&lib)?;
+        let lib = self.library.read().or_recover();
+        self.storage.lock().or_recover().save_library(&lib)?;
         self.sync.auto_cloud.library_changed(&lib);
         Ok(())
     }
@@ -338,7 +339,7 @@ impl AppState {
             detail: detail.into(),
         };
         {
-            let mut list = self.activities.lock().unwrap();
+            let mut list = self.activities.lock().or_recover();
             list.insert(0, entry.clone());
             if list.len() > 200 {
                 list.truncate(200);
@@ -355,20 +356,20 @@ impl AppState {
     }
 
     pub fn running_ids(&self) -> HashSet<u32> {
-        self.sessions.lock().unwrap().keys().copied().collect()
+        self.sessions.lock().or_recover().keys().copied().collect()
     }
 
     pub fn running_views(&self) -> Vec<RunningSessionView> {
         self.sessions
             .lock()
-            .unwrap()
+            .or_recover()
             .values()
             .map(|s| s.view())
             .collect()
     }
 
     pub fn installed_kernels(&self) -> Vec<InstalledKernel> {
-        let mut guard = self.installed_kernels_cache.lock().unwrap();
+        let mut guard = self.installed_kernels_cache.lock().or_recover();
         if let Some(ref cached) = *guard {
             return cached.clone();
         }
@@ -379,7 +380,7 @@ impl AppState {
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {
         {
-            let guard = self.detected_engines_cache.lock().unwrap();
+            let guard = self.detected_engines_cache.lock().or_recover();
             if let Some(ref cached) = *guard {
                 let paths_still_valid = cached.iter().all(|e| {
                     (!e.available || Path::new(&e.path).is_file())
@@ -393,7 +394,7 @@ impl AppState {
             }
         }
         let (paths, active) = {
-            let lib = self.library.read().unwrap();
+            let lib = self.library.read().or_recover();
             (
                 lib.prefs.engine_paths.clone(),
                 lib.prefs.active_kernels.clone(),
@@ -401,13 +402,13 @@ impl AppState {
         };
         let installed = self.installed_kernels();
         let fresh = engines::detect_engines(&self.exe_dir, &paths, &active, &installed);
-        *self.detected_engines_cache.lock().unwrap() = Some(fresh.clone());
+        *self.detected_engines_cache.lock().or_recover() = Some(fresh.clone());
         fresh
     }
 
     pub fn running_window_rects(&self, ids: Option<&[u32]>) -> Vec<WindowRectView> {
         let targets: Vec<(u32, u32)> = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.sessions.lock().or_recover();
             if let Some(list) = ids {
                 list.iter()
                     .filter_map(|id| sessions.get(id).map(|s| (*id, s.pid)))
@@ -437,7 +438,7 @@ impl AppState {
     }
 
     pub fn dpapi_status(&self) -> DpapiStatus {
-        let lib = self.library.read().unwrap();
+        let lib = self.library.read().or_recover();
         DpapiStatus {
             enabled: true,
             encrypted_proxies: lib.encrypted_proxy_count(),
@@ -447,8 +448,8 @@ impl AppState {
     }
 
     pub fn control_api_status(&self) -> ControlApiStatus {
-        let lib = self.library.read().unwrap();
-        let srv = self.control_server.lock().unwrap();
+        let lib = self.library.read().or_recover();
+        let srv = self.control_server.lock().or_recover();
         let running = srv.is_some();
         let port = srv.as_ref().map(|s| s.port()).unwrap_or(lib.prefs.api_port);
         ControlApiStatus {
@@ -461,8 +462,8 @@ impl AppState {
     }
 
     fn save_live_recovery_snapshot(&self) {
-        let lib = self.library.read().unwrap();
-        let sessions = self.sessions.lock().unwrap();
+        let lib = self.library.read().or_recover();
+        let sessions = self.sessions.lock().or_recover();
         let windows: Vec<LiveWindow> = sessions
             .values()
             .filter_map(|s| {
@@ -470,7 +471,7 @@ impl AppState {
                 let tabs: Vec<String> = s
                     .tabs
                     .lock()
-                    .unwrap()
+                    .or_recover()
                     .iter()
                     .map(|t| t.url.clone())
                     .filter(|u| {
@@ -488,7 +489,7 @@ impl AppState {
         let _ = self
             .storage
             .lock()
-            .unwrap()
+            .or_recover()
             .save_live_session(&LiveSession { at: now(), windows });
     }
 
@@ -511,11 +512,12 @@ impl AppState {
         let _opening_guard = {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
-                if let Some(existing) = self.sessions.lock().unwrap().get(&profile_id).cloned() {
+                if let Some(existing) = self.sessions.lock().or_recover().get(&profile_id).cloned()
+                {
                     win32_layout::focus_process_window(existing.pid);
                     return Ok(existing.view());
                 }
-                if self.opening_profiles.lock().unwrap().insert(profile_id) {
+                if self.opening_profiles.lock().or_recover().insert(profile_id) {
                     break OpeningGuard {
                         set: &self.opening_profiles,
                         id: profile_id,
@@ -527,7 +529,7 @@ impl AppState {
                 thread::sleep(Duration::from_millis(50));
             }
         };
-        if let Some(existing) = self.sessions.lock().unwrap().get(&profile_id).cloned() {
+        if let Some(existing) = self.sessions.lock().or_recover().get(&profile_id).cloned() {
             win32_layout::focus_process_window(existing.pid);
             return Ok(existing.view());
         }
@@ -541,7 +543,7 @@ impl AppState {
             show_startup_dashboard,
             matched_route,
         ) = {
-            let lib = self.library.read().unwrap();
+            let lib = self.library.read().or_recover();
             let p = lib.get(profile_id)?.clone();
             if p.archived {
                 return Err("回收站中的窗口无法打开，请先恢复".into());
@@ -588,7 +590,7 @@ impl AppState {
             let err_msg = err.to_string();
             let target_disp = address::proxy_display(&profile.config.proxy);
             {
-                let mut lib = self.library.write().unwrap();
+                let mut lib = self.library.write().or_recover();
                 let mut touched = false;
                 for r in &mut lib.routes {
                     if r.address == profile.config.proxy
@@ -750,7 +752,7 @@ impl AppState {
         {
             self.sessions
                 .lock()
-                .unwrap()
+                .or_recover()
                 .insert(profile_id, session.clone());
             self.sync.events.publish(
                 None,
@@ -758,7 +760,7 @@ impl AppState {
                 "window_changed",
                 json!({"profileId":profile_id,"running":true}),
             );
-            let mut lib = self.library.write().unwrap();
+            let mut lib = self.library.write().or_recover();
             if let Ok(p) = lib.get_mut(profile_id) {
                 p.last_used = now();
             }
@@ -850,7 +852,7 @@ impl AppState {
                 let removed = state
                     .sessions
                     .lock()
-                    .unwrap()
+                    .or_recover()
                     .remove(&session.profile_id)
                     .is_some();
                 if removed {
@@ -946,7 +948,7 @@ impl AppState {
                     is_fingerprint_patched,
                     || alive_flag.load(Ordering::Acquire),
                     |targets| {
-                        *session.tabs.lock().unwrap() = targets.clone();
+                        *session.tabs.lock().or_recover() = targets.clone();
                         state.save_live_recovery_snapshot();
                         if let Some(ref handle) = app {
                             let _ = handle.emit(
@@ -963,12 +965,12 @@ impl AppState {
     }
 
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
-        let session = self.sessions.lock().unwrap().remove(&profile_id);
+        let session = self.sessions.lock().or_recover().remove(&profile_id);
         let Some(session) = session else {
             return Ok(());
         };
         session.alive.store(false, Ordering::Release);
-        if let Some(ref mut ctrl) = *session.control.lock().unwrap() {
+        if let Some(ref mut ctrl) = *session.control.lock().or_recover() {
             ctrl.close();
         }
         if let Some(port) = session.cdp_port {
@@ -1000,12 +1002,12 @@ impl AppState {
     }
 
     pub fn close_all_profiles(&self, app: Option<&AppHandle>) -> usize {
-        let ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
+        let ids: Vec<u32> = self.sessions.lock().or_recover().keys().copied().collect();
         let count = ids.len();
         for id in ids {
             let _ = self.close_profile(app, id);
         }
-        let _ = self.storage.lock().unwrap().clear_live_session();
+        let _ = self.storage.lock().or_recover().clear_live_session();
         count
     }
 
@@ -1018,7 +1020,7 @@ impl AppState {
         let session = self
             .sessions
             .lock()
-            .unwrap()
+            .or_recover()
             .get(&profile_id)
             .cloned()
             .ok_or("窗口当前未运行，无法热切代理")?;
@@ -1028,7 +1030,7 @@ impl AppState {
             .ok_or("该窗口未启用本地代理桥，无法运行中热切")?;
         bridge.set_upstream(proxy_str)?;
         {
-            let mut lib = self.library.write().unwrap();
+            let mut lib = self.library.write().or_recover();
             if let Ok(p) = lib.get_mut(profile_id) {
                 p.config.proxy = proxy_str.to_owned();
                 p.bump_sync_revision();
@@ -1063,7 +1065,7 @@ impl AppState {
         port_override: Option<u16>,
     ) -> Result<ControlApiStatus> {
         let (port, token) = {
-            let mut lib = self.library.write().unwrap();
+            let mut lib = self.library.write().or_recover();
             lib.prefs.api_enabled = enabled;
             if let Some(p) = port_override {
                 if p < 1024 {
@@ -1072,14 +1074,14 @@ impl AppState {
                 lib.prefs.api_port = p;
             }
             if enabled && lib.prefs.api_token.is_empty() {
-                lib.prefs.api_token = generate_token();
+                lib.prefs.api_token = generate_token()?;
             }
             (lib.prefs.api_port, lib.prefs.api_token.clone())
         };
         self.persist()?;
 
         // Stop existing server first
-        if let Some(old) = self.control_server.lock().unwrap().take() {
+        if let Some(old) = self.control_server.lock().or_recover().take() {
             old.shutdown();
             remove_runtime_file(&self.data_dir);
         }
@@ -1092,7 +1094,7 @@ impl AppState {
             })?;
             let actual_port = server.port();
             write_runtime_file(&self.data_dir, actual_port, &token)?;
-            *self.control_server.lock().unwrap() = Some(server);
+            *self.control_server.lock().or_recover() = Some(server);
             self.log_activity(
                 app.as_ref(),
                 "success",
@@ -1106,14 +1108,14 @@ impl AppState {
     }
 
     pub fn rotate_control_api_token(&self, app: Option<&AppHandle>) -> Result<ControlApiStatus> {
-        let new_token = generate_token();
+        let new_token = generate_token()?;
         {
-            let mut lib = self.library.write().unwrap();
+            let mut lib = self.library.write().or_recover();
             lib.prefs.api_token = new_token.clone();
         }
         self.persist()?;
-        if let Some(ref srv) = *self.control_server.lock().unwrap() {
-            srv.set_token(new_token.clone());
+        if let Some(ref srv) = *self.control_server.lock().or_recover() {
+            srv.set_token(new_token.clone())?;
             write_runtime_file(&self.data_dir, srv.port(), &new_token)?;
         }
         self.log_activity(app, "info", "已轮换本地 API Token", "");
@@ -1128,7 +1130,7 @@ impl AppState {
                 "running": self.running_ids().len(),
             })),
             ApiAction::ListProfiles => {
-                let lib = self.library.read().unwrap();
+                let lib = self.library.read().or_recover();
                 Ok(lib.public_snapshot())
             }
             ApiAction::CreateProfile {
@@ -1144,7 +1146,7 @@ impl AppState {
                     proxy,
                     ..Default::default()
                 };
-                let res = self.library.write().unwrap().save_profile(0, cfg, 1);
+                let res = self.library.write().or_recover().save_profile(0, cfg, 1);
                 match res {
                     Ok(ids) => {
                         let _ = self.persist();
@@ -1173,7 +1175,7 @@ impl AppState {
                 Err(e) => Err((400, e.to_string())),
             },
             ApiAction::CloneProfile { id } => {
-                let res = self.library.write().unwrap().clone_profile(id);
+                let res = self.library.write().or_recover().clone_profile(id);
                 match res {
                     Ok(p) => {
                         let _ = self.persist();
@@ -1187,7 +1189,7 @@ impl AppState {
                 let port = self
                     .sessions
                     .lock()
-                    .unwrap()
+                    .or_recover()
                     .get(&id)
                     .and_then(|s| s.cdp_port);
                 match port {
@@ -1206,8 +1208,8 @@ impl AppState {
             }
             ApiAction::ListRunningTabs => {
                 let targets: Vec<(u32, String, String, u16)> = {
-                    let sessions = self.sessions.lock().unwrap();
-                    let lib = self.library.read().unwrap();
+                    let sessions = self.sessions.lock().or_recover();
+                    let lib = self.library.read().or_recover();
                     sessions
                         .values()
                         .filter_map(|s| {
@@ -1245,8 +1247,8 @@ impl AppState {
             }
             ApiAction::SystemIntegrity => {
                 let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
-                    self.storage.lock().unwrap().verify_redb_dpapi_health();
-                let lib = self.library.read().unwrap();
+                    self.storage.lock().or_recover().verify_redb_dpapi_health();
+                let lib = self.library.read().or_recover();
                 let report = crate::commands::system::inspect_library_integrity(
                     &lib,
                     &self.data_dir,
@@ -1261,16 +1263,29 @@ impl AppState {
         let _ = req.reply.send(resp);
     }
 
+    pub fn flush_all(&self) -> Result<()> {
+        self.sync.ai.flush(&self.data_dir).map_err(Into::into)
+    }
+
+    pub fn stop_and_flush(&self) {
+        self.sync.ai.stop();
+        self.sync.ai.begin_shutdown();
+        if self.flush_all().is_err() {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "AI usage flush failed");
+        }
+    }
+
     pub fn shutdown_manager_keep_profiles(&self) {
         self.updater.cancel_active_download();
-        self.sync.ai.stop();
+        self.stop_and_flush();
         self.sync.auto_cloud.on_exit();
         self.sync.shutdown_sync();
         self.transfers.cancel_all();
-        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {
+        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
             flag.store(true, Ordering::Release);
         }
-        if let Some(srv) = self.control_server.lock().unwrap().take() {
+        if let Some(srv) = self.control_server.lock().or_recover().take() {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
         }
@@ -1278,15 +1293,15 @@ impl AppState {
 
     pub fn shutdown_all(&self) {
         self.updater.cancel_active_download();
-        self.sync.ai.stop();
+        self.stop_and_flush();
         self.sync.auto_cloud.on_exit();
         self.sync.shutdown_sync();
         self.transfers.cancel_all();
-        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().unwrap() {
+        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
             flag.store(true, Ordering::Release);
         }
         self.close_all_profiles(None);
-        if let Some(srv) = self.control_server.lock().unwrap().take() {
+        if let Some(srv) = self.control_server.lock().or_recover().take() {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
         }

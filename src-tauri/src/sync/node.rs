@@ -1,5 +1,6 @@
 //! LumaPocket Sync v2.0 Iroh transport node, DPAPI identity storage, pairing, and JSON-RPC framing.
 
+use crate::core::RecoverLock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -7,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::{Zeroize, Zeroizing};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use getrandom::rand_core::TryRng;
@@ -274,19 +276,6 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn atomic_write_json(path: &Path, bytes: &[u8]) -> SyncResult<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
 /// Constant-time byte slice equality check for pairing code verification.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -410,8 +399,8 @@ pub fn parse_pairing_uri(uri: &str) -> SyncResult<ParsedPairingUri> {
 /// Saves an Ed25519 `iroh::SecretKey` encrypted at rest with Windows DPAPI (`dpapi:v1:`).
 pub fn save_secret_key_dpapi(path: &Path, secret_key: &SecretKey) -> SyncResult<()> {
     let mut raw = secret_key.to_bytes();
-    let encoded_plain = STANDARD.encode(raw);
-    raw.fill(0);
+    let encoded_plain = Zeroizing::new(STANDARD.encode(raw.as_slice()));
+    raw.zeroize();
 
     let protected = vault::protect_string(&encoded_plain)?;
     if !vault::is_protected(&protected) {
@@ -424,7 +413,7 @@ pub fn save_secret_key_dpapi(path: &Path, secret_key: &SecretKey) -> SyncResult<
         encrypted_secret_key: protected,
     };
     let json = serde_json::to_vec_pretty(&stored)?;
-    atomic_write_json(path, &json)
+    crate::core::storage::atomic_write(path, &json)
 }
 
 /// Loads an Ed25519 `iroh::SecretKey` from a DPAPI-protected identity file.
@@ -436,20 +425,20 @@ pub fn load_secret_key_dpapi(path: &Path) -> SyncResult<SecretKey> {
     if !vault::is_protected(&stored.encrypted_secret_key) {
         return Err("refusing to load unencrypted sync identity secret key".into());
     }
-    let plain_b64 = vault::unprotect_string(&stored.encrypted_secret_key)?;
+    let plain_b64 = Zeroizing::new(vault::unprotect_string(&stored.encrypted_secret_key)?);
     let mut decoded = STANDARD.decode(plain_b64.trim())?;
     let result = (|| -> SyncResult<SecretKey> {
-        let arr: [u8; 32] = decoded
+        let arr: &[u8; 32] = decoded
             .as_slice()
             .try_into()
             .map_err(|_| "invalid Ed25519 secret key length")?;
-        let key = SecretKey::from_bytes(&arr);
+        let key = SecretKey::from_bytes(arr);
         if key.public().to_string() != stored.node_id {
             return Err("sync identity node_id does not match decrypted secret key".into());
         }
         Ok(key)
     })();
-    decoded.fill(0);
+    decoded.zeroize();
     result
 }
 
@@ -464,7 +453,7 @@ pub fn load_or_create_secret_key(storage_dir: &Path) -> SyncResult<SecretKey> {
         .try_fill_bytes(&mut key_bytes)
         .map_err(|e| format!("CSPRNG failure generating Ed25519 key: {e}"))?;
     let key = SecretKey::from_bytes(&key_bytes);
-    key_bytes.fill(0);
+    key_bytes.zeroize();
     save_secret_key_dpapi(&path, &key)?;
     Ok(key)
 }
@@ -573,7 +562,7 @@ fn save_trusted_peers(path: &Path, peers: &HashMap<EndpointId, TrustedPeer>) -> 
         peers: list,
     };
     let json = serde_json::to_vec_pretty(&stored)?;
-    atomic_write_json(path, &json)
+    crate::core::storage::atomic_write(path, &json)
 }
 
 /// Writes a length-prefixed (`u32 BE`) frame, enforcing `1 <= len <= MAX_RPC_FRAME_BYTES`.
@@ -622,15 +611,15 @@ pub async fn write_json_frame<W: AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,
     value: &T,
 ) -> SyncResult<()> {
-    let bytes = serde_json::to_vec(value)?;
-    write_frame(writer, &bytes).await
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value)?);
+    tokio::time::timeout(Duration::from_secs(30), write_frame(writer, &bytes)).await?
 }
 
 /// Reads a length-prefixed UTF-8 JSON frame and deserializes it as `T`.
 pub async fn read_json_frame<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
     reader: &mut R,
 ) -> SyncResult<T> {
-    let bytes = read_frame(reader).await?;
+    let bytes = zeroize::Zeroizing::new(read_frame(reader).await?);
     let text = std::str::from_utf8(&bytes)?;
     Ok(serde_json::from_str(text)?)
 }
@@ -667,6 +656,8 @@ impl EndpointHooks for TrustGateHook {
 }
 
 struct SyncShared {
+    #[cfg(test)]
+    accepted_rpc: Mutex<Vec<Connection>>,
     events: Arc<super::events::EventBus>,
     device_name: String,
     peers_path: PathBuf,
@@ -691,8 +682,15 @@ impl SyncShared {
             .trusted_peers
             .write()
             .map_err(|_| "trusted_peers lock poisoned")?;
-        guard.insert(id, peer);
-        save_trusted_peers(&self.peers_path, &guard)?;
+        let previous = guard.insert(id, peer);
+        if let Err(err) = save_trusted_peers(&self.peers_path, &guard) {
+            if let Some(old) = previous {
+                guard.insert(id, old);
+            } else {
+                guard.remove(&id);
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -701,11 +699,14 @@ impl SyncShared {
             .trusted_peers
             .write()
             .map_err(|_| "trusted_peers lock poisoned")?;
-        let removed = guard.remove(id).is_some();
-        if removed {
-            save_trusted_peers(&self.peers_path, &guard)?;
+        let Some(old) = guard.remove(id) else {
+            return Ok(false);
+        };
+        if let Err(err) = save_trusted_peers(&self.peers_path, &guard) {
+            guard.insert(*id, old);
+            return Err(err);
         }
-        Ok(removed)
+        Ok(true)
     }
 
     fn touch_peer_seen_with_addrs(
@@ -763,10 +764,145 @@ impl SyncShared {
     }
 }
 
+#[derive(Default)]
+struct RpcSlot {
+    dial: Arc<tokio::sync::Mutex<()>>,
+    live: Option<Arc<Connection>>,
+}
+
+#[derive(Default)]
+struct RpcPool {
+    closed: bool,
+    slots: HashMap<EndpointId, RpcSlot>,
+}
+
+impl RpcPool {
+    fn invalidate(&mut self, peer: Option<&EndpointId>) {
+        self.slots.retain(|id, slot| {
+            if peer.is_some_and(|target| target != id) {
+                return true;
+            }
+            if let Some(conn) = slot.live.take() {
+                conn.close(0u32.into(), b"rpc invalidated");
+            }
+            false
+        });
+    }
+
+    // The gate doubles as the generation token. An in-flight dial cannot
+    // repopulate a slot after unpair, transport reset or shutdown.
+    fn current(
+        &mut self,
+        peer: EndpointId,
+        gate: &Arc<tokio::sync::Mutex<()>>,
+    ) -> SyncResult<&mut RpcSlot> {
+        self.slots
+            .get_mut(&peer)
+            .filter(|slot| Arc::ptr_eq(&slot.dial, gate))
+            .ok_or_else(|| "RPC transport reset".into())
+    }
+}
+
+impl SyncNode {
+    pub(super) fn reset_rpc(&self) {
+        self.rpc.lock().or_recover().invalidate(None);
+    }
+
+    pub async fn rpc_call(
+        &self,
+        peer_id: EndpointId,
+        req: &RpcRequest,
+        timeout: Duration,
+    ) -> SyncResult<RpcResponse> {
+        self.rpc_with_connection(peer_id, req, timeout)
+            .await
+            .map(|(resp, _)| resp)
+    }
+
+    pub(super) async fn rpc_with_connection(
+        &self,
+        peer: EndpointId,
+        req: &RpcRequest,
+        timeout: Duration,
+    ) -> SyncResult<(RpcResponse, Arc<Connection>)> {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or("invalid RPC timeout")?;
+        let gate = {
+            let mut pool = self.rpc.lock().or_recover();
+            if pool.closed || !self.is_trusted(&peer) {
+                return Err("RPC unavailable or peer untrusted".into());
+            }
+            pool.slots.entry(peer).or_default().dial.clone()
+        };
+        let payload = zeroize::Zeroizing::new(serde_json::to_vec(req)?);
+        if payload.len() > MAX_RPC_FRAME_BYTES {
+            return Err("RPC request too large".into());
+        }
+        let mut retried = false;
+        loop {
+            let guard = tokio::time::timeout_at(deadline, gate.lock()).await?;
+            let cached = self
+                .rpc
+                .lock()
+                .or_recover()
+                .current(peer, &gate)?
+                .live
+                .clone();
+            let reused = cached.is_some();
+            let conn = if let Some(c) = cached {
+                c
+            } else {
+                let c = Arc::new(
+                    tokio::time::timeout_at(deadline, async {
+                        self.endpoint
+                            .connect(self.resolve_peer_addr(peer).await, ALPN_RPC)
+                            .await
+                    })
+                    .await??,
+                );
+                let mut pool = self.rpc.lock().or_recover();
+                let Ok(slot) = pool.current(peer, &gate) else {
+                    c.close(0u32.into(), b"rpc invalidated");
+                    return Err("RPC transport reset".into());
+                };
+                slot.live = Some(c.clone());
+                c
+            };
+            drop(guard);
+            let result = tokio::time::timeout_at(deadline, async {
+                let (mut send, mut recv) = conn.open_bi().await?;
+                write_frame(&mut send, &payload).await?;
+                send.finish()?;
+                read_json_frame::<_, RpcResponse>(&mut recv).await
+            })
+            .await;
+            let err = match result {
+                Ok(Ok(resp)) => return Ok((resp, conn)),
+                Ok(Err(e)) => e,
+                Err(e) => e.into(),
+            };
+            // A lagging failed stream must never evict a newer connection.
+            let mut pool = self.rpc.lock().or_recover();
+            let slot = pool.current(peer, &gate)?;
+            if slot.live.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
+                slot.live.take();
+                // Other in-flight streams may still be healthy. Drop the last
+                // reference naturally when they finish.
+            }
+            if retried || !reused || tokio::time::Instant::now() >= deadline {
+                return Err(err);
+            }
+            retried = true;
+        }
+    }
+}
+
 /// Running LumaPocket Sync v2.0 Iroh node.
 pub struct SyncNode {
     pub local_only: bool,
     pub(super) inbound_events: Mutex<HashMap<EndpointId, super::events::Cursor>>,
+    rpc: Mutex<RpcPool>,
     endpoint: Endpoint,
     shared: Arc<SyncShared>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
@@ -814,6 +950,8 @@ impl SyncNode {
         let endpoint = builder.bind().await?;
 
         let shared = Arc::new(SyncShared {
+            #[cfg(test)]
+            accepted_rpc: Mutex::default(),
             device_name: config.device_name,
             peers_path,
             trusted_peers,
@@ -834,6 +972,7 @@ impl SyncNode {
         Ok(Self {
             local_only: config.local_only,
             inbound_events: Mutex::default(),
+            rpc: Mutex::default(),
             endpoint,
             shared,
             accept_task: Mutex::new(Some(handle)),
@@ -927,7 +1066,8 @@ impl SyncNode {
     /// Removes a peer from the trusted whitelist and persists the update.
     pub fn remove_trusted_peer(&self, id: &EndpointId) -> SyncResult<bool> {
         let removed = self.shared.remove_trusted_peer(id);
-        self.inbound_events.lock().unwrap().remove(id);
+        self.rpc.lock().or_recover().invalidate(Some(id));
+        self.inbound_events.lock().or_recover().remove(id);
         removed
     }
 
@@ -986,6 +1126,11 @@ impl SyncNode {
 
     /// Gracefully closes the Iroh endpoint and waits for the accept loop to stop.
     pub async fn close(&self) {
+        {
+            let mut pool = self.rpc.lock().or_recover();
+            pool.closed = true;
+            pool.invalidate(None);
+        }
         self.endpoint.close().await;
         let handle = self
             .accept_task
@@ -1037,7 +1182,11 @@ async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
                         .serve(conn, || shared.is_trusted(&remote_id))
                         .await;
                 }
-                ALPN_RPC => handle_rpc_connection(conn, host_id, remote_id, shared).await,
+                ALPN_RPC => {
+                    #[cfg(test)]
+                    shared.accepted_rpc.lock().or_recover().push(conn.clone());
+                    handle_rpc_connection(conn, host_id, remote_id, shared).await
+                }
                 ALPN_PROXY => {
                     if let Some(handler) = &shared.proxy_handler {
                         (handler)(remote_id, conn).await;
@@ -1378,6 +1527,89 @@ mod tests {
     use std::io::Cursor;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn rpc_pool_single_flight_latency_and_server_disconnect() -> SyncResult<()> {
+        let root = temp_sync_dir("pool");
+        let server =
+            SyncNode::start(SyncNodeConfig::loopback(root.join("server"), "server")).await?;
+        let client =
+            SyncNode::start(SyncNodeConfig::loopback(root.join("client"), "client")).await?;
+        for (local, remote) in [(&client, &server), (&server, &client)] {
+            local.upsert_trusted_peer(TrustedPeer {
+                node_id: remote.node_id().to_string(),
+                name: "peer".into(),
+                platform: "windows".into(),
+                paired_at_ms: 0,
+                last_seen_ms: 0,
+                relay_url: None,
+                direct_addrs: remote
+                    .local_endpoint_addr()
+                    .ip_addrs()
+                    .map(ToString::to_string)
+                    .collect(),
+            })?;
+        }
+        let peer = server.node_id();
+        let request = |i| RpcRequest {
+            id: format!("pool-{i}"),
+            method: "device.info".into(),
+            params: serde_json::json!({}),
+        };
+        let limit = Duration::from_secs(8);
+        let count = || server.shared.accepted_rpc.lock().or_recover().len();
+        let start = std::time::Instant::now();
+        let batch = futures_util::future::try_join_all((0..20).map(|i| {
+            let client = &client;
+            async move {
+                let req = request(i);
+                let resp = client.rpc_call(peer, &req, limit).await?;
+                assert!(resp.ok && resp.id == req.id);
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            }
+        }))
+        .await;
+        batch?;
+        let concurrent = start.elapsed();
+        assert_eq!(count(), 1);
+        let start = std::time::Instant::now();
+        for i in 20..40 {
+            assert!(client.rpc_call(peer, &request(i), limit).await?.ok);
+        }
+        let warm = start.elapsed();
+        assert_eq!(count(), 1);
+        let old = client.rpc.lock().or_recover().slots[&peer]
+            .live
+            .clone()
+            .unwrap();
+        server.shared.accepted_rpc.lock().or_recover()[0].close(0u32.into(), b"server disconnect");
+        tokio::time::timeout(limit, old.closed()).await?;
+        assert!(client.rpc_call(peer, &request(40), limit).await?.ok);
+        assert_eq!(count(), 2);
+        client.reset_rpc();
+        assert!(client.rpc.lock().or_recover().slots.is_empty());
+        let start = std::time::Instant::now();
+        for i in 41..61 {
+            assert!(
+                client_rpc_call(client.endpoint(), server.local_endpoint_addr(), &request(i))
+                    .await?
+                    .ok
+            );
+        }
+        let cold = start.elapsed();
+        assert_eq!(count(), 22);
+        println!(
+            "Loopback: 20 concurrent {concurrent:?}, 20 warm {warm:?}, 1 connection total, reconnect +1, 20 one-shot {cold:?}"
+        );
+        assert!(warm < cold);
+        assert!(client.rpc_call(peer, &request(61), limit).await?.ok);
+        client.remove_trusted_peer(&peer)?;
+        assert!(client.rpc_call(peer, &request(62), limit).await.is_err());
+        assert!(client.rpc.lock().or_recover().slots.is_empty());
+        client.shutdown().await;
+        server.shutdown().await;
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
     fn temp_sync_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "lumabrowse-sync-test-{label}-{}",

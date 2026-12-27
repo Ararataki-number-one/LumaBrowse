@@ -275,7 +275,7 @@ impl Client {
     fn open(url: &str) -> Result<Self> {
         let (port, path) = endpoint(url)?;
         let mut socket = connect(port)?;
-        let key = STANDARD.encode(random_bytes::<16>());
+        let key = STANDARD.encode(random_bytes::<16>()?);
         write!(
             socket.get_mut(),
             "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
@@ -303,7 +303,7 @@ impl Client {
         }
         self.socket
             .get_mut()
-            .write_all(&frame(op, data, Some(random_bytes())))?;
+            .write_all(&frame(op, data, Some(random_bytes()?)))?;
         Ok(())
     }
 

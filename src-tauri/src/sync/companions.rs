@@ -1,4 +1,5 @@
 use super::{SyncEventEmitter, node::SyncResult};
+use crate::core::RecoverLock;
 use crate::updater::{build_updater_http_client, extract_update_zip_safe, sha256_file};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -66,7 +67,7 @@ fn network_endpoint(
 }
 impl Companions {
     pub fn apollo(&self) -> Value {
-        let mock = self.mock_apollo.lock().unwrap().is_some();
+        let mock = self.mock_apollo.lock().or_recover().is_some();
         let roots: Vec<_> = ["ProgramFiles", "ProgramFiles(x86)"]
             .iter()
             .filter_map(env::var_os)

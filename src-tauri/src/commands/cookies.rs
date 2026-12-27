@@ -3,6 +3,7 @@ use crate::browser::{
     cookies::{self, CookieItem, ProfileCookiesView},
 };
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::state::AppState;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -101,7 +102,7 @@ pub fn preview_import_cookies(
         state
             .library
             .read()
-            .unwrap()
+            .or_recover()
             .get(profile_id)
             .map(|p| p.config.home.clone())
             .unwrap_or_default()
@@ -125,7 +126,7 @@ pub fn list_profile_cookies(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port);
     if let Some(p) = port {
@@ -149,7 +150,7 @@ pub fn import_profile_cookies(
         state
             .library
             .read()
-            .unwrap()
+            .or_recover()
             .get(profile_id)
             .map(|p| p.config.home.clone())
             .unwrap_or_default()
@@ -160,7 +161,7 @@ pub fn import_profile_cookies(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port);
     let count = if let Some(p) = port {
@@ -200,7 +201,7 @@ pub fn export_profile_cookies(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port);
     let items = if let Some(p) = port {
@@ -225,7 +226,7 @@ pub fn clear_profile_cookies(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port);
     if let Some(p) = port {
@@ -262,7 +263,7 @@ pub fn copy_cookies_between_profiles(
     let mut clean_targets = Vec::new();
     let mut seen_targets = HashSet::new();
     {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         lib.get(source_id).map_err(err)?;
         for tid in target_ids {
             if tid == source_id || !seen_targets.insert(tid) {
@@ -282,7 +283,7 @@ pub fn copy_cookies_between_profiles(
     let source_port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&source_id)
         .and_then(|s| s.cdp_port);
     let (source_live, all_items) = if let Some(port) = source_port {
@@ -321,7 +322,7 @@ pub fn copy_cookies_between_profiles(
         let tport = state
             .sessions
             .lock()
-            .unwrap()
+            .or_recover()
             .get(&tid)
             .and_then(|s| s.cdp_port);
         if let Some(port) = tport {

@@ -1,5 +1,8 @@
 //! Local per-profile loopback proxy bridge supporting Direct, HTTP Auth, and RFC 1928/1929 SOCKS5 Auth
 //! with zero-restart upstream hot-swapping, live traffic counters, and token-gated local startup dashboard.
+use crate::core::RecoverLock;
+use zeroize::{Zeroize, Zeroizing};
+const IDLE: Duration = Duration::from_secs(120);
 use crate::browser::dashboard::{self, DashboardServerContext};
 use crate::core::vault::Result;
 use crate::network::address;
@@ -55,14 +58,15 @@ fn parse_sys_endpoint(val: &str, default_socks: bool) -> Option<Upstream> {
     } else {
         format!("http://{trimmed}")
     };
+    let normalized = Zeroizing::new(normalized);
     match address::proxy_parts(&normalized).ok()? {
-        Some(p) if p.scheme == "http" => Some(Upstream::Http {
-            host_port: p.host_port,
-            credentials: p.credentials,
+        Some(mut p) if p.scheme == "http" => Some(Upstream::Http {
+            host_port: std::mem::take(&mut p.host_port),
+            credentials: p.credentials.take(),
         }),
-        Some(p) => Some(Upstream::Socks5 {
-            host_port: p.host_port,
-            credentials: p.credentials,
+        Some(mut p) => Some(Upstream::Socks5 {
+            host_port: std::mem::take(&mut p.host_port),
+            credentials: p.credentials.take(),
         }),
         None => None,
     }
@@ -319,7 +323,7 @@ static TEST_SYS_PROXY_OVERRIDE: OnceLock<TestSysProxyOverride> = OnceLock::new()
 fn read_system_proxy_cached() -> Option<SystemProxyConfig> {
     #[cfg(test)]
     if let Some(guard) = TEST_SYS_PROXY_OVERRIDE.get()
-        && let Some(overridden) = guard.lock().unwrap().clone()
+        && let Some(overridden) = guard.lock().or_recover().clone()
     {
         return overridden;
     }
@@ -327,7 +331,7 @@ fn read_system_proxy_cached() -> Option<SystemProxyConfig> {
     static CACHE: OnceLock<SystemProxyCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     {
-        let guard = cache.lock().unwrap();
+        let guard = cache.lock().or_recover();
         if let Some((ts, ref cfg)) = *guard
             && ts.elapsed() < SYS_PROXY_CACHE_TTL
         {
@@ -335,7 +339,7 @@ fn read_system_proxy_cached() -> Option<SystemProxyConfig> {
         }
     }
     let fresh = read_windows_system_proxy_raw();
-    *cache.lock().unwrap() = Some((Instant::now(), fresh.clone()));
+    *cache.lock().or_recover() = Some((Instant::now(), fresh.clone()));
     fresh
 }
 
@@ -352,7 +356,7 @@ fn resolve_system_proxy(
 /// Returns the current Windows system proxy as a reqwest-compatible URL (e.g. `http://127.0.0.1:7897`
 /// or `socks5://127.0.0.1:10808`) for external hosts, reusing the same cached registry reader.
 pub fn system_proxy_url_for_host(host: &str, port: u16, is_https: bool) -> Option<String> {
-    match resolve_system_proxy(host, port, is_https, 0)? {
+    match &resolve_system_proxy(host, port, is_https, 0)? {
         Upstream::Direct => None,
         Upstream::Http { host_port, .. } => Some(format!("http://{host_port}")),
         Upstream::Socks5 { host_port, .. } => Some(format!("socks5://{host_port}")),
@@ -435,6 +439,16 @@ pub enum Upstream {
     },
 }
 
+impl Drop for Upstream {
+    fn drop(&mut self) {
+        match self {
+            Self::Direct => {}
+            Self::Http { credentials, .. } | Self::Socks5 { credentials, .. } => {
+                credentials.zeroize()
+            }
+        }
+    }
+}
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeSnapshot {
@@ -457,13 +471,13 @@ impl Route {
     fn parse(proxy: &str) -> Result<Arc<Self>> {
         let upstream = match address::proxy_parts(proxy)? {
             None => Upstream::Direct,
-            Some(p) if p.scheme == "http" => Upstream::Http {
-                host_port: p.host_port,
-                credentials: p.credentials,
+            Some(mut p) if p.scheme == "http" => Upstream::Http {
+                host_port: std::mem::take(&mut p.host_port),
+                credentials: p.credentials.take(),
             },
-            Some(p) => Upstream::Socks5 {
-                host_port: p.host_port,
-                credentials: p.credentials,
+            Some(mut p) => Upstream::Socks5 {
+                host_port: std::mem::take(&mut p.host_port),
+                credentials: p.credentials.take(),
             },
         };
         Ok(Arc::new(Self {
@@ -482,6 +496,7 @@ struct Traffic {
 }
 
 struct State {
+    slots: Arc<tokio::sync::Semaphore>,
     port: u16,
     route: Mutex<Arc<Route>>,
     dashboard: Mutex<Option<DashboardServerContext>>,
@@ -493,7 +508,7 @@ struct State {
 
 impl State {
     fn track(&self, socket: TcpStream) -> io::Result<Arc<TcpStream>> {
-        let mut sockets = self.sockets.lock().unwrap();
+        let mut sockets = self.sockets.lock().or_recover();
         if self.stopped.load(Relaxed) {
             return Err(ErrorKind::Interrupted.into());
         }
@@ -512,6 +527,13 @@ impl State {
                     continue;
                 }
             };
+            static TOTAL: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(512);
+            let Ok(global) = TOTAL.try_acquire() else {
+                continue;
+            };
+            let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+                continue;
+            };
             let Ok(client) = self.track(client) else {
                 break;
             };
@@ -521,6 +543,7 @@ impl State {
             let worker = thread::Builder::new()
                 .name("proxy-session".into())
                 .spawn(move || {
+                    let _permits = (global, permit);
                     let mut replied = false;
                     let mut fail_ctx = FailContext::default();
                     if let Err(e) = serve(&client, &state, &mut replied, &mut fail_ctx)
@@ -533,7 +556,7 @@ impl State {
                             ErrorKind::InvalidData => "无效的代理请求或响应",
                             _ => "代理连接或握手失败",
                         };
-                        *state.last_error.lock().unwrap() = reason;
+                        *state.last_error.lock().or_recover() = reason;
                         if fail_ctx.is_plain_get && !fail_ctx.host.is_empty() {
                             let body =
                                 build_friendly_http_502(&fail_ctx.host, reason, fail_ctx.is_direct);
@@ -546,7 +569,7 @@ impl State {
                 });
             if worker.is_err() {
                 self.traffic.active.fetch_sub(1, Relaxed);
-                *self.last_error.lock().unwrap() = "无法创建代理连接线程";
+                *self.last_error.lock().or_recover() = "无法创建代理连接线程";
             }
         }
     }
@@ -562,6 +585,7 @@ impl ProxyBridge {
         let route = Route::parse(proxy_str)?;
         let listener = TcpListener::bind((LOCAL, 0))?;
         let state = Arc::new(State {
+            slots: Arc::new(tokio::sync::Semaphore::new(128)),
             port: listener.local_addr()?.port(),
             route: Mutex::new(route),
             dashboard: Mutex::new(None),
@@ -590,10 +614,10 @@ impl ProxyBridge {
 
     pub fn set_upstream(&self, proxy_str: &str) -> Result<()> {
         let route = Route::parse(proxy_str)?;
-        let mut current = self.state.route.lock().unwrap();
+        let mut current = self.state.route.lock().or_recover();
         *current = route;
-        *self.state.last_error.lock().unwrap() = "";
-        if let Some(ref ctx) = *self.state.dashboard.lock().unwrap() {
+        *self.state.last_error.lock().or_recover() = "";
+        if let Some(ref ctx) = *self.state.dashboard.lock().or_recover() {
             let (mode, masked) = dashboard::masked_proxy_summary(proxy_str);
             ctx.update_proxy_summary(mode, masked);
         }
@@ -604,12 +628,12 @@ impl ProxyBridge {
     /// bridge's own loopback port, returning its full launch URL.
     pub fn attach_dashboard(&self, ctx: DashboardServerContext) -> String {
         let token = ctx.token.clone();
-        *self.state.dashboard.lock().unwrap() = Some(ctx);
+        *self.state.dashboard.lock().or_recover() = Some(ctx);
         format!("http://127.0.0.1:{}/dashboard.html?t={token}", self.port())
     }
 
     pub fn snapshot(&self) -> BridgeSnapshot {
-        let route = self.state.route.lock().unwrap();
+        let route = self.state.route.lock().or_recover();
         let t = &self.state.traffic;
         BridgeSnapshot {
             port: self.port(),
@@ -624,19 +648,19 @@ impl ProxyBridge {
             active: t.active.load(Relaxed),
             bytes_up: t.up.load(Relaxed),
             bytes_down: t.down.load(Relaxed),
-            last_error: self.state.last_error.lock().unwrap().to_string(),
+            last_error: self.state.last_error.lock().or_recover().to_string(),
         }
     }
 
     pub fn shutdown(&self) {
-        let mut listener = self.listener.lock().unwrap();
+        let mut listener = self.listener.lock().or_recover();
         if let Some(handle) = listener.take() {
             self.state.stopped.store(true, Relaxed);
             for socket in self
                 .state
                 .sockets
                 .lock()
-                .unwrap()
+                .or_recover()
                 .drain(..)
                 .filter_map(|s| s.upgrade())
             {
@@ -702,7 +726,8 @@ fn socks_connect(
     match (reply, credentials) {
         ([5, 0], _) => {}
         ([5, 2], Some((user, pass))) => {
-            let mut auth = vec![1, user.len() as u8];
+            let mut auth = Zeroizing::new(Vec::with_capacity(user.len() + pass.len() + 3));
+            auth.extend_from_slice(&[1, user.len() as u8]);
             auth.extend_from_slice(user.as_bytes());
             auth.push(pass.len() as u8);
             auth.extend_from_slice(pass.as_bytes());
@@ -903,13 +928,12 @@ impl Request {
     fn host(&self) -> &str {
         self.authority
             .rsplit_once(':')
-            .unwrap()
-            .0
+            .map_or(self.authority.as_str(), |(host, _)| host)
             .trim_matches(['[', ']'])
     }
 
-    fn forward_head(&self, upstream: &Upstream) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
+    fn forward_head(&self, upstream: &Upstream) -> io::Result<Zeroizing<Vec<u8>>> {
+        let mut out = Zeroizing::new(Vec::new());
         if matches!(upstream, Upstream::Http { .. }) {
             write!(out, "{}\r\n", self.head.line)?;
         } else {
@@ -954,7 +978,10 @@ fn add_auth(out: &mut Vec<u8>, upstream: &Upstream) -> io::Result<()> {
         ..
     } = upstream
     {
-        let token = STANDARD.encode(format!("{user}:{pass}"));
+        let plain = Zeroizing::new(format!("{user}:{pass}"));
+        let encoded = Zeroizing::new(STANDARD.encode(plain.as_bytes()));
+        let token = encoded.as_str();
+        out.reserve(token.len() + 80);
         write!(out, "Proxy-Authorization: Basic {token}\r\n")?;
     }
     Ok(())
@@ -965,7 +992,8 @@ fn http_connect(
     authority: &str,
     upstream: &Upstream,
 ) -> io::Result<()> {
-    let mut head = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n").into_bytes();
+    let head = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n").into_bytes();
+    let mut head = Zeroizing::new(head);
     add_auth(&mut head, upstream)?;
     head.extend_from_slice(b"\r\n");
     reader.get_mut().write_all(&head)?;
@@ -1111,8 +1139,8 @@ fn response(
         *replied = !interim;
         send(client, &out, counter)?;
         if !interim {
-            server.get_ref().set_read_timeout(None)?;
-            client.set_write_timeout(None)?;
+            server.get_ref().set_read_timeout(Some(IDLE))?;
+            client.set_write_timeout(Some(IDLE))?;
             return body.relay(server, client, counter);
         }
     }
@@ -1122,8 +1150,27 @@ fn pipe(
     mut reader: BufReader<&TcpStream>,
     dest: &TcpStream,
     counter: &AtomicU64,
+    last: &Mutex<Instant>,
 ) -> io::Result<()> {
-    let result = copy(&mut reader, dest, counter, None);
+    let result = (|| {
+        let mut buf = [0u8; 16384];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    send(dest, &buf[..n], counter)?;
+                    *last.lock().or_recover() = Instant::now();
+                }
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+                        && last.lock().or_recover().elapsed() < IDLE =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    })();
     if result.is_ok() {
         let _ = dest.shutdown(Shutdown::Write);
     } else {
@@ -1246,7 +1293,7 @@ fn serve_local_dashboard(
     replied: &mut bool,
 ) -> io::Result<()> {
     let is_head = method == "HEAD";
-    let ctx_opt = state.dashboard.lock().unwrap().clone();
+    let ctx_opt = state.dashboard.lock().or_recover().clone();
     let Some(ctx) = ctx_opt else {
         *replied = true;
         return write_local_http_response(
@@ -1341,7 +1388,7 @@ fn serve(
         return serve_local_dashboard(client, state, &method, &path_and_query, replied);
     }
     let request = Request::parse(head)?;
-    let route = state.route.lock().unwrap().clone();
+    let route = state.route.lock().or_recover().clone();
     let is_connect = request.method == "CONNECT";
     fail_ctx.host = request.host().to_owned();
     fail_ctx.is_plain_get = request.method == "GET";
@@ -1393,13 +1440,14 @@ fn serve(
         *replied = true;
         client.write_all(ESTABLISHED)?;
         for socket in [client, server] {
-            socket.set_read_timeout(None)?;
-            socket.set_write_timeout(None)?;
+            socket.set_read_timeout(Some(IDLE))?;
+            socket.set_write_timeout(Some(IDLE))?;
         }
+        let last = Mutex::new(Instant::now());
         return thread::scope(|scope| {
             let upload =
-                thread::Builder::new().spawn_scoped(scope, || pipe(input, server, &t.up))?;
-            let down = pipe(output, client, &t.down);
+                thread::Builder::new().spawn_scoped(scope, || pipe(input, server, &t.up, &last))?;
+            let down = pipe(output, client, &t.down, &last);
             upload.join().map_err(|_| ErrorKind::Other)??;
             down
         });
@@ -1430,6 +1478,39 @@ fn serve(
 mod tests {
     use super::*;
 
+    #[test]
+    fn saturated_bridge_rejects_before_spawning_and_recovers() {
+        let bridge = ProxyBridge::start("").unwrap();
+        let permits = bridge
+            .state
+            .slots
+            .clone()
+            .try_acquire_many_owned(128)
+            .unwrap();
+        let connect = || TcpStream::connect((LOCAL, bridge.port())).unwrap();
+        let mut rejected = connect();
+        rejected
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        match rejected.read(&mut [0]) {
+            Ok(n) => assert_eq!(n, 0),
+            Err(e) => assert!(matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            )),
+        }
+        assert_eq!(bridge.snapshot().connections, 0);
+        drop(permits);
+        let mut accepted = connect();
+        accepted
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        accepted.write_all(b"invalid\r\n\r\n").unwrap();
+        let mut reply = [0; 12];
+        accepted.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"HTTP/1.1 502");
+        bridge.shutdown();
+    }
     fn mock(run: impl FnOnce(TcpStream) + Send + 'static) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind((LOCAL, 0)).unwrap();
         let endpoint = listener.local_addr().unwrap().to_string();

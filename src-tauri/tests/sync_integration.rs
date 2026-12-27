@@ -270,7 +270,7 @@ async fn two_node_iroh_phase1_rpc_env_handoff_and_vault_sync() -> SyncResult<()>
     .await?;
     assert!(info_resp.ok);
     let info = info_resp.result.unwrap();
-    assert_eq!(info["appVersion"], "3.6.0");
+    assert_eq!(info["appVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["capabilityMap"]["proxy_tunnel"], true);
     assert_eq!(info["capabilityMap"]["remote_download"], true);
     assert_eq!(info["capabilityMap"]["file_transfer"], true);
@@ -1520,7 +1520,7 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
         async move { client_rpc_call(&ep, addr, &r).await }
     };
     let info = call("device.info", json!({})).await?.result.unwrap();
-    assert_eq!(info["appVersion"], "3.6.0");
+    assert_eq!(info["appVersion"], env!("CARGO_PKG_VERSION"));
     for k in [
         "ai_quota_v2",
         "pc_health",

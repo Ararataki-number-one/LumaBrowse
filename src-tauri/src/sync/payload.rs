@@ -166,6 +166,13 @@ pub struct SyncedNetwork {
     pub geo_hint: Option<GeoHint>,
 }
 
+impl Drop for StandardProxySpec {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+        self.username.zeroize();
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StandardProxySpec {
@@ -775,8 +782,8 @@ fn network_from_profile(lib: &Library, profile: &Profile) -> SyncedNetwork {
         .ok()
         .flatten()
         .map(|parts| StandardProxySpec {
-            scheme: parts.scheme,
-            host: parts.host,
+            scheme: parts.scheme.clone(),
+            host: parts.host.clone(),
             port: parts.port,
             username: parts.credentials.as_ref().map(|(u, _)| u.clone()),
             password: parts.credentials.as_ref().map(|(_, p)| p.clone()),
@@ -1216,7 +1223,7 @@ pub fn encrypt_lpenv_bundle(
         return Err("标准 age 格式不支持同时混用口令与公钥接收者，请二选一".into());
     }
 
-    let json_bytes = serde_json::to_vec(bundle)?;
+    let json_bytes = zeroize::Zeroizing::new(serde_json::to_vec(bundle)?);
     if json_bytes.len() > MAX_LPENV_BYTES {
         return Err("导出包体积超出 64 MB 限制".into());
     }
@@ -1232,13 +1239,13 @@ pub(super) fn encrypt_lpenv_json(
 ) -> SyncResult<Vec<u8>> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     gz.write_all(json_bytes)?;
-    let compressed = gz.finish()?;
+    let compressed = zeroize::Zeroizing::new(gz.finish()?);
 
     let mut out = Vec::new();
     let encryptor = if let Some(p) = pass {
         age::Encryptor::with_user_passphrase(SecretString::from(p.to_owned()))
     } else {
-        let pk_str = pubkey.expect("checked above");
+        let pk_str = pubkey.ok_or("缺少 age 公钥")?;
         let recipient: Box<dyn age::Recipient + Send> = if pk_str.starts_with("age1pq1") {
             Box::new(
                 age::pq::Recipient::from_str(pk_str)
@@ -1306,7 +1313,7 @@ pub fn decrypt_lpenv_bundle(
     }
 
     let is_armored = raw.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----");
-    let mut compressed = Vec::new();
+    let mut compressed = zeroize::Zeroizing::new(Vec::new());
     let id_refs: Vec<&dyn age::Identity> = identities.iter().map(|b| b.as_ref()).collect();
 
     if is_armored {
@@ -1333,7 +1340,7 @@ pub fn decrypt_lpenv_bundle(
     }
 
     let gz = GzDecoder::new(compressed.as_slice());
-    let mut json_bytes = Vec::new();
+    let mut json_bytes = zeroize::Zeroizing::new(Vec::new());
     gz.take(MAX_LPENV_BYTES as u64 + 1)
         .read_to_end(&mut json_bytes)?;
     if json_bytes.len() > MAX_LPENV_BYTES {

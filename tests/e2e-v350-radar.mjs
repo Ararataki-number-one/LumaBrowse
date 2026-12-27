@@ -136,7 +136,7 @@ try {
   };
   await test('luma-shell').waitFor();
   const boot = await invoke(page, 'get_bootstrap_state');
-  assert((phase5 ? ['3.6.0'] : ['3.5.0', '3.6.0']).includes(boot.version));
+  assert(boot.version === JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version);
   report.version = boot.version;
   const profile = boot.profiles.find((p) => !p.archived && !p.trashed);
   assert(profile);

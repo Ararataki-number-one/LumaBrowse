@@ -1,11 +1,13 @@
 //! Current-user Windows DPAPI protection for local credentials and optional encrypted backups.
 use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     ffi::c_void,
     io, ptr, slice,
     sync::{Mutex, OnceLock},
 };
+use zeroize::Zeroize;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -14,17 +16,21 @@ const FORMAT: &str = "LumaBrowse/encrypted-backup-v1";
 const CRYPTPROTECT_UI_FORBIDDEN: u32 = 1;
 const MAX_CACHE_ENTRIES: usize = 4096;
 
-fn dpapi_cache() -> &'static Mutex<HashMap<String, String>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn dpapi_cache() -> &'static Mutex<HashMap<[u8; 32], String>> {
+    static CACHE: OnceLock<Mutex<HashMap<[u8; 32], String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn cache_put(plain: &str, cipher: &str) {
+    if plain.len() > 8192 {
+        return;
+    }
+    let key: [u8; 32] = Sha256::digest(plain.as_bytes()).into();
     if let Ok(mut map) = dpapi_cache().lock() {
-        if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(plain) {
+        if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(&key) {
             map.clear();
         }
-        map.insert(plain.to_owned(), cipher.to_owned());
+        map.insert(key, cipher.to_owned());
     }
 }
 
@@ -106,7 +112,9 @@ fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
     }
     // SAFETY: DPAPI returned a LocalAlloc buffer of out.len bytes; copy then free once.
     unsafe {
-        let result = slice::from_raw_parts(out.data, out.len as usize).to_vec();
+        let bytes = slice::from_raw_parts_mut(out.data, out.len as usize);
+        let result = bytes.to_vec();
+        bytes.zeroize();
         LocalFree(out.data.cast());
         Ok(result)
     }
@@ -120,8 +128,9 @@ pub fn protect_string(plain: &str) -> Result<String> {
     if plain.is_empty() || is_protected(plain) {
         return Ok(plain.to_owned());
     }
-    if let Ok(map) = dpapi_cache().lock()
-        && let Some(cached) = map.get(plain)
+    if plain.len() <= 8192
+        && let Ok(map) = dpapi_cache().lock()
+        && let Some(cached) = map.get(&<[u8; 32]>::from(Sha256::digest(plain.as_bytes())))
     {
         return Ok(cached.clone());
     }

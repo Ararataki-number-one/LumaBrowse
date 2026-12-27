@@ -489,9 +489,22 @@ impl BlobService {
 
     /// Accepts concurrent QUIC bidi streams on an authenticated `/lumapocket/blob/1` connection.
     pub async fn handle_connection(self, remote_id: EndpointId, conn: Connection) {
-        while let Ok((send, recv)) = conn.accept_bi().await {
+        static CONNECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(24);
+        static STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+        let Ok(_connection) = CONNECTIONS.try_acquire() else {
+            conn.close(1u32.into(), b"busy");
+            return;
+        };
+        while let Ok(Ok((send, recv))) =
+            tokio::time::timeout(Duration::from_secs(180), conn.accept_bi()).await
+        {
+            let Ok(permit) = STREAMS.try_acquire() else {
+                drop((send, recv));
+                continue;
+            };
             let svc = self.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 svc.handle_stream(remote_id, send, recv).await;
             });
         }
@@ -637,7 +650,10 @@ impl BlobService {
             match file.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
-                    if send.write_all(&buf[..n]).await.is_err() {
+                    if !matches!(
+                        tokio::time::timeout(BLOB_IO_TIMEOUT, send.write_all(&buf[..n])).await,
+                        Ok(Ok(()))
+                    ) {
                         return;
                     }
                 }
@@ -711,7 +727,7 @@ where
             return Err("CANCELLED".into());
         }
 
-        let (mut send, mut recv) = conn.open_bi().await?;
+        let (mut send, mut recv) = tokio::time::timeout(BLOB_IO_TIMEOUT, conn.open_bi()).await??;
         write_json_frame(
             &mut send,
             &BlobPullRequest {

@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 use iroh::EndpointId;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -67,9 +68,10 @@ impl ProxyTunnelReply {
 }
 
 /// Manages pooled standby `ProxyBridge` instances for stopped synced profiles.
+type StandbyBridge = (Zeroizing<String>, Arc<ProxyBridge>);
 #[derive(Default)]
 pub struct ProxyBridgePool {
-    bridges: Mutex<HashMap<u32, (String, Arc<ProxyBridge>)>>,
+    bridges: Mutex<HashMap<u32, StandbyBridge>>,
 }
 
 impl ProxyBridgePool {
@@ -94,7 +96,7 @@ impl ProxyBridgePool {
             .lock()
             .map_err(|_| "proxy bridge pool lock poisoned")?;
         if let Some((cached_proxy, cached_bridge)) = pool.get(&profile_id)
-            && cached_proxy == proxy_str
+            && cached_proxy.as_str() == proxy_str
         {
             return Ok(cached_bridge.port());
         }
@@ -105,7 +107,7 @@ impl ProxyBridgePool {
 
         let bridge = Arc::new(ProxyBridge::start(proxy_str)?);
         let port = bridge.port();
-        pool.insert(profile_id, (proxy_str.to_owned(), bridge));
+        pool.insert(profile_id, (Zeroizing::new(proxy_str.to_owned()), bridge));
         Ok(port)
     }
 
@@ -179,16 +181,34 @@ impl ProxyTunnelService {
 
     /// Handles an authenticated `/lumapocket/proxy/1` QUIC connection (accepting concurrent streams).
     pub async fn handle_connection(self, _remote_id: EndpointId, conn: Connection) {
-        while let Ok((send, recv)) = conn.accept_bi().await {
+        static CONNECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+        static STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
+        let Ok(_connection) = CONNECTIONS.try_acquire() else {
+            conn.close(1u32.into(), b"busy");
+            return;
+        };
+        while let Ok(Ok((send, recv))) =
+            tokio::time::timeout(Duration::from_secs(180), conn.accept_bi()).await
+        {
+            let Ok(permit) = STREAMS.try_acquire() else {
+                drop((send, recv));
+                continue;
+            };
             let svc = self.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 svc.handle_stream(send, recv).await;
             });
         }
     }
 
     async fn handle_stream(&self, mut send: SendStream, mut recv: RecvStream) {
-        let req: ProxyTunnelRequest = match read_bounded_json_header(&mut recv).await {
+        let Ok(header) =
+            tokio::time::timeout(CONNECT_TIMEOUT, read_bounded_json_header(&mut recv)).await
+        else {
+            return;
+        };
+        let req: ProxyTunnelRequest = match header {
             Ok(v) if v == serde_json::json!({"type":"probe"}) => {
                 let _ = write_json_frame(
                     &mut send,
@@ -227,6 +247,7 @@ impl ProxyTunnelService {
             }
         };
 
+        let proxy_str = Zeroizing::new(proxy_str);
         // 2. Enforce strict SSRF guard (blocks loopback, private, link-local, metadata, ULA, CGNAT).
         #[cfg(test)]
         let allow_loopback = self.allow_loopback_for_test;
@@ -290,23 +311,22 @@ impl ProxyTunnelService {
             let _ = send.finish();
             return;
         }
-        if !early_bytes.is_empty() && send.write_all(&early_bytes).await.is_err() {
-            let _ = send.finish();
+        if !early_bytes.is_empty()
+            && !matches!(
+                tokio::time::timeout(CONNECT_TIMEOUT, send.write_all(&early_bytes)).await,
+                Ok(Ok(()))
+            )
+        {
             return;
         }
-
-        let (mut tcp_read, mut tcp_write) = tcp.split();
-        let c2u = async {
-            let res = tokio::io::copy(&mut recv, &mut tcp_write).await;
-            let _ = tcp_write.shutdown().await;
-            res
-        };
-        let u2c = async {
-            let res = tokio::io::copy(&mut tcp_read, &mut send).await;
-            let _ = send.finish();
-            res
-        };
-        let _ = tokio::join!(c2u, u2c);
+        // Tokio shuts down only the exhausted direction. QUIC AsyncWrite
+        // shutdown calls finish(), so a late response survives TCP/QUIC FIN.
+        let activity = crate::network::idle::Activity::new();
+        let mut quic = activity.track(tokio::io::join(recv, send));
+        tokio::select! {
+            _=activity.idle(Duration::from_secs(120))=>{},
+            _=tokio::io::copy_bidirectional(&mut quic,&mut tcp)=>{}
+        }
     }
 }
 
@@ -613,6 +633,12 @@ mod tests {
                 let n = sock.read(&mut req_buf).await.unwrap_or(0);
                 let req_str = String::from_utf8_lossy(&req_buf[..n]);
                 assert!(req_str.starts_with("GET /ip-check HTTP/1.1"));
+                let mut rest = Vec::new();
+                // Reply only after the client FIN has traversed both relays.
+                tokio::time::timeout(Duration::from_secs(5), sock.read_to_end(&mut rest))
+                    .await
+                    .unwrap()
+                    .unwrap();
                 let body = r#"{"exit":"desktop-proxy-bridge-verified"}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

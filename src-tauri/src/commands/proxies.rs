@@ -1,4 +1,5 @@
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::{
     model::{DeduplicateRoutesReport, ProfileView, RouteView, label, now},
     state::AppState,
@@ -28,7 +29,7 @@ pub fn list_routes(state: State<'_, Arc<AppState>>) -> Vec<RouteView> {
     state
         .library
         .read()
-        .unwrap()
+        .or_recover()
         .routes
         .iter()
         .map(|r| r.view())
@@ -44,7 +45,7 @@ pub fn save_route(
     let route = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .save_route(
             input.id.as_deref(),
             &input.name,
@@ -64,7 +65,7 @@ pub fn delete_routes(
     state: State<'_, Arc<AppState>>,
     ids: Vec<String>,
 ) -> Result<(), String> {
-    state.library.write().unwrap().delete_routes(&ids);
+    state.library.write().or_recover().delete_routes(&ids);
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "delete_routes");
     Ok(())
@@ -75,7 +76,7 @@ pub fn deduplicate_routes(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<DeduplicateRoutesReport, String> {
-    let report = state.library.write().unwrap().deduplicate_routes();
+    let report = state.library.write().or_recover().deduplicate_routes();
     if report.removed > 0 {
         state.persist().map_err(err)?;
         state.emit_state_changed(Some(&app), "deduplicate_routes");
@@ -103,7 +104,7 @@ pub fn batch_update_route_group(
     let target_set: std::collections::HashSet<String> = ids.into_iter().collect();
     let mut updated = 0usize;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         for r in &mut lib.routes {
             if target_set.contains(&r.id) {
                 r.group = clean_group.clone();
@@ -133,7 +134,7 @@ pub fn batch_import_routes(
     let count = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .batch_import_routes(&raw_text, &group)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -164,7 +165,7 @@ pub fn assign_proxies_to_profiles(
     let running = state.running_ids();
     let mut assigned = 0usize;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let bound_addrs: std::collections::HashSet<String> = lib
             .profiles
             .iter()
@@ -243,7 +244,7 @@ pub async fn probe_proxies(
     route_ids: Vec<String>,
 ) -> Result<Vec<ProbeResult>, String> {
     let targets: Vec<(String, String)> = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         if route_ids.is_empty() {
             lib.routes
                 .iter()
@@ -277,7 +278,7 @@ pub async fn probe_proxies(
     for (done_idx, h) in handles.into_iter().enumerate() {
         if let Ok((rid, res)) = h.await {
             {
-                let mut lib = state.library.write().unwrap();
+                let mut lib = state.library.write().or_recover();
                 if let Some(route) = lib.routes.iter_mut().find(|r| r.id == rid) {
                     route.last_checked_at = res.at;
                     route.last_error = res.error.clone();
@@ -349,7 +350,7 @@ pub fn sync_route_geo_to_bound_profiles(
     let running = state.running_ids();
     let mut updated = 0usize;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let route = lib
             .routes
             .iter()
@@ -414,7 +415,7 @@ pub fn hot_swap_proxy(
             state
                 .library
                 .read()
-                .unwrap()
+                .or_recover()
                 .routes
                 .iter()
                 .find(|r| r.id == proxy_or_route_id)
@@ -441,7 +442,7 @@ pub async fn sync_profile_geo_from_proxy(
         return Err("请先关闭窗口后再同步代理时区与语言".into());
     }
     let proxy = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         lib.get(profile_id).map_err(err)?.config.proxy.clone()
     };
     let probe_res = probe::probe_proxy(&proxy, 12).await;
@@ -453,7 +454,7 @@ pub async fn sync_profile_geo_from_proxy(
         });
     }
     let view = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let p = lib.get_mut(profile_id).map_err(err)?;
         if !probe_res.timezone.is_empty() {
             p.config.fingerprint.timezone_mode = "custom".into();
@@ -484,7 +485,7 @@ pub fn get_bridge_snapshot(
     state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.bridge.as_ref().map(|b| b.snapshot()))
 }

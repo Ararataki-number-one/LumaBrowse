@@ -3,6 +3,7 @@ use super::{
     SyncEventEmitter,
     node::{ALPN_EVENTS, SyncNode, SyncResult, read_json_frame, write_json_frame},
 };
+use crate::core::RecoverLock;
 use crate::core::model::now_ms;
 use iroh::{EndpointId, endpoint::Connection};
 use serde_json::{Value, json};
@@ -49,7 +50,7 @@ impl EventBus {
             peer,
             frame: frame(topic, kind, payload),
         };
-        let mut recent = self.recent.lock().unwrap();
+        let mut recent = self.recent.lock().or_recover();
         if kind != "transfer_progress" {
             recent.push_back(e.clone());
             while recent.len() > 256 {
@@ -93,7 +94,7 @@ impl EventBus {
             .unwrap_or_default()
             .max(now_ms() - 1_740_000);
         let (mut rx, mut pending) = {
-            let recent = self.recent.lock().unwrap();
+            let recent = self.recent.lock().or_recover();
             (self.tx.subscribe(), recent.clone())
         };
         write_json_frame(
@@ -175,7 +176,7 @@ async fn watch(node: Arc<SyncNode>, id: EndpointId, emit: SyncEventEmitter) {
         let since = node
             .inbound_events
             .lock()
-            .unwrap()
+            .or_recover()
             .get(&id)
             .map_or(0, |c| c.since);
         if let Ok(Ok((_connection, mut recv))) =
@@ -216,7 +217,7 @@ async fn watch(node: Arc<SyncNode>, id: EndpointId, emit: SyncEventEmitter) {
                 }
                 let ts = event["tsMs"].as_i64().unwrap_or_default();
                 {
-                    let mut cursors = node.inbound_events.lock().unwrap();
+                    let mut cursors = node.inbound_events.lock().or_recover();
                     if !node.is_trusted(&id) {
                         return;
                     }

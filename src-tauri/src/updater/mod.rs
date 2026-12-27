@@ -12,6 +12,7 @@
 //! - Transport-agnostic event callback (`UpdaterEventEmitter`) so `lumabrowse_lib` unit tests stay
 //!   100% decoupled from `tauri::AppHandle`.
 
+use crate::core::RecoverLock;
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -157,7 +158,7 @@ impl UpdaterManager {
     }
 
     pub fn set_install_on_exit(&self, enabled: bool) {
-        self.inner.lock().unwrap().install_on_exit = enabled;
+        self.inner.lock().or_recover().install_on_exit = enabled;
     }
     /// Exit-mode is session-scoped and only a verified, still-current package can be applied.
     pub fn install_pending(
@@ -166,7 +167,7 @@ impl UpdaterManager {
         install_dir: &Path,
         relaunch: bool,
     ) -> Result<bool> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().or_recover();
         if !relaunch && !g.install_on_exit {
             return Ok(false);
         }
@@ -214,7 +215,7 @@ impl UpdaterManager {
         running_profiles_count: usize,
     ) -> AppUpdateStatus {
         let current_version = env!("CARGO_PKG_VERSION").to_owned();
-        let g = self.inner.lock().unwrap().clone();
+        let g = self.inner.lock().or_recover().clone();
         let update_available = g
             .available_update
             .as_ref()
@@ -247,7 +248,7 @@ impl UpdaterManager {
     /// Checks for updates using the dual-source manifest strategy (or test loopback override).
     pub async fn check_now(&self) -> Result<UpdateManifest> {
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().or_recover();
             if g.download_state == "idle" || g.download_state == "error" {
                 g.download_state = "checking".to_owned();
             }
@@ -257,7 +258,7 @@ impl UpdaterManager {
         let res = fetch_update_manifest(manifest_override.as_deref()).await;
         match res {
             Ok(manifest) => {
-                let mut g = self.inner.lock().unwrap();
+                let mut g = self.inner.lock().or_recover();
                 let same_staged =
                     g.staged_version.as_deref().is_some_and(|v| {
                         compare_semver(v, &manifest.version) == CmpOrdering::Equal
@@ -275,7 +276,7 @@ impl UpdaterManager {
             }
             Err(e) => {
                 let msg = e.to_string();
-                let mut g = self.inner.lock().unwrap();
+                let mut g = self.inner.lock().or_recover();
                 if g.download_state == "checking" {
                     g.download_state = "error".to_owned();
                 }
@@ -312,10 +313,10 @@ impl UpdaterManager {
         }
 
         let cancel = Arc::new(AtomicBool::new(false));
-        *self.active_cancel.lock().unwrap() = Some(cancel.clone());
+        *self.active_cancel.lock().or_recover() = Some(cancel.clone());
 
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().or_recover();
             g.staged_digest = None;
             g.download_state = "downloading".to_owned();
             g.last_error = None;
@@ -353,7 +354,7 @@ impl UpdaterManager {
         )
         .await;
 
-        *self.active_cancel.lock().unwrap() = None;
+        *self.active_cancel.lock().or_recover() = None;
 
         match res {
             Ok(staged_root) => {
@@ -365,7 +366,7 @@ impl UpdaterManager {
                     stage: "ready".to_owned(),
                 };
                 {
-                    let mut g = self.inner.lock().unwrap();
+                    let mut g = self.inner.lock().or_recover();
                     g.download_state = "ready".to_owned();
                     g.staged_digest = Some(sha256_file(&staged_root.join("SHA256SUMS.txt"))?);
                     g.staged_path = Some(staged_root.clone());
@@ -382,7 +383,7 @@ impl UpdaterManager {
             }
             Err(e) if cancel.load(Ordering::Acquire) || e.to_string() == "CANCELLED" => {
                 {
-                    let mut g = self.inner.lock().unwrap();
+                    let mut g = self.inner.lock().or_recover();
                     g.download_state = "idle".to_owned();
                     g.progress = None;
                     g.staged_path = None;
@@ -406,7 +407,7 @@ impl UpdaterManager {
             Err(e) => {
                 let msg = e.to_string();
                 {
-                    let mut g = self.inner.lock().unwrap();
+                    let mut g = self.inner.lock().or_recover();
                     g.download_state = "error".to_owned();
                     g.progress = None;
                     g.staged_path = None;

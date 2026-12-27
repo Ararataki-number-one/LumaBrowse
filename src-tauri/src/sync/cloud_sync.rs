@@ -4,6 +4,7 @@ use super::{
     rpc::{apply_cookies_to_profile, harvest_profile_cookies_and_tabs},
     workbench_sync::{build_local_workbench_sync_payload, merge_workbench_sync, simulate_merge},
 };
+use crate::core::RecoverLock;
 use crate::{
     core::{model::now_ms, state::AppState, storage::atomic_write, vault},
     updater::{BridgeGuard, build_updater_http_client},
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, sync::Arc};
+use zeroize::{Zeroize, Zeroizing};
 type Result<T> = std::result::Result<T, &'static str>;
 const CONFIG: &str = "cloud_sync_config.json";
 const MANIFEST: &str = "manifest.json";
@@ -104,25 +106,39 @@ impl Config {
     }
     fn view(&self) -> CloudSyncConfigView {
         let mut v = json!(self.settings);
-        v.as_object_mut().unwrap().extend(json!({"hasPassword":!self.password.is_empty(),"hasSecretAccessKey":!self.secret.is_empty(),"hasPassphrase":!self.pass.is_empty(),"lastSyncAtMs":self.last_sync_at_ms,"lastDirection":self.last_direction,"lastSnapshotSha256":self.last_snapshot_sha256,"lastError":self.last_error}).as_object().unwrap().clone());
+        if let (Some(view), Value::Object(fields)) = (
+            v.as_object_mut(),
+            json!({"hasPassword":!self.password.is_empty(),"hasSecretAccessKey":!self.secret.is_empty(),"hasPassphrase":!self.pass.is_empty(),"lastSyncAtMs":self.last_sync_at_ms,"lastDirection":self.last_direction,"lastSnapshotSha256":self.last_snapshot_sha256,"lastError":self.last_error}),
+        ) {
+            view.extend(fields);
+        }
         v
     }
 }
 pub fn get(state: &AppState) -> Result<CloudSyncConfigView> {
     Ok(read(&state.data_dir)?.view())
 }
-fn protect(input: Option<String>, old: &str) -> Result<String> {
+impl Drop for CloudInput {
+    fn drop(&mut self) {
+        self.password.zeroize();
+        self.secret_access_key.zeroize();
+        self.passphrase.zeroize();
+    }
+}
+fn protect(input: &Option<String>, old: &str) -> Result<String> {
     match input.as_deref() {
         None | Some("" | "********") => Ok(old.to_owned()),
         Some(v) if vault::is_protected(v) => Err("密钥格式无效"),
         Some(v) => vault::protect_string(v).map_err(|_| IO),
     }
 }
-fn reveal(s: &str) -> Result<String> {
+fn reveal(s: &str) -> Result<Zeroizing<String>> {
     if !s.is_empty() && !vault::is_protected(s) {
         return Err(LOCK);
     }
-    vault::unprotect_string(s).map_err(|_| LOCK)
+    vault::unprotect_string(s)
+        .map(Zeroizing::new)
+        .map_err(|_| LOCK)
 }
 fn endpoint(s: &Settings) -> Result<Url> {
     let bad = "请使用 HTTPS 或本机测试地址，地址中不能包含凭据或参数";
@@ -178,10 +194,10 @@ fn endpoint(s: &Settings) -> Result<Url> {
     }
     Ok(u)
 }
-pub async fn save(state: &AppState, input: CloudInput) -> Result<CloudSyncConfigView> {
+pub async fn save(state: &AppState, mut input: CloudInput) -> Result<CloudSyncConfigView> {
     let mut preview = state.sync.cloud.lock().await;
     let mut c = read(&state.data_dir)?;
-    let mut s = input.settings;
+    let mut s = std::mem::take(&mut input.settings);
     s.endpoint = s.endpoint.trim().trim_end_matches('/').to_string();
     let p = s.prefix.trim().trim_matches('/');
     if p.contains("..")
@@ -224,9 +240,9 @@ pub async fn save(state: &AppState, input: CloudInput) -> Result<CloudSyncConfig
         c.last_direction.clear();
         c.last_sync_at_ms = 0;
     }
-    c.password = protect(input.password, &c.password)?;
-    c.secret = protect(input.secret_access_key, &c.secret)?;
-    c.pass = protect(input.passphrase, &c.pass)?;
+    c.password = protect(&input.password, &c.password)?;
+    c.secret = protect(&input.secret_access_key, &c.secret)?;
+    c.pass = protect(&input.passphrase, &c.pass)?;
     if s.auto_sync_enabled && (!s.enabled || endpoint(&s)?.scheme() != "https" || c.pass.is_empty())
     {
         return Err("自动备份需要启用 HTTPS 云同步并保存加密口令");
@@ -357,9 +373,9 @@ impl<'a> CloudSyncClient<'a> {
         } else {
             let pw = reveal(&self.c.password)?;
             if s.bearer {
-                r = r.bearer_auth(pw)
+                r = r.bearer_auth(pw.as_str())
             } else if !s.username.is_empty() {
-                r = r.basic_auth(&s.username, Some(pw))
+                r = r.basic_auth(&s.username, Some(pw.as_str()))
             }
             if m.as_str() == "PROPFIND" {
                 r = r.header("Depth", "0")
@@ -378,7 +394,7 @@ impl<'a> CloudSyncClient<'a> {
                 dir.push_str(seg);
                 dir.push('/');
                 let r = self
-                    .request(Method::from_bytes(b"MKCOL").unwrap(), &dir, vec![])
+                    .request(Method::from_bytes(b"MKCOL").map_err(|_| NET)?, &dir, vec![])
                     .await?;
                 if !r.status().is_success() && !matches!(r.status().as_u16(), 405 | 301) {
                     return Err("无法创建 WebDAV 目录");
@@ -393,7 +409,7 @@ impl<'a> CloudSyncClient<'a> {
         let dav = self.c.settings.provider == "webdav";
         if dav
             && self
-                .request(Method::from_bytes(b"PROPFIND").unwrap(), p, vec![])
+                .request(Method::from_bytes(b"PROPFIND").map_err(|_| NET)?, p, vec![])
                 .await?
                 .status()
                 .is_success()
@@ -464,8 +480,10 @@ pub enum Action {
     Preview,
     Restore(Vec<String>, bool),
 }
-fn cloud_json(bundle: &LpenvBundle) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(bundle).map_err(|_| "生成云快照失败")?;
+fn cloud_json(bundle: &LpenvBundle) -> Result<Zeroizing<Vec<u8>>> {
+    let bytes = serde_json::to_vec(bundle)
+        .map(Zeroizing::new)
+        .map_err(|_| "生成云快照失败")?;
     if bytes.len() > MAX_CLOUD_JSON_BYTES {
         return Err(CLOUD_TOO_LARGE);
     }
@@ -475,7 +493,7 @@ fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Valu
     let ids: Vec<_> = state
         .library
         .read()
-        .unwrap()
+        .or_recover()
         .profiles
         .iter()
         .filter(|p| p.sync_to_phone && !p.archived && p.trashed == 0)
@@ -484,7 +502,7 @@ fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Valu
     let mut environments = Vec::new();
     for id in ids {
         let (_, cookies, tabs) = harvest_profile_cookies_and_tabs(state, id);
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let p = lib.get(id).map_err(|_| IO)?;
         if p.sync_to_phone && !p.archived && p.trashed == 0 {
             environments.push(build_env_payload(
@@ -500,7 +518,7 @@ fn pack(state: &AppState, pass: &str, include_ai: bool) -> Result<(Vec<u8>, Valu
     let stats = json!({"environments":environments.len(),"memos":wb.memos.len(),"cloudBookmarks":wb.cloud_bookmarks.len(),"webTools":wb.web_tools.len()});
     let vault =
         {
-            let lib = state.library.read().unwrap();
+            let lib = state.library.read().or_recover();
             let mut entries: Vec<_> = lib
                 .accounts
                 .iter()
@@ -538,7 +556,7 @@ fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<
     let wb = bundle.workbench.take().unwrap_or_default();
     if let Action::Restore(selected, include) = action {
         let ((report, cookies), vault) = {
-            let mut lib = state.library.write().unwrap();
+            let mut lib = state.library.write().or_recover();
             let mut next = lib.clone();
             bundle
                 .environments
@@ -559,7 +577,7 @@ fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<
         };
         Ok(json!({"profiles":report,"workbench":stats,"vault":vault}))
     } else {
-        let mut profiles = preview_lpenv_bundle(&state.library.read().unwrap(), &bundle);
+        let mut profiles = preview_lpenv_bundle(&state.library.read().or_recover(), &bundle);
         for e in &mut profiles.environments {
             e.name = super::rpc::public_label(&e.name).to_owned();
             e.group.clear();
@@ -567,7 +585,7 @@ fn restore(state: &AppState, mut bundle: LpenvBundle, action: Action) -> Result<
         }
         let totals = json!({"memos":wb.memos.len(),"cloudBookmarks":wb.cloud_bookmarks.len(),"webTools":wb.web_tools.len()});
         let changes = simulate_merge(state, wb).map_err(|_| MERGE)?;
-        let mut scratch = state.library.read().unwrap().clone();
+        let mut scratch = state.library.read().or_recover().clone();
         let vault = merge_vault_entries(&mut scratch, &bundle.vault, None);
         Ok(
             json!({"profiles":profiles,"workbench":totals,"changes":changes,"vaultCount":bundle.vault.len(),"vault":vault}),
@@ -713,8 +731,8 @@ impl AutoCloud {
             read(&state.data_dir).is_ok_and(|c| c.settings.auto_sync_enabled),
             SeqCst,
         );
-        self.library_changed(&state.library.read().unwrap());
-        self.board_changed(&state.workbench.read().unwrap());
+        self.library_changed(&state.library.read().or_recover());
+        self.board_changed(&state.workbench.read().or_recover());
     }
     pub fn pool_changed(&self, root: &Path) {
         if self.enabled.load(SeqCst)
@@ -749,8 +767,8 @@ impl AutoCloud {
         let Ok(bytes) = serde_json::to_vec(&data) else {
             return;
         };
-        let digest = sha(bytes);
-        let mut lock = slot.lock().unwrap();
+        let digest = sha(Zeroizing::new(bytes));
+        let mut lock = slot.lock().or_recover();
         if lock.as_ref() == Some(&digest) {
             return;
         }

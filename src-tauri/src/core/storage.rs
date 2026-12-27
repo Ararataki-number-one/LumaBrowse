@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("luma_state");
 const KEY_LIBRARY: &str = "library_v2";
@@ -65,10 +64,6 @@ struct RawSecretsProjection {
 pub struct Storage {
     dir: PathBuf,
     db: Database,
-    /// In-memory plaintext -> genuine `dpapi:v1:...` ciphertext memoization cache
-    /// (RAM-only, never serialized or logged) eliminating redundant Win32 LSASS RPCs
-    /// on 1,000-profile + 300-proxy + 120-account saves.
-    dpapi_cache: Mutex<HashMap<String, String>>,
 }
 
 impl Storage {
@@ -85,7 +80,6 @@ impl Storage {
         Ok(Self {
             dir: dir.to_path_buf(),
             db,
-            dpapi_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -174,30 +168,9 @@ impl Storage {
         let table = read_txn.open_table(STATE_TABLE)?;
         if let Some(guard) = table.get(KEY_LIBRARY)? {
             let mut lib: Library = serde_json::from_slice(guard.value())?;
-            let seed_pairs = std::cell::RefCell::new(Vec::<(String, String)>::new());
-            lib.map_secrets(
-                |s| {
-                    let plain = vault::unprotect_proxy_if_secret(s)?;
-                    if vault::is_protected(s) && !plain.is_empty() {
-                        seed_pairs.borrow_mut().push((plain.clone(), s.to_owned()));
-                    }
-                    Ok(plain)
-                },
-                |s| {
-                    let plain = vault::unprotect_string(s)?;
-                    if vault::is_protected(s) && !plain.is_empty() {
-                        seed_pairs.borrow_mut().push((plain.clone(), s.to_owned()));
-                    }
-                    Ok(plain)
-                },
-            )?;
-            let pairs = seed_pairs.into_inner();
-            if !pairs.is_empty()
-                && let Ok(mut cache) = self.dpapi_cache.lock()
-            {
-                for (plain, cipher) in pairs {
-                    cache.entry(plain).or_insert(cipher);
-                }
+            lib.map_secrets(vault::unprotect_proxy_if_secret, vault::unprotect_string)?;
+            for template in &mut lib.templates {
+                template.proxy = vault::unprotect_proxy_if_secret(&template.proxy)?;
             }
             let migrated_sync = lib.ensure_sync_uuids();
             drop(table);
@@ -216,56 +189,27 @@ impl Storage {
 
     pub fn save_library(&self, lib: &Library) -> Result<()> {
         let mut encrypted = lib.clone();
+        // Only this private copy is transformed. The single vault cache uses
+        // digests as keys, never credentials or whole JSON snapshots.
+        fn protect(field: &mut String, encrypt: fn(&str) -> Result<String>) -> Result<()> {
+            let clear = zeroize::Zeroizing::new(std::mem::take(field));
+            *field = encrypt(&clear)?;
+            Ok(())
+        }
+        for proxy in encrypted
+            .profiles
+            .iter_mut()
+            .map(|p| &mut p.config.proxy)
+            .chain(encrypted.templates.iter_mut().map(|t| &mut t.proxy))
+            .chain(encrypted.routes.iter_mut().map(|r| &mut r.address))
+            .chain(std::iter::once(&mut encrypted.prefs.quick.proxy))
         {
-            let mut cache = self.dpapi_cache.lock().unwrap();
-            let protect_secret_cached =
-                |s: &str, cache: &mut HashMap<String, String>| -> Result<String> {
-                    if s.is_empty() || vault::is_protected(s) {
-                        return Ok(s.to_owned());
-                    }
-                    if let Some(cached) = cache.get(s) {
-                        return Ok(cached.clone());
-                    }
-                    let cipher = vault::protect_string(s)?;
-                    if vault::is_protected(&cipher) {
-                        cache.insert(s.to_owned(), cipher.clone());
-                    }
-                    Ok(cipher)
-                };
-            let protect_proxy_cached =
-                |s: &str, cache: &mut HashMap<String, String>| -> Result<String> {
-                    if s.is_empty() || vault::is_protected(s) || !s.contains('@') {
-                        return Ok(s.to_owned());
-                    }
-                    if let Some(cached) = cache.get(s) {
-                        return Ok(cached.clone());
-                    }
-                    let cipher = vault::protect_proxy_if_secret(s)?;
-                    if vault::is_protected(&cipher) {
-                        cache.insert(s.to_owned(), cipher.clone());
-                    }
-                    Ok(cipher)
-                };
-            for p in &mut encrypted.profiles {
-                p.config.proxy = protect_proxy_cached(&p.config.proxy, &mut cache)?;
-            }
-            encrypted.prefs.quick.proxy =
-                protect_proxy_cached(&encrypted.prefs.quick.proxy, &mut cache)?;
-            encrypted.prefs.api_token =
-                protect_secret_cached(&encrypted.prefs.api_token, &mut cache)?;
-            for t in &mut encrypted.templates {
-                t.proxy = protect_proxy_cached(&t.proxy, &mut cache)?;
-            }
-            for r in &mut encrypted.routes {
-                r.address = protect_proxy_cached(&r.address, &mut cache)?;
-            }
-            for a in &mut encrypted.accounts {
-                a.password = protect_secret_cached(&a.password, &mut cache)?;
-                a.totp_secret = protect_secret_cached(&a.totp_secret, &mut cache)?;
-            }
-            if cache.len() > 8192 {
-                cache.clear();
-            }
+            protect(proxy, vault::protect_proxy_if_secret)?;
+        }
+        protect(&mut encrypted.prefs.api_token, vault::protect_string)?;
+        for a in &mut encrypted.accounts {
+            protect(&mut a.password, vault::protect_string)?;
+            protect(&mut a.totp_secret, vault::protect_string)?;
         }
         let bytes = serde_json::to_vec(&encrypted)?;
 
@@ -379,13 +323,19 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    let mut file = fs::File::create(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| -> Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 pub fn default_v12_profiles_path() -> Option<PathBuf> {

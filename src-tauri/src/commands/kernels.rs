@@ -3,6 +3,7 @@ use crate::browser::{
     engines::DetectedEngine,
 };
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::{
     model::{local_path, normalize_runtime, now},
     state::AppState,
@@ -31,13 +32,13 @@ pub async fn fetch_kernel_catalog(
     force_refresh: bool,
 ) -> Result<Vec<CatalogKernel>, String> {
     if !force_refresh
-        && let Some((ts, cached)) = state.catalog_cache.lock().unwrap().clone()
+        && let Some((ts, cached)) = state.catalog_cache.lock().or_recover().clone()
         && now().saturating_sub(ts) < 600
     {
         return Ok(cached);
     }
     let list = engine_manager::fetch_catalog_live().await;
-    *state.catalog_cache.lock().unwrap() = Some((now(), list.clone()));
+    *state.catalog_cache.lock().or_recover() = Some((now(), list.clone()));
     Ok(list)
 }
 
@@ -49,7 +50,7 @@ pub async fn install_kernel_from_catalog(
 ) -> Result<InstalledKernel, String> {
     let cancel_token = Arc::new(AtomicBool::new(false));
     {
-        let mut map = state.kernel_download_cancels.lock().unwrap();
+        let mut map = state.kernel_download_cancels.lock().or_recover();
         if let Some(prev) = map.insert(kernel.id.clone(), cancel_token.clone()) {
             prev.store(true, Ordering::Release);
         }
@@ -82,7 +83,7 @@ pub async fn install_kernel_from_catalog(
     state
         .kernel_download_cancels
         .lock()
-        .unwrap()
+        .or_recover()
         .remove(&kernel.id);
 
     let installed = result.map_err(|e| {
@@ -116,7 +117,7 @@ pub async fn install_kernel_from_catalog(
 
     // Auto-set newly installed Fingerprint-Chromium or Camoucat as active if family has no active selection yet
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         if installed.is_fingerprint_patched
             || !lib.prefs.active_kernels.contains_key(&installed.family)
         {
@@ -145,7 +146,7 @@ pub fn cancel_kernel_download(
     if let Some(flag) = state
         .kernel_download_cancels
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&kernel_id)
     {
         flag.store(true, Ordering::Release);
@@ -214,7 +215,7 @@ pub fn remove_installed_kernel(
 ) -> Result<(), String> {
     engine_manager::remove_installed(&state.data_dir, &kernel_id).map_err(err)?;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.prefs.active_kernels.retain(|_, v| v != &kernel_id);
     }
     state.persist().map_err(err)?;
@@ -232,7 +233,7 @@ pub fn set_active_kernel(
 ) -> Result<(), String> {
     let fam = normalize_runtime(&family);
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         if kernel_id.trim().is_empty() {
             lib.prefs.active_kernels.remove(&fam);
         } else {
@@ -258,7 +259,7 @@ pub fn set_custom_engine_path(
         return Err("指定的浏览器程序文件不存在".into());
     }
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         if clean.is_empty() {
             lib.prefs.engine_paths.remove(&fam);
         } else {

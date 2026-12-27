@@ -68,19 +68,21 @@ fn apply_header_protection_mask(
 }
 
 /// RFC 9001 Section 5.4.3 AES-128-ECB QUIC Header Protection Key.
-struct Aes128HeaderProtectionKey(Aes128Enc);
+struct Aes128HeaderProtectionKey(Option<Aes128Enc>);
 
 impl Aes128HeaderProtectionKey {
     fn new(key: AeadKey) -> Self {
-        let cipher = Aes128Enc::new_from_slice(key.as_ref())
-            .expect("rustls guarantees 16-byte key for AES-128 QUIC header protection");
+        let cipher = Aes128Enc::new_from_slice(key.as_ref()).ok();
         Self(cipher)
     }
 
     fn new_mask(&self, sample: &[u8]) -> Result<[u8; 5], Error> {
         let mut block = AesBlock::try_from(sample)
             .map_err(|_| Error::General("sample of invalid length".into()))?;
-        self.0.encrypt_block(&mut block);
+        self.0
+            .as_ref()
+            .ok_or_else(|| Error::General("invalid AES header protection key length".into()))?
+            .encrypt_block(&mut block);
         let mut mask = [0u8; 5];
         mask.copy_from_slice(&block[..5]);
         Ok(mask)
@@ -115,19 +117,21 @@ impl quic::HeaderProtectionKey for Aes128HeaderProtectionKey {
 }
 
 /// RFC 9001 Section 5.4.3 AES-256-ECB QUIC Header Protection Key.
-struct Aes256HeaderProtectionKey(Aes256Enc);
+struct Aes256HeaderProtectionKey(Option<Aes256Enc>);
 
 impl Aes256HeaderProtectionKey {
     fn new(key: AeadKey) -> Self {
-        let cipher = Aes256Enc::new_from_slice(key.as_ref())
-            .expect("rustls guarantees 32-byte key for AES-256 QUIC header protection");
+        let cipher = Aes256Enc::new_from_slice(key.as_ref()).ok();
         Self(cipher)
     }
 
     fn new_mask(&self, sample: &[u8]) -> Result<[u8; 5], Error> {
         let mut block = AesBlock::try_from(sample)
             .map_err(|_| Error::General("sample of invalid length".into()))?;
-        self.0.encrypt_block(&mut block);
+        self.0
+            .as_ref()
+            .ok_or_else(|| Error::General("invalid AES header protection key length".into()))?
+            .encrypt_block(&mut block);
         let mut mask = [0u8; 5];
         mask.copy_from_slice(&block[..5]);
         Ok(mask)
@@ -170,11 +174,6 @@ struct ChaCha20HeaderProtectionKey {
 
 impl ChaCha20HeaderProtectionKey {
     fn new(key: AeadKey) -> Self {
-        assert_eq!(
-            key.as_ref().len(),
-            32,
-            "rustls guarantees 32-byte key for ChaCha20 QUIC header protection"
-        );
         Self { key }
     }
 
@@ -234,7 +233,9 @@ impl quic::HeaderProtectionKey for ChaCha20HeaderProtectionKey {
 
 /// Zero-allocation generic RFC 9001 Section 5.3 + QUIC Multipath PacketKey.
 struct QuicAeadPacketKey<A> {
-    cipher: A,
+    // The rustls constructor is infallible. Reject malformed key material
+    // on the first operation instead of panicking or substituting a key.
+    cipher: Option<A>,
     iv: Iv,
     confidentiality_limit: u64,
     integrity_limit: u64,
@@ -254,7 +255,7 @@ where
         confidentiality_limit: u64,
         integrity_limit: u64,
     ) -> Self {
-        let cipher = A::new_from_slice(key).expect("rustls guarantees matching AEAD key length");
+        let cipher = A::new_from_slice(key).ok();
         Self {
             cipher,
             iv,
@@ -272,6 +273,8 @@ where
         let nonce = aead::Nonce::<A>::from(nonce_bytes);
         let tag = self
             .cipher
+            .as_ref()
+            .ok_or(Error::EncryptError)?
             .encrypt_inout_detached(&nonce, header, payload.into())
             .map_err(|_| Error::EncryptError)?;
         Ok(quic::Tag::from(tag.as_ref()))
@@ -291,6 +294,8 @@ where
         let tag = aead::Tag::<A>::try_from(&*tag_slice).map_err(|_| Error::DecryptError)?;
         let nonce = aead::Nonce::<A>::from(nonce_bytes);
         self.cipher
+            .as_ref()
+            .ok_or(Error::DecryptError)?
             .decrypt_inout_detached(&nonce, header, ciphertext.into(), &tag)
             .map_err(|_| Error::DecryptError)?;
         Ok(&payload[..plain_len])
@@ -429,6 +434,7 @@ static AES_128_GCM_QUIC: Aes128GcmQuicAlg = Aes128GcmQuicAlg;
 static AES_256_GCM_QUIC: Aes256GcmQuicAlg = Aes256GcmQuicAlg;
 static CHACHA20_POLY1305_QUIC: ChaCha20Poly1305QuicAlg = ChaCha20Poly1305QuicAlg;
 
+// Used exclusively in static initializers. A mismatched suite is a compile error.
 const fn unwrap_tls13(suite: SupportedCipherSuite) -> &'static Tls13CipherSuite {
     match suite {
         SupportedCipherSuite::Tls13(s) => s,
@@ -514,6 +520,15 @@ mod tests {
     use rustls::Side;
     use rustls::crypto::tls13::{Hkdf, OkmBlock};
     use rustls::quic::{Algorithm, Keys, PacketKey as _, Version};
+
+    #[test]
+    fn invalid_key_sizes_fail_closed() {
+        let header = Aes128HeaderProtectionKey::new(AeadKey::from([0u8; 32]));
+        assert!(header.new_mask(&[0; 16]).is_err());
+        let packet = QuicAeadPacketKey::<Aes256Gcm>::new_from_slice(&[], Iv::new([0; 12]), 1, 1);
+        assert!(packet.seal_with_nonce([0; 12], &[], &mut []).is_err());
+        assert!(packet.open_with_nonce([0; 12], &[], &mut [0; 16]).is_err());
+    }
 
     fn hkdf_expand_label_vec(hkdf: &dyn Hkdf, secret: &[u8], label: &[u8], len: usize) -> Vec<u8> {
         let expander = hkdf.expander_for_okm(&OkmBlock::new(secret));

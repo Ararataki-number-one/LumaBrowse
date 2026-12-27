@@ -1504,6 +1504,7 @@ impl Library {
                 Ok(Some(p)) => {
                     let auth = p
                         .credentials
+                        .as_ref()
                         .map(|(u, pw)| format!("{u}:{pw}"))
                         .unwrap_or_default();
                     format!(

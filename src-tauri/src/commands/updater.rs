@@ -1,5 +1,6 @@
 //! Tauri IPC commands for LumaBrowse Portable In-App Auto-Updater.
 
+use crate::core::RecoverLock;
 use std::sync::{Arc, atomic::Ordering};
 
 use serde_json::Value;
@@ -19,7 +20,7 @@ pub fn tauri_updater_emitter(app: AppHandle) -> UpdaterEventEmitter {
 
 fn current_status(state: &AppState) -> AppUpdateStatus {
     let (auto_check, skipped, last_checked) = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         (
             lib.prefs.auto_check_updates,
             lib.prefs.skipped_update_version.clone(),
@@ -49,7 +50,7 @@ pub async fn updater_check_now(
     let check_res = state.updater.check_now().await;
     let checked_at = now();
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.prefs.last_update_check_at = checked_at;
     }
     let _ = state.persist();
@@ -169,7 +170,7 @@ pub fn updater_skip_version(
         .take(64)
         .collect::<String>();
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.prefs.skipped_update_version = clean.clone();
     }
     state.persist().map_err(err)?;

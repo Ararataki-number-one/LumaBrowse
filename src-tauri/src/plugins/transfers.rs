@@ -3,6 +3,7 @@
 //! 100% pure-Rust MIT streaming downloader with per-profile ProxyBridge isolation,
 //! per-host Cookie scoping across redirects, HTTP Range resume, cancellation, and atomic persistence.
 use crate::browser::win32_layout;
+use crate::core::RecoverLock;
 use crate::core::{model::now, state::AppState, vault::Result};
 use crate::network::address::valid;
 use crate::plugins::{
@@ -63,7 +64,7 @@ impl TransferManager {
     fn register_control(&self, id: &str) -> (Arc<AtomicBool>, Arc<AtomicU32>) {
         let cancel = Arc::new(AtomicBool::new(false));
         let child_pid = Arc::new(AtomicU32::new(0));
-        self.active.lock().unwrap().insert(
+        self.active.lock().or_recover().insert(
             id.to_owned(),
             TransferControl {
                 cancel: cancel.clone(),
@@ -74,11 +75,11 @@ impl TransferManager {
     }
 
     fn unregister_control(&self, id: &str) {
-        self.active.lock().unwrap().remove(id);
+        self.active.lock().or_recover().remove(id);
     }
 
     pub fn cancel_control(&self, id: &str) -> bool {
-        let guard = self.active.lock().unwrap();
+        let guard = self.active.lock().or_recover();
         if let Some(ctrl) = guard.get(id) {
             ctrl.cancel.store(true, Ordering::Release);
             let pid = ctrl.child_pid.load(Ordering::Acquire);
@@ -91,7 +92,7 @@ impl TransferManager {
     }
 
     pub fn cancel_all(&self) {
-        let guard = self.active.lock().unwrap();
+        let guard = self.active.lock().or_recover();
         for ctrl in guard.values() {
             ctrl.cancel.store(true, Ordering::Release);
             let pid = ctrl.child_pid.load(Ordering::Acquire);
@@ -165,7 +166,7 @@ fn resolve_save_dir(state: &AppState, override_dir: Option<&str>) -> Result<Path
         None => state
             .workbench
             .read()
-            .unwrap()
+            .or_recover()
             .effective_download_dir(&state.data_dir),
     };
     fs::create_dir_all(&dir)?;
@@ -214,7 +215,7 @@ fn upsert_and_emit(
     persist: bool,
 ) -> TransferRecord {
     {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.push_transfer_history(rec.clone());
     }
     if persist {
@@ -234,7 +235,7 @@ where
     F: FnOnce(&mut TransferRecord),
 {
     let updated = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         let rec = wb.transfer_history.iter_mut().find(|t| t.id == id)?;
         f(rec);
         rec.updated_at = now();
@@ -317,7 +318,7 @@ pub fn finish_external_transfer(state: &AppState, id: &str) {
 }
 
 pub fn list_transfers(state: &AppState) -> Vec<TransferRecord> {
-    state.workbench.read().unwrap().transfer_history.clone()
+    state.workbench.read().or_recover().transfer_history.clone()
 }
 
 pub fn enqueue_direct_download(
@@ -351,7 +352,7 @@ pub(crate) fn enqueue_direct_for_peer(
         state
             .library
             .read()
-            .unwrap()
+            .or_recover()
             .get(input.profile_id)
             .map(|p| {
                 let uuid = input
@@ -772,7 +773,7 @@ pub(crate) fn enqueue_media_for_peer(
         state
             .library
             .read()
-            .unwrap()
+            .or_recover()
             .get(input.profile_id)
             .map(|p| {
                 let uuid = input
@@ -993,7 +994,7 @@ pub fn retry_transfer(
     let existing = state
         .workbench
         .read()
-        .unwrap()
+        .or_recover()
         .transfer_history
         .iter()
         .find(|t| t.id == id)
@@ -1048,7 +1049,7 @@ pub fn retry_transfer(
 pub fn remove_transfer(state: &AppState, id: &str) -> bool {
     state.transfers.cancel_control(id);
     let removed = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         let before = wb.transfer_history.len();
         wb.transfer_history.retain(|t| t.id != id);
         wb.transfer_history.len() != before
@@ -1061,7 +1062,7 @@ pub fn remove_transfer(state: &AppState, id: &str) -> bool {
 
 pub fn clear_finished_transfers(state: &AppState) -> usize {
     let removed = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         let before = wb.transfer_history.len();
         wb.transfer_history
             .retain(|t| matches!(t.status.as_str(), "running" | "queued"));
@@ -1080,7 +1081,7 @@ pub fn open_transfer_location(state: &AppState, id: &str) -> Result<()> {
     let rec = state
         .workbench
         .read()
-        .unwrap()
+        .or_recover()
         .transfer_history
         .iter()
         .find(|t| t.id == id)

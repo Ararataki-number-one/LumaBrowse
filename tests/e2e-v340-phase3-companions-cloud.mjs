@@ -310,8 +310,8 @@ async function main() {
 
     // Verify v3.4.0 version & seed clean generic synced profile
     const boot0 = await invoke(page, 'get_bootstrap_state');
-    if (!['3.4.0','3.5.0','3.6.0'].includes(boot0.version)) {
-      throw new Error(`Expected app version 3.4.0, got ${boot0.version}`);
+    if (boot0.version !== JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version) {
+      throw new Error(`Expected package version, got ${boot0.version}`);
     }
 
     report.version = boot0.version;

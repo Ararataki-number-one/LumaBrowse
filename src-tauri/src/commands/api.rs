@@ -1,5 +1,6 @@
 use crate::browser::win32_layout;
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::state::{AppState, ControlApiStatus};
 use serde_json::json;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ pub fn rotate_control_api_token(
 
 #[tauri::command]
 pub fn copy_control_api_token(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let token = state.library.read().unwrap().prefs.api_token.clone();
+    let token = state.library.read().or_recover().prefs.api_token.clone();
     if token.is_empty() {
         return Err("尚未生成本地 API Token，请先启用本地控制 API".into());
     }

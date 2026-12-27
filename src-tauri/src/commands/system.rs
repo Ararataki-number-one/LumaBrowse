@@ -1,5 +1,6 @@
 use crate::browser::{fingerprint, win32_layout};
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::{
     model::{
         ActivityEntry, BackupPreview, Bundle, KEEP_PROXY_SENTINEL, Preferences, ProfileBackup,
@@ -417,7 +418,7 @@ pub struct BootstrapState {
 #[tauri::command]
 pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
     let running_ids = state.running_ids();
-    let lib = state.library.read().unwrap();
+    let lib = state.library.read().or_recover();
     let profiles = lib.profiles.iter().map(|p| p.view()).collect();
     let projects = lib.project_summaries(&running_ids);
     let routes = lib.routes.iter().map(|r| r.view()).collect();
@@ -426,7 +427,7 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
     let templates = lib.templates.iter().map(|t| t.masked()).collect();
     let prefs = lib.prefs.masked();
     drop(lib);
-    let workbench_plugins = state.workbench.read().unwrap().plugin_views();
+    let workbench_plugins = state.workbench.read().or_recover().plugin_views();
 
     BootstrapState {
         version: env!("CARGO_PKG_VERSION"),
@@ -442,11 +443,11 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
         detected_engines: state.detected_engines(),
         prefs,
         running: state.running_views(),
-        activities: state.activities.lock().unwrap().clone(),
+        activities: state.activities.lock().or_recover().clone(),
         unread_activities: state.unread_activities.load(Ordering::Relaxed),
         control_api: state.control_api_status(),
         dpapi: state.dpapi_status(),
-        recovery: state.recovery.lock().unwrap().clone(),
+        recovery: state.recovery.lock().or_recover().clone(),
         fingerprint_presets: fingerprint::ui_presets(),
         workbench_plugins,
     }
@@ -454,7 +455,7 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
 
 #[tauri::command]
 pub fn get_prefs(state: State<'_, Arc<AppState>>) -> Value {
-    state.library.read().unwrap().prefs.masked()
+    state.library.read().or_recover().prefs.masked()
 }
 
 #[tauri::command]
@@ -464,7 +465,7 @@ pub fn save_prefs(
     mut prefs: Preferences,
 ) -> Result<Value, String> {
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         // Preserve secrets that never round-trip through DOM
         prefs.api_token = lib.prefs.api_token.clone();
         if prefs.quick.proxy == KEEP_PROXY_SENTINEL {
@@ -479,13 +480,13 @@ pub fn save_prefs(
         && let Ok(hwnd) = win.hwnd()
     {
         let (theme, reduce_transparency) = {
-            let lib = state.library.read().unwrap();
+            let lib = state.library.read().or_recover();
             (lib.prefs.theme.clone(), lib.prefs.reduce_transparency)
         };
         win32_layout::apply_window_appearance(hwnd.0 as isize, &theme, reduce_transparency);
     }
     state.emit_state_changed(Some(&app), "save_prefs");
-    Ok(state.library.read().unwrap().prefs.masked())
+    Ok(state.library.read().or_recover().prefs.masked())
 }
 
 #[tauri::command]
@@ -575,7 +576,7 @@ pub fn window_set_theme(
         return Err("无效的主题设置".into());
     }
     let reduce_transparency = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.prefs.theme = theme.clone();
         lib.prefs.reduce_transparency
     };
@@ -600,7 +601,7 @@ pub fn set_window_appearance(
         return Err("无效的主题设置".into());
     }
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.prefs.theme = theme.clone();
         lib.prefs.reduce_transparency = reduce_transparency;
     }
@@ -621,12 +622,12 @@ pub fn copy_to_clipboard(text: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn list_activities(state: State<'_, Arc<AppState>>) -> Vec<ActivityEntry> {
-    state.activities.lock().unwrap().clone()
+    state.activities.lock().or_recover().clone()
 }
 
 #[tauri::command]
 pub fn clear_activities(state: State<'_, Arc<AppState>>) {
-    state.activities.lock().unwrap().clear();
+    state.activities.lock().or_recover().clear();
     state.unread_activities.store(0, Ordering::Relaxed);
 }
 
@@ -652,7 +653,7 @@ pub fn export_settings_json(
     state: State<'_, Arc<AppState>>,
     dest_path: String,
 ) -> Result<usize, String> {
-    let lib = state.library.read().unwrap();
+    let lib = state.library.read().or_recover();
     let json = lib.export_settings_json().map_err(err)?;
     let count = lib.profiles.iter().filter(|p| !p.archived).count();
     fs::write(&dest_path, json).map_err(err)?;
@@ -674,7 +675,7 @@ pub fn import_settings_commit(
     let bundle = Bundle::read(&raw_text).map_err(err)?;
     let mut created = Vec::new();
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         for cfg in bundle.profiles {
             let ids = lib.save_profile(0, cfg, 1).map_err(err)?;
             created.extend(ids);
@@ -703,7 +704,7 @@ pub fn import_v12_data(
             .ok_or("未检测到默认目录的 v1.2 profiles.json，请手动选择文件")?,
     };
     let report = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         import_v12_into_library(&mut lib, &path).map_err(err)?
     };
     state.persist().map_err(err)?;
@@ -728,7 +729,7 @@ pub fn export_profile_backup(
     encrypt: bool,
 ) -> Result<(), String> {
     let plain = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let p = lib.get(profile_id).map_err(err)?;
         ProfileBackup::export(p).map_err(err)?
     };
@@ -749,7 +750,7 @@ pub fn preview_profile_backup(
 ) -> Result<BackupPreview, String> {
     let raw = fs::read_to_string(&source_path).map_err(err)?;
     let (backup, encrypted) = ProfileBackup::read(&raw).map_err(err)?;
-    let lib = state.library.read().unwrap();
+    let lib = state.library.read().or_recover();
     let target = lib.get(profile_id).map_err(err)?;
     let changes = backup.diff(target);
     Ok(BackupPreview {
@@ -773,7 +774,7 @@ pub fn restore_profile_backup(
     let raw = fs::read_to_string(&source_path).map_err(err)?;
     let (backup, _) = ProfileBackup::read(&raw).map_err(err)?;
     let view = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let p = lib.get_mut(profile_id).map_err(err)?;
         let existing_proxy = p.config.proxy.clone();
         p.config = backup.profile.config;
@@ -998,7 +999,7 @@ pub async fn analyze_storage_usage(
     let running_ids = state.running_ids();
     let installed_kernels = state.installed_kernels();
     let profile_meta: HashMap<u32, (String, bool)> = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         lib.profiles
             .iter()
             .map(|p| (p.id, (p.config.name.clone(), p.trashed > 0 || p.archived)))
@@ -1084,7 +1085,7 @@ pub async fn compact_database(
 ) -> Result<CompactDatabaseReport, String> {
     let state_arc = Arc::clone(&state);
     let report = tokio::task::spawn_blocking(move || -> Result<CompactDatabaseReport, String> {
-        let mut storage = state_arc.storage.lock().unwrap();
+        let mut storage = state_arc.storage.lock().or_recover();
         let (before_bytes, after_bytes, compacted) = storage.compact_database().map_err(err)?;
         let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
             storage.verify_redb_dpapi_health();
@@ -1127,9 +1128,12 @@ pub async fn run_integrity_health_check(
 ) -> Result<IntegrityHealthReport, String> {
     let state_arc = Arc::clone(&state);
     tokio::task::spawn_blocking(move || {
-        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
-            state_arc.storage.lock().unwrap().verify_redb_dpapi_health();
-        let lib = state_arc.library.read().unwrap();
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) = state_arc
+            .storage
+            .lock()
+            .or_recover()
+            .verify_redb_dpapi_health();
+        let lib = state_arc.library.read().or_recover();
         inspect_library_integrity(
             &lib,
             &state_arc.data_dir,
@@ -1162,7 +1166,7 @@ pub async fn repair_integrity_issues(
         let valid_profile_ids: HashSet<u32>;
 
         {
-            let mut lib = state_arc.library.write().unwrap();
+            let mut lib = state_arc.library.write().or_recover();
 
             // 1. Remove missing-folder extension registrations
             let before_ext = lib.extensions.len();
@@ -1237,9 +1241,12 @@ pub async fn repair_integrity_issues(
 
         state_arc.persist().map_err(err)?;
 
-        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
-            state_arc.storage.lock().unwrap().verify_redb_dpapi_health();
-        let lib = state_arc.library.read().unwrap();
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) = state_arc
+            .storage
+            .lock()
+            .or_recover()
+            .verify_redb_dpapi_health();
+        let lib = state_arc.library.read().or_recover();
         let report_after = inspect_library_integrity(
             &lib,
             &state_arc.data_dir,
@@ -1286,7 +1293,7 @@ pub fn export_activity_logs(
     let entries: Vec<ActivityEntry> = state
         .activities
         .lock()
-        .unwrap()
+        .or_recover()
         .iter()
         .map(|a| ActivityEntry {
             id: a.id,

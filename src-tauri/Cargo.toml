@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "3.6.0"
+version = "3.6.1"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -27,6 +27,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+zeroize = "1"
 http-body-util = "0.1"
 hyper = {version = "1", features = ["server", "http1"]}
 hyper-util = {version = "0.1", features = ["tokio"]}

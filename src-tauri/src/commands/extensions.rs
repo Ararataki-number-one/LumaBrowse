@@ -1,4 +1,5 @@
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::{
     model::{label, now},
     state::AppState,
@@ -11,7 +12,7 @@ use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub fn list_extensions(state: State<'_, Arc<AppState>>) -> Vec<ExtensionEntry> {
-    state.library.read().unwrap().extensions.clone()
+    state.library.read().or_recover().extensions.clone()
 }
 
 #[tauri::command]
@@ -25,7 +26,7 @@ pub fn import_extension_folder(
     let entry =
         hub::import_folder(&state.data_dir, Path::new(&folder_path), &group, copy).map_err(err)?;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.extensions.push(entry.clone());
     }
     state.persist().map_err(err)?;
@@ -48,7 +49,7 @@ pub fn import_extension_crx(
 ) -> Result<ExtensionEntry, String> {
     let entry = hub::import_crx(&state.data_dir, Path::new(&crx_path), &group).map_err(err)?;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.extensions.push(entry.clone());
     }
     state.persist().map_err(err)?;
@@ -71,7 +72,7 @@ pub fn update_extension_group(
 ) -> Result<ExtensionEntry, String> {
     let clean = label(&group, 24, false).map_err(err)?;
     let updated = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let ext = lib
             .extensions
             .iter_mut()
@@ -92,7 +93,7 @@ pub fn remove_extension(
     id: String,
 ) -> Result<(), String> {
     let removed = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let pos = lib
             .extensions
             .iter()
@@ -120,7 +121,7 @@ pub fn attach_extension_to_profiles(
 ) -> Result<usize, String> {
     let target_set: HashSet<u32> = profile_ids.into_iter().collect();
     let (ext_name, changed) = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let ext_name = lib
             .extensions
             .iter()

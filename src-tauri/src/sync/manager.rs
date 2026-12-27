@@ -1,6 +1,7 @@
 //! Desktop `SyncManager`: lifecycle coordination for the Iroh `SyncNode`, interactive human
 //! pairing confirmation (`sync-pair-request`), pure-Rust SVG QR rendering, and `ProxyBridgePool`.
 
+use crate::core::RecoverLock;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
@@ -173,13 +174,14 @@ impl SyncManager {
 
     pub async fn reset_connections(&self, node: &Arc<SyncNode>) {
         let _guard = self.start_lock.lock().await;
-        if let Some(reader) = self.readers.lock().unwrap().take() {
+        if let Some(reader) = self.readers.lock().or_recover().take() {
             reader.abort()
         }
         self.proxy_pool.shutdown_all();
+        node.reset_rpc();
         node.endpoint().network_change().await;
-        if let Some(emit) = self.events_emitter.lock().unwrap().clone() {
-            *self.readers.lock().unwrap() =
+        if let Some(emit) = self.events_emitter.lock().or_recover().clone() {
+            *self.readers.lock().or_recover() =
                 Some(tokio::spawn(super::events::supervise(node.clone(), emit)));
         }
     }
@@ -279,8 +281,8 @@ impl SyncManager {
             Ok(node) => {
                 let arc = Arc::new(node);
                 if let Some(emit) = emitter.clone() {
-                    *self.events_emitter.lock().unwrap() = Some(emit.clone());
-                    *self.readers.lock().unwrap() =
+                    *self.events_emitter.lock().or_recover() = Some(emit.clone());
+                    *self.readers.lock().or_recover() =
                         Some(tokio::spawn(super::events::supervise(arc.clone(), emit)));
                 }
                 if let Ok(mut slot) = self.node.lock() {
@@ -493,7 +495,7 @@ impl SyncManager {
                 let _ = tx.send(false);
             }
         }
-        if let Some(t) = self.readers.lock().unwrap().take() {
+        if let Some(t) = self.readers.lock().or_recover().take() {
             t.abort()
         }
         self.proxy_pool.shutdown_all();
@@ -509,7 +511,7 @@ impl SyncManager {
                 let _ = tx.send(false);
             }
         }
-        if let Some(t) = self.readers.lock().unwrap().take() {
+        if let Some(t) = self.readers.lock().or_recover().take() {
             t.abort()
         }
         self.proxy_pool.shutdown_all();

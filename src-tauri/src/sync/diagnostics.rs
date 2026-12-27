@@ -27,11 +27,30 @@ fn advertises_probes(info: &Value) -> bool {
 }
 
 async fn probe(node: &SyncNode, peer: EndpointId, alpn: &'static [u8]) -> SyncResult<Measurement> {
-    let frame = match alpn {
-        ALPN_RPC => json!({"method":"device.info","id":"diag","params":{}}),
-        ALPN_EVENTS | ALPN_PROXY | ALPN_BLOB => json!({"type":"probe"}),
-        _ => return Err("unknown diagnostic channel".into()),
-    };
+    if alpn == ALPN_RPC {
+        let (resp, c) = node
+            .rpc_with_connection(
+                peer,
+                &RpcRequest {
+                    id: "diag".into(),
+                    method: "device.info".into(),
+                    params: json!({}),
+                },
+                PROBE_TIMEOUT,
+            )
+            .await?;
+        let info = resp
+            .result
+            .filter(Value::is_object)
+            .ok_or("handshake failed")?;
+        if !resp.ok || resp.id != "diag" {
+            return Err("handshake failed".into());
+        }
+        return Ok(measure_path(&c, advertises_probes(&info)));
+    }
+    if !matches!(alpn, ALPN_EVENTS | ALPN_PROXY | ALPN_BLOB) {
+        return Err("unknown diagnostic channel".into());
+    }
     let c = node
         .endpoint()
         .connect(node.resolve_peer_addr(peer).await, alpn)
@@ -40,18 +59,16 @@ async fn probe(node: &SyncNode, peer: EndpointId, alpn: &'static [u8]) -> SyncRe
     if !node.is_trusted(&peer) {
         return Err("not paired".into());
     }
-    write_json_frame(&mut send, &frame).await?;
+    write_json_frame(&mut send, &json!({"type":"probe"})).await?;
     send.finish()?;
     let v: Value = read_json_frame(&mut recv).await?;
-    if v["ok"] != true
-        || if alpn == ALPN_RPC {
-            !v["result"].is_object() || v["id"] != "diag"
-        } else {
-            v["type"] != "probe" || v["alpn"] != std::str::from_utf8(alpn)?
-        }
-    {
+    if v["ok"] != true || v["type"] != "probe" || v["alpn"] != std::str::from_utf8(alpn)? {
         return Err("handshake failed".into());
     }
+    Ok(measure_path(&c, false))
+}
+
+fn measure_path(c: &iroh::endpoint::Connection, diagnostics_advertised: bool) -> Measurement {
     let paths = c.paths();
     let path = paths.iter().find(|p| p.is_selected());
     let route = match path.as_ref().map(|p| p.remote_addr()) {
@@ -65,11 +82,11 @@ async fn probe(node: &SyncNode, peer: EndpointId, alpn: &'static [u8]) -> SyncRe
         }
         _ => "unknown",
     };
-    Ok(Measurement {
+    Measurement {
         path: route,
         rtt_ms: path.map(|p| p.rtt().as_millis().max(1)),
-        diagnostics_advertised: advertises_probes(&v["result"]),
-    })
+        diagnostics_advertised,
+    }
 }
 
 // network_change() schedules an address refresh. A first connection can still

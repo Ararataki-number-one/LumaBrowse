@@ -1,6 +1,7 @@
 //! User-configured account health and local, authenticated API failover.
 //! Pool secrets never serialize to a view. Only the encrypted document is persisted.
 use super::SyncEventEmitter;
+use crate::core::RecoverLock;
 use crate::core::{model::now_ms, state::AppState, storage::atomic_write, vault};
 use futures_util::{StreamExt, stream};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{net::TcpListener, time::timeout};
+use zeroize::{Zeroize, Zeroizing};
 type Result<T> = std::result::Result<T, &'static str>;
 const STORE: &str = "quota_pool.dpapi";
 const INVALID: &str = "账号配置无效";
@@ -25,7 +27,7 @@ const IO: &str = "无法安全存取账号池";
 const NETWORK: &str = "服务暂时不可用";
 #[derive(Default)]
 pub struct Radar {
-    pool: Mutex<Pool>,
+    pool: Arc<Mutex<Pool>>,
     listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
     manage: tokio::sync::Mutex<()>,
     probing: tokio::sync::Mutex<()>,
@@ -33,6 +35,12 @@ pub struct Radar {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Pool {
+    #[serde(skip)]
+    pending: u32,
+    #[serde(skip)]
+    scheduled: bool,
+    #[serde(skip)]
+    exiting: bool,
     #[serde(default)]
     usage: Usage,
     accounts: Vec<AiAccountEntry>,
@@ -49,6 +57,9 @@ impl Default for Pool {
     fn default() -> Self {
         Self {
             usage: Usage::default(),
+            pending: 0,
+            scheduled: false,
+            exiting: false,
             accounts: vec![],
             active: String::new(),
             strategy: "priority".into(),
@@ -130,7 +141,10 @@ impl AiAccountEntry {
         } else if self.key.len() < 10 {
             "••••".into()
         } else {
-            format!("••••…{}", &self.key[self.key.len() - 4..])
+            format!(
+                "••••…{}",
+                self.key.get(self.key.len() - 4..).unwrap_or_default()
+            )
         }
     }
     fn view(&self, local: bool, state: &AppState) -> Value {
@@ -203,7 +217,7 @@ fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
     let web = text("mode") == "browser_profile";
     let (endpoint, profile, uuid) = if web {
         let id = u32::try_from(p["profileId"].as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?;
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let window = lib.get(id).map_err(|_| INVALID)?;
         if window.archived
             || window.trashed != 0
@@ -263,18 +277,137 @@ fn account(state: &AppState, p: &Value) -> Result<AiAccountEntry> {
         error: String::new(),
     })
 }
+// Protect temporary JSON copies, including early returns during validation.
+#[derive(Clone, Serialize)]
+#[serde(transparent)]
+pub(super) struct SensitiveJson(Value);
+impl std::ops::Deref for SensitiveJson {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+impl Drop for SensitiveJson {
+    fn drop(&mut self) {
+        fn wipe(v: &mut Value) {
+            match v {
+                Value::String(s) => s.zeroize(),
+                Value::Array(items) => items.iter_mut().for_each(wipe),
+                Value::Object(obj) => obj.values_mut().for_each(wipe),
+                _ => {}
+            }
+        }
+        wipe(&mut self.0)
+    }
+}
+const METRIC_BATCH: u32 = 128;
+const FLUSH_DELAY: Duration = Duration::from_secs(2);
+
+impl Drop for AiAccountEntry {
+    fn drop(&mut self) {
+        self.key.zeroize();
+    }
+}
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
+impl Pool {
+    fn save(&mut self, root: &std::path::Path) -> Result<()> {
+        let data = Zeroizing::new(serde_json::to_string(self).map_err(|_| IO)?);
+        let secret = vault::protect_string(&data).map_err(|_| IO)?;
+        atomic_write(&root.join(STORE), secret.as_bytes()).map_err(|_| IO)?;
+        self.pending = 0;
+        Ok(())
+    }
+    fn flush(&mut self, root: &std::path::Path) -> Result<()> {
+        if self.pending != 0 {
+            self.save(root)?;
+        }
+        Ok(())
+    }
+}
+
 impl Radar {
+    pub(crate) fn begin_shutdown(&self) {
+        self.pool.lock().or_recover().exiting = true;
+    }
+    pub(crate) fn flush(&self, root: &std::path::Path) -> Result<()> {
+        self.pool.lock().or_recover().flush(root)
+    }
+
+    // The pool lock serializes snapshots, flushes and immediate configuration
+    // commits. A failed write leaves the dirty count intact for retry.
+    fn metrics(
+        &self,
+        state: &AppState,
+        kind: &str,
+        apply: impl FnOnce(&mut Pool) -> Result<()>,
+    ) -> Result<()> {
+        let mut p = self.pool.lock().or_recover();
+        p.rollover();
+        apply(&mut p)?;
+        p.updated = now_ms();
+        p.pending = p.pending.saturating_add(1);
+        if p.exiting || p.pending >= METRIC_BATCH {
+            p.save(&state.data_dir)?;
+        } else if !p.scheduled {
+            let pool = Arc::downgrade(&self.pool);
+            let root = state.data_dir.clone();
+            p.scheduled = true;
+            if std::thread::Builder::new()
+                .name("quota-flush".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(FLUSH_DELAY);
+                        let Some(pool) = pool.upgrade() else { break };
+                        let mut p = pool.lock().or_recover();
+                        if p.flush(&root).is_ok() || p.exiting {
+                            p.scheduled = false;
+                            break;
+                        }
+                    }
+                })
+                .is_err()
+            {
+                p.scheduled = false;
+                p.save(&state.data_dir)?;
+            }
+        }
+        let event = if kind == "account_switched" {
+            p.recent.first().cloned().unwrap_or_default()
+        } else {
+            json!({"updatedAtMs":p.updated})
+        };
+        drop(p);
+        self.notify(state, kind, event);
+        Ok(())
+    }
+
+    fn notify(&self, state: &AppState, kind: &str, event: Value) {
+        state
+            .sync
+            .events
+            .publish(None, "ai_quota", kind, event.clone());
+        let emit = self.emit.lock().or_recover().clone();
+        if let Some(e) = emit {
+            e("ai-quota-changed", json!({"kind":kind,"payload":event}))
+        }
+    }
+
     pub fn init(&self, state: &AppState) {
         if let Ok(raw) = std::fs::read_to_string(state.data_dir.join(STORE))
             && vault::is_protected(&raw)
-            && let Ok(data) = vault::unprotect_string(&raw)
+            && let Ok(data) = vault::unprotect_string(&raw).map(Zeroizing::new)
             && let Ok(pool) = serde_json::from_str(&data)
         {
-            *self.pool.lock().unwrap() = pool
+            *self.pool.lock().or_recover() = pool
         }
     }
     pub fn set_emitter(&self, e: SyncEventEmitter) {
-        *self.emit.lock().unwrap() = Some(e)
+        *self.emit.lock().or_recover() = Some(e)
     }
     fn change<T>(
         &self,
@@ -282,7 +415,7 @@ impl Radar {
         kind: &str,
         apply: impl FnOnce(&mut Pool) -> Result<T>,
     ) -> Result<T> {
-        let mut guard = self.pool.lock().unwrap();
+        let mut guard = self.pool.lock().or_recover();
         let mut p = guard.clone();
         p.rollover();
         let result = apply(&mut p)?;
@@ -293,9 +426,7 @@ impl Radar {
                 .zip(&p.accounts)
                 .any(|(a, b)| a.id != b.id || a.model_filter != b.model_filter);
         p.updated = now_ms();
-        let secret =
-            vault::protect_string(&serde_json::to_string(&p).map_err(|_| IO)?).map_err(|_| IO)?;
-        atomic_write(&state.data_dir.join(STORE), secret.as_bytes()).map_err(|_| IO)?;
+        p.save(&state.data_dir)?;
         let event = if kind == "account_switched" {
             p.recent.first().cloned().unwrap_or_default()
         } else {
@@ -306,23 +437,17 @@ impl Radar {
         if config_changed {
             state.sync.auto_cloud.pool_changed(&state.data_dir)
         }
-        state
-            .sync
-            .events
-            .publish(None, "ai_quota", kind, event.clone());
-        if let Some(e) = self.emit.lock().unwrap().as_ref() {
-            e("ai-quota-changed", json!({"kind":kind,"payload":event}))
-        }
+        self.notify(state, kind, event);
         Ok(result)
     }
     pub fn view(&self, state: &AppState, local: bool) -> Value {
         let running = self
             .listener
             .lock()
-            .unwrap()
+            .or_recover()
             .as_ref()
             .is_some_and(|t| !t.is_finished());
-        let mut p = self.pool.lock().unwrap();
+        let mut p = self.pool.lock().or_recover();
         p.rollover();
         for a in &mut p.accounts {
             a.revive();
@@ -330,7 +455,7 @@ impl Radar {
         json!({"todayRequests":p.usage.requests,"todayFailovers":p.usage.failovers,"todayTokens":p.usage.tokens,"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
     }
     pub fn stop(&self) {
-        if let Some(t) = self.listener.lock().unwrap().take() {
+        if let Some(t) = self.listener.lock().or_recover().take() {
             t.abort()
         }
     }
@@ -350,6 +475,7 @@ fn switched(p: &mut Pool, from: &str, to: &str, reason: &str) {
 }
 pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<Value> {
     let radar = &state.sync.ai;
+    let input = SensitiveJson(input);
     let action = input["action"].as_str().unwrap_or_default();
     let id = input["accountId"].as_str().unwrap_or_default();
     match action {
@@ -389,17 +515,18 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
                     }) {
                         return Err(INVALID);
                     }
+                    p.token.zeroize();
                     p.token = token.into();
                     p.port = port as u16;
                     Ok(())
                 })?;
                 radar.stop();
-                *radar.listener.lock().unwrap() =
+                *radar.listener.lock().or_recover() =
                     Some(tokio::spawn(serve(Arc::downgrade(&state), listener)));
             } else {
                 radar.stop();
                 radar.change(&state, "quota_updated", |p| {
-                    p.token.clear();
+                    p.token.zeroize();
                     Ok(())
                 })?;
             }
@@ -506,7 +633,7 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
         })?,
         "activate" | "next_ready" => {
             let (from, target) = {
-                let mut p = radar.pool.lock().unwrap();
+                let mut p = radar.pool.lock().or_recover();
                 for a in &mut p.accounts {
                     a.revive();
                 }
@@ -543,7 +670,7 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
                 let valid = state
                     .library
                     .read()
-                    .unwrap()
+                    .or_recover()
                     .get(target.profile)
                     .is_ok_and(|p| !p.archived && p.trashed == 0 && p.sync_uuid == target.uuid);
                 if !valid || !super::rpc::launch_url(&state, target.profile, &target.base).await {
@@ -573,7 +700,7 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
     if local {
         return Ok(radar.view(&state, true));
     }
-    let p = radar.pool.lock().unwrap();
+    let p = radar.pool.lock().or_recover();
     Ok(
         json!({"ok":true,"action":action,"activeAccountId":p.active,"activeAccountName":p.accounts.iter().find(|a|a.id==p.active).map(|a|a.name.as_str()).unwrap_or_default(),"message":"设置已更新"}),
     )
@@ -584,6 +711,7 @@ fn client() -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(90))
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|_| NETWORK)
@@ -593,15 +721,20 @@ fn request(
     a: &AiAccountEntry,
     method: reqwest::Method,
     path: &str,
-) -> reqwest::RequestBuilder {
+) -> Result<reqwest::RequestBuilder> {
     let r = http.request(method, format!("{}{path}", a.base));
-    match a.provider.as_str() {
+    let api_key = || {
+        let mut value = reqwest::header::HeaderValue::from_str(&a.key).map_err(|_| INVALID)?;
+        value.set_sensitive(true);
+        Ok::<_, &'static str>(value)
+    };
+    Ok(match a.provider.as_str() {
         "anthropic" => r
-            .header("x-api-key", &a.key)
+            .header("x-api-key", api_key()?)
             .header("anthropic-version", "2023-06-01"),
-        "gemini" if path == "/v1beta/models" => r.header("x-goog-api-key", &a.key),
+        "gemini" if path == "/v1beta/models" => r.header("x-goog-api-key", api_key()?),
         _ => r.bearer_auth(&a.key),
-    }
+    })
 }
 fn header<'a>(h: &'a reqwest::header::HeaderMap, k: &str) -> Option<&'a str> {
     h.get(k)?.to_str().ok()
@@ -783,10 +916,10 @@ async fn probe(http: &reqwest::Client, a: &mut AiAccountEntry) -> Result<()> {
         "new_api" | "one_api" => "/v1/dashboard/billing/subscription",
         _ => "/v1/models",
     };
-    let get = |path: &str| request(http, a, reqwest::Method::GET, path).send();
-    let mut r = get(path).await.map_err(|_| NETWORK)?;
+    let get = |path: &str| request(http, a, reqwest::Method::GET, path);
+    let mut r = get(path)?.send().await.map_err(|_| NETWORK)?;
     if provider == "openrouter" && matches!(r.status().as_u16(), 404 | 405) {
-        r = get("/api/v1/auth/key").await.map_err(|_| NETWORK)?;
+        r = get("/api/v1/auth/key")?.send().await.map_err(|_| NETWORK)?;
     }
     let status = r.status();
     let headers = r.headers().clone();
@@ -853,7 +986,7 @@ async fn probe(http: &reqwest::Client, a: &mut AiAccountEntry) -> Result<()> {
                 start.format("%Y-%m-01"),
                 (start + chrono::Duration::days(1)).format("%Y-%m-%d")
             );
-            let usage = request(http, a, reqwest::Method::GET, &path)
+            let usage = request(http, a, reqwest::Method::GET, &path)?
                 .send()
                 .await
                 .map_err(|_| NETWORK)?;
@@ -883,7 +1016,7 @@ async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
     let batch: Vec<_> = radar
         .pool
         .lock()
-        .unwrap()
+        .or_recover()
         .accounts
         .iter()
         .filter(|a| {
@@ -947,7 +1080,13 @@ fn reply(status: u16, data: impl Into<Bytes>) -> Out {
                 .map_err(|never| match never {})
                 .boxed_unsync(),
         )
-        .unwrap()
+        .unwrap_or_else(|_| {
+            Response::new(
+                Full::new(Bytes::new())
+                    .map_err(|never| match never {})
+                    .boxed_unsync(),
+            )
+        })
 }
 fn denied(status: u16) -> Out {
     reply(
@@ -1014,14 +1153,14 @@ fn authorize(radar: &Radar, req: &Request<Incoming>) -> std::result::Result<(), 
         return Err(404);
     }
     {
-        let p = radar.pool.lock().unwrap();
+        let p = radar.pool.lock().or_recover();
         let h = req.headers();
         if p.token.is_empty()
             || h.get_all("authorization").iter().count() != 1
             || !header(h, "authorization").is_some_and(|v| {
                 super::node::constant_time_eq(
                     v.as_bytes(),
-                    format!("Bearer {}", p.token).as_bytes(),
+                    Zeroizing::new(format!("Bearer {}", p.token)).as_bytes(),
                 )
             })
         {
@@ -1075,7 +1214,7 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
     } else {
         None
     };
-    let list = choices(&mut radar.pool.lock().unwrap(), &path, model.as_deref());
+    let list = choices(&mut radar.pool.lock().or_recover(), &path, model.as_deref());
     let mut previous = None;
     let mut last = 503;
     for mut a in list {
@@ -1085,7 +1224,7 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
         if !radar
             .pool
             .lock()
-            .unwrap()
+            .or_recover()
             .accounts
             .iter()
             .any(|x| x.id == a.id && x.ready())
@@ -1097,7 +1236,9 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             "gemini" => format!("/v1beta/openai{}", path.trim_start_matches("/v1")),
             _ => path.clone(),
         };
-        let mut rq = request(&http, &a, method.clone(), &target);
+        let Ok(mut rq) = request(&http, &a, method.clone(), &target) else {
+            return denied(502);
+        };
         if method == hyper::Method::POST {
             rq = rq
                 .header("content-type", "application/json")
@@ -1130,7 +1271,10 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
         let mut non_stream = None;
         let mut stream_response = Some(resp);
         if !sse {
-            let Ok(buf) = bounded(stream_response.take().unwrap(), 16 * 1024 * 1024).await else {
+            let Some(response) = stream_response.take() else {
+                return denied(502);
+            };
+            let Ok(buf) = bounded(response, 16 * 1024 * 1024).await else {
                 return denied(502);
             };
             let parsed = serde_json::from_slice::<Value>(&buf).unwrap_or_default();
@@ -1170,6 +1314,7 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             }
             if !status.is_success()
                 || parsed.is_null()
+                || a.key.is_empty()
                 || buf.windows(a.key.len()).any(|w| w == a.key.as_bytes())
                 || parsed.get("error").is_some_and(|v| !v.is_null())
             {
@@ -1189,7 +1334,7 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
         } else {
             "quota_updated"
         };
-        let _ = radar.change(&state, kind, |p| {
+        let _ = radar.metrics(&state, kind, |p| {
             let old = p
                 .accounts
                 .iter_mut()
@@ -1209,7 +1354,10 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             return reply(status.as_u16(), data);
         }
         let mut meter = TokenCounter::default();
-        let stream = stream_response.unwrap().bytes_stream().map(move |chunk| {
+        let Some(response) = stream_response else {
+            return denied(502);
+        };
+        let stream = response.bytes_stream().map(move |chunk| {
             if let Ok(ref bytes) = chunk {
                 record_tokens(&state, &a.id, meter.feed(bytes))
             }
@@ -1222,21 +1370,24 @@ async fn gateway(state: Arc<AppState>, req: Request<Incoming>, http: reqwest::Cl
             .header("content-type", "text/event-stream")
             .header("cache-control", "no-store")
             .body(BodyExt::boxed_unsync(StreamBody::new(stream)))
-            .unwrap();
+            .unwrap_or_else(|_| denied(502));
     }
     denied(last)
 }
 async fn serve(state: Weak<AppState>, listener: TcpListener) {
     let Ok(http) = client() else { return };
+    static GATEWAY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
     let mut workers = tokio::task::JoinSet::new();
     while let Ok((socket, _)) = listener.accept().await {
         while workers.try_join_next().is_some() {}
-        if workers.len() >= 32 {
+        let Ok(permit) = GATEWAY.try_acquire() else {
             continue;
-        }
+        };
         let Some(owner) = state.upgrade() else { break };
         let client = http.clone();
         workers.spawn(async move {
+            let _permit = permit;
+            let activity = crate::network::idle::Activity::new();
             let service = service_fn(move |req| {
                 let s = owner.clone();
                 let http = client.clone();
@@ -1245,8 +1396,13 @@ async fn serve(state: Weak<AppState>, listener: TcpListener) {
             let conn = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
                 .max_headers(64)
-                .serve_connection(TokioIo::new(socket), service);
-            let _ = timeout(Duration::from_secs(320), conn).await;
+                .header_read_timeout(Duration::from_secs(15))
+                .timer(hyper_util::rt::TokioTimer::new())
+                .serve_connection(TokioIo::new(activity.track(socket)), service);
+            tokio::select! {
+                _=activity.idle(Duration::from_secs(100))=>{},
+                _=timeout(Duration::from_secs(320),conn)=>{}
+            }
         });
     }
 }
@@ -1359,7 +1515,7 @@ impl TokenCounter {
 }
 fn record_attempt(state: &AppState, id: &str, failover: bool, start: std::time::Instant) {
     let ms = start.elapsed().as_millis().clamp(1, u32::MAX as u128) as u64;
-    let _ = state.sync.ai.change(state, "quota_updated", |p| {
+    let _ = state.sync.ai.metrics(state, "quota_updated", |p| {
         let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
         a.usage.requests = a.usage.requests.saturating_add(1);
         a.usage.latency_sum = a.usage.latency_sum.saturating_add(ms);
@@ -1376,7 +1532,7 @@ fn record_tokens(state: &AppState, id: &str, n: u64) {
     if n == 0 {
         return;
     }
-    let _ = state.sync.ai.change(state, "quota_updated", |p| {
+    let _ = state.sync.ai.metrics(state, "quota_updated", |p| {
         let a = p.accounts.iter_mut().find(|a| a.id == id).ok_or(INVALID)?;
         a.usage.tokens = a.usage.tokens.saturating_add(n);
         p.usage.tokens = p.usage.tokens.saturating_add(n);
@@ -1388,24 +1544,33 @@ fn record_tokens(state: &AppState, id: &str, n: u64) {
 pub(super) fn seal_pool(state: &AppState, pass: &str) -> Result<Value> {
     use age::secrecy::SecretString;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let entries:Vec<_>=state.sync.ai.pool.lock().unwrap().accounts.iter().map(|a|json!({
+    let entries:Vec<_>=state.sync.ai.pool.lock().or_recover().accounts.iter().map(|a|json!({
  "mode":a.mode,"provider":a.provider,"name":a.name,"priority":a.priority,"group":a.group,
  "modelFilter":a.model_filter,"syncUuid":a.uuid,"windowSec":a.window,"lowThresholdPercent":a.threshold,
  "baseUrl":if a.web(){""}else{&a.base},"url":if a.web(){&a.base}else{""},"apiKey":a.key
  })).collect();
+    let entries = SensitiveJson(Value::Array(entries));
     let mut encrypted = Vec::new();
     let mut writer = age::Encryptor::with_user_passphrase(SecretString::from(pass.to_owned()))
         .wrap_output(&mut encrypted)
         .map_err(|_| IO)?;
+    #[derive(Serialize)]
+    struct Backup {
+        schema: &'static str,
+        entries: SensitiveJson,
+    }
     serde_json::to_writer(
         &mut writer,
-        &json!({"schema":"lumapocket.ai-pool.v1","entries":entries}),
+        &Backup {
+            schema: "lumapocket.ai-pool.v1",
+            entries,
+        },
     )
     .map_err(|_| IO)?;
     writer.finish().map_err(|_| IO)?;
     Ok(json!({"format":"age-v1","ciphertext":STANDARD.encode(encrypted)}))
 }
-pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<Value>> {
+pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<SensitiveJson>> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::io::Read;
     const BAD: &str = "AI 账号池密封数据无效";
@@ -1422,7 +1587,7 @@ pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<Value>> {
         .map_err(|_| BAD)?
         .decrypt(std::iter::once(&id as &dyn age::Identity))
         .map_err(|_| BAD)?;
-    let mut data = Vec::new();
+    let mut data = Zeroizing::new(Vec::new());
     reader
         .take(2 * 1024 * 1024 + 1)
         .read_to_end(&mut data)
@@ -1430,33 +1595,37 @@ pub(super) fn open_pool(sealed: &Value, pass: &str) -> Result<Vec<Value>> {
     if data.len() > 2 * 1024 * 1024 {
         return Err(BAD);
     }
-    let mut decoded: Value = serde_json::from_slice(&data).map_err(|_| BAD)?;
+    let mut decoded = SensitiveJson(serde_json::from_slice(&data).map_err(|_| BAD)?);
     if decoded["schema"] != "lumapocket.ai-pool.v1" {
         return Err(BAD);
     }
-    let Value::Array(list) = decoded["entries"].take() else {
+    if !decoded["entries"].is_array() {
+        return Err(BAD);
+    }
+    let Value::Array(list) = decoded.0["entries"].take() else {
         return Err(BAD);
     };
+    let list: Vec<_> = list.into_iter().map(SensitiveJson).collect();
     if list.len() > 64 {
         return Err(BAD);
     }
     Ok(list)
 }
-pub(super) fn merge_pool(state: &AppState, entries: Vec<Value>) -> Result<usize> {
+pub(super) fn merge_pool(state: &AppState, entries: Vec<SensitiveJson>) -> Result<usize> {
     let mut checked = vec![];
     for mut raw in entries {
         if raw["mode"] == "browser_profile" {
             let Some(uuid) = raw["syncUuid"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let lib = state.library.read().unwrap();
+            let lib = state.library.read().or_recover();
             let Some(profile) = lib
                 .find_by_sync_uuid(uuid)
                 .filter(|p| p.sync_to_phone && !p.archived && p.trashed == 0)
             else {
                 continue;
             };
-            raw["profileId"] = json!(profile.id);
+            raw.0["profileId"] = json!(profile.id);
         }
         let mut a = account(state, &raw)?;
         a.enabled = false;
@@ -1499,14 +1668,14 @@ pub fn copy_guide(state: &AppState, kind: &str) -> Result<()> {
         .ai
         .listener
         .lock()
-        .unwrap()
+        .or_recover()
         .as_ref()
         .is_some_and(|l| !l.is_finished())
     {
         return Err("请先启用网关");
     }
-    let p = state.sync.ai.pool.lock().unwrap();
-    let snippet = guide(kind, p.port, &p.token)?;
+    let p = state.sync.ai.pool.lock().or_recover();
+    let snippet = Zeroizing::new(guide(kind, p.port, &p.token)?);
     crate::browser::win32_layout::set_clipboard_text(&snippet).map_err(|_| "无法复制配置")
 }
 fn guide(kind: &str, port: u16, token: &str) -> Result<String> {
@@ -1514,7 +1683,8 @@ fn guide(kind: &str, port: u16, token: &str) -> Result<String> {
         return Err("请先启用网关");
     }
     let root = format!("http://127.0.0.1:{port}");
-    let token = token.replace('\'', "''");
+    let escaped = Zeroizing::new(token.replace('\'', "''"));
+    let token = escaped.as_str();
     Ok(match kind {
         "openai" => {
             format!("$env:OPENAI_BASE_URL = '{root}/v1'\r\n$env:OPENAI_API_KEY = '{token}'")
@@ -1561,6 +1731,40 @@ pub(super) fn seed_for_tests(state: &AppState, key: &str, token: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metrics_batch_threshold_timer_and_shutdown() -> super::super::node::SyncResult<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let state = AppState::init(root.clone(), root.clone())?;
+        let id = seed_for_tests(&state, "quota-batch-fixture", "")?;
+        let disk = || {
+            let radar = Radar::default();
+            radar.init(&state);
+            radar.pool.lock().or_recover().usage.tokens
+        };
+        for _ in 1..METRIC_BATCH {
+            record_tokens(&state, &id, 1);
+        }
+        assert_eq!(disk(), 0);
+        record_tokens(&state, &id, 1);
+        assert_eq!(disk(), u64::from(METRIC_BATCH));
+        record_tokens(&state, &id, 2);
+        let start = std::time::Instant::now();
+        while state.sync.ai.pool.lock().or_recover().pending > 0
+            && start.elapsed() < Duration::from_secs(6)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(disk(), u64::from(METRIC_BATCH) + 2);
+        record_tokens(&state, &id, 3);
+        state.stop_and_flush();
+        assert_eq!(disk(), u64::from(METRIC_BATCH) + 5);
+        record_tokens(&state, &id, 4);
+        assert_eq!(disk(), u64::from(METRIC_BATCH) + 9);
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
     fn fixture() -> AiAccountEntry {
         AiAccountEntry {
             model_filter: String::new(),
@@ -1600,11 +1804,9 @@ mod tests {
         third.priority = 0;
         let mut anthropic = one.clone();
         anthropic.provider = "anthropic".into();
-        let mut p = Pool {
-            accounts: vec![second, one.clone(), third, anthropic],
-            active: one.id.clone(),
-            ..Default::default()
-        };
+        let mut p = Pool::default();
+        p.accounts = vec![second, one.clone(), third, anthropic];
+        p.active = one.id.clone();
         let path = "/v1/chat/completions";
         let list = choices(&mut p, path, None);
         assert_eq!(list.len(), 2);
@@ -1784,10 +1986,8 @@ mod tests {
         let mut chat = TokenCounter::default();
         chat.read(&json!({"usage":{"prompt_tokens":8,"completion_tokens":12}}));
         assert_eq!(chat.tokens(), 20);
-        let mut p = Pool {
-            accounts: vec![fixture()],
-            ..Default::default()
-        };
+        let mut p = Pool::default();
+        p.accounts = vec![fixture()];
         p.rollover();
         p.usage.requests = 7;
         p.usage.failovers = 1;
@@ -1814,10 +2014,8 @@ mod tests {
         let mut next = first.clone();
         next.id = "second".into();
         next.model_filter = "deepseek-".into();
-        let mut p = Pool {
-            accounts: vec![first, next],
-            ..Default::default()
-        };
+        let mut p = Pool::default();
+        p.accounts = vec![first, next];
         for strategy in ["priority", "round_robin", "highest_quota"] {
             p.strategy = strategy.into();
             let list = choices(&mut p, "/v1/chat/completions", Some("deepseek-chat"));

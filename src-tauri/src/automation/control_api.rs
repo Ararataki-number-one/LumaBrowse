@@ -1,5 +1,6 @@
 //! Opt-in 127.0.0.1 Bearer-authenticated local automation HTTP API with constant-time token check
 //! and strict Host / Origin DNS-rebinding guards.
+use crate::core::RecoverLock;
 use crate::core::vault::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,13 +10,14 @@ use std::{
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 const HEADER_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 256 * 1024;
@@ -58,27 +60,19 @@ pub struct ApiRequest {
     pub reply: SyncSender<Reply>,
 }
 
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    #[link_name = "SystemFunction036"]
-    fn rtl_gen_random(buffer: *mut u8, len: u32) -> u8;
-}
-
-pub fn random_bytes<const N: usize>() -> [u8; N] {
+pub fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
-    // SAFETY: array is writable for exactly N bytes.
-    let ok = unsafe { rtl_gen_random(bytes.as_mut_ptr(), N.try_into().unwrap()) };
-    assert_ne!(ok, 0, "Windows 随机数生成失败");
-    bytes
+    getrandom::fill(&mut bytes).map_err(|_| "Windows 随机数生成失败")?;
+    Ok(bytes)
 }
 
-pub fn generate_token() -> String {
+pub fn generate_token() -> Result<String> {
     use std::fmt::Write;
     let mut token = String::with_capacity(64);
-    for byte in random_bytes::<32>() {
+    for byte in random_bytes::<32>()? {
         let _ = write!(token, "{byte:02x}");
     }
-    token
+    Ok(token)
 }
 
 pub fn valid_token(token: &str) -> bool {
@@ -90,10 +84,15 @@ pub fn write_runtime_file(root: &Path, port: u16, token: &str) -> Result<()> {
         return Err("无效的本机控制接口配置".into());
     }
     fs::create_dir_all(root)?;
-    let temp = root.join(format!(".control_api.{}.tmp", generate_token()));
+    let temp = root.join(format!(".control_api.{}.tmp", generate_token()?));
     let mut file = fs::File::create_new(&temp)?;
     let result = (|| -> Result<()> {
-        serde_json::to_writer(&mut file, &json!({"port": port, "token": token}))?;
+        #[derive(serde::Serialize)]
+        struct RuntimeFile<'a> {
+            port: u16,
+            token: &'a str,
+        }
+        serde_json::to_writer(&mut file, &RuntimeFile { port, token })?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, root.join("control_api.json"))?;
@@ -109,29 +108,14 @@ pub fn remove_runtime_file(root: &Path) {
     let _ = fs::remove_file(root.join("control_api.json"));
 }
 
-struct Token {
-    value: String,
-    next: OnceLock<Box<Token>>,
-}
-
+struct Token(Mutex<Zeroizing<String>>);
 impl Token {
     fn new(value: String) -> Self {
-        Self {
-            value,
-            next: OnceLock::new(),
-        }
+        Self(Mutex::new(Zeroizing::new(value)))
     }
-
-    fn current(&self) -> &Self {
-        let mut node = self;
-        while let Some(next) = node.next.get() {
-            node = next;
-        }
-        node
-    }
-
     fn matches(&self, input: &str) -> bool {
-        let expected = self.current().value.as_bytes();
+        let token = self.0.lock().or_recover();
+        let expected = token.as_bytes();
         let mut difference = input.len() ^ expected.len();
         for (i, &byte) in expected.iter().enumerate() {
             let actual = input.as_bytes().get(i).copied().unwrap_or(0);
@@ -205,17 +189,18 @@ impl ControlServer {
         self.port
     }
 
-    pub fn set_token(&self, token: String) {
-        assert!(valid_token(&token), "无效的本机控制令牌");
-        let mut next = Box::new(Token::new(token));
-        while let Err(pending) = self.token.current().next.set(next) {
-            next = pending;
+    pub fn set_token(&self, token: String) -> Result<()> {
+        let token = Zeroizing::new(token);
+        if !valid_token(&token) {
+            return Err("无效的本机控制令牌".into());
         }
+        *self.token.0.lock().or_recover() = token;
+        Ok(())
     }
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.lock().unwrap().take() {
+        if let Some(worker) = self.worker.lock().or_recover().take() {
             worker.thread().unpark();
             let _ = worker.join();
         }
@@ -309,7 +294,7 @@ fn read_action(socket: &mut TcpStream, port: u16, key: &Token) -> Parsed<ApiActi
             Err(_) => Err(408),
         }
     };
-    let mut buf = [0; HEADER_LIMIT];
+    let mut buf = Zeroizing::new([0; HEADER_LIMIT]);
     let mut used = 0;
     let end = loop {
         if used == HEADER_LIMIT {
@@ -323,7 +308,7 @@ fn read_action(socket: &mut TcpStream, port: u16, key: &Token) -> Parsed<ApiActi
     };
     let header = std::str::from_utf8(&buf[..end]).map_err(|_| 400u16)?;
     let mut lines = header.split("\r\n");
-    let mut request = lines.next().unwrap().split(' ');
+    let mut request = lines.next().ok_or(400u16)?.split(' ');
     let (Some(method), Some(path), Some("HTTP/1.1" | "HTTP/1.0"), None) = (
         request.next(),
         request.next(),
@@ -383,7 +368,8 @@ fn read_action(socket: &mut TcpStream, port: u16, key: &Token) -> Parsed<ApiActi
     if length > BODY_LIMIT {
         return Err(413);
     }
-    let mut body = buf[end + 4..used].to_vec();
+    let mut body = Zeroizing::new(Vec::with_capacity(length));
+    body.extend_from_slice(&buf[end + 4..used]);
     if body.len() > length {
         return Err(400);
     }
@@ -526,7 +512,7 @@ mod tests {
             .0,
             200
         );
-        srv.set_token("tok2".into());
+        srv.set_token("tok2".into()).unwrap();
         assert_eq!(
             req(
                 p,

@@ -4,6 +4,7 @@ use crate::browser::{
     win32_layout,
 };
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::{
     model::{
         BookmarkItem, ProfileConfig, ProfileView, label, multiline_note, normalize_runtime, now,
@@ -94,7 +95,7 @@ pub fn list_profiles(state: State<'_, Arc<AppState>>) -> Vec<ProfileView> {
     state
         .library
         .read()
-        .unwrap()
+        .or_recover()
         .profiles
         .iter()
         .map(|p| p.view())
@@ -117,7 +118,7 @@ pub fn save_profile(
     let ids = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .save_profile(id, config, count)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -142,7 +143,7 @@ pub fn inline_update_profile(
     payload: InlineProfileUpdatePayload,
 ) -> Result<ProfileView, String> {
     let view = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let group_to_ensure = payload.group.clone();
         let p = lib.get_mut(payload.id).map_err(err)?;
         if let Some(name) = payload.name {
@@ -210,7 +211,7 @@ pub fn clone_profile(
     let cloned = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .clone_profile(id)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -238,7 +239,7 @@ pub fn batch_clone_profile(
     let created = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .batch_clone_profile(
             payload.source_id,
             payload.count,
@@ -275,7 +276,7 @@ pub fn list_profile_bookmarks(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<Vec<BookmarkItem>, String> {
-    let lib = state.library.read().unwrap();
+    let lib = state.library.read().or_recover();
     let p = lib.get(profile_id).map_err(err)?;
     Ok(p.bookmarks_list())
 }
@@ -288,7 +289,7 @@ pub fn save_profile_bookmarks(
     items: Vec<BookmarkItem>,
 ) -> Result<Vec<BookmarkItem>, String> {
     let updated = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let p = lib.get_mut(profile_id).map_err(err)?;
         p.set_bookmarks(items).map_err(err)?;
         p.bookmarks_list()
@@ -310,7 +311,7 @@ pub fn batch_apply_bookmarks(
     }
     let mut updated_profiles = 0usize;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         for &pid in &profile_ids {
             if let Ok(p) = lib.get_mut(pid) {
                 p.merge_bookmarks(&items).map_err(err)?;
@@ -340,7 +341,7 @@ pub fn purge_trashed_profiles(
 ) -> Result<PurgeTrashReport, String> {
     let running = state.running_ids();
     let targets: Vec<u32> = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         match ids.filter(|v| !v.is_empty()) {
             Some(requested) => {
                 for &id in &requested {
@@ -382,7 +383,7 @@ pub fn purge_trashed_profiles(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .delete_profiles(&targets, true);
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "purge_trashed_profiles");
@@ -413,7 +414,7 @@ pub fn delete_profiles(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .delete_profiles(&ids, permanent);
     if permanent {
         for id in &ids {
@@ -434,7 +435,7 @@ pub fn restore_profiles(
     state: State<'_, Arc<AppState>>,
     ids: Vec<u32>,
 ) -> Result<(), String> {
-    state.library.write().unwrap().restore_profiles(&ids);
+    state.library.write().or_recover().restore_profiles(&ids);
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "restore_profiles");
     Ok(())
@@ -449,7 +450,7 @@ pub fn reorder_profiles(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .reorder_profiles(&ordered_ids);
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "reorder_profiles");
@@ -470,7 +471,7 @@ pub fn batch_edit_profiles(
         .map(|e| e.version);
     let mut updated = 0usize;
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let group_to_ensure = payload.group.clone();
         for &id in &payload.ids {
             let Ok(p) = lib.get_mut(id) else {
@@ -597,7 +598,7 @@ pub fn close_all_profiles(app: AppHandle, state: State<'_, Arc<AppState>>) -> us
 
 #[tauri::command]
 pub fn focus_profile(state: State<'_, Arc<AppState>>, id: u32) -> bool {
-    let pid = state.sessions.lock().unwrap().get(&id).map(|s| s.pid);
+    let pid = state.sessions.lock().or_recover().get(&id).map(|s| s.pid);
     pid.is_some_and(win32_layout::focus_process_window)
 }
 
@@ -619,7 +620,7 @@ pub fn arrange_windows(
     let target_ids: Vec<u32> = if let Some(list) = ids {
         list
     } else if let Some(proj) = project {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         lib.profiles
             .iter()
             .filter(|p| !p.archived && p.config.group == proj)
@@ -628,7 +629,7 @@ pub fn arrange_windows(
     } else {
         state.running_ids().into_iter().collect()
     };
-    let sessions = state.sessions.lock().unwrap();
+    let sessions = state.sessions.lock().or_recover();
     let pids: Vec<u32> = target_ids
         .into_iter()
         .filter_map(|id| sessions.get(&id).map(|s| s.pid))
@@ -653,8 +654,8 @@ pub async fn list_all_running_tabs(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<RunningTabItem>, String> {
     let targets: Vec<(u32, String, String, u16)> = {
-        let sessions = state.sessions.lock().unwrap();
-        let lib = state.library.read().unwrap();
+        let sessions = state.sessions.lock().or_recover();
+        let lib = state.library.read().or_recover();
         sessions
             .values()
             .filter_map(|s| {
@@ -712,7 +713,7 @@ pub fn list_profile_tabs(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port)
         .ok_or("窗口未运行或不支持 CDP 标签查看")?;
@@ -731,7 +732,7 @@ pub fn create_profile_tab(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port)
         .ok_or("窗口未运行或不支持 CDP")?;
@@ -745,7 +746,7 @@ pub fn activate_profile_tab(
     target_id: String,
 ) -> Result<(), String> {
     let (port, pid) = {
-        let sessions = state.sessions.lock().unwrap();
+        let sessions = state.sessions.lock().or_recover();
         let s = sessions.get(&profile_id).ok_or("窗口未运行或不支持 CDP")?;
         let port = s.cdp_port.ok_or("窗口未运行或不支持 CDP")?;
         (port, s.pid)
@@ -766,7 +767,7 @@ pub fn close_profile_tab(
     let port = state
         .sessions
         .lock()
-        .unwrap()
+        .or_recover()
         .get(&profile_id)
         .and_then(|s| s.cdp_port)
         .ok_or("窗口未运行或不支持 CDP")?;
@@ -782,7 +783,7 @@ pub fn save_template(
 ) -> Result<Vec<ProfileConfig>, String> {
     let tpl = config.template(&name).map_err(err)?;
     let list = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.templates.retain(|t| t.name != tpl.name);
         lib.templates.push(tpl);
         lib.templates.iter().map(|t| t.masked()).collect()
@@ -799,7 +800,7 @@ pub fn delete_template(
     name: String,
 ) -> Result<Vec<ProfileConfig>, String> {
     let list = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.templates.retain(|t| t.name != name);
         lib.templates.iter().map(|t| t.masked()).collect()
     };
@@ -817,7 +818,7 @@ pub fn save_project(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .save_project(&name)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -835,7 +836,7 @@ pub fn rename_project(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .rename_project(&old_name, &new_name)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -849,7 +850,7 @@ pub fn delete_project(
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<(), String> {
-    state.library.write().unwrap().delete_project(&name);
+    state.library.write().or_recover().delete_project(&name);
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "delete_project");
     Ok(())
@@ -862,7 +863,7 @@ pub fn toggle_favorite_project(
     name: String,
 ) -> Result<(), String> {
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         if lib.prefs.favorite_projects.iter().any(|g| g == &name) {
             lib.prefs.favorite_projects.retain(|g| g != &name);
         } else {
@@ -885,7 +886,7 @@ pub fn set_project_layout(
         return Err("无效的排列方式".into());
     }
     {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         lib.prefs.project_layouts.insert(name, layout);
     }
     state.persist().map_err(err)?;
@@ -900,7 +901,7 @@ pub async fn open_project_profiles(
     name: String,
 ) -> Result<Vec<u32>, String> {
     let (ids, layout) = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let ids: Vec<u32> = lib
             .profiles
             .iter()
@@ -923,7 +924,7 @@ pub async fn open_project_profiles(
     }
     if layout != "free" && !opened.is_empty() {
         let pids: Vec<u32> = {
-            let sessions = state.sessions.lock().unwrap();
+            let sessions = state.sessions.lock().or_recover();
             opened
                 .iter()
                 .filter_map(|id| sessions.get(id).map(|s| s.pid))
@@ -947,7 +948,7 @@ pub fn close_project_profiles(
 ) -> Result<usize, String> {
     let running = state.running_ids();
     let ids: Vec<u32> = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         lib.profiles
             .iter()
             .filter(|p| !p.archived && p.config.group == name && running.contains(&p.id))
@@ -974,7 +975,7 @@ pub fn save_tag(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .update_tag(&old_name, &new_name, color)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -991,7 +992,7 @@ pub fn delete_tag(
     state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .update_tag(&name, "", 0)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -1001,11 +1002,11 @@ pub fn delete_tag(
 
 #[tauri::command]
 pub fn dismiss_recovery(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    *state.recovery.lock().unwrap() = None;
+    *state.recovery.lock().or_recover() = None;
     state
         .storage
         .lock()
-        .unwrap()
+        .or_recover()
         .clear_live_session()
         .map_err(err)?;
     state.emit_state_changed(Some(&app), "dismiss_recovery");
@@ -1017,8 +1018,8 @@ pub fn restore_recovery_session(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<u32>, String> {
-    let rec = state.recovery.lock().unwrap().take();
-    let _ = state.storage.lock().unwrap().clear_live_session();
+    let rec = state.recovery.lock().or_recover().take();
+    let _ = state.storage.lock().or_recover().clear_live_session();
     let mut opened = Vec::new();
     if let Some(session) = rec {
         for win in session.windows {

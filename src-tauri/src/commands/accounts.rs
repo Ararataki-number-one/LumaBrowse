@@ -1,6 +1,7 @@
 use crate::accounts::{self, PlatformAccount, PlatformAccountView, TotpPreview};
 use crate::browser::{cdp, win32_layout};
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::{model::now, state::AppState};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -27,7 +28,7 @@ pub fn list_accounts(state: State<'_, Arc<AppState>>) -> Vec<PlatformAccountView
     state
         .library
         .read()
-        .unwrap()
+        .or_recover()
         .accounts
         .iter()
         .map(|a| a.masked())
@@ -55,7 +56,7 @@ pub fn save_account(
     let saved = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .save_account(
             acc,
             input.keep_password.unwrap_or(true),
@@ -97,7 +98,7 @@ pub fn batch_save_accounts(
     let saved = state
         .library
         .write()
-        .unwrap()
+        .or_recover()
         .batch_save_accounts(raw_accounts)
         .map_err(err)?;
     state.persist().map_err(err)?;
@@ -117,7 +118,7 @@ pub fn delete_account(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), String> {
-    state.library.write().unwrap().delete_account(&id);
+    state.library.write().or_recover().delete_account(&id);
     state.persist().map_err(err)?;
     state.emit_state_changed(Some(&app), "delete_account");
     Ok(())
@@ -126,7 +127,7 @@ pub fn delete_account(
 #[tauri::command]
 pub fn copy_account_password(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let password = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let acc = lib
             .accounts
             .iter()
@@ -146,7 +147,7 @@ pub fn preview_account_totp(
     id: String,
 ) -> Result<TotpPreview, String> {
     let secret = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let acc = lib
             .accounts
             .iter()
@@ -167,7 +168,7 @@ pub fn batch_preview_totp(
 ) -> BTreeMap<String, TotpPreview> {
     let wanted: HashSet<String> = ids.into_iter().collect();
     let ts = now();
-    let lib = state.library.read().unwrap();
+    let lib = state.library.read().or_recover();
     let mut out = BTreeMap::new();
     for acc in &lib.accounts {
         if !wanted.is_empty() && !wanted.contains(&acc.id) {
@@ -199,7 +200,7 @@ pub async fn open_account_in_profile(
     id: String,
 ) -> Result<(), String> {
     let (profile_id, url) = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let acc = lib
             .accounts
             .iter()

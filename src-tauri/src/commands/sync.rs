@@ -1,5 +1,6 @@
 //! Tauri IPC commands for LumaPocket Sync v2.0 ("手机互联") & standard `age` `.lpenv` bundles.
 
+use crate::core::RecoverLock;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
@@ -16,7 +17,7 @@ use crate::core::model::{ProfileView, now_ms};
 use crate::core::state::AppState;
 use crate::core::storage::atomic_write;
 use crate::sync::manager::{ActivePairingView, InboxItem, SyncManager, SyncStatusView};
-use crate::sync::node::{RpcRequest, client_rpc_call};
+use crate::sync::node::RpcRequest;
 use crate::sync::payload::{
     BUNDLE_SCHEMA_V2, EnvMergeSummary, LpenvBundle, LpenvImportReport, LpenvPreviewReport,
     PullModules, SyncedEnvPayload, apply_env_payload_to_existing_profile, build_env_payload,
@@ -180,7 +181,7 @@ pub fn sync_set_profile_enabled(
     enabled: bool,
 ) -> Result<ProfileView, String> {
     let view = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let p = lib.get_mut(profile_id).map_err(err)?;
         p.ensure_sync_uuid();
         p.sync_to_phone = enabled;
@@ -210,7 +211,7 @@ pub fn sync_dismiss_handoff_notice(
     profile_id: u32,
 ) -> Result<ProfileView, String> {
     let view = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let p = lib.get_mut(profile_id).map_err(err)?;
         p.phone_handoff_pending = false;
         p.view()
@@ -237,13 +238,13 @@ pub async fn sync_pull_profile_from_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
-    if !node.is_trusted(&peer_addr.id) {
+    let peer_id: iroh::EndpointId = node_id.trim().parse().map_err(|_| "无效的对端节点 ID")?;
+    if !node.is_trusted(&peer_id) {
         return Err("目标设备不在信任白名单中".into());
     }
 
     let sync_uuid = {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         let p = lib.get(profile_id).map_err(err)?;
         if !p.sync_to_phone {
             return Err("该窗口尚未开启手机互通同步".into());
@@ -259,13 +260,16 @@ pub async fn sync_pull_profile_from_peer(
             "modules": ["cookies", "vault", "bookmarks", "tabs"]
         }),
     };
-    let resp = tokio::time::timeout(
-        PEER_RPC_TIMEOUT,
-        client_rpc_call(node.endpoint(), peer_addr, &req),
-    )
-    .await
-    .map_err(|_| "连接手机超时，请确认手机端处于在线状态")?
-    .map_err(err)?;
+    let resp = node
+        .rpc_call(peer_id, &req, PEER_RPC_TIMEOUT)
+        .await
+        .map_err(|e| {
+            if e.is::<tokio::time::error::Elapsed>() {
+                "连接手机超时，请确认手机端处于在线状态".to_owned()
+            } else {
+                err(e)
+            }
+        })?;
 
     if !resp.ok {
         let msg = resp
@@ -281,7 +285,7 @@ pub async fn sync_pull_profile_from_peer(
         serde_json::from_value(payload_val).map_err(|e| format!("解析手机端环境载荷失败：{e}"))?;
 
     let (summary, cookie_items) = {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().or_recover();
         let res =
             apply_env_payload_to_existing_profile(&mut lib, profile_id, &payload, true, false)
                 .map_err(err)?;
@@ -322,8 +326,8 @@ pub async fn sync_push_profile_to_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
-    if !node.is_trusted(&peer_addr.id) {
+    let peer_id: iroh::EndpointId = node_id.trim().parse().map_err(|_| "无效的对端节点 ID")?;
+    if !node.is_trusted(&peer_id) {
         return Err("目标设备不在信任白名单中".into());
     }
 
@@ -331,7 +335,7 @@ pub async fn sync_push_profile_to_peer(
     let (was_running, payload) =
         tokio::task::spawn_blocking(move || -> Result<(bool, SyncedEnvPayload), String> {
             {
-                let mut lib = state_clone.library.write().unwrap();
+                let mut lib = state_clone.library.write().or_recover();
                 let p = lib.get_mut(profile_id).map_err(err)?;
                 p.ensure_sync_uuid();
                 if !p.sync_to_phone {
@@ -341,7 +345,7 @@ pub async fn sync_push_profile_to_peer(
             }
             let (running, cookies, tabs) =
                 harvest_profile_cookies_and_tabs(&state_clone, profile_id);
-            let lib = state_clone.library.read().unwrap();
+            let lib = state_clone.library.read().or_recover();
             let p = lib.get(profile_id).map_err(err)?;
             let payload = build_env_payload(&lib, p, &cookies, &tabs, PullModules::all());
             Ok((running, payload))
@@ -357,13 +361,16 @@ pub async fn sync_push_profile_to_peer(
             "handoff": handoff,
         }),
     };
-    let resp = tokio::time::timeout(
-        PEER_RPC_TIMEOUT,
-        client_rpc_call(node.endpoint(), peer_addr, &req),
-    )
-    .await
-    .map_err(|_| "推送到手机超时，请确认手机端在线")?
-    .map_err(err)?;
+    let resp = node
+        .rpc_call(peer_id, &req, PEER_RPC_TIMEOUT)
+        .await
+        .map_err(|e| {
+            if e.is::<tokio::time::error::Elapsed>() {
+                "推送到手机超时，请确认手机端在线".to_owned()
+            } else {
+                err(e)
+            }
+        })?;
 
     if !resp.ok {
         let msg = resp
@@ -415,6 +422,7 @@ pub async fn sync_export_lpenv(
     recipient_x25519: Option<String>,
     armored: Option<bool>,
 ) -> Result<LpenvExportReport, String> {
+    let passphrase = zeroize::Zeroizing::new(passphrase);
     if profile_ids.is_empty() {
         return Err("请至少选择一个要导出的浏览器环境".into());
     }
@@ -432,7 +440,7 @@ pub async fn sync_export_lpenv(
 
         for &pid in &profile_ids {
             let (_, cookies, tabs) = harvest_profile_cookies_and_tabs(&state_arc, pid);
-            let lib = state_arc.library.read().unwrap();
+            let lib = state_arc.library.read().or_recover();
             let p = lib.get(pid).map_err(err)?;
             let payload = build_env_payload(&lib, p, &cookies, &tabs, PullModules::all());
             total_cookies += payload.cookies.len();
@@ -493,12 +501,14 @@ pub async fn sync_preview_lpenv(
     passphrase: Option<String>,
     identity_x25519: Option<String>,
 ) -> Result<LpenvPreviewReport, String> {
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    let identity_x25519 = zeroize::Zeroizing::new(identity_x25519);
     let state_arc = state.inner().clone();
     tokio::task::spawn_blocking(move || -> Result<LpenvPreviewReport, String> {
         let raw = fs::read(input_path.trim()).map_err(|e| format!("读取 .lpenv 文件失败：{e}"))?;
         let bundle = decrypt_lpenv_bundle(&raw, passphrase.as_deref(), identity_x25519.as_deref())
             .map_err(err)?;
-        let lib = state_arc.library.read().unwrap();
+        let lib = state_arc.library.read().or_recover();
         Ok(preview_lpenv_bundle(&lib, &bundle))
     })
     .await
@@ -514,6 +524,8 @@ pub async fn sync_import_lpenv(
     identity_x25519: Option<String>,
     selected_uuids: Vec<String>,
 ) -> Result<LpenvImportReport, String> {
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    let identity_x25519 = zeroize::Zeroizing::new(identity_x25519);
     let state_arc = state.inner().clone();
     let report = tokio::task::spawn_blocking(move || -> Result<LpenvImportReport, String> {
         let raw = fs::read(input_path.trim()).map_err(|e| format!("读取 .lpenv 文件失败：{e}"))?;
@@ -521,7 +533,7 @@ pub async fn sync_import_lpenv(
             .map_err(err)?;
 
         let (report, cookies_per_profile) = {
-            let mut lib = state_arc.library.write().unwrap();
+            let mut lib = state_arc.library.write().or_recover();
             commit_lpenv_bundle(&mut lib, &bundle, &selected_uuids).map_err(err)?
         };
 
@@ -580,12 +592,12 @@ pub async fn sync_send_file_to_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
-    if !node.is_trusted(&peer_addr.id) {
+    let peer_id: iroh::EndpointId = node_id.trim().parse().map_err(|_| "无效的对端节点 ID")?;
+    if !node.is_trusted(&peer_id) {
         return Err("目标设备不在信任白名单中".into());
     }
 
-    let peer_id_str = peer_addr.id.to_string();
+    let peer_id_str = peer_id.to_string();
     let ticket_store = state.sync.blob_tickets();
     let path_for_hash = clean_path.clone();
     let ticket = tokio::task::spawn_blocking(move || {
@@ -607,13 +619,16 @@ pub async fn sync_send_file_to_peer(
             "targetScope": scope,
         }),
     };
-    let resp = tokio::time::timeout(
-        PEER_RPC_TIMEOUT,
-        client_rpc_call(node.endpoint(), peer_addr, &req),
-    )
-    .await
-    .map_err(|_| "连接手机超时，请确认手机端在线")?
-    .map_err(err)?;
+    let resp = node
+        .rpc_call(peer_id, &req, PEER_RPC_TIMEOUT)
+        .await
+        .map_err(|e| {
+            if e.is::<tokio::time::error::Elapsed>() {
+                "连接手机超时，请确认手机端在线".to_owned()
+            } else {
+                err(e)
+            }
+        })?;
 
     if !resp.ok {
         let msg = resp
@@ -659,8 +674,8 @@ pub async fn sync_workbench_with_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
-    if !node.is_trusted(&peer_addr.id) {
+    let peer_id: iroh::EndpointId = node_id.trim().parse().map_err(|_| "无效的对端节点 ID")?;
+    if !node.is_trusted(&peer_id) {
         return Err("目标设备不在信任白名单中".into());
     }
 
@@ -676,13 +691,16 @@ pub async fn sync_workbench_with_peer(
         method: "workbench.sync".to_owned(),
         params: serde_json::to_value(&local_payload).map_err(err)?,
     };
-    let resp = tokio::time::timeout(
-        PEER_RPC_TIMEOUT,
-        client_rpc_call(node.endpoint(), peer_addr, &req),
-    )
-    .await
-    .map_err(|_| "同步工作台超时，请确认手机端在线")?
-    .map_err(err)?;
+    let resp = node
+        .rpc_call(peer_id, &req, PEER_RPC_TIMEOUT)
+        .await
+        .map_err(|e| {
+            if e.is::<tokio::time::error::Elapsed>() {
+                "同步工作台超时，请确认手机端在线".to_owned()
+            } else {
+                err(e)
+            }
+        })?;
 
     if !resp.ok {
         let msg = resp
@@ -780,8 +798,8 @@ pub async fn sync_send_inbox_to_peer(
         )
         .await
         .map_err(err)?;
-    let peer_addr = state.sync.resolve_peer_addr(&node_id).await.map_err(err)?;
-    if !node.is_trusted(&peer_addr.id) {
+    let peer_id: iroh::EndpointId = node_id.trim().parse().map_err(|_| "无效的对端节点 ID")?;
+    if !node.is_trusted(&peer_id) {
         return Err("目标设备不在信任白名单中".into());
     }
 
@@ -798,13 +816,16 @@ pub async fn sync_send_inbox_to_peer(
             "createdAtMs": now_ms(),
         }),
     };
-    let resp = tokio::time::timeout(
-        PEER_RPC_TIMEOUT,
-        client_rpc_call(node.endpoint(), peer_addr, &req),
-    )
-    .await
-    .map_err(|_| "投送到手机超时，请确认手机端在线")?
-    .map_err(err)?;
+    let resp = node
+        .rpc_call(peer_id, &req, PEER_RPC_TIMEOUT)
+        .await
+        .map_err(|e| {
+            if e.is::<tokio::time::error::Elapsed>() {
+                "投送到手机超时，请确认手机端在线".to_owned()
+            } else {
+                err(e)
+            }
+        })?;
 
     if !resp.ok {
         let msg = resp
@@ -880,7 +901,7 @@ pub async fn sync_get_companion_status(state: State<'_, Arc<AppState>>) -> Resul
         companions::status(&state.data_dir)
     );
     Ok(
-        json!({"apollo":apollo.map_err(|_|"检测失败")?,"scrcpy":scrcpy,"recentRemoteControls":*state.sync.companions.recent.lock().unwrap()}),
+        json!({"apollo":apollo.map_err(|_|"检测失败")?,"scrcpy":scrcpy,"recentRemoteControls":*state.sync.companions.recent.lock().or_recover()}),
     )
 }
 #[tauri::command]
@@ -891,14 +912,14 @@ pub async fn sync_install_scrcpy(
     let slot = &state.sync.companions.install;
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
-        let mut lock = slot.lock().unwrap();
+        let mut lock = slot.lock().or_recover();
         if lock.is_some() {
             return Err("正在安装".into());
         }
         *lock = Some(tx);
     }
     let result = companions::install(&state.data_dir, tauri_sync_emitter(app), rx).await;
-    let cancelled = slot.lock().unwrap().take().is_none();
+    let cancelled = slot.lock().or_recover().take().is_none();
     result.map_err(|_| {
         if cancelled {
             "已取消安装"
@@ -910,7 +931,7 @@ pub async fn sync_install_scrcpy(
 }
 #[tauri::command]
 pub fn sync_cancel_scrcpy_install(state: State<'_, Arc<AppState>>) {
-    if let Some(tx) = state.sync.companions.install.lock().unwrap().take() {
+    if let Some(tx) = state.sync.companions.install.lock().or_recover().take() {
         let _ = tx.send(());
     }
 }

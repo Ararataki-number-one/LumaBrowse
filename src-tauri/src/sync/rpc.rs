@@ -4,6 +4,7 @@
 //!
 //! (`device.info` is served natively by `sync::node`.)
 
+use crate::core::RecoverLock;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
@@ -11,10 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
 
 use crate::browser::{
     cdp,
@@ -34,7 +35,7 @@ use crate::plugins::{
 use crate::sync::SyncEventEmitter;
 use crate::sync::blob::{pull_blob_from_peer, sanitize_received_filename};
 use crate::sync::manager::InboxItem;
-use crate::sync::node::{RpcMethodHandler, RpcRequest, RpcResponse, SyncNode, client_rpc_call};
+use crate::sync::node::{RpcMethodHandler, RpcRequest, RpcResponse, SyncNode};
 use crate::sync::payload::{
     GeoHint, PullModules, SyncedEnvPayload, SyncedVaultEntry, account_to_synced_vault,
     apply_env_payload_to_existing_profile, build_env_payload, merge_vault_entries,
@@ -403,7 +404,7 @@ pub(crate) async fn launch_url(state: &Arc<AppState>, pid: u32, raw: &str) -> bo
     };
     let owner = state.clone();
     tokio::task::spawn_blocking(move || {
-        let session = owner.sessions.lock().unwrap().get(&pid).cloned();
+        let session = owner.sessions.lock().or_recover().get(&pid).cloned();
         match session {
             Some(win) => win
                 .cdp_port
@@ -444,14 +445,14 @@ fn pc_control(
     let message = match action {
         "batch_group" => return batch_group(state, emit, id, &p),
         "status" => {
-            let sessions = state.sessions.lock().unwrap().clone();
-            let lib = state.library.read().unwrap();
+            let sessions = state.sessions.lock().or_recover().clone();
+            let lib = state.library.read().or_recover();
             let profiles: Vec<_> = lib.profiles.iter()
             .filter(|x| !x.archived && x.trashed == 0)
             .map(|x| {
                 let session = sessions.get(&x.id);
                 let urls: Vec<_> = if let Some(s) = session {
-                    s.tabs.lock().unwrap().iter().filter_map(|t|public_origin(&t.url)).collect()
+                    s.tabs.lock().or_recover().iter().filter_map(|t|public_origin(&t.url)).collect()
                 } else {
                     x.last_tabs.iter().filter_map(|s|public_origin(s)).collect()
                 };
@@ -481,7 +482,7 @@ fn pc_control(
             let pids: Vec<_> = state
                 .sessions
                 .lock()
-                .unwrap()
+                .or_recover()
                 .values()
                 .map(|s| s.pid)
                 .collect();
@@ -497,7 +498,7 @@ fn pc_control(
             }
             let uuid = p["syncUuid"].as_str().unwrap_or("").trim();
             let found = {
-                let lib = state.library.read().unwrap();
+                let lib = state.library.read().or_recover();
                 lib.profiles
                     .iter()
                     .find(|x| {
@@ -550,7 +551,7 @@ fn pc_control(
         }
     }
     let event = json!({"message":format!("手机遥控 · {message}"),"action":action,"atMs":now_ms()});
-    let mut history = state.sync.companions.recent.lock().unwrap();
+    let mut history = state.sync.companions.recent.lock().or_recover();
     history.push_front(event.clone());
     history.truncate(12);
     drop(history);
@@ -1657,28 +1658,23 @@ pub async fn fetch_remote_tabs_from_peers(node: &SyncNode) -> Vec<RemotePeerTab>
         return Vec::new();
     }
 
-    let endpoint = node.endpoint().clone();
-    let mut set: JoinSet<Vec<RemotePeerTab>> = JoinSet::new();
+    let mut set = FuturesUnordered::new();
 
     for peer in peers {
         let Ok(peer_id) = EndpointId::from_str(peer.node_id.trim()) else {
             continue;
         };
-        let peer_addr = node.resolve_peer_addr(peer_id).await;
-        let ep = endpoint.clone();
+
         let peer_node_id = peer.node_id.clone();
         let peer_name = peer.name.clone();
 
-        set.spawn(async move {
+        set.push(async move {
             let req = RpcRequest {
                 id: format!("tabs-{}", uuid::Uuid::new_v4()),
                 method: "tabs.list".to_owned(),
                 params: json!({}),
             };
-            let Ok(Ok(resp)) =
-                tokio::time::timeout(REMOTE_TABS_TIMEOUT, client_rpc_call(&ep, peer_addr, &req))
-                    .await
-            else {
+            let Ok(resp) = node.rpc_call(peer_id, &req, REMOTE_TABS_TIMEOUT).await else {
                 return Vec::new();
             };
             if !resp.ok {
@@ -1706,10 +1702,8 @@ pub async fn fetch_remote_tabs_from_peers(node: &SyncNode) -> Vec<RemotePeerTab>
     }
 
     let mut all_tabs = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok(mut batch) = res {
-            all_tabs.append(&mut batch);
-        }
+    while let Some(mut batch) = set.next().await {
+        all_tabs.append(&mut batch);
     }
     all_tabs
 }
@@ -1725,7 +1719,7 @@ async fn health(state: &AppState, id: String, input: Value) -> RpcResponse {
     let entries: Vec<_> = state
         .library
         .read()
-        .unwrap()
+        .or_recover()
         .profiles
         .iter()
         .filter(|p| {
@@ -1791,7 +1785,7 @@ fn batch_group(
     let ids: Vec<_> = state
         .library
         .read()
-        .unwrap()
+        .or_recover()
         .profiles
         .iter()
         .filter(|p| eligible(p))
@@ -1808,7 +1802,12 @@ fn batch_group(
     let capped = open && selected.len() > 6;
     let mut count = 0usize;
     for pid in selected.into_iter().take(if open { 6 } else { usize::MAX }) {
-        if !state.library.read().unwrap().get(pid).is_ok_and(eligible)
+        if !state
+            .library
+            .read()
+            .or_recover()
+            .get(pid)
+            .is_ok_and(eligible)
             || state.running_ids().contains(&pid) == open
         {
             continue;

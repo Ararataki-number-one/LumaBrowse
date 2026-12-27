@@ -2,6 +2,7 @@
 //! Video Downloader (`视频下载`), Cloud Drive Downloader (`网盘下载`), and Unified Transfer Queue.
 use crate::browser::{cdp, win32_layout};
 use crate::commands::err;
+use crate::core::RecoverLock;
 use crate::core::state::AppState;
 use crate::network::address::valid;
 use crate::plugins::{
@@ -29,9 +30,9 @@ pub struct WorkbenchOverview {
 
 #[tauri::command]
 pub fn get_workbench_state(state: State<'_, Arc<AppState>>) -> WorkbenchOverview {
-    let installing = state.ytdlp_install_cancel.lock().unwrap().is_some();
+    let installing = state.ytdlp_install_cancel.lock().or_recover().is_some();
     let (plugins, dl_dir, bookmarks, drive_profiles, transfers, canvas_layout) = {
-        let wb = state.workbench.read().unwrap();
+        let wb = state.workbench.read().or_recover();
         (
             wb.plugin_views(),
             wb.effective_download_dir(&state.data_dir),
@@ -64,7 +65,7 @@ pub fn save_workbench_canvas_layout(
         return Err("工作台画布布局数据超过 512 KB 上限".into());
     }
     {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.canvas_layout = layout;
     }
     state.persist_workbench().map_err(err)?;
@@ -79,7 +80,7 @@ pub fn set_workbench_plugin_enabled(
     enabled: bool,
 ) -> Result<Vec<WorkbenchPluginView>, String> {
     let views = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.set_enabled(&plugin_id, enabled).map_err(err)?;
         wb.plugin_views()
     };
@@ -96,7 +97,7 @@ pub fn set_workbench_plugin_pinned(
     pinned: bool,
 ) -> Result<Vec<WorkbenchPluginView>, String> {
     let views = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.set_pinned(&plugin_id, pinned).map_err(err)?;
         wb.plugin_views()
     };
@@ -116,7 +117,7 @@ pub fn save_custom_workbench_plugin(
     let id = plugin.id.clone();
     let name = plugin.name.clone();
     let view = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.upsert_custom_plugin(plugin).map_err(err)?;
         if let Some(pin) = want_pin {
             let _ = wb.set_pinned(&id, pin);
@@ -151,7 +152,7 @@ pub fn import_local_workbench_plugin(
     let id = plugin.id.clone();
     let name = plugin.name.clone();
     let view = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.upsert_custom_plugin(plugin).map_err(err)?;
         wb.plugin_views()
             .into_iter()
@@ -176,7 +177,7 @@ pub fn remove_workbench_plugin(
     plugin_id: String,
 ) -> Result<Vec<WorkbenchPluginView>, String> {
     let views = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.remove_custom_plugin(&plugin_id).map_err(err)?;
         wb.plugin_views()
     };
@@ -197,7 +198,7 @@ pub fn set_workbench_download_dir(
         return Err("下载目录路径包含非法控制字符".into());
     }
     let effective = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.download_dir = trimmed.to_owned();
         wb.effective_download_dir(&state.data_dir)
     };
@@ -230,7 +231,7 @@ pub fn open_workbench_plugin_url(
     let target_profile_id = if profile_id > 0 {
         profile_id
     } else {
-        let lib = state.library.read().unwrap();
+        let lib = state.library.read().or_recover();
         lib.profiles
             .iter()
             .find(|p| !p.archived && p.trashed == 0)
@@ -239,7 +240,7 @@ pub fn open_workbench_plugin_url(
     };
 
     let running_cdp = {
-        let sessions = state.sessions.lock().unwrap();
+        let sessions = state.sessions.lock().or_recover();
         sessions
             .get(&target_profile_id)
             .map(|s| (s.cdp_port, s.pid))
@@ -264,11 +265,11 @@ pub fn open_workbench_plugin_url(
 
 #[tauri::command]
 pub fn detect_media_engine(state: State<'_, Arc<AppState>>) -> MediaEngineStatus {
-    let installing = state.ytdlp_install_cancel.lock().unwrap().is_some();
+    let installing = state.ytdlp_install_cancel.lock().or_recover().is_some();
     let dl_dir = state
         .workbench
         .read()
-        .unwrap()
+        .or_recover()
         .effective_download_dir(&state.data_dir);
     media_engine::detect_media_engine(&state.data_dir, &dl_dir, installing)
 }
@@ -333,7 +334,7 @@ pub fn save_cloud_bookmark(
     bookmark: CloudBookmark,
 ) -> Result<CloudBookmark, String> {
     let saved = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.save_bookmark(bookmark).map_err(err)?
     };
     state.persist_workbench().map_err(err)?;
@@ -348,7 +349,7 @@ pub fn delete_cloud_bookmark(
     id: String,
 ) -> Result<Vec<CloudBookmark>, String> {
     let list = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         wb.delete_bookmark(&id);
         wb.cloud_bookmarks.clone()
     };
@@ -369,7 +370,7 @@ pub fn set_cloud_drive_profile(
         return Err("无效的网盘标识".into());
     }
     let map = {
-        let mut wb = state.workbench.write().unwrap();
+        let mut wb = state.workbench.write().or_recover();
         if profile_id == 0 {
             wb.cloud_drive_profiles.remove(&clean_provider);
         } else {

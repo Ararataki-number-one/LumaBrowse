@@ -49,9 +49,15 @@ pub struct ProxyParts {
     pub credentials: Option<(String, String)>,
 }
 
+impl Drop for ProxyParts {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.credentials.zeroize();
+    }
+}
 fn decode_credential(raw: &str, socks: bool) -> Result<String> {
     let mut bytes = raw.bytes();
-    let mut decoded = Vec::new();
+    let mut decoded = zeroize::Zeroizing::new(Vec::with_capacity(raw.len()));
     while let Some(b) = bytes.next() {
         decoded.push(if b == b'%' {
             let mut hex = || {
@@ -65,7 +71,7 @@ fn decode_credential(raw: &str, socks: bool) -> Result<String> {
             b
         });
     }
-    let value = String::from_utf8(decoded).map_err(|_| PROXY_ERROR)?;
+    let value = std::str::from_utf8(&decoded).map_err(|_| PROXY_ERROR)?;
     if value.is_empty()
         || value.chars().count() > 128
         || (socks && value.len() > u8::MAX as usize)
@@ -74,7 +80,7 @@ fn decode_credential(raw: &str, socks: bool) -> Result<String> {
     {
         return Err(PROXY_ERROR.into());
     }
-    Ok(value)
+    Ok(value.to_owned())
 }
 
 fn encode_credential(raw: &str) -> String {
@@ -117,6 +123,7 @@ pub fn proxy_parts(s: &str) -> Result<Option<ProxyParts>> {
     } else {
         (None, endpoint)
     };
+    let mut credentials = zeroize::Zeroizing::new(credentials);
     let explicit = hostport
         .rsplit_once(':')
         .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
@@ -153,7 +160,7 @@ pub fn proxy_parts(s: &str) -> Result<Option<ProxyParts>> {
         host: host.trim_matches(['[', ']']).into(),
         port,
         host_port: format!("{host}:{port}"),
-        credentials,
+        credentials: credentials.take(),
     }))
 }
 
@@ -177,11 +184,11 @@ pub fn proxy_arg(s: &str) -> Result<String> {
 }
 
 pub fn proxy_credentials(s: &str) -> Result<Option<(String, String)>> {
-    Ok(proxy_parts(s)?.and_then(|p| p.credentials))
+    Ok(proxy_parts(s)?.and_then(|mut p| p.credentials.take()))
 }
 
 pub fn proxy_has_auth(s: &str) -> bool {
-    matches!(proxy_credentials(s), Ok(Some(_)))
+    matches!(proxy_parts(s),Ok(Some(p)) if p.credentials.is_some())
 }
 
 pub fn proxy_display(s: &str) -> String {
