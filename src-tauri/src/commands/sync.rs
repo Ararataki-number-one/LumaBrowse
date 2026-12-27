@@ -57,10 +57,14 @@ pub fn tauri_sync_emitter(app: AppHandle) -> crate::sync::SyncEventEmitter {
 
 #[tauri::command]
 pub async fn sync_get_status(
+    passive: Option<bool>,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<SyncStatusView, String> {
-    if state.sync.current_node().is_none() {
+    if passive == Some(true) {
+        // Reuse the shell's post-paint status query as the readiness signal.
+        state.first_paint.notify_one();
+    } else if state.sync.current_node().is_none() {
         let state_arc = state.inner().clone();
         let emitter = tauri_sync_emitter(app);
         tauri::async_runtime::spawn(async move {

@@ -1,3 +1,4 @@
+import { visibleInterval } from '../runtime/visibleInterval';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Monitor,
@@ -46,11 +47,11 @@ function Companions() {
         )
       ),
     ];
-    const t = setInterval(() => {
+    const t = visibleInterval(() => {
       if (!document.hidden) void refresh().catch(() => {});
     }, 30000);
     return () => {
-      clearInterval(t);
+      t();
       listeners.forEach((p) => void p.then((off) => off()));
     };
   }, [refresh]);

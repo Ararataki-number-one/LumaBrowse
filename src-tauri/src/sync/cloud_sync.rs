@@ -1152,9 +1152,12 @@ pub async fn watch_changes(owner: Weak<AppState>) {
         let auto = &state.sync.auto_cloud;
         let wake = auto.wake.clone();
         let at = auto.pending();
-        let wait = if !auto.enabled.load(SeqCst) || at == 0 {
-            60000
-        } else if now_ms().saturating_sub(at) < 15000 {
+        if !auto.enabled.load(SeqCst) || at == 0 {
+            drop(state);
+            wake.notified().await;
+            continue;
+        }
+        let wait = if now_ms().saturating_sub(at) < 15000 {
             at.saturating_add(15000)
                 .saturating_sub(now_ms())
                 .clamp(1, 15000) as u64

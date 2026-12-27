@@ -1,3 +1,4 @@
+import { visibleInterval } from '../runtime/visibleInterval';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import {
   Activity,
@@ -108,7 +109,7 @@ function useRadar() {
     void reload();
     const ready = api.onQuota(() => void reload());
     let date = new Date().toDateString();
-    const timer = setInterval(() => {
+    const timer = visibleInterval(() => {
       tick(Date.now());
       const current = new Date().toDateString();
       if (date !== current) {
@@ -117,7 +118,7 @@ function useRadar() {
       }
     }, 1000);
     return () => {
-      clearInterval(timer);
+      timer();
       void ready.then((stop) => stop());
     };
   }, [reload]);

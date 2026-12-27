@@ -176,6 +176,7 @@ fn check_proxy_tcp_reachable(raw_proxy: &str) -> Result<()> {
 }
 
 pub struct AppState {
+    pub(crate) first_paint: tokio::sync::Notify,
     telemetry_wake: Arc<tokio::sync::Notify>,
     #[cfg(test)]
     commits: AtomicU64,
@@ -197,6 +198,7 @@ pub struct AppState {
     pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
     pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
+    engine_check: Mutex<Instant>,
     pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,
     pub workbench: RwLock<WorkbenchState>,
     pub transfers: TransferManager,
@@ -271,6 +273,7 @@ impl AppState {
         let unread_init = boot_activities.len() as u64;
         let workbench = registry::load_workbench_state(&data_dir);
         let state = Arc::new(Self {
+            first_paint: Default::default(),
             telemetry_wake: Arc::default(),
             #[cfg(test)]
             commits: AtomicU64::new(0),
@@ -292,6 +295,7 @@ impl AppState {
             catalog_cache: Mutex::new(None),
             kernel_download_cancels: Mutex::new(BTreeMap::new()),
             installed_kernels_cache: Mutex::new(Some(installed)),
+            engine_check: Mutex::new(Instant::now()),
             detected_engines_cache: Mutex::new(Some(detected_final)),
             workbench: RwLock::new(workbench),
             transfers: TransferManager::new(),
@@ -325,7 +329,6 @@ impl AppState {
         let wake = self.telemetry_wake.clone();
         tauri::async_runtime::spawn(async move {
             let mut tick = 0u64;
-            let mut check = Instant::now();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(state) = owner.upgrade() else { break };
@@ -348,29 +351,9 @@ impl AppState {
                         .collect();
                     let _ = app.emit("proxy-traffic-batch", batch);
                 } else {
-                    let _ = tokio::time::timeout(Duration::from_secs(30), wake.notified()).await;
-                }
-                if check.elapsed() >= Duration::from_secs(30) {
-                    check = Instant::now();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let missing = state
-                            .detected_engines_cache
-                            .lock()
-                            .or_recover()
-                            .as_ref()
-                            .is_some_and(|engines| {
-                                engines.iter().any(|e| {
-                                    e.available && !Path::new(&e.path).is_file()
-                                        || !e.custom_path.is_empty()
-                                            && !e.fallback_notice.is_empty()
-                                            && Path::new(&e.custom_path).is_file()
-                                })
-                            });
-                        if missing {
-                            state.invalidate_engine_cache()
-                        }
-                    })
-                    .await;
+                    // Notify retains a permit if a profile opens between the scan and await.
+                    drop(state);
+                    wake.notified().await;
                 }
             }
         });
@@ -498,11 +481,30 @@ impl AppState {
     }
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {
-        {
-            let guard = self.detected_engines_cache.lock().or_recover();
-            if let Some(ref cached) = *guard {
-                return cached.clone();
+        // Recheck stale paths on the next real request, including after a long
+        // idle period. Do filesystem probes without holding either cache lock.
+        let cached = self.detected_engines_cache.lock().or_recover().clone();
+        if let Some(engines) = cached {
+            let due = {
+                let mut last = self.engine_check.lock().or_recover();
+                if last.elapsed() < Duration::from_secs(30) {
+                    false
+                } else {
+                    *last = Instant::now();
+                    true
+                }
+            };
+            if !due
+                || !engines.iter().any(|e| {
+                    e.available && !Path::new(&e.path).is_file()
+                        || !e.custom_path.is_empty()
+                            && !e.fallback_notice.is_empty()
+                            && Path::new(&e.custom_path).is_file()
+                })
+            {
+                return engines;
             }
+            self.invalidate_engine_cache();
         }
         let (paths, active) = {
             let lib = self.library.read().or_recover();

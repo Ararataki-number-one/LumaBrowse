@@ -6,8 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Read, Write},
-    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpListener},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -16,6 +15,10 @@ use std::{
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::timeout,
 };
 use zeroize::Zeroizing;
 
@@ -130,6 +133,7 @@ pub struct ControlServer {
     token: Arc<Token>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    shutdown: Arc<tokio::sync::Notify>,
 }
 
 impl ControlServer {
@@ -147,41 +151,65 @@ impl ControlServer {
         let token = Arc::new(Token::new(token));
         let stop = Arc::new(AtomicBool::new(false));
         let (key, stopping) = (token.clone(), stop.clone());
+        // Wait for socket readiness rather than polling every 15 ms. Keep the
+        // eight-client limit. Only application dispatch needs blocking workers.
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let wake = shutdown.clone();
+        let (ready, started) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("control-api".into())
             .spawn(move || {
-                let dispatch = Arc::new(dispatch);
-                let mut clients: Vec<(TcpStream, JoinHandle<()>)> = Vec::new();
-                while !stopping.load(Ordering::Acquire) {
-                    clients.retain(|(_, task)| !task.is_finished());
-                    if clients.len() < 8
-                        && let Ok((stream, _)) = listener.accept()
-                    {
-                        let Ok(socket) = stream.try_clone() else {
-                            continue;
-                        };
-                        let (key, stop, dispatch) =
-                            (key.clone(), stopping.clone(), dispatch.clone());
-                        if let Ok(task) = thread::Builder::new().spawn(move || {
-                            let _ = serve(stream, port, &key, &stop, &*dispatch);
-                        }) {
-                            clients.push((socket, task));
-                        }
-                    } else {
-                        thread::park_timeout(Duration::from_millis(15));
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                        return;
                     }
-                }
-                drop(listener);
-                for (socket, task) in clients {
-                    let _ = socket.shutdown(Shutdown::Both);
-                    let _ = task.join();
-                }
+                };
+                runtime.block_on(async move {
+                    let listener = match tokio::net::TcpListener::from_std(listener) {
+                        Ok(listener) => listener,
+                        Err(e) => {
+                            let _ = ready.send(Err(e));
+                            return;
+                        }
+                    };
+                    if ready.send(Ok(())).is_err() {
+                        return;
+                    }
+                    let dispatch = Arc::new(dispatch);
+                    let mut tasks = tokio::task::JoinSet::<()>::new();
+                    while !stopping.load(Ordering::Acquire) {
+                        tokio::select! {
+                            _ = wake.notified() => break,
+                            _ = tasks.join_next(), if !tasks.is_empty() => {}
+                            accepted = listener.accept(), if tasks.len() < 8 => {
+                                let Ok((stream, _)) = accepted else {
+                                    tokio::time::sleep(Duration::from_millis(50)).await;
+                                    continue;
+                                };
+                                let (key, stop, dispatch) =
+                                    (key.clone(), stopping.clone(), dispatch.clone());
+                                tasks.spawn(async move {
+                                    let _ = serve(stream, port, key, stop, dispatch).await;
+                                });
+                            }
+                        }
+                    }
+                    drop(listener);
+                    tasks.shutdown().await;
+                });
             })?;
+        started.recv()??;
         Ok(Self {
             port,
             token,
             stop,
             worker: Mutex::new(Some(worker)),
+            shutdown,
         })
     }
 
@@ -201,7 +229,7 @@ impl ControlServer {
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.lock().or_recover().take() {
-            worker.thread().unpark();
+            self.shutdown.notify_one();
             let _ = worker.join();
         }
     }
@@ -213,31 +241,39 @@ impl Drop for ControlServer {
     }
 }
 
-fn serve(
-    mut socket: TcpStream,
+async fn serve(
+    mut socket: tokio::net::TcpStream,
     port: u16,
-    key: &Token,
-    stop: &AtomicBool,
-    dispatch: &dyn Fn(ApiRequest),
+    key: Arc<Token>,
+    stop: Arc<AtomicBool>,
+    dispatch: Arc<dyn Fn(ApiRequest) + Send + Sync>,
 ) -> Result<()> {
-    socket.set_write_timeout(Some(TIMEOUT))?;
-    let result = read_action(&mut socket, port, key).and_then(|action| {
-        if stop.load(Ordering::Acquire) {
-            return Err(503);
+    let action = timeout(TIMEOUT, read_action(&mut socket, port, &key))
+        .await
+        .unwrap_or(Err(408));
+    let result = match action {
+        Err(code) => Err(code),
+        Ok(action) => {
+            tokio::task::spawn_blocking(move || {
+                if stop.load(Ordering::Acquire) {
+                    return Err(503u16);
+                }
+                let (reply, rx) = mpsc::sync_channel(1);
+                dispatch(ApiRequest { action, reply });
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(response) => return Ok(response),
+                        Err(RecvTimeoutError::Disconnected) => return Err(503),
+                        Err(_) if stop.load(Ordering::Acquire) => return Err(503),
+                        Err(_) if Instant::now() >= deadline => return Err(504),
+                        Err(_) => {}
+                    }
+                }
+            })
+            .await?
         }
-        let (reply, rx) = mpsc::sync_channel(1);
-        dispatch(ApiRequest { action, reply });
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(response) => return Ok(response),
-                Err(RecvTimeoutError::Disconnected) => return Err(503),
-                Err(_) if stop.load(Ordering::Acquire) => return Err(503),
-                Err(_) if Instant::now() >= deadline => return Err(504),
-                Err(_) => {}
-            }
-        }
-    });
+    };
     let (status, value) = match result {
         Ok(Ok(value)) => (200, value),
         Ok(Err((code, message))) => (code, json!({"error": message})),
@@ -249,13 +285,17 @@ fn serve(
         ""
     };
     let body = value.to_string();
-    write!(
-        socket,
-        "HTTP/1.1 {status} {}\r\n{auth}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+    let headers = format!(
+        "HTTP/1.1 {status} {}\r\n{auth}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         reason(status),
         body.len()
-    )?;
-    socket.shutdown(Shutdown::Write)?;
+    );
+    timeout(TIMEOUT, async {
+        socket.write_all(headers.as_bytes()).await?;
+        socket.write_all(body.as_bytes()).await?;
+        socket.shutdown().await
+    })
+    .await??;
     Ok(())
 }
 
@@ -279,21 +319,18 @@ fn reason(status: u16) -> &'static str {
 
 type Parsed<T> = std::result::Result<T, u16>;
 
-fn read_action(socket: &mut TcpStream, port: u16, key: &Token) -> Parsed<ApiAction> {
-    let deadline = Instant::now() + TIMEOUT;
-    let mut read = |buf: &mut [u8]| -> Parsed<usize> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or(408u16)?;
-        socket
-            .set_read_timeout(Some(remaining))
-            .map_err(|_| 408u16)?;
-        match socket.read(buf) {
+async fn read_action(
+    socket: &mut tokio::net::TcpStream,
+    port: u16,
+    key: &Token,
+) -> Parsed<ApiAction> {
+    async fn read(socket: &mut tokio::net::TcpStream, buf: &mut [u8]) -> Parsed<usize> {
+        match socket.read(buf).await {
             Ok(0) => Err(400),
             Ok(n) => Ok(n),
             Err(_) => Err(408),
         }
-    };
+    }
     let mut buf = Zeroizing::new([0; HEADER_LIMIT]);
     let mut used = 0;
     let end = loop {
@@ -301,7 +338,7 @@ fn read_action(socket: &mut TcpStream, port: u16, key: &Token) -> Parsed<ApiActi
             return Err(431);
         }
         let from = used.saturating_sub(3);
-        used += read(&mut buf[used..])?;
+        used += read(socket, &mut buf[used..]).await?;
         if let Some(i) = buf[from..used].windows(4).position(|w| w == b"\r\n\r\n") {
             break from + i;
         }
@@ -376,7 +413,7 @@ fn read_action(socket: &mut TcpStream, port: u16, key: &Token) -> Parsed<ApiActi
     let mut offset = body.len();
     body.resize(length, 0);
     while offset < length {
-        offset += read(&mut body[offset..])?;
+        offset += read(socket, &mut body[offset..]).await?;
     }
     if !key.matches(bearer) {
         return Err(401);
@@ -452,6 +489,10 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpStream,
+    };
 
     fn req(port: u16, line: &str, headers: &str, body: &str) -> (u16, Value) {
         let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -469,6 +510,20 @@ mod tests {
             head.split_whitespace().nth(1).unwrap().parse().unwrap(),
             serde_json::from_str(data).unwrap(),
         )
+    }
+
+    #[test]
+    fn shutdown_wakes_idle_and_saturated_listener() {
+        for count in [0, 8] {
+            let server = ControlServer::start(0, "tok1".into(), |_| {}).unwrap();
+            let clients: Vec<_> = (0..count)
+                .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap())
+                .collect();
+            let started = Instant::now();
+            server.shutdown();
+            assert!(started.elapsed() < Duration::from_secs(3));
+            drop(clients);
+        }
     }
 
     #[test]

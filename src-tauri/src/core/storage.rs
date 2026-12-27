@@ -275,13 +275,14 @@ impl Storage {
             if table.get(KEY_LIBRARY)?.is_none() {
                 return Err(NeedsRecovery.into());
             }
+        } else {
+            // Existing tables were verified above. No empty durable commit on open.
+            let write_txn = db.begin_write()?;
+            {
+                let _ = write_txn.open_table(STATE_TABLE)?;
+            }
+            write_txn.commit()?;
         }
-        // Ensure table exists inside an initial write transaction.
-        let write_txn = db.begin_write()?;
-        {
-            let _ = write_txn.open_table(STATE_TABLE)?;
-        }
-        write_txn.commit()?;
         let storage = Self {
             dir: dir.to_path_buf(),
             db,

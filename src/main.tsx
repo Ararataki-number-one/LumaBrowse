@@ -3,9 +3,25 @@ import ReactDOM from 'react-dom/client';
 import './theme/global.css';
 import './theme/tokens-v3.css';
 import { App } from './App';
+import { prepareInitialState } from './store/useAppStore';
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+performance.mark('main');
+// Rendering the loading shell while WebView2 is still evaluating the table
+// can delay that module by a whole compositor frame. Mount populated state
+// directly when ready, with the existing loading/error UI for slower stores.
+const root = ReactDOM.createRoot(document.getElementById('root')!);
+let mounted = false;
+function mount() {
+  if (mounted) return;
+  mounted = true;
+  root.render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+}
+const loadingTimer = window.setTimeout(mount, 120);
+void prepareInitialState().then(() => {
+  window.clearTimeout(loadingTimer);
+  mount();
+});

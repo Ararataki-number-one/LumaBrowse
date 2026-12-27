@@ -396,7 +396,9 @@ pub struct BootstrapState {
     pub version: &'static str,
     pub data_dir: String,
     pub background_test_mode: bool,
-    pub profiles: Vec<ProfileView>,
+    pub profiles: Box<serde_json::value::RawValue>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_profiles: bool,
     pub projects: Vec<crate::core::model::ProjectSummary>,
     pub routes: Vec<crate::core::model::RouteView>,
     pub accounts: Vec<crate::accounts::PlatformAccountView>,
@@ -416,10 +418,18 @@ pub struct BootstrapState {
 }
 
 #[tauri::command]
-pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
+pub fn get_bootstrap_state(
+    state: State<'_, Arc<AppState>>,
+    compact: Option<bool>,
+) -> Result<BootstrapState, String> {
     let running_ids = state.running_ids();
     let lib = state.library.read().or_recover();
-    let profiles = lib.profiles.iter().map(|p| p.view()).collect();
+    let compact_profiles = compact == Some(true) && lib.profiles.len() >= 32;
+    let profiles = serde_json::value::to_raw_value(&super::bootstrap::Rows {
+        profiles: &lib.profiles,
+        base: compact_profiles.then_some(&lib.prefs.quick),
+    })
+    .map_err(err)?;
     let projects = lib.project_summaries(&running_ids);
     let routes = lib.routes.iter().map(|r| r.view()).collect();
     let accounts = lib.accounts.iter().map(|a| a.masked()).collect();
@@ -429,7 +439,8 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
     drop(lib);
     let workbench_plugins = state.workbench.read().or_recover().plugin_views();
 
-    BootstrapState {
+    Ok(BootstrapState {
+        compact_profiles,
         version: env!("CARGO_PKG_VERSION"),
         data_dir: state.data_dir.display().to_string(),
         background_test_mode: win32_layout::background_test_mode(),
@@ -450,7 +461,7 @@ pub fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> BootstrapState {
         recovery: state.recovery.lock().or_recover().clone(),
         fingerprint_presets: fingerprint::ui_presets(),
         workbench_plugins,
-    }
+    })
 }
 
 #[tauri::command]
@@ -493,13 +504,47 @@ pub async fn save_prefs(
     Ok(state.library.read().or_recover().prefs.masked())
 }
 
+/// Only the idle manager may sleep. Recheck native state to close the race
+/// with restore and profile launch. Showing the controller resumes it.
+#[tauri::command]
+pub fn window_suspend_idle(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,
+    };
+    use windows::core::Interface;
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    if (win.is_visible().unwrap_or(true) && !win.is_minimized().unwrap_or(false))
+        || !state.sessions.lock().or_recover().is_empty()
+        || !state.opening_profiles.lock().or_recover().is_empty()
+        || state.sync.current_node().is_some()
+    {
+        return;
+    }
+    let _ = win.with_webview(|view| {
+        // SAFETY: runs on the controller's thread. TrySuspend itself rejects
+        // requests if visibility has changed. Old runtimes keep LOW policy.
+        unsafe {
+            if let Ok(core) = view.controller().CoreWebView2()
+                && let Ok(core) = core.cast::<ICoreWebView2_3>()
+            {
+                let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                let _ = core.TrySuspend(&done);
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub fn window_minimize(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main")
         && let Ok(hwnd) = win.hwnd()
     {
-        crate::webview_memory(&win, true);
         win32_layout::minimize_window(hwnd.0 as isize);
+        if win.is_minimized().unwrap_or(false) {
+            crate::webview_memory(&win, true);
+        }
     }
     Ok(())
 }

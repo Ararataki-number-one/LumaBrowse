@@ -127,7 +127,14 @@ try {
         if ($Zip) {
             $zipPath = "$destination.zip"
             if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-            Compress-Archive -Path $destination -DestinationPath $zipPath -CompressionLevel Optimal
+            # Preserve the portable root and use the strongest built-in Deflate
+            # setting where available. Windows PowerShell 5.1 supports Optimal.
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $level = [IO.Compression.CompressionLevel]::Optimal
+            if ([Enum]::IsDefined([IO.Compression.CompressionLevel], 'SmallestSize')) {
+                $level = [IO.Compression.CompressionLevel]::SmallestSize
+            }
+            [IO.Compression.ZipFile]::CreateFromDirectory($destination, $zipPath, $level, $true)
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
             try {

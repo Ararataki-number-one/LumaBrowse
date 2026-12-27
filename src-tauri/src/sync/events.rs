@@ -254,13 +254,17 @@ pub async fn supervise(node: Arc<SyncNode>, emit: SyncEventEmitter) {
                 !job.is_finished()
             }
         });
-        while tasks.try_join_next().is_some() {}
         for peer in node.list_trusted_peers() {
             if let Ok(id) = peer.node_id.parse::<EndpointId>() {
                 jobs.entry(id)
                     .or_insert_with(|| tasks.spawn(watch(node.clone(), id, emit.clone())));
             }
         }
-        sleep(Duration::from_secs(2)).await;
+        // watch() owns reconnect backoff. Reconcile only on a durable trust
+        // change or reader completion, including failed readers.
+        tokio::select! {
+            _ = node.peers_changed() => {},
+            _ = tasks.join_next(), if !tasks.is_empty() => {},
+        }
     }
 }

@@ -1,3 +1,4 @@
+import { visibleInterval } from '../../runtime/visibleInterval';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Blocks,
@@ -789,8 +790,8 @@ export const ClockActionsWidget: React.FC<{ onOpenImportModal: () => void }> = (
   const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowDate(new Date()), 15000);
-    return () => window.clearInterval(id);
+    const id = visibleInterval(() => setNowDate(new Date()), 15000);
+    return () => id();
   }, []);
 
   const hh = String(nowDate.getHours()).padStart(2, '0');

@@ -1,4 +1,5 @@
 import { createPreloader } from './runtime/routePreloader';
+import { api } from './api/client';
 import { watchTotp } from './runtime/totp';
 import React, { Suspense, lazy, useEffect } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
@@ -211,71 +212,108 @@ export const App: React.FC = () => {
     let disposed = false;
     let preloader: ReturnType<typeof createPreloader> | undefined;
     const unwatch = watchTotp();
+    let idleTimer: number | undefined;
+    const visibility = (hidden: boolean) => {
+      if (disposed) return;
+      window.clearTimeout(idleTimer);
+      if (!hidden) return;
+      idleTimer = window.setTimeout(() => {
+        const current = useAppStore.getState();
+        const sync = useSyncUpdaterStore.getState();
+        if (
+          current.space === 'browser' &&
+          current.page === 'windows' &&
+          current.bootstrap?.running.length === 0 &&
+          !current.probeProgress &&
+          !sync.sendingFile &&
+          !sync.syncingWorkbench &&
+          !sync.activePairRequest &&
+          useBatchTaskStore.getState().task?.status !== 'running'
+        ) {
+          void api.suspendIdle().catch(() => {});
+        }
+      }, 8000);
+    };
+    let offVisibility: (() => void) | undefined;
     let silentUpdateTimer: number | undefined;
-    void useWorkbenchStore
-      .getState()
-      .subscribeEvents()
-      .then((fn) => {
-        if (disposed) fn();
-        else wbCleanup = fn;
-      });
-    void useSyncUpdaterStore
-      .getState()
-      .subscribeEvents(() => {
-        void useAppStore.getState().refreshProfiles();
-      })
-      .then((fn) => {
-        if (disposed) fn();
-        else syncCleanup = fn;
-      });
     void init().then((fn) => {
       if (disposed) {
         fn();
         return;
       }
       cleanup = fn;
-      void useSyncUpdaterStore.getState().refreshSyncStatus();
-      void useSyncUpdaterStore.getState().refreshInbox();
+      void api.onManagerBackground(visibility).then((off) => {
+        if (disposed) off();
+        else offVisibility = off;
+      });
+      void useWorkbenchStore
+        .getState()
+        .subscribeEvents()
+        .then((fn) => {
+          if (disposed) fn();
+          else wbCleanup = fn;
+        });
       void useSyncUpdaterStore
         .getState()
-        .refreshUpdateStatus()
-        .then((st) => {
-          if (st?.justUpdatedFrom && !useSyncUpdaterStore.getState().justUpdatedToastShown) {
-            useSyncUpdaterStore.getState().markJustUpdatedToastShown();
-            toast.success(`已成功更新至 v${st.currentVersion}`);
-          }
+        .subscribeEvents(() => {
+          void useAppStore.getState().refreshProfiles();
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else syncCleanup = fn;
         });
-      preloader = createPreloader({
-        create: ProfileEditorPage.preload,
-        drawer: () => import('./components/ProfileDetailDrawer'),
-        projects: ProjectsPage.preload,
-        proxies: ProxiesPage.preload,
-        accounts: AccountsPage.preload,
-        extensions: ExtensionsPage.preload,
-        'ai-quota': AiQuotaPage.preload,
-        'phone-sync': PhoneSyncPage.preload,
-        kernels: KernelsPage.preload,
-        api: ApiMcpPage.preload,
-        data: DataPage.preload,
-        settings: SettingsPage.preload,
-        canvas: WorkbenchCanvasPage.preload,
-        'video-downloader': VideoDownloaderView.preload,
-        'cloud-drive': CloudDriveView.preload,
-        transfers: WorkbenchTransfersView.preload,
-        plugins: WorkbenchPluginsView.preload,
-      });
-      Object.assign(window, { __LUMA_PRELOAD__: preloader.stats });
-      // 6-second delayed silent background update check (zero cold-start blocking)
-      silentUpdateTimer = window.setTimeout(() => {
-        const autoCheck = useAppStore.getState().bootstrap?.prefs.autoCheckUpdates;
-        if (autoCheck !== false) {
-          void useSyncUpdaterStore.getState().checkForUpdates(true);
-        }
-      }, 6000);
+
+      let started = false;
+      const afterPaint = () => {
+        if (disposed || started) return;
+        started = true;
+        void useSyncUpdaterStore.getState().refreshSyncStatus(true);
+        void useSyncUpdaterStore.getState().refreshInbox();
+        void useSyncUpdaterStore
+          .getState()
+          .refreshUpdateStatus()
+          .then((st) => {
+            if (st?.justUpdatedFrom && !useSyncUpdaterStore.getState().justUpdatedToastShown) {
+              useSyncUpdaterStore.getState().markJustUpdatedToastShown();
+              toast.success(`已成功更新至 v${st.currentVersion}`);
+            }
+          });
+        preloader = createPreloader({
+          create: ProfileEditorPage.preload,
+          drawer: () => import('./components/ProfileDetailDrawer'),
+          projects: ProjectsPage.preload,
+          proxies: ProxiesPage.preload,
+          accounts: AccountsPage.preload,
+          extensions: ExtensionsPage.preload,
+          'ai-quota': AiQuotaPage.preload,
+          'phone-sync': PhoneSyncPage.preload,
+          kernels: KernelsPage.preload,
+          api: ApiMcpPage.preload,
+          data: DataPage.preload,
+          settings: SettingsPage.preload,
+          canvas: WorkbenchCanvasPage.preload,
+          'video-downloader': VideoDownloaderView.preload,
+          'cloud-drive': CloudDriveView.preload,
+          transfers: WorkbenchTransfersView.preload,
+          plugins: WorkbenchPluginsView.preload,
+        });
+        Object.assign(window, { __LUMA_PRELOAD__: preloader.stats });
+        // 6-second delayed silent background update check (zero cold-start blocking)
+        silentUpdateTimer = window.setTimeout(() => {
+          const autoCheck = useAppStore.getState().bootstrap?.prefs.autoCheckUpdates;
+          if (autoCheck !== false) {
+            void useSyncUpdaterStore.getState().checkForUpdates(true);
+          }
+        }, 6000);
+      };
+      requestAnimationFrame(() => window.setTimeout(afterPaint, 0));
+      window.setTimeout(afterPaint, 1000);
     });
     return () => {
       disposed = true;
       preloader?.dispose();
+      offVisibility?.();
+      window.clearTimeout(idleTimer);
       unwatch();
       if (silentUpdateTimer !== undefined) window.clearTimeout(silentUpdateTimer);
       cleanup?.();

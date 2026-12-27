@@ -39,7 +39,7 @@ export interface SyncUpdaterStoreState {
   justUpdatedToastShown: boolean;
 
   subscribeEvents: (onProfilesDirty?: () => void) => Promise<() => void>;
-  refreshSyncStatus: () => Promise<SyncStatusView | null>;
+  refreshSyncStatus: (passive?: boolean) => Promise<SyncStatusView | null>;
   startPairing: () => Promise<ActivePairingView>;
   cancelPairing: () => Promise<void>;
   respondPairRequest: (requestId: string, approve: boolean) => Promise<void>;
@@ -202,12 +202,12 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     };
   },
 
-  refreshSyncStatus: () =>
+  refreshSyncStatus: (passive = false) =>
     refreshSyncStatusSlot(async (valid) => {
       const base = get().syncStatus;
       set({ syncLoading: true });
       try {
-        const status = await api.syncGetStatus();
+        const status = await api.syncGetStatus(passive);
         if (!valid()) return get().syncStatus;
         if (base !== get().syncStatus) {
           set({ syncLoading: false });

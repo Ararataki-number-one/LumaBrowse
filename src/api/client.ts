@@ -155,10 +155,46 @@ export const api = {
       }
       window.__LUMA_PERF__.bootstrapFetchCalls += 1;
     }
-    return tauriInvoke<BootstrapState>('get_bootstrap_state');
+    const first = window.__LUMA_PERF__?.bootstrapFetchCalls === 1;
+    type Packed = BootstrapState & { compactProfiles?: boolean };
+    const host = window as Window & { __lumaBoot?: Promise<Packed> };
+    const pending = host.__lumaBoot;
+    delete host.__lumaBoot;
+    if (first && !pending) performance.mark('boot-send');
+    const boot = pending ?? tauriInvoke<Packed>('get_bootstrap_state', { compact: true });
+    return boot.then((b) => {
+      if (first && !pending) performance.mark('boot-reply');
+      if (b.compactProfiles) {
+        const q = b.prefs.quick;
+        const base = q.fingerprint;
+        // Never share mutable arrays with preferences or a neighbouring profile.
+        for (const p of b.profiles) {
+          const d = p.config;
+          const fp = d.fingerprint;
+          p.config = {
+            ...q,
+            ...d,
+            tags: d.tags ?? q.tags.slice(),
+            pages: d.pages ?? q.pages.slice(),
+            extensions: d.extensions ?? q.extensions.slice(),
+            extensionIds: d.extensionIds ?? q.extensionIds.slice(),
+            fingerprint: {
+              ...base,
+              ...fp,
+              languages: fp.languages ?? base.languages.slice(),
+              fonts: fp.fonts ?? base.fonts.slice(),
+              portScanAllowlist: fp.portScanAllowlist ?? base.portScanAllowlist.slice(),
+            },
+          };
+        }
+        delete b.compactProfiles;
+      }
+      return b;
+    });
   },
   getPrefs: () => tauriInvoke<Preferences>('get_prefs'),
   savePrefs: (prefs: Preferences) => tauriInvoke<Preferences>('save_prefs', { prefs }),
+  suspendIdle: () => tauriInvoke<void>('window_suspend_idle'),
   windowMinimize: () => tauriInvoke<void>('window_minimize'),
   windowToggleMaximize: () => tauriInvoke<boolean>('window_toggle_maximize'),
   windowClose: () => tauriInvoke<void>('window_close'),
@@ -462,7 +498,7 @@ export const api = {
     tauriInvoke<void>('save_workbench_canvas_layout', { layout }),
 
   // LumaPocket Sync v2.0 (Iroh P2P, Pairing, Proxy Tunnel & age .lpenv)
-  syncGetStatus: () => tauriInvoke<SyncStatusView>('sync_get_status'),
+  syncGetStatus: (passive = false) => tauriInvoke<SyncStatusView>('sync_get_status', { passive }),
   syncStartPairing: () => tauriInvoke<ActivePairingView>('sync_start_pairing'),
   syncCancelPairing: () => tauriInvoke<void>('sync_cancel_pairing'),
   syncRespondPairRequest: (requestId: string, approve: boolean) =>
@@ -570,6 +606,7 @@ export const api = {
     tauriListen<KernelDownloadProgressEvent>('kernel-download-progress', cb),
   onActivityLogged: (cb: (payload: ActivityEntry) => void) =>
     tauriListen<ActivityEntry>('activity-logged', cb),
+  onManagerBackground: (cb: (hidden: boolean) => void) => tauriListen<boolean>('manager-background', cb),
   onWindowMaximizedChanged: (cb: (payload: { maximized: boolean }) => void) =>
     tauriListen<{ maximized: boolean }>('window-maximized-changed', cb),
   onCloseRequestedGuard: (cb: (payload: { runningCount: number }) => void) =>

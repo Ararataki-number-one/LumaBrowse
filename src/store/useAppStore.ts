@@ -2,9 +2,9 @@ import { coordinator } from './bootstrap/coordinator';
 import { share, reconcile } from './bootstrap/reconcile';
 import { revisions } from './bootstrap/revisions';
 import { prewarmTotpCache } from '../runtime/totp';
-import { loadInitialTable } from '../runtime/tableViews';
+import { loadInitialTable, warmTable, rememberTable } from '../runtime/tableViews';
 import { create } from 'zustand';
-import { api, isTauriRuntime, type UnlistenFn } from '../api/client';
+import { api, type UnlistenFn } from '../api/client';
 import type {
   ActivityEntry,
   BootstrapState,
@@ -59,11 +59,6 @@ function bumpRollbackCounter() {
 
 let proxyProbeOkCount = 0;
 let proxyProbeFailCount = 0;
-
-// Overlap Rust bootstrap IPC + maximized query with React initial mount for faster cold start
-let earlyBootPromise: Promise<[BootstrapState, boolean]> | null = isTauriRuntime()
-  ? Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)])
-  : null;
 
 export type WorkspaceSpace = 'browser' | 'workbench';
 export type WorkbenchView = 'canvas' | 'video-downloader' | 'cloud-drive' | 'transfers' | 'plugins';
@@ -129,6 +124,41 @@ export function saveDefaultStartPage(page: StartPageChoice) {
   }
 }
 
+// Share preparation across the entry point and StrictMode subscriptions.
+// The promise resolves to void so it does not pin the original library.
+let prepared: Promise<void> | undefined;
+export function prepareInitialState() {
+  return (prepared ??= hydrate());
+}
+async function hydrate() {
+  try {
+    const boot = api.getBootstrapState();
+    const prediction = loadDefaultStartChoice() === 'windows' ? warmTable() : null;
+    const data = await boot;
+    if (useAppStore.getState().page === 'windows' && useAppStore.getState().space === 'browser') {
+      const mode = data.prefs.perPage;
+      if (prediction && (prediction.mode === 0) === (mode === 0))
+        await prediction.ready.catch(() => loadInitialTable(mode));
+      else await loadInitialTable(mode);
+      rememberTable(mode);
+    }
+    performance.mark('boot-set');
+    const resolved = resolveThemeMode(data.prefs.theme);
+    const reduce = Boolean(data.prefs.reduceTransparency);
+    applyThemeAttr(resolved, reduce);
+    useTelemetryStore.getState().syncFromRunning(data.running);
+    prewarmTotpCache(data.accounts);
+    useAppStore.setState({
+      bootstrap: data,
+      loading: false,
+      resolvedTheme: resolved,
+      resolvedDark: resolved === 'dark',
+      reduceTransparency: reduce,
+    });
+  } catch (e) {
+    useAppStore.setState({ loading: false, error: String(e) });
+  }
+}
 export interface AppStoreState {
   bootstrap: BootstrapState | null;
   loading: boolean;
@@ -244,34 +274,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }, 90);
     };
 
-    try {
-      set({ loading: true, error: null });
-      const bootTask =
-        earlyBootPromise ??
-        Promise.all([api.getBootstrapState(), api.windowIsMaximized().catch(() => false)]);
-      earlyBootPromise = bootTask;
-      const [data, maximized] = await bootTask.finally(() => {
-        earlyBootPromise = null;
-      });
-      if (get().page === 'windows' && get().space === 'browser')
-        await loadInitialTable(data.prefs.perPage);
-      const resolved = resolveThemeMode(data.prefs.theme);
-      const reduce = Boolean(data.prefs.reduceTransparency);
-      applyThemeAttr(resolved, reduce);
-      useTelemetryStore.getState().syncFromRunning(data.running);
-      prewarmTotpCache(data.accounts);
-      set({
-        bootstrap: data,
-        loading: false,
-        resolvedTheme: resolved,
-        resolvedDark: resolved === 'dark',
-        reduceTransparency: reduce,
-        windowMaximized: Boolean(maximized),
-      });
-    } catch (e) {
-      set({ loading: false, error: String(e) });
-    }
+    await prepareInitialState();
 
+    void api
+      .windowIsMaximized()
+      .then((windowMaximized) => set({ windowMaximized }))
+      .catch(() => {});
     const registered = await Promise.all([
       api.onStateChanged((payload) => {
         if (payload?.reason && consumeSelfMutation(payload.reason)) {
@@ -619,6 +627,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const saved = await api.savePrefs(next);
       if (saved && get().bootstrap?.prefs === next) {
+        if (patch.perPage !== undefined) rememberTable(saved.perPage);
         const resolved = resolveThemeMode(saved.theme);
         const reduce = Boolean(saved.reduceTransparency);
         applyThemeAttr(resolved, reduce);

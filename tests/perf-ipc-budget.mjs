@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { coordinator } from '../src/store/bootstrap/coordinator.ts';
 import { share, reconcile } from '../src/store/bootstrap/reconcile.ts';
+import { visibleInterval } from '../src/runtime/visibleInterval.ts';
 import { createPreloader } from '../src/runtime/routePreloader.ts';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let calls = 0,
@@ -35,6 +36,18 @@ const base = { profiles: rows, accounts: [], routes: [], activities: [] };
 assert.equal(reconcile({ ...base, profiles: reused }, base, base).profiles, reused);
 const doc = (globalThis.document = Object.assign(new EventTarget(), { hidden: true }));
 globalThis.window = globalThis;
+let ticks = 0;
+const stopClock = visibleInterval(() => ticks++, 10);
+await pause(40);
+assert.equal(ticks, 0);
+doc.hidden = false;
+doc.dispatchEvent(new Event('visibilitychange'));
+assert.equal(ticks, 1);
+doc.hidden = true;
+doc.dispatchEvent(new Event('visibilitychange'));
+await pause(40);
+assert.equal(ticks, 1);
+stopClock();
 let active = 0,
   peak = 0,
   attempts = 0;

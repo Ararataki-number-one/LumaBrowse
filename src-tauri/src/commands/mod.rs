@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod api;
+mod bootstrap;
 pub mod cookies;
 pub mod extensions;
 pub mod kernels;

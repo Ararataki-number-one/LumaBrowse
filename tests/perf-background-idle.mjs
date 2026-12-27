@@ -1,4 +1,5 @@
-// Compare two hidden managers simultaneously. Count only their WebView2 descendants.
+// Measure each manager and its WebView2 descendants separately.
+import { assertMinimized } from './minimized-window.mjs';
 import { chromium } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -18,8 +19,10 @@ const watch = startForegroundWatcher(),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await watch.ready;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'luma-idle-'));
-const report = { schema: 1, duration: 600, samples: [] };
-function sample() {
+const output = path.resolve(process.argv[4] ?? 'artifacts/w3/idle.json');
+const reverse = process.argv.includes('--reverse');
+const report = { schema: 3, duration: 600, reverse, samples: [], results: [] };
+function sample(rows) {
   const script = `
  $all=Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'"
  foreach($root in @(${apps.map((a) => a.child.pid).join(',')})){
@@ -28,7 +31,10 @@ function sample() {
      $ids+=@($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids}|ForEach-Object ProcessId)
    }
    $p=Get-Process -Id $ids -ErrorAction SilentlyContinue
-   [pscustomobject]@{cpu=($p|Measure-Object CPU -Sum).Sum;bytes=($p|Measure-Object PrivateMemorySize64 -Sum).Sum;processes=$p.Count}|ConvertTo-Json -Compress
+   $cpu=@{}; $roles=@{}
+   foreach($item in $all){if($item.ProcessId -in $ids){$role=[regex]::Match($item.CommandLine,"--type=([a-z-]+)").Groups[1].Value; if(!$role){$role="browser"};$roles[[string]$item.ProcessId]=$role}}
+   foreach($item in $p){$cpu[[string]$item.Id]=$item.CPU}
+   [pscustomobject]@{roles=$roles;cpu=$cpu;bytes=($p|Measure-Object PrivateMemorySize64 -Sum).Sum;processes=$p.Count}|ConvertTo-Json -Compress
  }`;
   const result = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     windowsHide: true,
@@ -38,10 +44,10 @@ function sample() {
     .trim()
     .split(/\r?\n/)
     .map((line) => JSON.parse(line));
-  if (result.length !== 2 || result.some((r) => r.processes < 2))
+  if (result.length !== 1 || result.some((r) => r.processes < 2))
     throw Error('Missing WebView2 process attribution');
-  report.samples.push(result);
-  return result;
+  rows.push(result[0]);
+  return result[0];
 }
 async function launch(exe, dir) {
   const port = await getFreePort(),
@@ -63,7 +69,8 @@ async function launch(exe, dir) {
     const browser = await chromium.connectOverCDP(url);
     const page = browser.contexts()[0].pages()[0];
     await page.waitForSelector('[data-row-profile-id]');
-    return { child, browser, page };
+    const origin = await page.evaluate(() => performance.timeOrigin);
+    return { child, browser, page, url, origin };
   } catch (e) {
     child.kill();
     throw e;
@@ -84,32 +91,79 @@ try {
     seed.child.kill();
     await sleep(800);
   }
-  for (const [i, exe] of binaries.entries()) {
+  for (const i of reverse ? [1, 0] : [0, 1]) {
+    const exe = binaries[i];
     const dir = path.join(tmp, String(i));
     fs.mkdirSync(dir);
     fs.copyFileSync(path.join(tmp, 'lumabrowse.redb'), path.join(dir, 'lumabrowse.redb'));
     const app = await launch(exe, dir);
     apps.push(app);
+    const rows = [];
+    report.samples[i] = rows;
     await app.page.waitForFunction(() =>
       document.querySelector('[data-testid=tab-all]').textContent.includes('1000')
     );
+    await sleep(5000);
+    sample(rows);
+    await invoke(app.page, 'window_minimize');
+    // Detach the CDP client for both observation windows. Its own activity
+    // and debugger disconnect on suspension must not bias one side.
+    await app.browser.close();
+    await sleep(3000);
+    assertMinimized(app.child.pid);
+    const first = sample(rows),
+      t = Date.now(),
+      last = { ...first.cpu };
+    let manager = 0,
+      webview = 0;
+    for (let j = 1; j <= 10; j++) {
+      await sleep(Math.max(0, t + 60000 * j - Date.now()));
+      const current = sample(rows);
+      if (!(app.child.pid in current.cpu)) throw Error('Manager exited');
+      for (const [pid, value] of Object.entries(current.cpu)) {
+        const delta = Math.max(0, value - (last[pid] ?? 0));
+        if (Number(pid) === app.child.pid) manager += delta;
+        else webview += delta;
+        last[pid] = value;
+      }
+      console.log(i ? 'candidate' : 'baseline', 'minute', j, manager, webview, current.bytes);
+    }
+    const result = (report.results[i] = {
+      cpuSeconds: manager + webview,
+      manager,
+      webview,
+      sampledPeakBytes: Math.max(...rows.map((r) => r.bytes)),
+      lastBytes: rows.at(-1).bytes,
+      minimizedPeakBytes: Math.max(...rows.slice(1).map((r) => r.bytes)),
+      actualDurationMs: Date.now() - t,
+    });
+    if (app.child.exitCode !== null) throw Error('Manager exited before restore');
+    assertMinimized(app.child.pid, true);
+    app.browser = await chromium.connectOverCDP(app.url, { timeout: 10000 });
+    app.page = app.browser.contexts()[0].pages()[0];
+    await app.page.waitForFunction(
+      () =>
+        !document.hidden &&
+        document.querySelector('[data-row-profile-id]') &&
+        document.querySelector('[data-testid=windows-search-input]'),
+      null,
+      { polling: 100, timeout: 8000 }
+    );
+    const origin = await app.page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => resolve(performance.timeOrigin)))
+    );
+    if (app.child.exitCode !== null || origin !== app.origin)
+      throw Error('Manager exited or page reloaded');
+    result.restored = true;
+    console.log('Restored original page', result);
+
+    await invoke(app.page, 'window_close').catch(() => {});
+    await app.browser.close().catch(() => {});
+    await sleep(1000);
+    if (app.child.exitCode === null) app.child.kill();
+    apps.pop();
+    await sleep(2000);
   }
-  await sleep(5000);
-  sample();
-  for (const a of apps) await invoke(a.page, 'window_minimize');
-  await sleep(3000);
-  const start = sample(),
-    t = Date.now();
-  for (let i = 1; i <= 10; i++) {
-    await sleep(Math.max(0, t + 60000 * i - Date.now()));
-    sample();
-    console.log('minute', i);
-  }
-  report.results = start.map((s, i) => ({
-    cpuSeconds: report.samples.at(-1)[i].cpu - s.cpu,
-    sampledPeakBytes: Math.max(...report.samples.map((row) => row[i].bytes)),
-  }));
-  report.actualDurationMs = Date.now() - t;
   console.log(report.results);
 } finally {
   for (const a of apps) {
@@ -119,8 +173,8 @@ try {
   const fg = await watch.stopAndCount(tracked);
   report.foregroundActivations = fg.count;
   console.log('Observed foreground activations: ' + fg.count);
-  fs.mkdirSync('artifacts/w3', { recursive: true });
-  fs.writeFileSync('artifacts/w3/idle.json', JSON.stringify(report, null, 2));
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, JSON.stringify(report, null, 2));
   try {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   } catch {}

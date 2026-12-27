@@ -54,7 +54,18 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    modulePreload: { polyfill: false },
+    modulePreload: {
+      polyfill: false,
+      // The entry already imports these modules. Do not repeat their paths
+      // in the preload dependency arrays of every async view.
+      resolveDependencies(_, deps, { hostType }) {
+        return hostType === 'html'
+          ? deps
+          : deps.filter(
+              (d) => !/^assets\/(app-core|vendor-react|page-windows|createToastManager)-/.test(d)
+            );
+      },
+    },
     outDir: 'dist',
     sourcemap: false,
     chunkSizeWarningLimit: 950,
@@ -62,6 +73,7 @@ export default defineConfig({
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
+          if (id.includes('commonjsHelpers.js')) return 'vendor-react';
           const norm = id.replace(/\\/g, '/');
           if (!norm.includes('node_modules')) {
             if (
@@ -77,15 +89,15 @@ export default defineConfig({
               ) ||
               norm.endsWith('/src/lib/cn.ts')
             )
-              return 'luma-ui';
+              return 'app-core';
             if (norm.includes('/src/utils/fingerprintAudit')) return 'fingerprint-audit';
             if (
               /\/src\/components\/(BrandLogo|WindowControls|WindowsCells|LumaEmptyState)\.tsx$/.test(
                 norm
               )
             )
-              return 'window-ui';
-            if (norm.includes('/src/components/AppShell')) return 'app-shell';
+              return 'app-core';
+            if (norm.includes('/src/components/AppShell')) return 'app-core';
             if (norm.includes('/src/pages/WindowsPage')) {
               return 'page-windows';
             }
@@ -106,16 +118,17 @@ export default defineConfig({
           if (
             norm.includes('lucide-react/dist/esm/') &&
             (!norm.includes('/icons/') ||
-              /\/(key-round|layout-grid|check|loader-circle|minus|x|triangle-alert|wifi|globe|shield-check|smartphone|square|trash-2|plus|chevron-down|copy|search|chevron-right|copy-plus|download|pen-line|send|play|rotate-ccw|layers|info|zap|chevron-left|arrow-down-up|grip-vertical|ellipsis-vertical|star)\.js$/.test(
+              /\/(activity|arrow-down-up|arrow-left|arrow-right-left|bell|blocks|bookmark|check|chevron-down|chevron-left|chevron-right|cloud|columns-3|copy|copy-plus|cpu|database|download|ellipsis-vertical|film|folder-kanban|folder-open|funnel|git-compare-arrows|globe|grip-vertical|hard-drive|info|key-round|keyboard|layers|layout-dashboard|layout-grid|layout-list|loader-circle|minus|palette|panel-left-close|panel-left-open|pen-line|pin|play|plus|puzzle|radar|refresh-cw|rotate-ccw|search|send|settings|shield-check|smartphone|square|star|tag|terminal|trash-2|triangle-alert|wifi|x|zap)\.js$/.test(
                 norm
               ))
           )
-            return 'window-icons';
+            return 'app-core';
+          if (norm.includes('lucide-react/dist/esm/icons/')) return 'route-icons';
           if (norm.includes('node_modules/@tauri-apps/')) {
-            return 'vendor-tauri';
+            return 'app-core';
           }
 
-          if (norm.includes('node_modules/tailwind-merge/')) return 'luma-ui';
+          if (norm.includes('node_modules/tailwind-merge/')) return 'app-core';
           if (norm.includes('node_modules/@tanstack/')) {
             return 'vendor-virtual';
           }

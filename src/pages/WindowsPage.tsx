@@ -389,6 +389,11 @@ function useWindowsPageModel() {
     return () => ro.disconnect();
   }, []);
 
+  React.useLayoutEffect(()=>{
+    if(!document.querySelector('[data-row-profile-id]') || !document.querySelector('[data-testid=windows-search-input]') || performance.getEntriesByName('table-dom').length)return;
+    performance.mark('table-dom');
+    requestAnimationFrame(()=>performance.mark('table-frame'));
+  },[]);
   const profiles = bootstrap?.profiles ?? [];
   const routes = bootstrap?.routes ?? [];
   const prefs = bootstrap?.prefs;

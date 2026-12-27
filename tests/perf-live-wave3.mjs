@@ -1,4 +1,5 @@
 // Real packaged WebView. Only counters and timings leave the page.
+import { assertMinimized } from './minimized-window.mjs';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -220,6 +221,28 @@ try {
   assert(report.scroll3000.mounted <= 25 && report.scroll3000.p95 <= 20);
   assert(report.select3000.p95 <= 20 && report.search.p95 <= 16.7);
   assert.equal(report.longTasks, 0);
+  // Reload with the correct prediction and then an intentionally stale one.
+  // Rust preferences win in both cases. Exercise real visibility transitions
+  // without activating a window (the native background hook vetoes activation).
+  const prefs = (await invoke(page, 'get_bootstrap_state')).prefs;
+  await invoke(page, 'save_prefs', { prefs: { ...prefs, perPage: 0 } });
+  for (const prediction of ['1', '0']) {
+    await page.evaluate((value) => localStorage.setItem('luma.virtual', value), prediction);
+    await page.reload();
+    await page.waitForSelector('[data-testid=virtual-table-body] [data-row-profile-id]');
+    assert.equal(await page.evaluate(() => window.__LUMA_PERF__.bootstrapFetchCalls), 1);
+    assert.equal(await page.evaluate(() => localStorage.getItem('luma.virtual')), '1');
+  }
+  await invoke(page, 'window_minimize');
+  // CDP can emulate visibility. Verify native iconification and resume
+  // externally, including a grace period for idle suspension.
+  assertMinimized(app.pid);
+  await new Promise((resolve) => setTimeout(resolve, 10000));
+  assertMinimized(app.pid, true);
+  await page.waitForFunction(() => !document.hidden, null, { polling: 100, timeout: 4000 });
+  await page.waitForSelector('[data-testid=windows-search-input]');
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(true))));
+  report.restored = true;
   report.passed = true;
 } finally {
   if (browser) await browser.close().catch(() => {});

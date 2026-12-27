@@ -31,9 +31,22 @@ pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL, ICoreWebView2_19,
     };
     use windows::core::Interface;
+    // Only the single manager WebView uses this policy. A resize while
+    // already visible must not issue another COM call.
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+    if HIDDEN.swap(background, Ordering::Relaxed) == background {
+        return;
+    }
+    // Native iconification is authoritative even if an attached debugger
+    // keeps the page lifecycle visible.
+    let _ = window.emit("manager-background", background);
     let _ = window.with_webview(move |view| {
         // SAFETY: Tauri runs the closure on the controller's owning thread.
         unsafe {
+            // WM_SIZE alone does not update WebView2 visibility in Wry.
+            // Hiding the controller pauses rendering and fires visibilitychange
+            // before the renderer decides if it is safe to sleep.
+            let _ = view.controller().SetIsVisible(!background);
             if let Ok(core) = view.controller().CoreWebView2()
                 && let Ok(core) = core.cast::<ICoreWebView2_19>()
             {
@@ -188,39 +201,50 @@ fn initialize(data: PathBuf, exe: PathBuf) -> Result<Arc<AppState>, StartupError
 }
 pub fn run() {
     if let Err(error) = try_run() {
-        let hint = error.hint();
-        if std::env::var_os("LUMA_TEST_BACKGROUND").is_none() {
-            use windows::{
-                Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
-                core::{HSTRING, w},
-            };
-            // SAFETY: strings live through this synchronous Windows dialog.
-            unsafe {
-                MessageBoxW(None, &HSTRING::from(hint), w!("LumaBrowse"), MB_ICONERROR);
-            }
-        }
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "{hint}");
+        report_startup_error(error);
     }
 }
+fn report_startup_error(error: StartupError) {
+    let hint = error.hint();
+    if std::env::var_os("LUMA_TEST_BACKGROUND").is_none() {
+        use windows::{
+            Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
+            core::{HSTRING, w},
+        };
+        // SAFETY: strings live through this synchronous Windows dialog.
+        unsafe {
+            MessageBoxW(None, &HSTRING::from(hint), w!("LumaBrowse"), MB_ICONERROR);
+        }
+    }
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{hint}");
+}
 pub fn try_run() -> Result<(), StartupError> {
+    let start = std::time::Instant::now();
+    let entry = std::time::SystemTime::now();
     let data_dir = resolve_data_dir()?;
+    std::fs::create_dir_all(&data_dir).map_err(|_| StartupError::DataDirectory)?;
+    let webview_dir = data_dir.join("manager_webview");
     let exe_dir = resolve_exe_dir();
     let updated_from = updater::parse_updated_from_arg(std::env::args());
-    let state = initialize(data_dir, exe_dir)?;
-    if let Some(old_ver) = updated_from {
-        state.updater.set_just_updated_from(Some(old_ver));
-    }
-    let state_for_setup = state.clone();
-    let state_for_exit = state.clone();
-    let exit_update = state.clone();
+    // Open redb and discover engines in parallel with the hidden WebView2
+    // controller. Both have to succeed before showing or handling user input.
+    let loading = std::thread::Builder::new()
+        .name("app-state".into())
+        .spawn(move || {
+            let state = initialize(data_dir, exe_dir)?;
+            if let Some(old_ver) = updated_from {
+                state.updater.set_just_updated_from(Some(old_ver));
+            }
+            Ok((state, start.elapsed().as_micros()))
+        })
+        .map_err(|_| StartupError::State)?;
     let last_maximized = Arc::new(AtomicBool::new(false));
     let last_maximized_setup = last_maximized.clone();
     let last_maximized_events = last_maximized.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(state)
         .setup(move |app| {
             let bg = win32_layout::background_test_mode();
             let mut builder = tauri::WebviewWindowBuilder::new(
@@ -235,7 +259,8 @@ pub fn try_run() -> Result<(), StartupError> {
             .transparent(true)
             .resizable(true)
             .visible(false)
-            .data_directory(state_for_setup.data_dir.join("manager_webview"));
+            .initialization_script(include_str!("bootstrap.js"))
+            .data_directory(webview_dir);
 
             if bg {
                 let mut extra_args = String::from(
@@ -261,8 +286,28 @@ pub fn try_run() -> Result<(), StartupError> {
                 builder = builder.center();
             }
 
-            let win = builder.build()?;
-            state_for_setup.start_telemetry(app.handle().clone());
+            let before = start.elapsed().as_micros();
+            let window = builder.build();
+            let built = start.elapsed().as_micros();
+            let loaded = loading.join().unwrap_or(Err(StartupError::State));
+            let (state_for_setup, init, win) = match (loaded, window) {
+                (Ok((state, init)), Ok(win)) => (state, init, win),
+                (state, _) => {
+                    report_startup_error(state.err().unwrap_or(StartupError::Tauri));
+                    app.handle().exit(1);
+                    return Ok(());
+                }
+            };
+            app.manage(state_for_setup.clone());
+            if bg && std::env::var_os("LUMA_STAGE_TRACE").is_some() {
+                let stamps = serde_json::json!({
+                    "entry": entry.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros(),
+                    "init": init, "before": before, "built": built
+                });
+                let _ = std::fs::write(state_for_setup.data_dir.join("stages.json"), stamps.to_string());
+            }
+            let emitter = commands::sync::tauri_sync_emitter(app.handle().clone());
+            state_for_setup.sync.ai.set_emitter(emitter.clone());
             let (theme, reduce_transparency) = {
                 let lib = state_for_setup.library.read().or_recover();
                 (lib.prefs.theme.clone(), lib.prefs.reduce_transparency)
@@ -291,26 +336,31 @@ pub fn try_run() -> Result<(), StartupError> {
                     None,
                 );
             }
-            // Non-blocking background startup for LumaPocket Sync v2.0 Iroh node (0ms cold-start delay)
-            {
-                let sync_state = state_for_setup.clone();
-                tauri::async_runtime::spawn(sync::cloud_sync::watch_changes(Arc::downgrade(
-                    &sync_state,
-                )));
-                let sync_emitter = commands::sync::tauri_sync_emitter(app.handle().clone());
-                tauri::async_runtime::spawn(async move {
-                    let _ = sync_state
-                        .sync
-                        .ensure_started(sync_state.clone(), Some(sync_emitter), None)
-                        .await;
-                });
-            }
+            // A paired desktop must stay reachable even if the renderer fails to start.
+            // With no trusted peers, an explicit sync request starts the transport.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = state_for_setup;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    state.first_paint.notified(),
+                ).await;
+                if state.force_quit.load(Ordering::SeqCst) {
+                    return;
+                }
+                state.start_telemetry(handle);
+                tauri::async_runtime::spawn(sync::cloud_sync::watch_changes(Arc::downgrade(&state)));
+                if sync::node::should_start_transport(&state.data_dir) {
+                    let _ = state.sync.ensure_started(state.clone(), Some(emitter), None).await;
+                }
+            });
             Ok(())
         })
         .on_window_event(move |win, event| {
             if win.label() != "main" {
                 return;
             }
+            let Some(state_for_exit) = win.try_state::<Arc<AppState>>() else { return };
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     if !win32_layout::background_test_mode()
@@ -347,8 +397,9 @@ pub fn try_run() -> Result<(), StartupError> {
                     }
                 }
                 WindowEvent::Resized(_) => {
+                    let hidden = win.is_minimized().unwrap_or(false);
                     if let Some(web) = win.get_webview_window("main") {
-                        webview_memory(&web, win.is_minimized().unwrap_or(false));
+                        webview_memory(&web, hidden);
                     }
                     if let Ok(hwnd) = win.hwnd() {
                         let now_max = win32_layout::is_maximized(hwnd.0 as isize);
@@ -370,6 +421,7 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::system::get_prefs,
             commands::system::save_prefs,
             commands::system::window_minimize,
+            commands::system::window_suspend_idle,
             commands::system::window_toggle_maximize,
             commands::system::window_close,
             commands::system::window_hide_to_tray,
@@ -565,8 +617,10 @@ pub fn try_run() -> Result<(), StartupError> {
         ])
         .build(tauri::generate_context!())
         .map_err(|_| StartupError::Tauri)?
-        .run(move |_, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(move |app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(exit_update) = app.try_state::<Arc<AppState>>()
+            {
                 win32_layout::clear_sensitive_clipboard();
                 exit_update.stop_and_flush();
                 let _ = exit_update.updater.install_pending(

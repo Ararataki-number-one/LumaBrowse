@@ -539,6 +539,13 @@ async fn collect_observed_peer_addrs(
     (relay, merged)
 }
 
+pub(crate) fn should_start_transport(data_dir: &Path) -> bool {
+    // Preserve startup error reporting for unreadable trust stores.
+    load_trusted_peers(&data_dir.join("sync").join(PEERS_FILE_NAME))
+        .map(|p| !p.is_empty())
+        .unwrap_or(true)
+}
+
 fn load_trusted_peers(path: &Path) -> SyncResult<HashMap<EndpointId, TrustedPeer>> {
     if !path.exists() {
         return Ok(HashMap::new());
@@ -656,6 +663,7 @@ impl EndpointHooks for TrustGateHook {
 }
 
 struct SyncShared {
+    peers_changed: tokio::sync::Notify,
     #[cfg(test)]
     accepted_rpc: Mutex<Vec<Connection>>,
     events: Arc<super::events::EventBus>,
@@ -691,6 +699,7 @@ impl SyncShared {
             }
             return Err(err);
         }
+        self.peers_changed.notify_one();
         Ok(())
     }
 
@@ -706,6 +715,7 @@ impl SyncShared {
             guard.insert(*id, old);
             return Err(err);
         }
+        self.peers_changed.notify_one();
         Ok(true)
     }
 
@@ -950,6 +960,7 @@ impl SyncNode {
         let endpoint = builder.bind().await?;
 
         let shared = Arc::new(SyncShared {
+            peers_changed: Default::default(),
             #[cfg(test)]
             accepted_rpc: Mutex::default(),
             device_name: config.device_name,
@@ -1044,6 +1055,10 @@ impl SyncNode {
         peer.relay_url = sanitize_relay_url(peer.relay_url.as_deref());
         peer.direct_addrs = merge_direct_addrs(&peer.direct_addrs, &[]);
         self.shared.add_trusted_peer(id, peer)
+    }
+
+    pub(super) async fn peers_changed(&self) {
+        self.shared.peers_changed.notified().await;
     }
 
     /// Lists all persisted trusted peers.

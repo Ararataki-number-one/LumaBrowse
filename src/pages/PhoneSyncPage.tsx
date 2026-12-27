@@ -1,3 +1,4 @@
+import { visibleInterval } from '../runtime/visibleInterval';
 import { Diagnostics } from './PhaseFive';
 import { PhaseThree } from './PhaseThree';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -114,8 +115,8 @@ export const PhoneSyncPage: React.FC = () => {
       }
     };
     update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
+    const timer = visibleInterval(update, 1000);
+    return () => timer();
   }, [activePairing, refreshSyncStatus]);
 
   const qrImgSrc = useMemo(() => {

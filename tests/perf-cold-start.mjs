@@ -18,6 +18,7 @@ const candidate = { unit: 'ms', empty: [], scale: [], bootstrap: [], marks: [] }
 async function launch(dir, kind, report = candidate, program = exe) {
   const port = await getFreePort(),
     start = performance.now();
+  const startedAt = performance.timeOrigin + start;
   const child = spawn(program, [], {
     windowsHide: true,
     cwd: path.dirname(program),
@@ -26,6 +27,7 @@ async function launch(dir, kind, report = candidate, program = exe) {
       ...process.env,
       LUMA_DATA_DIR: dir,
       LUMA_TEST_CDP_PORT: String(port),
+      LUMA_STAGE_TRACE: '1',
       LUMA_TEST_BACKGROUND: '1',
     },
   });
@@ -62,31 +64,122 @@ async function launch(dir, kind, report = candidate, program = exe) {
       await sleep(500);
     } else {
       report[kind].push(elapsed);
-      const detail = await page.evaluate(() => ({
-        calls: window.__LUMA_PERF__?.bootstrapFetchCalls,
-        js: performance
-          .getEntriesByType('resource')
-          .filter((r) => r.name.endsWith('.js'))
-          .map((r) => r.name.split('/').pop()),
-      }));
+      const detail = await page.evaluate(async () => {
+        await new Promise(requestAnimationFrame);
+        const nav = performance.getEntriesByType('navigation')[0];
+        const timings = Object.fromEntries(
+          performance
+            .getEntriesByType('mark')
+            .filter((m) =>
+              [
+                'parser',
+                'main',
+                'boot-send',
+                'boot-reply',
+                'boot-set',
+                'table-dom',
+                'table-frame',
+                'table-request',
+                'table-ready',
+              ].includes(m.name)
+            )
+            .map((m) => [m.name, m.startTime])
+        );
+        const files = performance.getEntriesByType('resource').filter((r) => r.name.endsWith('.js'));
+        const table = files.find((r) => /\/(PagedWindowsTable|VirtualWindowsTable)-/.test(r.name));
+        return {
+          calls: window.__LUMA_PERF__?.bootstrapFetchCalls,
+          origin: performance.timeOrigin,
+          navigation: {
+            response: nav.responseEnd,
+            parsed: nav.domInteractive,
+            ready: nav.domContentLoadedEventEnd,
+          },
+          timings,
+          js: files.map((r) => r.name.split('/').pop()),
+          table: table && [table.startTime, table.responseEnd],
+        };
+      });
+      detail.kind = kind;
+      detail.spawn = startedAt;
+      const stamp = path.join(dir, 'stages.json');
+      if (fs.existsSync(stamp)) detail.native = JSON.parse(fs.readFileSync(stamp, 'utf8'));
       report.marks.push(detail);
       console.log(kind, elapsed);
       if (kind === 'scale' && report.scale.length === 1) {
-        report.bootstrap = await page.evaluate(async () => {
-          let results = [];
-          for (let i = 0; i < 30; i++) {
-            const t = performance.now(),
-              boot = await window.__TAURI_INTERNALS__.invoke('get_bootstrap_state');
-            if (boot.profiles.length !== 1000) throw Error('seed');
-            results.push(performance.now() - t);
-          }
-          return results;
-        });
+        Object.assign(
+          report,
+          await page.evaluate(async () => {
+            const full = await window.__TAURI_INTERNALS__.invoke('get_bootstrap_state');
+            const delta = await window.__TAURI_INTERNALS__.invoke('get_bootstrap_state', {
+              compact: true,
+            });
+            const size = (obj) => new TextEncoder().encode(JSON.stringify(obj)).length;
+            const bytes = { full: size(full), compact: size(delta) };
+            const decode = (b) => {
+              if (b.compactProfiles)
+                for (const p of b.profiles) {
+                  const q = b.prefs.quick,
+                    d = p.config;
+                  const base = q.fingerprint,
+                    fp = d.fingerprint;
+                  p.config = {
+                    ...q,
+                    ...d,
+                    tags: d.tags ?? q.tags.slice(),
+                    pages: d.pages ?? q.pages.slice(),
+                    extensions: d.extensions ?? q.extensions.slice(),
+                    extensionIds: d.extensionIds ?? q.extensionIds.slice(),
+                    fingerprint: {
+                      ...base,
+                      ...fp,
+                      languages: fp.languages ?? base.languages.slice(),
+                      fonts: fp.fonts ?? base.fonts.slice(),
+                      portScanAllowlist: fp.portScanAllowlist ?? base.portScanAllowlist.slice(),
+                    },
+                  };
+                }
+            };
+            decode(delta);
+            const canonical = (value) =>
+              JSON.stringify(value, (_, v) =>
+                v && typeof v === 'object' && !Array.isArray(v)
+                  ? Object.fromEntries(
+                      Object.keys(v)
+                        .sort()
+                        .map((k) => [k, v[k]])
+                    )
+                  : v
+              );
+            if (canonical(full.profiles) !== canonical(delta.profiles))
+              throw Error('Profile projection mismatch');
+            const bootstrap = [],
+              compact = [];
+            for (let i = 0; i < 30; i++) {
+              for (const packed of i % 2 ? [true, false] : [false, true]) {
+                const t = performance.now();
+                const boot = await window.__TAURI_INTERNALS__.invoke('get_bootstrap_state', {
+                  compact: packed,
+                });
+                if (boot.profiles.length !== 1000) throw Error('seed');
+                decode(boot);
+                (packed ? compact : bootstrap).push(performance.now() - t);
+              }
+            }
+            return { bootstrap, compact, bytes };
+          })
+        );
       }
     }
   } finally {
-    if (browser) await browser.close();
-    child.kill();
+    if (browser) {
+      const page = browser.contexts()[0]?.pages()[0];
+      if (page) await invoke(page, 'window_close').catch(() => {});
+      await browser.close().catch(() => {});
+    }
+    if (child.exitCode === null)
+      await Promise.race([new Promise((done) => child.once('exit', done)), sleep(800)]);
+    if (child.exitCode === null) child.kill();
     await sleep(380);
   }
 }
@@ -124,7 +217,8 @@ try {
     : [[candidate, out]]) {
     report.foregroundActivations = fg.count;
     console.log('Observed foreground activations: ' + fg.count);
-    for (const key of ['empty', 'scale', 'bootstrap']) {
+    for (const key of ['empty', 'scale', 'bootstrap', 'compact']) {
+      if (!report[key]) continue;
       const a = [...report[key]].sort((a, b) => a - b);
       console.log(key, a.length, a[Math.ceil(0.5 * a.length) - 1], a[Math.ceil(0.95 * a.length) - 1]);
     }
@@ -132,7 +226,7 @@ try {
     fs.writeFileSync(file, JSON.stringify(report, null, 2));
   }
   try {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 4 });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   } catch {
     console.warn('Fixture cleanup pending');
   }

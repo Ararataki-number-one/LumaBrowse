@@ -58,6 +58,7 @@ async function refresh() {
   }
   if (revision !== epoch) return;
   clearTimeout(timer);
+  if (!demand.size) return;
   timer = window.setTimeout(
     () => {
       if (subscribers.size || warm.length) void refresh();
@@ -103,7 +104,7 @@ export function useTotp(accounts: PlatformAccountView[] | null) {
     const key = Symbol();
     subscribers.set(key, accounts);
     void refresh();
-    const tick = window.setInterval(() => {
+    const update = () => {
       const t = Date.now();
       setNow(t);
       if (
@@ -113,8 +114,23 @@ export function useTotp(accounts: PlatformAccountView[] | null) {
           accounts.some((a) => a.hasTotp && versions.get(a.id) !== a.updated))
       )
         void refresh();
-    }, 1000);
+    };
+    let tick = 0;
+    const schedule = () => {
+      window.clearInterval(tick);
+      if (!document.hidden && !paused) {
+        update();
+        tick = window.setInterval(update, 1000);
+      }
+    };
+    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('focus', schedule);
+    window.addEventListener('blur', schedule);
+    schedule();
     return () => {
+      document.removeEventListener('visibilitychange', schedule);
+      window.removeEventListener('focus', schedule);
+      window.removeEventListener('blur', schedule);
       clearInterval(tick);
       subscribers.delete(key);
       if (!subscribers.size) {

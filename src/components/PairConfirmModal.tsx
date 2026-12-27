@@ -1,3 +1,4 @@
+import { visibleInterval } from '../runtime/visibleInterval';
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Smartphone } from 'lucide-react';
 import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
@@ -21,14 +22,14 @@ export const PairConfirmModal: React.FC = () => {
     if (!req) return;
     const calc = () => Math.max(0, req.expiresAtSec - Math.floor(Date.now() / 1000));
     setRemainingSec(calc());
-    const timer = window.setInterval(() => {
+    const timer = visibleInterval(() => {
       const rem = calc();
       setRemainingSec(rem);
       if (rem <= 0) {
         setActivePairRequest(null);
       }
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => timer();
   }, [req, setActivePairRequest]);
 
   if (!req) return null;

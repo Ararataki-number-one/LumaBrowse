@@ -301,9 +301,9 @@ pub struct Profile {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProfileView {
+pub struct ProfileView<C = ProfileConfig> {
     pub id: u32,
-    pub config: ProfileConfig,
+    pub config: C,
     pub proxy_display: String,
     pub has_proxy_auth: bool,
     pub archived: bool,
@@ -436,11 +436,14 @@ impl Profile {
     }
 
     pub fn view(&self) -> ProfileView {
+        self.view_with(self.config.masked(), proxy_has_auth(&self.config.proxy))
+    }
+    pub(crate) fn view_with<C>(&self, config: C, has_proxy_auth: bool) -> ProfileView<C> {
         ProfileView {
             id: self.id,
-            config: self.config.masked(),
+            config,
             proxy_display: proxy_display(&self.config.proxy),
-            has_proxy_auth: proxy_has_auth(&self.config.proxy),
+            has_proxy_auth,
             archived: self.archived,
             pinned: self.pinned,
             favorite: self.favorite,
@@ -691,6 +694,9 @@ impl Preferences {
         let mut v = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
         if let Some(obj) = v.as_object_mut() {
             obj.remove("apiToken");
+            if proxy_has_auth(&self.quick.proxy) {
+                v["quick"]["proxy"] = Value::String(KEEP_PROXY_SENTINEL.into());
+            }
         }
         v
     }
