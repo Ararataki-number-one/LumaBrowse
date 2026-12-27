@@ -3,16 +3,15 @@ use crate::automation::control_api::{
     ApiAction, ApiRequest, ControlServer, generate_token, remove_runtime_file, write_runtime_file,
 };
 use crate::browser::{
-    cdp::{self, CdpTarget},
-    cookies,
+    cdp, cookies,
     dashboard::{self, DashboardServerContext},
-    engine_manager::{self, CatalogKernel, InstalledKernel},
-    engines::{self, ChromeControl, DetectedEngine, EngineKind, LaunchSpec},
+    engine_manager::{self, InstalledKernel},
+    engines::{self, DetectedEngine, EngineKind, LaunchSpec},
     fingerprint_script, win32_layout,
 };
 use crate::core::RecoverLock;
 use crate::core::{
-    model::{ActivityEntry, Library, LiveSession, LiveWindow, ProfileConfig, now},
+    model::{ActivityEntry, LiveSession, LiveWindow, ProfileConfig, now},
     storage::Storage,
     vault::Result,
 };
@@ -20,10 +19,7 @@ use crate::network::{
     address, probe,
     proxy_bridge::{BridgeSnapshot, ProxyBridge},
 };
-use crate::plugins::{
-    registry::{self, WorkbenchState},
-    transfers::TransferManager,
-};
+use crate::plugins::{registry, transfers::TransferManager};
 use crate::sync::SyncManager;
 use crate::updater::UpdaterManager;
 use serde::Serialize;
@@ -89,20 +85,7 @@ pub struct DpapiStatus {
     pub encrypted_api_token: bool,
 }
 
-pub struct LiveBrowser {
-    pub profile_id: u32,
-    pub engine_family: String,
-    pub engine_label: String,
-    pub pid: u32,
-    pub cdp_port: Option<u16>,
-    pub bridge: Option<Arc<ProxyBridge>>,
-    pub alive: Arc<AtomicBool>,
-    pub control: Mutex<Option<ChromeControl>>,
-    pub tabs: Mutex<Vec<CdpTarget>>,
-    pub started_at: u64,
-    pub launch_ms: AtomicU64,
-}
-
+pub use super::context::LiveBrowser;
 impl LiveBrowser {
     pub fn view(&self) -> RunningSessionView {
         let bridge_snap = self.bridge.as_ref().map(|b| b.snapshot());
@@ -175,40 +158,7 @@ fn check_proxy_tcp_reachable(raw_proxy: &str) -> Result<()> {
     .into())
 }
 
-pub struct AppState {
-    pub(crate) first_paint: tokio::sync::Notify,
-    telemetry_wake: Arc<tokio::sync::Notify>,
-    #[cfg(test)]
-    commits: AtomicU64,
-    writer: Mutex<()>,
-    preference_writer: tokio::sync::Mutex<()>,
-    preference_revision: AtomicU64,
-    saved_preferences: AtomicU64,
-    pub data_dir: PathBuf,
-    pub exe_dir: PathBuf,
-    pub storage: Mutex<Storage>,
-    pub library: RwLock<Library>,
-    pub sessions: Mutex<BTreeMap<u32, Arc<LiveBrowser>>>,
-    pub opening_profiles: Mutex<HashSet<u32>>,
-    pub activities: Mutex<Vec<ActivityEntry>>,
-    pub unread_activities: AtomicU64,
-    pub next_activity_id: AtomicU64,
-    pub recovery: Mutex<Option<LiveSession>>,
-    pub control_server: Mutex<Option<ControlServer>>,
-    pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
-    pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
-    pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
-    engine_check: Mutex<Instant>,
-    pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,
-    pub workbench: RwLock<WorkbenchState>,
-    pub transfers: TransferManager,
-    pub ytdlp_install_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    pub sync: Arc<SyncManager>,
-    pub updater: Arc<UpdaterManager>,
-    pub force_quit: AtomicBool,
-    pub keep_profiles_on_exit: AtomicBool,
-}
-
+pub use super::context::AppState;
 impl AppState {
     pub fn init(data_dir: PathBuf, exe_dir: PathBuf) -> Result<Arc<Self>> {
         let existing = data_dir.join("lumabrowse.redb").try_exists()?;
@@ -414,7 +364,7 @@ impl AppState {
 
     pub fn log_activity_with_emitter(
         &self,
-        emitter: Option<&crate::sync::SyncEventEmitter>,
+        emitter: Option<&crate::sync::emitter::SyncEventEmitter>,
         level: &str,
         message: impl Into<String>,
         detail: impl Into<String>,
@@ -1347,7 +1297,7 @@ impl AppState {
                 let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
                     self.storage.lock().or_recover().verify_redb_dpapi_health();
                 let lib = self.library.read().or_recover();
-                let report = crate::commands::system::inspect_library_integrity(
+                let report = crate::core::integrity::inspect_library_integrity(
                     &lib,
                     &self.data_dir,
                     redb_ok,

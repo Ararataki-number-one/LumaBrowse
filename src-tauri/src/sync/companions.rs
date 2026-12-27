@@ -1,4 +1,4 @@
-use super::{SyncEventEmitter, node::SyncResult};
+use super::{emitter::SyncEventEmitter, node::SyncResult};
 use crate::core::RecoverLock;
 use crate::updater::{build_updater_http_client, extract_update_zip_safe, sha256_file};
 use serde::Deserialize;

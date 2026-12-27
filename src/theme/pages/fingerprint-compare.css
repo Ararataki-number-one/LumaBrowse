@@ -1,0 +1,40 @@
+/* v2.15.0: Side-by-Side 46-Item Fingerprint Compare Modal */
+
+.luma-fp-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.luma-fp-compare-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--luma-bg-subtle);
+  border-bottom: 1px solid var(--luma-border);
+  color: var(--luma-text-secondary);
+  font-weight: 600;
+}
+
+.luma-fp-compare-table tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--luma-border);
+  color: var(--luma-text-primary);
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.luma-fp-compare-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.luma-fp-compare-table tbody tr.is-collision td {
+  background: rgba(225, 29, 72, 0.055);
+}
+
+[data-theme='dark'] .luma-fp-compare-table tbody tr.is-collision td {
+  background: rgba(225, 29, 72, 0.14);
+}
+

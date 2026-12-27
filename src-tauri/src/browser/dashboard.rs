@@ -3,7 +3,7 @@
 //! and strict credential masking (proxy username/password NEVER enter `DashboardSnapshot`).
 use crate::core::RecoverLock;
 use crate::core::model::{Profile, Route};
-use crate::network::{address, probe::ProbeResult};
+use crate::network::{address, geo_policy::ProbeResult};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
@@ -179,10 +179,11 @@ pub fn build_dashboard_snapshot(
         if r.last_ip.is_empty() || !r.last_error.is_empty() {
             return None;
         }
-        let is_dc = crate::network::probe::detect_datacenter(&r.isp, "", &r.asn, "");
+        let is_dc = crate::network::geo_policy::detect_datacenter(&r.isp, "", &r.asn, "");
         let ms = r.last_latency_ms.unwrap_or(0);
-        let risk = crate::network::probe::compute_ip_risk_score(is_dc, !r.country.is_empty(), ms);
-        let ip_type = crate::network::probe::classify_ip_type_label(is_dc, false, false);
+        let risk =
+            crate::network::geo_policy::compute_ip_risk_score(is_dc, !r.country.is_empty(), ms);
+        let ip_type = crate::network::geo_policy::classify_ip_type_label(is_dc, false, false);
         Some(ProbeResult {
             address_key: r.address_display_key(),
             ok: true,
@@ -201,7 +202,7 @@ pub fn build_dashboard_snapshot(
             languages: if r.country_code.is_empty() {
                 vec![]
             } else {
-                crate::network::probe::languages_for_country(&r.country_code)
+                crate::network::geo_policy::languages_for_country(&r.country_code)
             },
             is_datacenter: is_dc,
             risk_score: risk,
@@ -257,39 +258,7 @@ impl RouteKeyExt for Route {
     }
 }
 
-/// Returns true if `url` points to a local per-launch startup dashboard page
-/// (e.g. `http://127.0.0.1:<port>/dashboard.html?...` or `http://localhost:<port>/dashboard.html`).
-pub fn is_dashboard_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return false;
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let is_local = host == "127.0.0.1"
-        || host.eq_ignore_ascii_case("localhost")
-        || host == "[::1]"
-        || host == "::1";
-    if !is_local {
-        return false;
-    }
-    let path = parsed.path().to_ascii_lowercase();
-    path == "/dashboard.html" || path.starts_with("/dashboard/")
-}
-
-/// Strips stale per-launch `http://127.0.0.1:<old_port>/dashboard.html*` URLs while preserving
-/// every normal user tab untouched.
-pub fn filter_dashboard_urls(urls: impl IntoIterator<Item = String>) -> Vec<String> {
-    urls.into_iter().filter(|u| !is_dashboard_url(u)).collect()
-}
-
+pub use super::dashboard_url::{filter_dashboard_urls, is_dashboard_url};
 #[cfg(test)]
 mod tests {
     use super::*;

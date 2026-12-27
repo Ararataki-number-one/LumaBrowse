@@ -1,7 +1,7 @@
 import type { ProfileConfig } from '../api/types';
 
 import { Checkbox, Input, Select, Textarea } from '../components/ui';
-import type { ProfileEditorPageModel } from './ProfileEditorPage';
+import type { ProfileEditorPageModel } from './profile-editor/useProfileEditorPageModel';
 
 type Props = Pick<ProfileEditorPageModel, 'bootstrap' | 'config' | 'setConfig'>;
 export default function ExtensionsStartupSection({ bootstrap, config, setConfig }: Props) {

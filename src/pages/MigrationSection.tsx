@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Database, Download, Upload } from 'lucide-react';
 
 import { Button, Input, Popover } from '../components/ui';
-import type { DataPageModel } from './DataPage';
+import type { DataPageModel } from './data/useDataPageModel';
 
 type Props = Pick<
   DataPageModel,

@@ -1,7 +1,7 @@
 import type { ProfileConfig } from '../api/types';
 
 import { Input, Select, Switch } from '../components/ui';
-import type { ProfileEditorPageModel } from './ProfileEditorPage';
+import type { ProfileEditorPageModel } from './profile-editor/useProfileEditorPageModel';
 
 type Props = Pick<ProfileEditorPageModel, 'config' | 'setConfig'>;
 export default function WindowPreferencesSection({ config, setConfig }: Props) {

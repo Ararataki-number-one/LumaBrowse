@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 pub mod accounts;
 pub mod automation;
 pub mod browser;
@@ -11,7 +12,7 @@ pub mod updater;
 
 use crate::browser::win32_layout;
 use crate::core::RecoverLock;
-use crate::core::state::AppState;
+use crate::core::context::AppState;
 use std::path::PathBuf;
 use std::sync::{
     Arc,

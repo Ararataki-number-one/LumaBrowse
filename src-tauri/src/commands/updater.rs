@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::browser::win32_layout;
 use crate::commands::err;
+use crate::core::context::AppState;
 use crate::core::model::now;
-use crate::core::state::AppState;
 use crate::updater::{AppUpdateStatus, UpdaterEventEmitter};
 
 pub fn tauri_updater_emitter(app: AppHandle) -> UpdaterEventEmitter {

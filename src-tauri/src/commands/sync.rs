@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::err;
+use crate::core::context::AppState;
 use crate::core::model::{ProfileView, now_ms};
-use crate::core::state::AppState;
 use crate::core::storage::atomic_write;
 use crate::sync::manager::{ActivePairingView, InboxItem, SyncManager, SyncStatusView};
 use crate::sync::node::RpcRequest;
@@ -49,7 +49,7 @@ fn emit_sync_changed(app: &AppHandle, reason: &str) {
 }
 
 /// Creates a `SyncEventEmitter` forwarding sync engine events to the Tauri `AppHandle`.
-pub fn tauri_sync_emitter(app: AppHandle) -> crate::sync::SyncEventEmitter {
+pub fn tauri_sync_emitter(app: AppHandle) -> crate::sync::emitter::SyncEventEmitter {
     Arc::new(move |event: &str, payload: Value| {
         let _ = app.emit(event, payload);
     })

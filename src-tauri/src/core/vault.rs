@@ -9,7 +9,7 @@ use std::{
 };
 use zeroize::Zeroize;
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub use super::Result;
 
 pub const PREFIX: &str = "dpapi:v1:";
 const FORMAT: &str = "LumaBrowse/encrypted-backup-v1";

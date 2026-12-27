@@ -1,8 +1,8 @@
 use crate::commands::err;
 use crate::core::RecoverLock;
 use crate::core::{
+    context::AppState,
     model::{DeduplicateRoutesReport, ProfileView, RouteView, label, now},
-    state::AppState,
 };
 use crate::network::{
     address::ParsedProxyPreview,

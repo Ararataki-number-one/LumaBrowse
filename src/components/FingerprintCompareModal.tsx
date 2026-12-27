@@ -1,3 +1,4 @@
+import '../theme/pages/fingerprint-compare.css';
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,

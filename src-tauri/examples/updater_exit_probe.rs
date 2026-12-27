@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! End-to-end exit update in a disposable copy. Never executes a downloaded binary.
 use lumabrowse_lib::updater::UpdaterManager;
 use serde_json::json;

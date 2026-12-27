@@ -1,0 +1,63 @@
+/* v2.11.0 / v3.0.0: Proxy 6-slot micro latency sparkline track */
+.luma-sparkline {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 20px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: var(--luma-bg-subtle);
+  border: 1px solid var(--luma-border);
+}
+
+.luma-sparkline-slot {
+  width: 4px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--luma-border-strong);
+  opacity: 0.65;
+}
+
+.luma-sparkline-bar {
+  width: 4px;
+  border-radius: 1.5px;
+  transition: height 160ms ease;
+}
+
+.luma-sparkline-bar.ok {
+  background: #16a34a;
+}
+
+.luma-sparkline-bar.warn {
+  background: #d97706;
+}
+
+.luma-sparkline-bar.err {
+  background: #e11d48;
+}
+
+/* v2.13.0: Lightweight native CSS TOTP countdown bar + Sortable Table Headers */
+
+@keyframes lumaSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* v2.10.0: Zero-CLS Lazy Route Skeleton */
+
+@keyframes lumaShimmer {
+  0% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.82;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+

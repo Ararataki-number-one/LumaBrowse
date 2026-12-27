@@ -1,6 +1,6 @@
 //! Diagnostics use read-only handshakes. Never register a subscription or send a file ticket.
 use super::node::*;
-use crate::core::state::AppState;
+use crate::core::context::AppState;
 use iroh::{EndpointId, TransportAddr, Watcher};
 use serde_json::{Value, json};
 use std::{

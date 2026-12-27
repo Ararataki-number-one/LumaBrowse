@@ -40,13 +40,13 @@ const measured = {
 const limits = {
   entry: 40000,
   windows: 110000,
-  js: 645920,
-  css: 100000,
-  total: 745920,
+  js: 577881,
+  css: 85048,
+  total: 662929,
   editor: 38000,
   data: 30000,
-  paged: 645920,
-  virtual: 645920,
+  paged: 605288,
+  virtual: 637642,
 };
 console.table(Object.entries(measured).map(([key, bytes]) => ({ key, bytes, limit: limits[key] })));
 fs.writeFileSync(out + '/current.json', JSON.stringify({ measured, limits, sizes }, null, 2));

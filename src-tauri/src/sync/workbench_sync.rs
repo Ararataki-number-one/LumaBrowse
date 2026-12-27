@@ -14,8 +14,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::core::context::AppState;
 use crate::core::model::{label, multiline_note, now, now_ms};
-use crate::core::state::AppState;
 use crate::core::storage::atomic_write;
 use crate::network::address::valid;
 use crate::plugins::registry::WorkbenchState;

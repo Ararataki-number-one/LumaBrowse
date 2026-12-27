@@ -1,22 +1,23 @@
 //! LumaPocket Sync v2.0 transport, cryptography, and peer trust module.
 
-use std::sync::Arc;
-
-/// Transport-agnostic UI event callback so `crate::sync` stays decoupled from `tauri::AppHandle`.
-pub type SyncEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
-
+pub(crate) mod emitter;
+pub use emitter::SyncEventEmitter;
 pub mod ai_quota;
 pub mod blob;
+mod bridge_pool;
 pub mod cloud_sync;
 pub mod companions;
 pub mod crypto_provider;
 pub mod diagnostics;
+mod event_bus;
 pub mod events;
+mod framing;
 pub mod manager;
 pub mod node;
 pub mod payload;
 pub mod proxy_tunnel;
 pub mod rpc;
+pub(crate) mod runtime;
 pub mod workbench_sync;
 
 pub use blob::{

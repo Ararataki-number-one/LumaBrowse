@@ -6,10 +6,11 @@ use crate::browser::{
 use crate::commands::err;
 use crate::core::RecoverLock;
 use crate::core::{
+    context::AppState,
     model::{
         BookmarkItem, ProfileConfig, ProfileView, label, multiline_note, normalize_runtime, now,
     },
-    state::{AppState, WindowRectView},
+    state::WindowRectView,
 };
 use crate::network::address::valid;
 use serde::{Deserialize, Serialize};

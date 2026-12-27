@@ -1,0 +1,19 @@
+/* Minimum desktop viewport (860x620) & compact height responsive hardening */
+@media (max-width: 960px), (max-height: 680px) {
+  :root {
+    --luma-topbar-height: 44px;
+  }
+}
+
+/* High-DPI (125% / 150% / 200%) visual crispness */
+@media (-webkit-min-device-pixel-ratio: 1.25), (min-resolution: 120dpi) {
+  svg {
+    shape-rendering: geometricPrecision;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+}
+

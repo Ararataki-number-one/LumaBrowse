@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "3.6.3"
+version = "3.6.4"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -22,6 +22,9 @@ path = "src/bin/lumactl.rs"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

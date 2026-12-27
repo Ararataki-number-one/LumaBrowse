@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! Loopback Iroh test peer for LumaBrowse v3.2.0 & v3.3.0 E2E QA (NOT bundled into production binaries).
 //!
 //! Usage:
@@ -268,9 +269,13 @@ async fn run_phase1_peer(
         assert_eq!(v["proxySummary"], "http://127.0.0.1:65432");
         let status = action("status", "").await?;
         if status.to_string().contains("privateQA")
-            || !status["profiles"].as_array().unwrap().iter().any(|p| {
-                p["syncUuid"] == control_uuid && p["proxySummary"] == "http://127.0.0.1:65432"
-            })
+            || !status["profiles"]
+                .as_array()
+                .ok_or("missing profiles")?
+                .iter()
+                .any(|p| {
+                    p["syncUuid"] == control_uuid && p["proxySummary"] == "http://127.0.0.1:65432"
+                })
         {
             return Err("status mask failed".into());
         }

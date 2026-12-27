@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! Live Windows LumaBrowse ↔ Android PocketChat Joint Acceptance RPC, Blob & `.lpenv` Bridge.
 //!
 //! Compact, self-contained CLI harness backed by the real production `AppState` + `SyncManager`
@@ -556,7 +557,11 @@ async fn main() -> SyncResult<()> {
     let app_dir = data_dir.clone();
     let state = AppState::init(data_dir.clone(), app_dir)?;
     if cfg.seed_demo || cfg.local_only {
-        state.workbench.write().unwrap().download_dir = state
+        state
+            .workbench
+            .write()
+            .map_err(|_| "fixture lock poisoned")?
+            .download_dir = state
             .data_dir
             .join("downloads")
             .to_string_lossy()
@@ -578,7 +583,7 @@ async fn main() -> SyncResult<()> {
             .companions
             .mock_apollo
             .lock()
-            .unwrap()
+            .map_err(|_| "fixture lock poisoned")?
             .replace(Default::default());
     }
 
@@ -589,7 +594,7 @@ async fn main() -> SyncResult<()> {
     };
 
     if cfg.phase5_demo {
-        let mut lib = state.library.write().unwrap();
+        let mut lib = state.library.write().map_err(|_| "fixture lock poisoned")?;
         lib.prefs.check_proxy_before_open = false;
         lib.prefs.show_startup_dashboard = false;
         let mut first = lib.profiles[0].config.clone();

@@ -3,7 +3,7 @@
 use crate::browser::{cdp, win32_layout};
 use crate::commands::err;
 use crate::core::RecoverLock;
-use crate::core::state::AppState;
+use crate::core::context::AppState;
 use crate::network::address::valid;
 use crate::plugins::{
     cloud_drive::{self, CloudWorkspaceDef, DirectLinkProbe, ParsedCloudLink},

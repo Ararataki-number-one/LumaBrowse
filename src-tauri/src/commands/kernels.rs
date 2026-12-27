@@ -5,8 +5,8 @@ use crate::browser::{
 use crate::commands::err;
 use crate::core::RecoverLock;
 use crate::core::{
+    context::AppState,
     model::{local_path, normalize_runtime, now},
-    state::AppState,
 };
 use serde_json::json;
 use std::path::PathBuf;

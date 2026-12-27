@@ -1,6 +1,9 @@
 //! Managed or linked unpacked Chrome extensions, CRX2/CRX3 parsing, and pure-Rust ZipSlip-safe ZIP extraction.
-use crate::core::model::{clean_title, label, now};
 use crate::core::vault::Result;
+use crate::core::{
+    clock::now,
+    validation::{clean_title, label},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,

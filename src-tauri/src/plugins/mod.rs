@@ -8,6 +8,7 @@
 pub mod cloud_drive;
 pub mod media_engine;
 pub mod registry;
+pub(crate) mod transfer_control;
 pub mod transfers;
 
 use crate::browser::{
@@ -15,7 +16,7 @@ use crate::browser::{
     cookies::{self, CookieItem},
 };
 use crate::core::RecoverLock;
-use crate::core::{state::AppState, vault::Result};
+use crate::core::{context::AppState, vault::Result};
 use crate::network::proxy_bridge::ProxyBridge;
 use std::{
     fs::{self, OpenOptions},

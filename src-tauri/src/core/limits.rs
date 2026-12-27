@@ -1,0 +1,11 @@
+pub const MAX_BATCH: usize = 100;
+pub const MAX_CREATE_BATCH: usize = 500;
+pub const MAX_PROFILES: usize = 3000;
+pub const MAX_TAGS: usize = 8;
+pub const MAX_TABS: usize = 32;
+pub const KEEP_PROXY_SENTINEL: &str = "__LUMA_KEEP_PROXY__";
+pub(crate) const SETTINGS_FORMAT: &str = "LumaBrowse/settings-v2";
+pub(crate) const SETTINGS_FORMAT_V1: &str = "LumaBrowse/settings-v1";
+pub(crate) const BACKUP_FORMAT: &str = "LumaBrowse/profile-backup-v2";
+pub(crate) const BACKUP_FORMAT_V1: &str = "LumaBrowse/profile-backup-v1";
+pub const BACKUP_LIMIT: usize = 32 * 1024 * 1024;

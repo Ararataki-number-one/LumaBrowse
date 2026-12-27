@@ -1,6 +1,12 @@
+pub mod clock;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) mod context;
+pub(crate) mod integrity;
+pub mod limits;
 pub mod model;
 pub mod state;
 pub mod storage;
+pub mod validation;
 pub mod vault;
 
 // Inline on the healthy path. Never format the protected value on failure.
@@ -27,7 +33,6 @@ fn recover_poison<T>(error: std::sync::PoisonError<T>) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::Path};
 
     #[test]
     fn poisoned_locks_are_recoverable() {
@@ -38,39 +43,6 @@ mod tests {
         });
         assert_eq!(*lock.lock().or_recover(), 42);
     }
-
-    #[test]
-    fn production_core_has_no_unwrap() {
-        fn check(path: &Path) {
-            if path.is_dir() {
-                for entry in fs::read_dir(path).unwrap() {
-                    check(&entry.unwrap().path());
-                }
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let source = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
-                // Only skip complete, rustfmt-indented test modules. Individual
-                // cfg attributes must not hide production code further down.
-                let mut code = String::new();
-                let mut lines = source.lines().peekable();
-                while let Some(line) = lines.next() {
-                    if line == "#[cfg(test)]"
-                        && lines
-                            .peek()
-                            .is_some_and(|l| l.starts_with("mod ") && l.ends_with(" {"))
-                    {
-                        assert!(lines.by_ref().any(|l| l == "}"));
-                    } else {
-                        code.push_str(line);
-                    }
-                }
-                let compact: String = code.split_whitespace().collect();
-                assert!(
-                    !compact.contains(".unwrap()") && !compact.contains(".expect("),
-                    "unchecked unwrap in {}",
-                    path.display()
-                );
-            }
-        }
-        check(Path::new("src"));
-    }
 }
+#[cfg(test)]
+mod architecture;

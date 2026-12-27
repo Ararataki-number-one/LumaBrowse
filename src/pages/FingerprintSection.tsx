@@ -3,7 +3,7 @@ import { Dices } from 'lucide-react';
 import type { FingerprintConfig } from '../api/types';
 
 import { Button, Input, Select, Switch } from '../components/ui';
-import type { ProfileEditorPageModel } from './ProfileEditorPage';
+import type { ProfileEditorPageModel } from './profile-editor/useProfileEditorPageModel';
 const TIMEZONE_PRESETS = [
   'Asia/Tokyo',
   'America/New_York',

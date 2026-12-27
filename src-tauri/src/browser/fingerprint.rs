@@ -1,5 +1,5 @@
 //! 46-parameter anti-detect fingerprint configuration, OS-coherent randomizer, and kernel major-version alignment.
-use crate::core::model::label;
+use crate::core::validation::label;
 use crate::core::vault::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

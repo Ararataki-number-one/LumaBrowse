@@ -1,5 +1,5 @@
 //! 17-Provider Cloud Drive Link & Share-Code Smart Parser + Direct HTTP Prober (100% pure Rust).
-use crate::core::{state::AppState, vault::Result};
+use crate::core::{context::AppState, vault::Result};
 use crate::extensions::hub::safe_component;
 use crate::network::address::valid;
 use crate::plugins::{build_cookie_header_for_url, start_profile_proxy_bridge};

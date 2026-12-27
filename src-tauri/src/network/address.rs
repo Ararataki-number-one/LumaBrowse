@@ -1,5 +1,5 @@
 //! URL validation, canonical proxy parsing, masked display, and multi-format smart proxy paste parser.
-use crate::core::vault::Result;
+use crate::core::Result;
 use serde::Serialize;
 use url::Url;
 

@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg" />
-  <img alt="Version: v3.6.3" src="https://img.shields.io/badge/Release-v3.6.3-16a34a.svg" />
+  <img alt="Version: v3.6.4" src="https://img.shields.io/badge/Release-v3.6.4-16a34a.svg" />
 </p>
 
 **LumaBrowse** 将两个彼此干净隔离的生产力空间融于同一款极致轻量、零云端绑定的原生桌面应用之中：
@@ -50,7 +50,7 @@
 - **防撞号接力、同 IP 隧道与 `.lpenv` 离线包**：勾选环境一键同步至手机端「电脑互通」栏（桌面 46 项指纹保持 0 字节改动），支持实时 CDP Cookie / 标签接力防撞号、经 `/lumapocket/proxy/1` 复用电脑 `ProxyBridge` 出口实现双端 100% 同 IP（内置严格 SSRF 防护），并支持标准开源 `age`（`age-encryption.org/v1`）`.lpenv` 跨端离线加密导出与 Diff 预览导入。
 - **工作台大互通（v3.3.0 新增）**：新增受信任专享断点续传通道 `/lumapocket/blob/1`（SHA-256 逐字节校验）与 6 项跨端能力——手机远程提交电脑高速代下、双向隔空快传（传输队列一键「发到手机」与「手机快传」独立筛选）、Bento 便签/网盘收藏/网址卡双向同步（冲突保留副本不丢笔记）、防串号定向收件箱（绝不写入系统全局剪贴板）、`Ctrl+K` 聚合手机实时标签秒开及可选「手机互联与快传」桌面小组件。
 - **手机遥控与外置伴侣（v3.4.0）**。在 PocketChat 工作台按需安装「电脑桌面远控」，可查看、开关和排列电脑窗口，或切换代理。已配对设备可以管理所有可用窗口，请仅与可信设备配对。需要完整画面时，可用 Apollo 配合 Artemis 或 Moonlight。电脑端也可按需下载 scrcpy，反向控制已授权的手机。
-- **实时互联与下载回传**。搭配 [PocketChat v4.9.2-chromium](https://github.com/Ararataki-number-one/yuanying-chat/releases)，手机可订阅窗口、工作台、收件箱、传输和 AI 状态。委托下载时选择自动拉回，电脑只向提交设备发送票据。手机还可将公开网页交给对应的已同步窗口打开。
+- **实时互联与下载回传**。搭配 [PocketChat v4.9.6-chromium](https://github.com/Ararataki-number-one/yuanying-chat/releases)，手机可订阅窗口、工作台、收件箱、传输和 AI 状态。委托下载时选择自动拉回，电脑只向提交设备发送票据。手机还可将公开网页交给对应的已同步窗口打开。
 - **连接诊断与远程体检**。在「手机互联」查看当前连接路径、延迟和四条加密通道，必要时重置连接池并刷新地址。手机可对已同步环境发起代理体检，一次最多 10 个，也可按分组开关窗口，一次最多打开 6 个。
 - **AI 额度与切号**。从侧栏进入，或在工作台按需添加组件。可按模型前缀筛选账号，查看今日请求、自动切换、上游报告的 Token 用量和账号平均延迟。可解除本地冷却，服务商限流仍然有效。公开 API 和响应头决定可展示的额度。OpenRouter 显示单个密钥的限额，DeepSeek 显示按币种划分的余额，未返回总限额时不推算百分比。隔离浏览器只使用手动冷却计时，不读取第三方应用的内部数据。
 - **可选本机网关**。默认关闭，启用时仅监听 `127.0.0.1`，客户端使用独立 Bearer 令牌。请求内容可转交给同组、同协议的其他上游。只配置合法独立授权且允许故障转移的服务，遵守共享限额与冷却期。支持优先级、轮询和最高余量三种策略，密钥和令牌由 Windows DPAPI 加密保存。接入指南可复制 CLI 或 SDK 配置，不改动外部文件。部分片段含网关令牌，请勿分享。
@@ -71,21 +71,21 @@
 
 ---
 
-## 快速开始（下载便携版）
+## 快速开始（直接安装包 / 便携版）
 
-**v3.6.3 · Wave 3 + 3.1 性能、冷启动与低功耗版**（2026-12-27）
+**v3.6.4 · Wave 4 高内聚模块化重构 & Windows 标准安装包版**（2026-12-27）
 
-首屏 JS 和 CSS 减少 20.0%。与 v3.6.2 相比，空库和千窗冷启动的 p50、p95 均有改善。千窗 Bootstrap 载荷减少 69.3%，IPC 中位数从 31.4 降至 11.1 ms。最小化空闲 10 分钟的进程树 CPU 时间平均减少 71.8%，私有内存采样峰值平均下降 20.8%。
+新增标准 Windows 安装包 **`LumaBrowse-v3.6.4-Windows-x64-Setup.exe`**（默认免 UAC 安装，自动勾选创建桌面快捷方式与开始菜单快捷方式，支持覆盖升级与无损卸载，应用内自动更新同时兼容安装版与便携版），并完成五大 Rust 核心模块无环高内聚拆分（152 个生产文件 `.unwrap()` / `.expect()` 均为 0，首屏 `662 KB`，三编码零路径泄露）。
 
-冷启动降幅为 3.7% 至 9.2%，低于原定目标。全量 `dist` 增加 21,548 字节，便携 ZIP 缩小 224,569 字节。详见[性能复测](docs/performance/v3.6.3-wave3.1.md)与[资源明细](docs/performance/v3.6.3-assets.md)。
+**跨端用户推荐同步搭配 [PocketChat v4.9.6-chromium](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.9.6-chromium)。**
 
-**跨端用户请同步升级 [PocketChat](https://github.com/Ararataki-number-one/yuanying-chat/releases) 至 `v4.9.2-chromium`。** 桌面端可读取 v1 备份，新上传的 v2 快照需要支持 v2 的客户端。
+- **推荐 · Windows 标准安装包（含桌面快捷方式）**：[LumaBrowse-v3.6.4-Windows-x64-Setup.exe](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64-Setup.exe) · 10041742 字节
+  - SHA-256 `fe9546c5d59c48bd93a4cb83d42a9bc9be43349d305a155ea8053d46634785cd`
+- **免安装 · Windows 便携 ZIP**：[LumaBrowse-v3.6.4-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64.zip) · 11821535 字节
+  - SHA-256 `d3cfd76940b89928880b2bd211761098de585b756c805390deb6163bddf25a7f`
+- **校验清单**：[SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/SHA256SUMS.txt)
 
-[LumaBrowse-v3.6.3-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/LumaBrowse-v3.6.3-Windows-x64.zip) · 11816713 字节 · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.3/SHA256SUMS.txt)
-
-SHA-256 `2222e12b435694aef0bf730bb1563a76531c4aec7680c085b394604154444c16`
-
-核对整包摘要后解压，运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内检查更新。
+双击 `Setup.exe` 即可像常规浏览器一样完成安装并创建桌面快捷方式；或下载便携 ZIP 核对摘要后直接解压运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内直接检查更新。
 
 > 系统要求：Windows 10 / 11 x64（系统自带 Microsoft Edge WebView2 Runtime）。
 
@@ -111,18 +111,19 @@ cargo fmt --all -- --check
 cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 
-# 打包 Windows x64 便携版 + ZIP + SHA256SUMS.txt + updates/latest.json
+# 打包 Windows x64 便携版 + ZIP + Inno Setup 6 安装包 Setup.exe + SHA256SUMS.txt + updates/latest.json
 cd ..
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip -Installer
 
-# 静默后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.3-Windows-x64\LumaBrowse.exe
+# 静默安装/桌面快捷方式/覆盖升级/卸载验证 + 后台冒烟验证（零崩溃、零前台抢焦点）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Installer.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.4-Windows-x64\LumaBrowse.exe
 ```
 
 ---
 
 ## 文档与开源许可
-- 最新发版说明：[docs/releases/v3.6.3.md](docs/releases/v3.6.3.md)（历史版本：[v3.6.2](docs/releases/v3.6.2.md) · [v3.6.1](docs/releases/v3.6.1.md) · [v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
+- 最新发版说明：[docs/releases/v3.6.4.md](docs/releases/v3.6.4.md)（历史版本：[v3.6.3](docs/releases/v3.6.3.md) · [v3.6.2](docs/releases/v3.6.2.md) · [v3.6.1](docs/releases/v3.6.1.md) · [v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
 - 双端互联总契约：[docs/SYNC_PROTOCOL_V2.md](docs/SYNC_PROTOCOL_V2.md)
 - 完整变更日志：[CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)

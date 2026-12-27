@@ -17,7 +17,7 @@ import {
   Select,
   Switch,
 } from '../components/ui';
-import type { DataPageModel } from './DataPage';
+import type { DataPageModel } from './data/useDataPageModel';
 function evaluatePassphraseStrength(pass: string): {
   label: string;
   variant: 'default' | 'warning' | 'accent' | 'success';

@@ -2,6 +2,16 @@
 
 All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
 
+## [v3.6.4] - 2026-12-27 (Wave 4 modularization and Windows Setup installer)
+
+- Added a standard Windows direct installer (`LumaBrowse-v3.6.4-Windows-x64-Setup.exe`, Inno Setup 6, 10,041,742 bytes) alongside the portable ZIP: per-user default install (no UAC required), optional custom install path, default Desktop shortcut and Start Menu shortcut with `AppUserModelID` (`dev.lumabrowse.desktop`), Windows Apps & Features uninstall entry, in-place upgrades preserving shortcuts, non-destructive uninstall keeping user profiles/data, and in-app updater `DisplayVersion` sync.
+- Decomposed the five largest Rust modules (`core/model`, `sync/ai_quota`, `updater`, `sync/rpc`, `network/proxy_bridge`) into acyclic, single-responsibility submodules (max production file 409 lines; entry `mod.rs` <= 39 lines) with automated architecture & dependency-cycle guards.
+- Preserved zero production `.unwrap()` / `.expect()` across all 152 production Rust files, zero AntD dependencies/DOM/CSS, first-screen bundle `662,010 B` (below v3.6.3), 36 matching layout anchors across 3 themes × 4 DPI scales, automated silent installer/upgrade/uninstall verification, and UTF-8 / UTF-16 LE / UTF-16 BE zero-path-leak checks on both `Setup.exe` and `.zip`.
+
+[LumaBrowse-v3.6.4-Windows-x64-Setup.exe](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64-Setup.exe) · 10041742 bytes · SHA-256 `fe9546c5d59c48bd93a4cb83d42a9bc9be43349d305a155ea8053d46634785cd`
+
+[LumaBrowse-v3.6.4-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64.zip) · 11821535 bytes · SHA-256 `d3cfd76940b89928880b2bd211761098de585b756c805390deb6163bddf25a7f` · [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/SHA256SUMS.txt)
+
 ## [v3.6.3] - 2026-12-27 (Wave 3 + 3.1 performance and idle power)
 
 - Reduced initial JS and CSS by 20.0% and the Windows page chunk by 60.3%. Removed the remaining legacy AntD selectors.

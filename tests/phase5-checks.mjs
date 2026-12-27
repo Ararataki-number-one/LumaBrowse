@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { setAppearance } from './e2e-v340-phase3-companions-cloud.mjs';
+const pkgVersion = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8'),
+).version;
+const [maj, min, pat] = pkgVersion.split('.').map(Number);
+const nextMockVersion = `${maj}.${min}.${(pat || 0) + 1}`;
 export const phase5 = process.env.LUMA_QA_PHASE5 === '1';
 export const usageLine =
   'data: {"type":"response.completed","response":{"usage":{"total_tokens":19}}}\n\n';
 export const serveNotes = (req, res) => {
   if (!phase5 || req.url !== '/latest.json') return false;
   const manifest = {
-    version: '3.6.4',
-    tag: 'v3.6.4',
+    version: nextMockVersion,
+    tag: 'v' + nextMockVersion,
     publishedAt: '2026-12-26T12:00:00Z',
     notes:
       '# 测试更新\n- 按模型前缀路由，展示当日请求和 Token 用量。\n- 支持四条互联通道实测，提供单机连接重置。\n- 修复示例 <strong> 标记的显示，按纯文本呈现。',

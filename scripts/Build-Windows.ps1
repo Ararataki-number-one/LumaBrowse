@@ -3,6 +3,7 @@ param(
     [Alias('OutDir')][string] $OutputDirectory,
     [switch] $SkipTests,
     [switch] $Zip,
+    [switch] $Installer,
     [switch] $NoUpdateManifest
 )
 $ErrorActionPreference = 'Stop'
@@ -50,6 +51,11 @@ try {
     npm run build
     if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
 
+    node tests/check-architecture.mjs
+    if ($LASTEXITCODE) { throw 'Frontend architecture checks failed' }
+    node tests/perf-bundle-budget.mjs
+    if ($LASTEXITCODE) { throw 'Bundle budget failed' }
+
     Push-Location -LiteralPath $tauriDir
     try {
         Write-Host '==> Running cargo fmt --check...'
@@ -70,6 +76,11 @@ try {
         cargo build --release --bins --features custom-protocol
         if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 
+        if ($Installer) {
+            cargo build --release --example live_luma_rpc_bridge
+            if ($LASTEXITCODE) { throw 'RPC bridge build failed' }
+        }
+
         $raw = (cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu) -join "`n"
         if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
         if ($PSVersionTable.PSVersion.Major -ge 6) {
@@ -84,6 +95,10 @@ try {
         $version = $main.version
         $releaseDir = Join-Path $meta.target_directory 'release'
 
+        if ($Installer) {
+            $bridge = Join-Path $releaseDir 'examples\live_luma_rpc_bridge.exe'
+            Assert-PortablePrivacy ([IO.File]::ReadAllBytes($bridge)) 'live_luma_rpc_bridge.exe'
+        }
         if (!$OutputDirectory) {
             $OutputDirectory = Join-Path (Split-Path -Parent $project) "LumaBrowse-v$version-Windows-x64"
         }
@@ -124,6 +139,25 @@ try {
         }
         [IO.File]::WriteAllLines((Join-Path $destination 'SHA256SUMS.txt'), $hashes, (New-Object System.Text.UTF8Encoding($false)))
 
+        if ($Installer) {
+            $compiler = @(
+                $env:ISCC_EXE
+                (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+                (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+                (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+            if (!$compiler) { throw 'Inno Setup 6 not found. Set ISCC_EXE to the compiler path.' }
+            $output = Split-Path -Parent $destination
+            $setupName = "LumaBrowse-v$version-Windows-x64-Setup.exe"
+            $setupPath = Join-Path $output $setupName
+            & $compiler /Q "/O$output" "/DAppVersion=$version" "/DPayloadDir=$destination" (Join-Path $project 'installer\LumaBrowse.iss')
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
+            Assert-PortablePrivacy ([IO.File]::ReadAllBytes($setupPath)) $setupName
+            $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setupPath).Hash.ToLowerInvariant()
+            $setupSize = (Get-Item -LiteralPath $setupPath).Length
+            Write-Host "Setup privacy scan PASS (UTF-8, UTF-16LE, UTF-16BE), SHA-256 $setupHash, $setupSize bytes"
+        }
+
         if ($Zip) {
             $zipPath = "$destination.zip"
             if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
@@ -136,6 +170,7 @@ try {
             }
             [IO.Compression.ZipFile]::CreateFromDirectory($destination, $zipPath, $level, $true)
             Add-Type -AssemblyName System.IO.Compression.FileSystem
+            Assert-PortablePrivacy ([IO.File]::ReadAllBytes($zipPath)) 'portable ZIP'
             $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
             try {
                 foreach ($entry in $archive.Entries) {
@@ -153,8 +188,11 @@ try {
             Write-Host "ZIP Created: $zipPath (SHA-256: $zipHash, Size: $zipSize bytes)"
 
             # Write/update updates/latest.json for portable in-app auto-updater
-            if (!$NoUpdateManifest) {
-            $updatesDir = Join-Path $project 'updates'
+            if (!$NoUpdateManifest -or $Installer) {
+            # A local candidate may be validated without advertising it to clients.
+            $updatesDir = if ($NoUpdateManifest) {
+                Join-Path $project "artifacts/release-v$version"
+            } else { Join-Path $project 'updates' }
             if (!(Test-Path -LiteralPath $updatesDir)) {
                 New-Item -Path $updatesDir -ItemType Directory -Force | Out-Null
             }
@@ -184,6 +222,11 @@ try {
                 downloadUrl = "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v$version/LumaBrowse-v$version-Windows-x64.zip"
                 sha256      = $zipHash
                 sizeBytes   = [int64]$zipSize
+            }
+            if ($Installer) {
+                $manifestObj.installerUrl = "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v$version/$setupName"
+                $manifestObj.installerSha256 = $setupHash
+                $manifestObj.installerSizeBytes = [int64]$setupSize
             }
             $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
             $latestJsonPath = Join-Path $updatesDir 'latest.json'

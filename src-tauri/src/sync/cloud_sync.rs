@@ -6,7 +6,7 @@ use super::{
 };
 use crate::core::RecoverLock;
 use crate::{
-    core::{model::now_ms, state::AppState, storage::atomic_write, vault},
+    core::{context::AppState, model::now_ms, storage::atomic_write, vault},
     updater::{BridgeGuard, build_updater_http_client},
 };
 use reqwest::{Method, Url};
@@ -877,7 +877,7 @@ fn restore(
     } else {
         let mut profiles = preview_lpenv_bundle(&state.library.read().or_recover(), &bundle);
         for e in &mut profiles.environments {
-            e.name = super::rpc::public_label(&e.name).to_owned();
+            e.name = crate::core::validation::public_label(&e.name).to_owned();
             e.group.clear();
             e.existing_name = None;
         }
@@ -1000,28 +1000,10 @@ pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
     result
 }
 
-use std::sync::{
-    Mutex, OnceLock, Weak,
-    atomic::{AtomicBool, Ordering::SeqCst},
-};
+use std::sync::{Mutex, Weak, atomic::Ordering::SeqCst};
 thread_local! {static APPLYING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
-#[derive(Default)]
-pub struct AutoCloud {
-    wake: Arc<tokio::sync::Notify>,
-    enabled: AtomicBool,
-    progress: Mutex<BackupProgress>,
-    owner: OnceLock<Weak<AppState>>,
-    library: Mutex<Option<String>>,
-    board: Mutex<Option<String>>,
-    exiting: AtomicBool,
-}
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct BackupProgress {
-    local_generation: u64,
-    uploaded_generation: u64,
-    last_change_at_ms: i64,
-    remote_revision: Option<String>,
-}
+pub type AutoCloud = super::runtime::CloudState<AppState>;
+use super::runtime::BackupProgress;
 impl BackupProgress {
     fn changed(&mut self, now: i64) {
         self.local_generation = self.local_generation.saturating_add(1);

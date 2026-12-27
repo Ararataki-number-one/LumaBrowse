@@ -1,5 +1,6 @@
 //! LumaPocket Sync v2.0 Iroh transport node, DPAPI identity storage, pairing, and JSON-RPC framing.
 
+pub use super::framing::*;
 use crate::core::RecoverLock;
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,14 +20,11 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use url::{Url, form_urlencoded};
 
 use crate::core::vault;
 use crate::sync::crypto_provider::pure_rust_quic_crypto_provider;
-
-pub type SyncResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// ALPN for initial QR-code pairing handshake (ONLY ALPN reachable by untrusted peers).
 pub const ALPN_PAIR: &[u8] = b"/lumapocket/pair/1";
@@ -38,8 +36,6 @@ pub const ALPN_PROXY: &[u8] = b"/lumapocket/proxy/1";
 pub const ALPN_EVENTS: &[u8] = b"/lumapocket/events/1";
 pub const ALPN_BLOB: &[u8] = b"/lumapocket/blob/1";
 
-/// Maximum permitted length for a single framed RPC message (8 MiB per SYNC_PROTOCOL_V2.md §3.2).
-pub const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// One-time pairing session lifetime in seconds (5 minutes).
 pub const PAIRING_TTL_SECS: u64 = 5 * 60;
 /// Length of the CSPRNG one-time pairing code.
@@ -53,8 +49,6 @@ const IDENTITY_FILE_NAME: &str = "identity.json";
 const PEERS_FILE_NAME: &str = "trusted_peers.json";
 const CODE_ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-/// Close code sent when an untrusted peer attempts a non-pairing ALPN.
-pub const CLOSE_CODE_UNTRUSTED: u32 = 403;
 /// Close code sent for an unsupported ALPN.
 pub const CLOSE_CODE_UNSUPPORTED_ALPN: u32 = 404;
 
@@ -204,7 +198,7 @@ pub type BlobConnectionHandler =
 
 /// Configuration for starting a [`SyncNode`].
 pub struct SyncNodeConfig {
-    pub events: Arc<super::events::EventBus>,
+    pub events: Arc<super::event_bus::EventBus>,
     pub storage_dir: PathBuf,
     pub device_name: String,
     pub local_only: bool,
@@ -572,65 +566,6 @@ fn save_trusted_peers(path: &Path, peers: &HashMap<EndpointId, TrustedPeer>) -> 
     crate::core::storage::atomic_write(path, &json)
 }
 
-/// Writes a length-prefixed (`u32 BE`) frame, enforcing `1 <= len <= MAX_RPC_FRAME_BYTES`.
-pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) -> SyncResult<()> {
-    if payload.is_empty() {
-        return Err("refusing to write empty RPC frame".into());
-    }
-    if payload.len() > MAX_RPC_FRAME_BYTES {
-        return Err(format!(
-            "RPC frame size {} exceeds maximum {} bytes",
-            payload.len(),
-            MAX_RPC_FRAME_BYTES
-        )
-        .into());
-    }
-    let len_be = (payload.len() as u32).to_be_bytes();
-    writer.write_all(&len_be).await?;
-    writer.write_all(payload).await?;
-    writer.flush().await?;
-    Ok(())
-}
-
-/// Reads a length-prefixed (`u32 BE`) frame, enforcing `1 <= len <= MAX_RPC_FRAME_BYTES`
-/// BEFORE allocating the payload buffer.
-pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> SyncResult<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    reader.read_exact(&mut len_buf).await?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len == 0 {
-        return Err("received empty RPC frame".into());
-    }
-    if len > MAX_RPC_FRAME_BYTES {
-        return Err(format!(
-            "incoming RPC frame size {} exceeds maximum {} bytes",
-            len, MAX_RPC_FRAME_BYTES
-        )
-        .into());
-    }
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-/// Serializes `value` as UTF-8 JSON and writes it as a length-prefixed frame.
-pub async fn write_json_frame<W: AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    value: &T,
-) -> SyncResult<()> {
-    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value)?);
-    tokio::time::timeout(Duration::from_secs(30), write_frame(writer, &bytes)).await?
-}
-
-/// Reads a length-prefixed UTF-8 JSON frame and deserializes it as `T`.
-pub async fn read_json_frame<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
-    reader: &mut R,
-) -> SyncResult<T> {
-    let bytes = zeroize::Zeroizing::new(read_frame(reader).await?);
-    let text = std::str::from_utf8(&bytes)?;
-    Ok(serde_json::from_str(text)?)
-}
-
 /// Handshake-level security gate rejecting any untrusted `EndpointId` on every ALPN except `/lumapocket/pair/1`.
 #[derive(Debug)]
 struct TrustGateHook {
@@ -666,7 +601,7 @@ struct SyncShared {
     peers_changed: tokio::sync::Notify,
     #[cfg(test)]
     accepted_rpc: Mutex<Vec<Connection>>,
-    events: Arc<super::events::EventBus>,
+    events: Arc<super::event_bus::EventBus>,
     device_name: String,
     peers_path: PathBuf,
     trusted_peers: Arc<RwLock<HashMap<EndpointId, TrustedPeer>>>,
@@ -911,7 +846,7 @@ impl SyncNode {
 /// Running LumaPocket Sync v2.0 Iroh node.
 pub struct SyncNode {
     pub local_only: bool,
-    pub(super) inbound_events: Mutex<HashMap<EndpointId, super::events::Cursor>>,
+    pub(super) inbound_events: Mutex<HashMap<EndpointId, super::event_bus::Cursor>>,
     rpc: Mutex<RpcPool>,
     endpoint: Endpoint,
     shared: Arc<SyncShared>,

@@ -1,7 +1,7 @@
 //! Local platform accounts vault and pure-Rust RFC 6238 TOTP (2FA) generator.
 //! Passwords and Base32 TOTP secrets are Windows DPAPI-encrypted on disk and never rendered in DOM.
-use crate::core::model::{label, now};
 use crate::core::vault::Result;
+use crate::core::{clock::now, validation::label};
 use crate::network::address::valid;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};

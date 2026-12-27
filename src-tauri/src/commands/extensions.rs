@@ -1,8 +1,8 @@
 use crate::commands::err;
 use crate::core::RecoverLock;
 use crate::core::{
+    context::AppState,
     model::{label, now},
-    state::AppState,
 };
 use crate::extensions::hub::{self, ExtensionEntry};
 use std::collections::HashSet;

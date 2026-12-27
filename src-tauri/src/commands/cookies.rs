@@ -4,7 +4,7 @@ use crate::browser::{
 };
 use crate::commands::err;
 use crate::core::RecoverLock;
-use crate::core::state::AppState;
+use crate::core::context::AppState;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;

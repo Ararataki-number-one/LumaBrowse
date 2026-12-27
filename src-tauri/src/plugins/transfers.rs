@@ -4,7 +4,7 @@
 //! per-host Cookie scoping across redirects, HTTP Range resume, cancellation, and atomic persistence.
 use crate::browser::win32_layout;
 use crate::core::RecoverLock;
-use crate::core::{model::now, state::AppState, vault::Result};
+use crate::core::{context::AppState, model::now, vault::Result};
 use crate::network::address::valid;
 use crate::plugins::{
     build_cookie_header_for_url,
@@ -13,18 +13,17 @@ use crate::plugins::{
     registry::TransferRecord,
     start_profile_proxy_bridge,
 };
-use crate::sync::SyncEventEmitter;
+use crate::sync::emitter::SyncEventEmitter;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
     fs::{self, OpenOptions},
     future::Future,
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -46,63 +45,7 @@ pub struct DirectDownloadInput {
     pub save_dir: Option<String>,
 }
 
-struct TransferControl {
-    cancel: Arc<AtomicBool>,
-    child_pid: Arc<AtomicU32>,
-}
-
-#[derive(Default)]
-pub struct TransferManager {
-    active: Mutex<HashMap<String, TransferControl>>,
-}
-
-impl TransferManager {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn register_control(&self, id: &str) -> (Arc<AtomicBool>, Arc<AtomicU32>) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let child_pid = Arc::new(AtomicU32::new(0));
-        self.active.lock().or_recover().insert(
-            id.to_owned(),
-            TransferControl {
-                cancel: cancel.clone(),
-                child_pid: child_pid.clone(),
-            },
-        );
-        (cancel, child_pid)
-    }
-
-    fn unregister_control(&self, id: &str) {
-        self.active.lock().or_recover().remove(id);
-    }
-
-    pub fn cancel_control(&self, id: &str) -> bool {
-        let guard = self.active.lock().or_recover();
-        if let Some(ctrl) = guard.get(id) {
-            ctrl.cancel.store(true, Ordering::Release);
-            let pid = ctrl.child_pid.load(Ordering::Acquire);
-            if pid > 0 {
-                media_engine::kill_process_tree(pid);
-            }
-            return true;
-        }
-        false
-    }
-
-    pub fn cancel_all(&self) {
-        let guard = self.active.lock().or_recover();
-        for ctrl in guard.values() {
-            ctrl.cancel.store(true, Ordering::Release);
-            let pid = ctrl.child_pid.load(Ordering::Acquire);
-            if pid > 0 {
-                media_engine::kill_process_tree(pid);
-            }
-        }
-    }
-}
-
+pub use super::transfer_control::TransferManager;
 pub fn format_speed(bps: u64) -> String {
     if bps == 0 {
         return String::new();
@@ -273,7 +216,7 @@ where
                 .await
                 {
                     events.publish(Some(peer),"transfer","download_completed",serde_json::json!({
-                        "taskId":rec.id,"title":crate::sync::rpc::public_label(&rec.title),
+                        "taskId":rec.id,"title":crate::core::validation::public_label(&rec.title),
                         "fileName":t.file_name,"sizeBytes":t.size_bytes,"blobTicketId":t.ticket_id,
                         "sha256":t.sha256,"syncUuid":rec.sync_uuid,"autoPullBack":rec.auto_pull_back
                     }));

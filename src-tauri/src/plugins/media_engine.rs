@@ -2,12 +2,12 @@
 //! Manages external `yt-dlp.exe`, `ffmpeg.exe`, and `node.exe` strictly with `CREATE_NO_WINDOW`,
 //! short-lived RAII `ProxyBridgeGuard`, and short-lived RAII `TempCookieFile` (zero plaintext leftovers).
 use crate::core::RecoverLock;
-use crate::core::{state::AppState, vault::Result};
+use crate::core::{context::AppState, vault::Result};
 use crate::network::{address::valid, proxy_bridge::ProxyBridge};
 use crate::plugins::{
     ProxyBridgeGuard, create_temp_cookie_file_for_profile, start_profile_proxy_bridge,
 };
-use crate::sync::SyncEventEmitter;
+use crate::sync::emitter::SyncEventEmitter;
 use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -790,22 +790,7 @@ pub fn parse_yt_dlp_progress_line(line: &str) -> Option<YtDlpProgressSample> {
     })
 }
 
-pub fn kill_process_tree(pid: u32) {
-    if pid == 0 {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("taskkill.exe");
-        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
-        let _ = cmd.status();
-    }
-}
-
+pub use super::transfer_control::kill_process_tree;
 #[allow(clippy::too_many_arguments)]
 pub async fn run_yt_dlp_download<F>(
     state: &AppState,

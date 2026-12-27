@@ -52,7 +52,7 @@ import {
 } from '../components/ui';
 import { LiveKernelTrafficCell, LivePageCountPill, MemoActionCell } from '../components/WindowsCells';
 
-import type { WindowsPageModel } from './WindowsPage';
+import type { WindowsPageModel } from './windows/useWindowsPageModel';
 function estimateTagPillWidth(tag: string): number {
   let w = 14;
   for (const ch of tag) w += ch.charCodeAt(0) > 255 ? 11.5 : 6.8;
