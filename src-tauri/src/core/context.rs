@@ -4,7 +4,8 @@ use crate::{
     browser::{
         cdp::CdpTarget,
         engine_manager::{CatalogKernel, InstalledKernel},
-        engines::{ChromeControl, DetectedEngine},
+        engines::{ChromeControl, DetectedEngine, LaunchMode},
+        screencast::ScreencastManager,
     },
     core::{
         model::{ActivityEntry, Library, LiveSession},
@@ -36,6 +37,7 @@ pub struct LiveBrowser {
     pub tabs: Mutex<Vec<CdpTarget>>,
     pub started_at: u64,
     pub launch_ms: AtomicU64,
+    pub launch_mode: Mutex<LaunchMode>,
 }
 
 pub struct AppState {
@@ -68,6 +70,8 @@ pub struct AppState {
     pub ytdlp_install_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub sync: Arc<Runtime<Self>>,
     pub updater: Arc<UpdaterManager>,
+    pub screencasts: ScreencastManager,
+    pub manager_hidden: AtomicBool,
     pub force_quit: AtomicBool,
     pub keep_profiles_on_exit: AtomicBool,
 }

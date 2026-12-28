@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Columns2, Eye, Focus, LayoutGrid, Layers, Monitor, Power, Square } from 'lucide-react';
+import { Columns2, Eye, Focus, Ghost, LayoutGrid, Layers, Monitor, Power, Radar, Square } from 'lucide-react';
 import { api } from '../api/client';
-import type { LayoutMode, ProfileView, RunningSessionView } from '../api/types';
+import type { LaunchMode, LayoutMode, ProfileView, RunningSessionView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
@@ -13,18 +13,22 @@ interface RunningQuickRowProps {
   session: RunningSessionView;
   profile?: ProfileView;
   onFocus: (id: number) => void;
+  onObserve: (id: number) => void;
+  onSwitchMode: (id: number, mode: LaunchMode) => void;
   onInspect: (id: number) => void;
   onClose: (id: number) => void;
 }
 
 const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
-  ({ session, profile, onFocus, onInspect, onClose }) => {
+  ({ session, profile, onFocus, onObserve, onSwitchMode, onInspect, onClose }) => {
     const liveTraffic = useTelemetryStore((s) => s.trafficByProfileId[session.profileId]);
     const liveTabsCount = useTelemetryStore((s) => s.tabsCountByProfileId[session.profileId]);
+    const liveMem = useTelemetryStore((s) => s.memoryByProfileId[session.profileId]);
     const bridge = liveTraffic ?? session.bridge;
     const tabsCount = liveTabsCount ?? session.tabsCount ?? 1;
     const os = profile?.config.fingerprint.os ?? 'windows';
     const name = profile?.config.name ?? `窗口 #${session.profileId}`;
+    const mode = session.launchMode ?? 'visible';
 
     const modeLabel =
       bridge?.mode === 'socks5'
@@ -48,11 +52,29 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
                 {formatProfileCode(session.profileId)}
               </span>
               <span className="truncate text-[12.5px] font-medium text-ink">{name}</span>
+              {mode === 'headless' && (
+                <Badge variant="accent" className="py-0 px-1 text-[9.5px] shrink-0">
+                  AI 无头
+                </Badge>
+              )}
+              {mode === 'stealth' && (
+                <Badge variant="warning" className="py-0 px-1 text-[9.5px] shrink-0">
+                  隐形
+                </Badge>
+              )}
             </div>
             <div className="tabular-nums mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
               <span>PID {session.pid}</span>
               <span>·</span>
               <span>{tabsCount} 标签</span>
+              {liveMem && liveMem.privateBytes > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-ink-secondary font-medium">
+                    {formatBytes(liveMem.privateBytes)} ({liveMem.processCount}P)
+                  </span>
+                </>
+              )}
               {bridge && (
                 <>
                   <span>·</span>
@@ -66,17 +88,57 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <Tooltip content="前置聚焦窗口">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="前置聚焦窗口"
-              data-testid={`quick-run-focus-${session.profileId}`}
-              onClick={() => onFocus(session.profileId)}
-            >
-              <Focus className="h-3.5 w-3.5" />
-            </Button>
-          </Tooltip>
+          {session.cdpPort && (
+            <Tooltip content="零重启实时观察 AI 画面">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="实时观察 AI 画面"
+                data-testid={`quick-run-observe-${session.profileId}`}
+                onClick={() => onObserve(session.profileId)}
+              >
+                <Radar className="h-3.5 w-3.5 text-accent" />
+              </Button>
+            </Tooltip>
+          )}
+          {mode !== 'visible' ? (
+            <Tooltip content={mode === 'stealth' ? '0ms 切为可见窗口' : '切换为可见桌面窗口'}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="切为可见窗口"
+                data-testid={`quick-run-to-visible-${session.profileId}`}
+                onClick={() => onSwitchMode(session.profileId, 'visible')}
+              >
+                <Monitor className="h-3.5 w-3.5 text-success" />
+              </Button>
+            </Tooltip>
+          ) : (
+            <>
+              <Tooltip content="切回 AI 无头后台">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="切回 AI 无头后台"
+                  data-testid={`quick-run-to-headless-${session.profileId}`}
+                  onClick={() => onSwitchMode(session.profileId, 'headless')}
+                >
+                  <Ghost className="h-3.5 w-3.5" />
+                </Button>
+              </Tooltip>
+              <Tooltip content="前置聚焦窗口">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="前置聚焦窗口"
+                  data-testid={`quick-run-focus-${session.profileId}`}
+                  onClick={() => onFocus(session.profileId)}
+                >
+                  <Focus className="h-3.5 w-3.5" />
+                </Button>
+              </Tooltip>
+            </>
+          )}
           <Tooltip content="查看实时标签与代理详情">
             <Button
               variant="ghost"
@@ -114,6 +176,10 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
   const running = useAppStore((s) => s.bootstrap?.running ?? []);
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
   const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
+  const setObserverProfileId = useAppStore((s) => s.setObserverProfileId);
+  const totalBrowserMem = useTelemetryStore(
+    (s) => s.memorySnapshot?.totalBrowsersPrivateBytes ?? 0
+  );
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const profileMap = useMemo(() => {
@@ -130,6 +196,24 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
   const handleInspect = (id: number) => {
     onDismiss();
     setInspectorProfileId(id, 'tabs');
+  };
+
+  const handleObserve = (id: number) => {
+    onDismiss();
+    setObserverProfileId(id);
+  };
+
+  const handleSwitchMode = async (id: number, mode: LaunchMode) => {
+    try {
+      await api.switchProfileMode(id, mode);
+      toast.success(
+        mode === 'visible'
+          ? `已将 ${formatProfileCode(id)} 切换为可见窗口`
+          : `已将 ${formatProfileCode(id)} 切回 AI 无头后台`
+      );
+    } catch (e) {
+      toast.error(String(e));
+    }
   };
 
   const handleCloseOne = async (id: number) => {
@@ -176,6 +260,11 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
           <Badge variant="success" className="tabular-nums">
             {running.length}
           </Badge>
+          {totalBrowserMem > 0 && (
+            <Badge variant="default" className="tabular-nums ml-auto">
+              RAM {formatBytes(totalBrowserMem)}
+            </Badge>
+          )}
         </div>
         <div className="text-[11px] text-ink-muted mt-0.5">
           跨页面随时聚焦、排布或安全关闭运行中隔离浏览器
@@ -197,6 +286,8 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
               session={sess}
               profile={profileMap.get(sess.profileId)}
               onFocus={(id) => void handleFocus(id)}
+              onObserve={handleObserve}
+              onSwitchMode={(id, mode) => void handleSwitchMode(id, mode)}
               onInspect={handleInspect}
               onClose={(id) => void handleCloseOne(id)}
             />

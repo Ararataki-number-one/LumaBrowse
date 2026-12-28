@@ -1,6 +1,6 @@
 import React from 'react';
-import { Play, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
-import type { BridgeSnapshot, DetectedEngine, ProfileView } from '../api/types';
+import { Play, Radar, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
+import type { BridgeSnapshot, DetectedEngine, LaunchMode, ProfileView } from '../api/types';
 import { cn } from '../lib/cn';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, resolveActualKernelMeta } from '../theme/tokens';
@@ -94,6 +94,7 @@ interface LiveKernelTrafficCellProps {
   screenWidth: number;
   screenHeight: number;
   isRunning: boolean;
+  launchMode?: LaunchMode;
   initialTabsCount?: number;
   initialBridge: BridgeSnapshot | null;
   detectedEngines: DetectedEngine[] | undefined;
@@ -115,6 +116,7 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     screenWidth,
     screenHeight,
     isRunning,
+    launchMode,
     initialTabsCount = 1,
     initialBridge,
     detectedEngines,
@@ -127,6 +129,9 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     const liveTick = useTelemetryStore((s) =>
       isRunning ? s.trafficTicksByProfileId[profileId] ?? 0 : 0
     );
+    const liveMem = useTelemetryStore((s) =>
+      isRunning ? s.memoryByProfileId[profileId] : undefined
+    );
 
     recordTrafficCellRender(profileId);
 
@@ -135,19 +140,35 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion, userAgentMode);
     const badgeVariant = isCamoucat ? 'warning' : kmeta.isFingerprintPatched ? 'success' : 'accent';
     const shortTz = formatShortTimezone(timezone);
-    const fpLineText = `${shortTz} · ${screenWidth}×${screenHeight}`;
+    const memTag =
+      isRunning && liveMem && liveMem.privateBytes > 0 ? formatBytes(liveMem.privateBytes) : '';
+    const modeTag =
+      isRunning && launchMode === 'headless'
+        ? 'AI无头'
+        : isRunning && launchMode === 'stealth'
+          ? '隐形'
+          : '';
+    const fpLineText = memTag
+      ? `${memTag} · ${liveMem?.processCount ?? 1}进程 · ${shortTz}`
+      : `${shortTz} · ${screenWidth}×${screenHeight}`;
     const trafficSummary = bridge
       ? `${bridge.mode === 'direct' ? '直连' : bridge.mode.toUpperCase()} · 出 ${formatBytes(
           bridge.bytesUp
         )} / 入 ${formatBytes(bridge.bytesDown)}`
       : '';
+    const memTitle =
+      isRunning && liveMem && liveMem.privateBytes > 0
+        ? ` · 内存 ${formatBytes(liveMem.privateBytes)}（物理 ${formatBytes(
+            liveMem.workingSetBytes
+          )} · ${liveMem.processCount} 进程）`
+        : '';
     const subTitle = bridge
       ? `${
           timezone || '自动时区'
-        } · ${screenWidth}×${screenHeight} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
+        } · ${screenWidth}×${screenHeight}${memTitle} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
       : `${kmeta.title} (${kmeta.modeTag}) · ${
           timezone || '自动时区'
-        } · ${screenWidth}×${screenHeight}`;
+        } · ${screenWidth}×${screenHeight}${memTitle}`;
 
     if (lightweight) {
       return (
@@ -165,6 +186,14 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
               {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
               <span>{kmeta.shortBadge}</span>
             </Badge>
+            {modeTag && (
+              <Badge
+                variant={launchMode === 'headless' ? 'accent' : 'warning'}
+                className="py-0 px-1 text-[10px] shrink-0"
+              >
+                {modeTag}
+              </Badge>
+            )}
             {isRunning && (
               <LivePageCountPill
                 profileId={profileId}
@@ -178,7 +207,13 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
           </div>
           <span
             title={subTitle}
-            data-testid={bridge ? `live-traffic-${profileId}` : undefined}
+            data-testid={
+              memTag
+                ? `live-mem-${profileId}`
+                : bridge
+                  ? `live-traffic-${profileId}`
+                  : undefined
+            }
             data-live-traffic={trafficSummary || undefined}
             className={cn(
               'tabular-nums truncate text-[11px] block',
@@ -204,6 +239,14 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
               <span>{kmeta.shortBadge}</span>
             </Badge>
           </Tooltip>
+          {modeTag && (
+            <Badge
+              variant={launchMode === 'headless' ? 'accent' : 'warning'}
+              className="py-0 px-1 text-[10px] shrink-0"
+            >
+              {modeTag}
+            </Badge>
+          )}
           {isRunning && (
             <LivePageCountPill
               profileId={profileId}
@@ -217,7 +260,8 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
         </div>
         <Tooltip content={subTitle}>
           <span
-            data-testid={bridge ? `live-traffic-${profileId}` : undefined}
+            data-testid={bridge ? `live-traffic-${profileId}` : memTag ? `live-mem-${profileId}` : undefined}
+            data-live-mem={memTag || undefined}
             data-live-traffic={trafficSummary || undefined}
             className={cn(
               'tabular-nums truncate text-[11px] block',
@@ -236,6 +280,7 @@ interface MemoActionCellProps {
   profile: ProfileView;
   isTrash: boolean;
   isRunning: boolean;
+  launchMode?: LaunchMode;
   onOpenOrFocus: (p: ProfileView) => void;
   onCloseProfile: (p: ProfileView) => void;
   onRestoreProfile: (p: ProfileView) => void;
@@ -248,6 +293,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
     profile,
     isTrash,
     isRunning,
+    launchMode,
     onOpenOrFocus,
     onCloseProfile,
     onRestoreProfile,
@@ -255,6 +301,8 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
     lightweight = false,
   }) => {
     recordRowCellRender(profile.id);
+    const isBgMode = isRunning && (launchMode === 'headless' || launchMode === 'stealth');
+    const openLabel = isRunning ? (isBgMode ? '观察' : '查看') : '打开';
 
     if (lightweight) {
       if (isTrash) {
@@ -297,8 +345,8 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
                 : 'bg-canvas border-strong text-ink hover:bg-subtle'
             )}
           >
-            <Play className="h-3 w-3" />
-            <span>{isRunning ? '查看' : '打开'}</span>
+            {isBgMode ? <Radar className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+            <span>{openLabel}</span>
           </button>
           {isRunning && (
             <button
@@ -357,8 +405,8 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
             isRunning && 'bg-accent-soft border-accent/35 text-accent hover:bg-accent/15'
           )}
         >
-          <Play className="h-3 w-3" />
-          <span>{isRunning ? '查看' : '打开'}</span>
+          {isBgMode ? <Radar className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+          <span>{openLabel}</span>
         </Button>
         {isRunning && (
           <Tooltip content="安全关闭该浏览器窗口">

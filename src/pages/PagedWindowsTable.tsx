@@ -1296,6 +1296,7 @@ const PagedProfileRow = React.memo(function PagedProfileRow({
           profile={p}
           isTrash={statusTab === 'trash'}
           isRunning={running}
+          launchMode={session?.launchMode}
           onOpenOrFocus={handleOpenOrFocus}
           onCloseProfile={handleCloseProfile}
           onRestoreProfile={handleRestoreSingleProfile}
@@ -1353,6 +1354,7 @@ const PagedProfileRow = React.memo(function PagedProfileRow({
             screenWidth={fp.screenWidth}
             screenHeight={fp.screenHeight}
             isRunning={running}
+            launchMode={session?.launchMode}
             initialTabsCount={session?.tabsCount ?? 0}
             initialBridge={session?.bridge ?? null}
             detectedEngines={detectedEngines}

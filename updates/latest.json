@@ -1,12 +1,12 @@
 {
-  "version": "3.6.4",
-  "tag": "v3.6.4",
-  "publishedAt": "2026-12-27T15:58:00Z",
-  "notes": "# LumaBrowse v3.6.4 · Wave 4 高内聚模块化重构 & Windows 标准安装包版\n\n- 新增标准 Windows 直接安装包 Setup.exe（10.04 MB，免 UAC 默认安装，默认创建桌面快捷方式与开始菜单快捷方式，支持覆盖升级与无损卸载，应用内自动更新同时兼容安装版与便携版）。\n- 五大 Rust 核心模块（model / ai_quota / updater / rpc / proxy_bridge）完成无环高内聚拆分，152 个生产源文件非测试 .unwrap() / .expect() 均为 0。\n- 首屏静态资源 662 KB，0 AntD，5 套实机 E2E 与自动化安装/卸载验证全部通过，安装包与便携包三编码扫描 0 私人路径泄露。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64.zip",
-  "sha256": "d3cfd76940b89928880b2bd211761098de585b756c805390deb6163bddf25a7f",
-  "sizeBytes": 11821535,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64-Setup.exe",
-  "installerSha256": "fe9546c5d59c48bd93a4cb83d42a9bc9be43349d305a155ea8053d46634785cd",
-  "installerSizeBytes": 10041742
+    "version":  "3.7.0",
+    "tag":  "v3.7.0",
+    "publishedAt":  "2026-12-28T06:56:17Z",
+    "notes":  "# LumaBrowse v3.7.0 · 实时浏览器内存监控 \u0026 AI 无头后台 / 实时观察无缝切换\n2026-12-28 · Windows 10 / 11 x64\n本次发布围绕 **资源可观测性** 与 **AI Agent 后台自动化协作** 带来两项核心能力升级，保持纯 Rust 零 C 编译器构建与 Wave 3 低功耗首屏包体预算。\n## 实时浏览器进程树内存监控\n- **全进程树精准统计**：基于 Windows 原生 `CreateToolhelp32Snapshot` + `K32GetProcessMemoryInfo` + `GlobalMemoryStatusEx`（零新增外部 crate），单次快照完整遍历每个隔离浏览器的全部子进程树（主进程 + GPU + 网络 + 渲染器），准确区分主控台（Rust + WebView2）与各独立浏览器内存，杜绝重复统计。\n- **低功耗按需推送与全局排行**：顶栏新增「内存监控」实时胶囊，展开即可查看系统内存占比、主控台内存、浏览器总占用及按私有内存降序排列的窗口列表；列表行内同步展示单窗实时内存与进程数。主控台最小化/隐藏至托盘时自动停止内存采样，维持 Wave 3 零唤醒低功耗基线。\n- **API / CLI / MCP 开放**：新增 `GET /api/v1/telemetry/memory`、`lumactl memory` 与 MCP 工具 `get_memory_telemetry`。\n## AI 后台无头模式与 `无头 ⇄ 可见` 人工观察 / 接管\n- **三态运行模式（`visible` / `headless` / `stealth`）**：\n  - **AI 无头后台（`headless`）**：原生 Chromium `--headless=new`（及 Camoucat `-headless`），完整保留 46 项指纹参数、独立 `ProxyBridge` 代理隔离、持久化 `user-data-dir` 与本机 CDP 调试端口，0 桌面窗口、0 焦点抢占。\n  - **隐形后台（`stealth`）**：真实渲染窗口默认离屏隐形托管，支持 **0ms 零重启** 在 `隐形后台 ⇄ 可见窗口` 之间一键瞬切，保持进程、JS 状态与 AI CDP 会话完全不断开。\n- **零重启实时 CDP 画面观察与人工介入**：点击任意运行中无头/隐形窗口的「观察」或「实时观察 AI」，通过本机 RFC 6455 CDP `Page.startScreencast` 实时观看 AI 操作进度，支持多标签切换、地址栏导航、鼠标点击/滚轮/键盘与中文文本直输接管验证码或登录，无需重启 AI 进程；也可随时一键切换为可见桌面窗口（自动保留全部打开标签页与 Cookie）或切回...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.7.0/LumaBrowse-v3.7.0-Windows-x64.zip",
+    "sha256":  "3803c7d5abf95c40f7ff9822260ac268db12493fdf36174cd4eb489f96265848",
+    "sizeBytes":  12033001,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.7.0/LumaBrowse-v3.7.0-Windows-x64-Setup.exe",
+    "installerSha256":  "3f49f815faa98917eda3c4ba6d8a25a33541324101812dfe8f8c9f10e1b84f36",
+    "installerSizeBytes":  10134406
 }

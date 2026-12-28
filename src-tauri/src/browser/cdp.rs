@@ -293,13 +293,13 @@ fn read_frame(reader: &mut impl Read, masked: bool) -> Result<(bool, u8, Vec<u8>
     Ok((fin, op, data))
 }
 
-struct Client {
+pub(crate) struct Client {
     socket: BufReader<TcpStream>,
     id: u32,
 }
 
 impl Client {
-    fn open(url: &str) -> Result<Self> {
+    pub(crate) fn open(url: &str) -> Result<Self> {
         let (port, path) = endpoint(url)?;
         let mut socket = connect(port)?;
         let key = STANDARD.encode(random_bytes::<16>()?);
@@ -334,7 +334,7 @@ impl Client {
         Ok(())
     }
 
-    fn message(&mut self, deadline: Instant) -> Result<Value> {
+    pub(crate) fn message(&mut self, deadline: Instant) -> Result<Value> {
         let mut data = Vec::new();
         let mut fragmented = false;
         loop {
@@ -368,7 +368,24 @@ impl Client {
         }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn poll_message(&mut self, wait: Duration) -> Result<Option<Value>> {
+        self.socket.get_ref().set_read_timeout(Some(wait))?;
+        match self.socket.fill_buf() {
+            Ok([]) => Err("CDP 已关闭".into()),
+            Ok(_) => self.message(Instant::now() + TIMEOUT).map(Some),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.id += 1;
         self.send(
             1,
@@ -387,7 +404,7 @@ impl Client {
         }
     }
 
-    fn send_command(
+    pub(crate) fn send_command(
         &mut self,
         session_id: Option<&str>,
         method: &str,

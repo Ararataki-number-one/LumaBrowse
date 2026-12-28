@@ -351,6 +351,22 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return [] as T;
     case 'list_all_running_tabs':
       return [] as T;
+    case 'get_memory_telemetry':
+      return {
+        sampledAt: Math.floor(Date.now() / 1000),
+        systemTotalBytes: 16 * 1024 * 1024 * 1024,
+        systemAvailBytes: 8 * 1024 * 1024 * 1024,
+        systemUsedPercent: 50,
+        managerPrivateBytes: 96 * 1024 * 1024,
+        managerWorkingSetBytes: 128 * 1024 * 1024,
+        managerProcessCount: 5,
+        totalBrowsersPrivateBytes: 0,
+        totalBrowsersWorkingSetBytes: 0,
+        totalBrowserProcesses: 0,
+        profiles: [],
+      } as T;
+    case 'stop_profile_screencast':
+      return true as T;
     case 'deduplicate_routes':
       return { removed: 0, kept: mockState.routes.length, remappedProfiles: 0 } as T;
     case 'purge_trashed_profiles':

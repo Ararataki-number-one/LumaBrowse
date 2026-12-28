@@ -1,6 +1,9 @@
 use crate::browser::{
     cdp::{self, CdpTarget},
+    engines::LaunchMode,
     fingerprint::FingerprintConfig,
+    memory::MemoryTelemetrySnapshot,
+    screencast::{self, PageScreenshot, ScreencastInput, ScreencastSessionInfo},
     win32_layout,
 };
 use crate::commands::err;
@@ -582,8 +585,105 @@ pub fn open_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: u32,
+    mode: Option<LaunchMode>,
+    urls: Option<Vec<String>>,
 ) -> Result<crate::core::state::RunningSessionView, String> {
-    state.open_profile(Some(&app), id).map_err(err)
+    state
+        .open_profile_with_mode(Some(&app), id, mode.unwrap_or(LaunchMode::Visible), urls)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn switch_profile_mode(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+    mode: LaunchMode,
+) -> Result<crate::core::state::RunningSessionView, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || st.switch_profile_mode(Some(&app), id, mode))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn get_memory_telemetry(
+    state: State<'_, Arc<AppState>>,
+) -> Result<MemoryTelemetrySnapshot, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || st.sample_memory())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn start_profile_screencast(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    target_id: Option<String>,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    quality: Option<u8>,
+) -> Result<ScreencastSessionInfo, String> {
+    let port = state
+        .sessions
+        .lock()
+        .or_recover()
+        .get(&profile_id)
+        .and_then(|s| s.cdp_port)
+        .ok_or("窗口未运行或不支持 CDP 实时画面观察")?;
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        st.screencasts.start(
+            profile_id,
+            port,
+            target_id.as_deref(),
+            max_width.unwrap_or(1280),
+            max_height.unwrap_or(800),
+            quality.unwrap_or(72),
+            app,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub fn stop_profile_screencast(state: State<'_, Arc<AppState>>, profile_id: u32) -> bool {
+    state.screencasts.stop(profile_id)
+}
+
+#[tauri::command]
+pub fn send_screencast_input(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    input: ScreencastInput,
+) -> Result<(), String> {
+    state.screencasts.send_input(profile_id, input).map_err(err)
+}
+
+#[tauri::command]
+pub async fn capture_profile_screenshot(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    target_id: Option<String>,
+) -> Result<PageScreenshot, String> {
+    let port = state
+        .sessions
+        .lock()
+        .or_recover()
+        .get(&profile_id)
+        .and_then(|s| s.cdp_port)
+        .ok_or("窗口未运行或不支持 CDP 截图")?;
+    tokio::task::spawn_blocking(move || {
+        screencast::capture_screenshot(profile_id, port, target_id.as_deref(), 78)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
 }
 
 #[tauri::command]

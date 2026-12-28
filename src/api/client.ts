@@ -32,13 +32,16 @@ import type {
   IntegrityHealthReport,
   IntegrityRepairReport,
   KernelDownloadProgressEvent,
+  LaunchMode,
   LayoutMode,
   LpenvExportReport,
   LpenvImportReport,
   LpenvPreviewReport,
   MediaDownloadInput,
   MediaEngineStatus,
+  MemoryTelemetrySnapshot,
   MigrationReport,
+  PageScreenshot,
   ParsedCloudLink,
   ParsedMediaInfo,
   ParsedProxyPreview,
@@ -61,6 +64,9 @@ import type {
   RouteView,
   RunningSessionView,
   RunningTabItem,
+  ScreencastFrameEvent,
+  ScreencastInput,
+  ScreencastSessionInfo,
   StorageUsageReport,
   SyncFileReceivedEvent,
   SyncInboxUpdatedEvent,
@@ -274,7 +280,38 @@ export const api = {
       scope,
       alignKernelMajor: alignKernelMajor ?? null,
     }),
-  openProfile: (id: number) => tauriInvoke<RunningSessionView>('open_profile', { id }),
+  openProfile: (id: number, mode?: LaunchMode, urls?: string[]) =>
+    tauriInvoke<RunningSessionView>('open_profile', {
+      id,
+      mode: mode ?? null,
+      urls: urls ?? null,
+    }),
+  switchProfileMode: (id: number, mode: LaunchMode) =>
+    tauriInvoke<RunningSessionView>('switch_profile_mode', { id, mode }),
+  getMemoryTelemetry: () => tauriInvoke<MemoryTelemetrySnapshot>('get_memory_telemetry'),
+  startProfileScreencast: (
+    profileId: number,
+    targetId?: string | null,
+    maxWidth = 1280,
+    maxHeight = 800,
+    quality = 72
+  ) =>
+    tauriInvoke<ScreencastSessionInfo>('start_profile_screencast', {
+      profileId,
+      targetId: targetId ?? null,
+      maxWidth,
+      maxHeight,
+      quality,
+    }),
+  stopProfileScreencast: (profileId: number) =>
+    tauriInvoke<boolean>('stop_profile_screencast', { profileId }),
+  sendScreencastInput: (profileId: number, input: ScreencastInput) =>
+    tauriInvoke<void>('send_screencast_input', { profileId, input }),
+  captureProfileScreenshot: (profileId: number, targetId?: string | null) =>
+    tauriInvoke<PageScreenshot>('capture_profile_screenshot', {
+      profileId,
+      targetId: targetId ?? null,
+    }),
   closeProfile: (id: number) => tauriInvoke<void>('close_profile', { id }),
   closeAllProfiles: () => tauriInvoke<number>('close_all_profiles'),
   focusProfile: (id: number) => tauriInvoke<boolean>('focus_profile', { id }),
@@ -596,6 +633,12 @@ export const api = {
   onProfileStatusChanged: (cb: (payload: ProfileStatusEvent) => void) =>
     tauriListen<ProfileStatusEvent>('profile-status-changed', cb),
   onTrafficBatch:(cb:(payload:ProxyTrafficEvent[])=>void)=>tauriListen<ProxyTrafficEvent[]>('proxy-traffic-batch',cb),
+  onMemoryTelemetry: (cb: (payload: MemoryTelemetrySnapshot) => void) =>
+    tauriListen<MemoryTelemetrySnapshot>('memory-telemetry', cb),
+  onScreencastFrame: (cb: (payload: ScreencastFrameEvent) => void) =>
+    tauriListen<ScreencastFrameEvent>('browser-screencast-frame', cb),
+  onScreencastEnded: (cb: (payload: { profileId: number; targetId: string }) => void) =>
+    tauriListen<{ profileId: number; targetId: string }>('browser-screencast-ended', cb),
   onProxyTraffic: (cb: (payload: ProxyTrafficEvent) => void) =>
     tauriListen<ProxyTrafficEvent>('proxy-traffic', cb),
   onProfileTabsUpdated: (cb: (payload: ProfileTabsEvent) => void) =>

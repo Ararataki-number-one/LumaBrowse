@@ -40,6 +40,9 @@ pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
     }
     // Native iconification is authoritative even if an attached debugger
     // keeps the page lifecycle visible.
+    if let Some(state) = window.try_state::<Arc<AppState>>() {
+        state.manager_hidden.store(background, Ordering::Release);
+    }
     let _ = window.emit("manager-background", background);
     let _ = window.with_webview(move |view| {
         // SAFETY: Tauri runs the closure on the controller's owning thread.
@@ -465,6 +468,12 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::profiles::batch_edit_profiles,
             commands::profiles::generate_fingerprint,
             commands::profiles::open_profile,
+            commands::profiles::switch_profile_mode,
+            commands::profiles::get_memory_telemetry,
+            commands::profiles::start_profile_screencast,
+            commands::profiles::stop_profile_screencast,
+            commands::profiles::send_screencast_input,
+            commands::profiles::capture_profile_screenshot,
             commands::profiles::close_profile,
             commands::profiles::close_all_profiles,
             commands::profiles::focus_profile,

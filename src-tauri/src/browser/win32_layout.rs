@@ -871,6 +871,248 @@ pub fn spawn_no_activate_with_env(
     })
 }
 
+/// Spawns an external browser process in `Stealth` mode:
+/// - Under `LUMA_TEST_BACKGROUND=1`, uses the isolated hidden desktop (`WinSta0\LumaBrowseBg`, 0 focus steals).
+/// - On an interactive desktop, spawns on the current desktop with `SW_SHOWNOACTIVATE` (paired with
+///   offscreen `--window-position`), allowing instant 0ms `Stealth ⇄ Visible` switching without restart.
+pub fn spawn_stealth_with_env(
+    exe: &Path,
+    args: &[String],
+    inherit_handles: bool,
+    env_overrides: &[(String, String)],
+) -> Result<BrowserProcess> {
+    if background_test_mode() {
+        return spawn_no_activate_with_env(exe, args, inherit_handles, env_overrides);
+    }
+    let mut cmdline = quote_windows_arg(&exe.to_string_lossy());
+    for a in args {
+        cmdline.push(' ');
+        cmdline.push_str(&quote_windows_arg(a));
+    }
+    let mut cmd_wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+    let app_wide: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let env_block = if env_overrides.is_empty() {
+        None
+    } else {
+        Some(build_unicode_env_block(env_overrides))
+    };
+    let flags = if env_block.is_some() {
+        CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT
+    } else {
+        CREATE_NEW_PROCESS_GROUP
+    };
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESHOWWINDOW,
+        wShowWindow: SW_SHOWNOACTIVATE.0 as u16,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            windows::core::PCWSTR(app_wide.as_ptr()),
+            Some(PWSTR(cmd_wide.as_mut_ptr())),
+            None,
+            None,
+            inherit_handles,
+            flags,
+            env_block.as_ref().map(|b| b.as_ptr().cast()),
+            None,
+            &si,
+            &mut pi,
+        )?;
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(BrowserProcess::Win32 {
+        handle: pi.hProcess.0 as isize,
+        pid: pi.dwProcessId,
+    })
+}
+
+/// Spawns a headless browser process with `CREATE_NO_WINDOW` (0 console flash, 0 focus activations).
+pub fn spawn_headless_with_env(
+    exe: &Path,
+    args: &[String],
+    inherit_handles: bool,
+    env_overrides: &[(String, String)],
+) -> Result<BrowserProcess> {
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    let mut cmdline = quote_windows_arg(&exe.to_string_lossy());
+    for a in args {
+        cmdline.push(' ');
+        cmdline.push_str(&quote_windows_arg(a));
+    }
+    let mut cmd_wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+    let app_wide: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let env_block = if env_overrides.is_empty() {
+        None
+    } else {
+        Some(build_unicode_env_block(env_overrides))
+    };
+    let flags = if env_block.is_some() {
+        CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+    } else {
+        CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    };
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESHOWWINDOW,
+        wShowWindow: SW_HIDE.0 as u16,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            windows::core::PCWSTR(app_wide.as_ptr()),
+            Some(PWSTR(cmd_wide.as_mut_ptr())),
+            None,
+            None,
+            inherit_handles,
+            flags,
+            env_block.as_ref().map(|b| b.as_ptr().cast()),
+            None,
+            &si,
+            &mut pi,
+        )?;
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(BrowserProcess::Win32 {
+        handle: pi.hProcess.0 as isize,
+        pid: pi.dwProcessId,
+    })
+}
+
+static SAVED_STEALTH_RECTS: std::sync::Mutex<std::collections::BTreeMap<u32, RECT>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Hides a running browser window off-taskbar & cloaked while keeping its Chromium compositor alive
+/// for instant 0ms `Stealth ⇄ Visible` switching and live CDP screencast observation.
+pub fn hide_process_windows_stealth(pid: u32) -> bool {
+    let windows = find_process_windows(pid);
+    if windows.is_empty() {
+        return false;
+    }
+    let mut hid = false;
+    for raw in windows {
+        let hwnd = HWND(raw as _);
+        unsafe {
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok()
+                && rect.left > OFFSCREEN / 2
+                && (rect.right - rect.left) >= 200
+                && (rect.bottom - rect.top) >= 150
+            {
+                SAVED_STEALTH_RECTS.lock().or_recover().insert(pid, rect);
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let next_style = (style & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style as isize);
+            let cloak = BOOL::from(true);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                std::ptr::from_ref(&cloak).cast(),
+                size_of::<BOOL>() as u32,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                OFFSCREEN,
+                OFFSCREEN,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            hid = true;
+        }
+    }
+    hid
+}
+
+/// Restores a Stealth-hidden browser window to the visible interactive desktop in 0ms without restart.
+pub fn show_process_windows_visible(pid: u32) -> bool {
+    let windows = find_process_windows(pid);
+    if windows.is_empty() {
+        return false;
+    }
+    let saved = SAVED_STEALTH_RECTS.lock().or_recover().remove(&pid);
+    let bg = background_test_mode();
+    let work = primary_work_area();
+    let work_w = (work.right - work.left).max(800);
+    let work_h = (work.bottom - work.top).max(600);
+
+    let mut shown = false;
+    for raw in windows {
+        let hwnd = HWND(raw as _);
+        unsafe {
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rect);
+            let cur_w = (rect.right - rect.left).clamp(640, work_w);
+            let cur_h = (rect.bottom - rect.top).clamp(480, work_h);
+            let (x, y, w, h) = if let Some(s) = saved {
+                (
+                    s.left,
+                    s.top,
+                    (s.right - s.left).max(320),
+                    (s.bottom - s.top).max(240),
+                )
+            } else if rect.left <= OFFSCREEN / 2 || rect.top <= OFFSCREEN / 2 {
+                (
+                    work.left + ((work_w - cur_w) / 2).max(0),
+                    work.top + ((work_h - cur_h) / 2).max(0),
+                    cur_w,
+                    cur_h,
+                )
+            } else {
+                (rect.left, rect.top, cur_w, cur_h)
+            };
+
+            if !bg {
+                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                let next_style =
+                    (style & !(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) | WS_EX_APPWINDOW.0;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style as isize);
+                let cloak = BOOL::from(false);
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAK,
+                    std::ptr::from_ref(&cloak).cast(),
+                    size_of::<BOOL>() as u32,
+                );
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), x, y, w, h, SWP_FRAMECHANGED);
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            } else {
+                // Keep 0 foreground activations under automated background test mode.
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            shown = true;
+        }
+    }
+    shown
+}
+
 /// Spawns an external headed Chromium/Fingerprint-Chromium process without foreground activation.
 pub fn spawn_no_activate(
     exe: &Path,

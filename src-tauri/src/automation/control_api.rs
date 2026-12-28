@@ -1,5 +1,6 @@
 //! Opt-in 127.0.0.1 Bearer-authenticated local automation HTTP API with constant-time token check
 //! and strict Host / Origin DNS-rebinding guards.
+use crate::browser::engines::LaunchMode;
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
 use serde::Deserialize;
@@ -38,7 +39,17 @@ pub enum ApiAction {
     },
     OpenProfile {
         id: u32,
+        mode: Option<LaunchMode>,
+        urls: Option<Vec<String>>,
     },
+    SwitchMode {
+        id: u32,
+        mode: LaunchMode,
+    },
+    CaptureScreenshot {
+        id: u32,
+    },
+    MemoryTelemetry,
     CloseProfile {
         id: u32,
     },
@@ -437,12 +448,28 @@ struct Swap {
     proxy: String,
 }
 
+#[derive(Deserialize, Default)]
+struct OpenBody {
+    #[serde(default)]
+    mode: Option<LaunchMode>,
+    #[serde(default)]
+    urls: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct ModeBody {
+    mode: LaunchMode,
+}
+
 fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
     use ApiAction::*;
     match (method, path) {
         ("GET", "/api/v1/health") => Ok(Health),
         ("GET", "/api/v1/profiles") => Ok(ListProfiles),
         ("GET", "/api/v1/tabs") | ("GET", "/api/tabs") => Ok(ListRunningTabs),
+        ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
+            Ok(MemoryTelemetry)
+        }
         ("GET", "/api/v1/system/integrity") | ("GET", "/api/system/integrity") => {
             Ok(SystemIntegrity)
         }
@@ -471,7 +498,23 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                 .filter(|&id| id > 0 && !number.starts_with('+'))
                 .ok_or(400u16)?;
             match (method, op) {
-                ("POST", "open") => Ok(OpenProfile { id }),
+                ("POST", "open") => {
+                    let parsed = if body.is_empty() {
+                        OpenBody::default()
+                    } else {
+                        serde_json::from_slice(body).map_err(|_| 400u16)?
+                    };
+                    Ok(OpenProfile {
+                        id,
+                        mode: parsed.mode,
+                        urls: parsed.urls,
+                    })
+                }
+                ("POST", "mode") => {
+                    let ModeBody { mode } = serde_json::from_slice(body).map_err(|_| 400u16)?;
+                    Ok(SwitchMode { id, mode })
+                }
+                ("GET", "screenshot") => Ok(CaptureScreenshot { id }),
                 ("POST", "close") => Ok(CloseProfile { id }),
                 ("POST", "clone") => Ok(CloneProfile { id }),
                 ("GET", "cdp") => Ok(GetCdp { id }),
@@ -479,7 +522,10 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                     let Swap { proxy } = serde_json::from_slice(body).map_err(|_| 400u16)?;
                     Ok(HotSwapProxy { id, proxy })
                 }
-                (_, "open" | "close" | "clone" | "cdp" | "hot-swap-proxy") => Err(405),
+                (
+                    _,
+                    "open" | "mode" | "screenshot" | "close" | "clone" | "cdp" | "hot-swap-proxy",
+                ) => Err(405),
                 _ => Err(404),
             }
         }

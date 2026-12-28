@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import type { BridgeSnapshot, CdpTarget, RunningSessionView, TotpPreview } from '../api/types';
+import type {
+  BridgeSnapshot,
+  CdpTarget,
+  MemoryTelemetrySnapshot,
+  ProfileMemoryStats,
+  RunningSessionView,
+  TotpPreview,
+} from '../api/types';
 
 export interface TelemetryState {
   trafficByProfileId: Record<number, BridgeSnapshot>;
@@ -7,10 +14,13 @@ export interface TelemetryState {
   tabsCountByProfileId: Record<number, number>;
   trafficTicksByProfileId: Record<number, number>;
   totpByAccountId: Record<string, TotpPreview>;
+  memorySnapshot: MemoryTelemetrySnapshot | null;
+  memoryByProfileId: Record<number, ProfileMemoryStats>;
 
   syncFromRunning: (running: RunningSessionView[]) => void;
   setTrafficBatch: (batch: { profileId: number; snapshot: BridgeSnapshot }[]) => void;
   setTraffic: (profileId: number, snapshot: BridgeSnapshot) => void;
+  setMemorySnapshot: (snap: MemoryTelemetrySnapshot) => void;
   setTabs: (profileId: number, tabs: CdpTarget[]) => void;
   setTabsCount: (profileId: number, count: number) => void;
   setTotpBatch: (map: Record<string, TotpPreview>) => void;
@@ -24,6 +34,8 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   tabsCountByProfileId: {},
   trafficTicksByProfileId: {},
   totpByAccountId: {},
+  memorySnapshot: null,
+  memoryByProfileId: {},
 
   syncFromRunning: (running) =>
     set((state) => {
@@ -87,6 +99,15 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
       },
     })),
 
+  setMemorySnapshot: (snap) =>
+    set(() => {
+      const memoryByProfileId: Record<number, ProfileMemoryStats> = {};
+      for (const item of snap.profiles) {
+        memoryByProfileId[item.profileId] = item;
+      }
+      return { memorySnapshot: snap, memoryByProfileId };
+    }),
+
   setTabs: (profileId, tabs) =>
     set((state) => ({
       tabsByProfileId: {
@@ -123,15 +144,18 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
       const nextTabs = { ...state.tabsByProfileId };
       const nextTabsCount = { ...state.tabsCountByProfileId };
       const nextTicks = { ...state.trafficTicksByProfileId };
+      const nextMem = { ...state.memoryByProfileId };
       delete nextTraffic[profileId];
       delete nextTabs[profileId];
       delete nextTabsCount[profileId];
       delete nextTicks[profileId];
+      delete nextMem[profileId];
       return {
         trafficByProfileId: nextTraffic,
         tabsByProfileId: nextTabs,
         tabsCountByProfileId: nextTabsCount,
         trafficTicksByProfileId: nextTicks,
+        memoryByProfileId: nextMem,
       };
     }),
 }));

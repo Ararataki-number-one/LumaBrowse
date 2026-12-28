@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { api, isTauriRuntime } from '../../api/client';
-import type { LayoutMode, ProfileView } from '../../api/types';
+import type { LaunchMode, LayoutMode, ProfileView } from '../../api/types';
 import { useAppStore } from '../../store/useAppStore';
 import { useBatchTaskStore } from '../../store/useBatchTaskStore';
 import { useSyncUpdaterStore } from '../../store/useSyncUpdaterStore';
@@ -54,9 +54,19 @@ export function useWindowActions(
   const handleOpenOrFocus = useCallback(
     async (p: ProfileView) => {
       try {
-        if (runningMap.has(p.id)) {
-          await api.focusProfile(p.id);
-          toast.success(`已前置定位窗口「${p.config.name}」`);
+        const sess = runningMap.get(p.id);
+        if (sess) {
+          if (sess.launchMode === 'headless' || sess.launchMode === 'stealth') {
+            if (sess.cdpPort) {
+              useAppStore.getState().setObserverProfileId(p.id);
+            } else {
+              await api.switchProfileMode(p.id, 'visible');
+              toast.success(`已将窗口「${p.config.name}」切换为可见桌面窗口`);
+            }
+          } else {
+            await api.focusProfile(p.id);
+            toast.success(`已前置定位窗口「${p.config.name}」`);
+          }
         } else {
           await api.openProfile(p.id);
           toast.success(`正在启动独立内核窗口「${p.config.name}」`);
@@ -67,6 +77,32 @@ export function useWindowActions(
     },
     [runningMap]
   );
+
+  const handleOpenWithMode = useCallback(async (p: ProfileView, mode: LaunchMode) => {
+    try {
+      await api.openProfile(p.id, mode);
+      const label =
+        mode === 'headless' ? 'AI 无头后台' : mode === 'stealth' ? '隐形后台' : '可见窗口';
+      toast.success(`已以「${label}」启动「${p.config.name}」`);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }, []);
+
+  const handleSwitchMode = useCallback(async (p: ProfileView, mode: LaunchMode) => {
+    try {
+      await api.switchProfileMode(p.id, mode);
+      const label =
+        mode === 'visible' ? '可见桌面窗口' : mode === 'headless' ? 'AI 无头后台' : '隐形后台';
+      toast.success(`已将「${p.config.name}」切换为${label}`);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }, []);
+
+  const handleObserveAi = useCallback((p: ProfileView) => {
+    useAppStore.getState().setObserverProfileId(p.id);
+  }, []);
 
   const handleCloseProfile = useCallback(async (p: ProfileView) => {
     await api.closeProfile(p.id);
@@ -509,6 +545,9 @@ export function useWindowActions(
 
   return {
     handleOpenOrFocus,
+    handleOpenWithMode,
+    handleSwitchMode,
+    handleObserveAi,
     handleCloseProfile,
     handleRestoreSingleProfile,
     handleInspectTab,

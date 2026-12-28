@@ -6,5 +6,7 @@ pub mod engine_manager;
 pub mod engines;
 pub mod fingerprint;
 pub mod fingerprint_script;
+pub mod memory;
 pub(crate) mod navigation_service;
+pub mod screencast;
 pub mod win32_layout;

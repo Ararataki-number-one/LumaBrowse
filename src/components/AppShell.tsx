@@ -1,20 +1,14 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
+  Activity,
   Bell,
-  Blocks,
-  Check,
   ChevronDown,
   ChevronRight,
-  Cloud,
   Copy,
   Cpu,
   Database,
-  Film,
   FolderKanban,
-  FolderOpen,
   Globe,
-  HardDrive,
   KeyRound,
   Keyboard,
   LayoutDashboard,
@@ -32,24 +26,81 @@ import {
   Smartphone,
   Square,
   Terminal,
-  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { ThemeMode } from '../api/types';
 import { useAppStore, type NavPage, type WorkbenchView } from '../store/useAppStore';
 import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
+import { useTelemetryStore } from '../store/useTelemetryStore';
 import { useWorkbenchStore } from '../store/useWorkbenchStore';
 import { useWorkbenchCanvasStore } from '../store/useWorkbenchCanvasStore';
-import { formatDisplayPath } from '../utils/pathDisplay';
+import { formatBytes } from '../theme/tokens';
 import { cn } from '../lib/cn';
 import { isEditableElement, matchesShortcut, resolveShortcuts } from '../utils/shortcuts';
 import { BrandLogo } from './BrandLogo';
-import { Popover, Separator, Switch, Tooltip, toast } from './ui';
+import { Popover, Tooltip, toast } from './ui';
 
 const RunningQuickControl = lazy(() =>
   import('./RunningQuickControl').then((m) => ({ default: m.RunningQuickControl }))
 );
+const AppearancePopover = lazy(() =>
+  import('./AppearancePopover').then((m) => ({ default: m.AppearancePopover }))
+);
+const MemoryMonitorPopover = lazy(() =>
+  import('./MemoryMonitorPopover').then((m) => ({ default: m.MemoryMonitorPopover }))
+);
+const WorkbenchSidebar = lazy(() =>
+  import('./WorkbenchSidebar').then((m) => ({ default: m.WorkbenchSidebar }))
+);
+
+const TopbarMemoryPill: React.FC<{ runningCount: number }> = React.memo(({ runningCount }) => {
+  const [open, setOpen] = useState(false);
+  const totalBytes = useTelemetryStore((s) =>
+    runningCount > 0
+      ? s.memorySnapshot?.totalBrowsersPrivateBytes ?? 0
+      : s.memorySnapshot?.managerPrivateBytes ?? 0
+  );
+  const sysPct = useTelemetryStore((s) => s.memorySnapshot?.systemUsedPercent ?? 0);
+  const label =
+    totalBytes > 0
+      ? runningCount > 0
+        ? `内存 ${formatBytes(totalBytes)}`
+        : `主控 ${formatBytes(totalBytes)}`
+      : '内存监控';
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      align="end"
+      side="bottom"
+      className="p-0 overflow-hidden"
+      trigger={
+        <button
+          type="button"
+          data-testid="topbar-memory-pill"
+          aria-label="实时浏览器内存监控"
+          className={cn(
+            'inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition-all cursor-pointer tabular-nums',
+            sysPct >= 85
+              ? 'bg-danger-soft border-danger/30 text-danger'
+              : runningCount > 0
+                ? 'bg-accent-soft border-accent/25 text-accent hover:brightness-95'
+                : 'bg-canvas/85 border-hairline text-ink-secondary hover:border-strong hover:text-ink'
+          )}
+        >
+          <Activity size={12.5} className="shrink-0" />
+          <span>{label}</span>
+        </button>
+      }
+      content={
+        <Suspense fallback={null}>
+          <MemoryMonitorPopover onDismiss={() => setOpen(false)} />
+        </Suspense>
+      }
+    />
+  );
+});
 
 const PAGE_TITLES: Record<NavPage, string> = {
   windows: '浏览器窗口',
@@ -99,54 +150,10 @@ interface NavItemDef {
   statusDotTestId?: string;
 }
 
-const THEME_SWATCHES: Array<{
-  mode: ThemeMode;
-  label: string;
-  desc: string;
-  shellBg: string;
-  canvasBg: string;
-  accentBg: string;
-}> = [
-  {
-    mode: 'light',
-    label: '纯净浅色',
-    desc: '云母浅灰 + 纯白画布',
-    shellBg: '#ECEFF3',
-    canvasBg: '#FFFFFF',
-    accentBg: '#2563EB',
-  },
-  {
-    mode: 'dark',
-    label: '曜石深色',
-    desc: '深邃曜石 + 折射高光',
-    shellBg: '#090B10',
-    canvasBg: '#121620',
-    accentBg: '#60A5FA',
-  },
-  {
-    mode: 'warm',
-    label: '暖砂纸感',
-    desc: '温润米瓷 + 暖铜点缀',
-    shellBg: '#EAE2D3',
-    canvasBg: '#FBF8F2',
-    accentBg: '#B45309',
-  },
-  {
-    mode: 'system',
-    label: '跟随系统',
-    desc: '自动匹配 Windows 明暗',
-    shellBg: 'linear-gradient(135deg, #ECEFF3 50%, #090B10 50%)',
-    canvasBg: 'linear-gradient(135deg, #FFFFFF 50%, #121620 50%)',
-    accentBg: '#64748B',
-  },
-];
-
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [quickRunOpen, setQuickRunOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [sysGroupOpen, setSysGroupOpen] = useState<boolean>(loadSidebarSysOpen);
-  const [creatingBoard, setCreatingBoard] = useState(false);
-  const [newBoardName, setNewBoardName] = useState('');
 
   const space = useAppStore((s) => s.space);
   const workbenchView = useAppStore((s) => s.workbenchView);
@@ -191,13 +198,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const setThemeMode = useAppStore((s) => s.setThemeMode);
   const setReduceTransparency = useAppStore((s) => s.setReduceTransparency);
 
-  const transferCount = useWorkbenchStore((s) => s.overview?.transfers.length ?? 0);
-  const pluginCount = useWorkbenchStore((s) => s.overview?.plugins.length);
-  const downloadDir = useWorkbenchStore((s) => s.overview?.downloadDir);
   const wbLayout = useWorkbenchCanvasStore((s) => s.layout);
-  const setActiveBoard = useWorkbenchCanvasStore((s) => s.setActiveBoard);
-  const createBoard = useWorkbenchCanvasStore((s) => s.createBoard);
-  const deleteBoard = useWorkbenchCanvasStore((s) => s.deleteBoard);
 
   const activeTransfersCount = useWorkbenchStore(
     (s) =>
@@ -504,128 +505,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           : '创建浏览器窗口'
         : PAGE_TITLES[page];
 
-  const wbModuleNav: Array<{
-    key: WorkbenchView;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-    badgeActive?: boolean;
-  }> = [
-    {
-      key: 'video-downloader',
-      label: '视频下载',
-      icon: <Film size={15} strokeWidth={1.75} />,
-    },
-    {
-      key: 'cloud-drive',
-      label: '网盘下载',
-      icon: <Cloud size={15} strokeWidth={1.75} />,
-    },
-    {
-      key: 'transfers',
-      label: '传输队列',
-      icon: <HardDrive size={15} strokeWidth={1.75} />,
-      badge:
-        activeTransfersCount > 0
-          ? activeTransfersCount
-          : (transferCount || 0) > 0
-            ? transferCount
-            : undefined,
-      badgeActive: activeTransfersCount > 0,
-    },
-    {
-      key: 'plugins',
-      label: '插件与模块',
-      icon: <Blocks size={15} strokeWidth={1.75} />,
-      badge: pluginCount,
-    },
-  ];
-
-  const handleConfirmNewBoard = () => {
-    const clean = newBoardName.trim();
-    if (!clean) {
-      setCreatingBoard(false);
-      return;
-    }
-    const created = createBoard(clean);
-    setWorkbenchView('canvas');
-    setNewBoardName('');
-    setCreatingBoard(false);
-    toast.success(`已创建工作台画布「${created.name}」`);
-  };
-
   const appearanceContent = (
-    <div data-testid="appearance-popover" className="w-[264px] flex flex-col gap-3">
-      <div>
-        <div className="text-[12px] font-semibold text-ink">界面主题</div>
-        <div className="text-[11px] text-ink-muted mt-0.5">
-          基于 OKLCH 感知色域与 Win11 Mica Alt 云母材质
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-1.5">
-        {THEME_SWATCHES.map((sw) => {
-          const active = themePref === sw.mode;
-          return (
-            <button
-              key={sw.mode}
-              type="button"
-              data-testid={`theme-opt-${sw.mode}`}
-              onClick={() => void setThemeMode(sw.mode)}
-              className={cn(
-                'flex flex-col gap-1.5 rounded-[9px] border p-2 text-left transition-all cursor-pointer',
-                active
-                  ? 'border-accent bg-accent-soft/60'
-                  : 'border-hairline bg-subtle/60 hover:border-strong hover:bg-hover/60'
-              )}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <div
-                  className="flex h-5 w-9 overflow-hidden rounded-[5px] border border-strong/40"
-                  style={{ background: sw.shellBg }}
-                >
-                  <div className="w-2.5 h-full" />
-                  <div
-                    className="flex-1 mt-1 rounded-tl-[3px] relative"
-                    style={{ background: sw.canvasBg }}
-                  >
-                    <span
-                      className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full"
-                      style={{ background: sw.accentBg }}
-                    />
-                  </div>
-                </div>
-                {active && <Check className="h-3.5 w-3.5 text-accent shrink-0" />}
-              </div>
-              <div>
-                <div className="text-[12px] font-semibold text-ink leading-tight">{sw.label}</div>
-                <div className="text-[10.5px] text-ink-muted leading-tight mt-0.5 truncate">
-                  {sw.desc}
-                </div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      <Separator />
-
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[12px] font-medium text-ink">降低透明度（实色表面）</div>
-          <div className="text-[11px] text-ink-muted leading-snug mt-0.5">
-            关闭 Mica Alt 透明与毛玻璃，提升低光对比度
-          </div>
-        </div>
-        <Switch
-          size="sm"
-          aria-label="降低透明度"
-          data-testid="toggle-reduce-transparency"
-          checked={reduceTransparency}
-          onCheckedChange={(v) => void setReduceTransparency(v)}
-        />
-      </div>
-    </div>
+    <Suspense fallback={null}>
+      <AppearancePopover
+        themePref={themePref}
+        reduceTransparency={reduceTransparency}
+        onSelectTheme={(mode) => void setThemeMode(mode)}
+        onToggleReduceTransparency={(v) => void setReduceTransparency(v)}
+      />
+    </Suspense>
   );
 
   return (
@@ -833,229 +721,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             )}
           </>
         ) : (
-          <>
-            {/* Independent Personal Workbench Sidebar (single active highlight, zero duplicate primary CTA) */}
-            <nav
-              aria-label="工作台导航"
-              className={cn(
-                'flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5 pt-0.5',
-                sidebarCollapsed ? 'px-2' : 'px-2.5'
-              )}
-            >
-              {sidebarCollapsed && (
-                <Tooltip content="桌面画布" side="right">
-                  <button
-                    type="button"
-                    data-wb-nav="canvas"
-                    aria-label="桌面画布"
-                    onClick={() => setWorkbenchView('canvas')}
-                    className={cn(
-                      'flex h-9 w-full items-center justify-center rounded-[8px] transition-colors cursor-pointer',
-                      workbenchView === 'canvas'
-                        ? 'bg-canvas text-accent shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
-                        : 'text-ink-muted border border-transparent hover:bg-hover/70 hover:text-ink'
-                    )}
-                  >
-                    <LayoutDashboard size={15} strokeWidth={1.75} />
-                  </button>
-                </Tooltip>
-              )}
-              {/* Multi-Board Switcher */}
-              {!sidebarCollapsed && (
-                <div className="flex flex-col gap-0.5 pb-1">
-                  <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted">
-                    <span>我的画布桌面</span>
-                    <button
-                      type="button"
-                      data-testid="wb-new-board-btn"
-                      aria-label="新建画布"
-                      onClick={() => setCreatingBoard((v) => !v)}
-                      className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
-                    >
-                      <Plus size={12.5} />
-                    </button>
-                  </div>
-
-                  {creatingBoard && (
-                    <div className="px-1 pb-1 flex items-center gap-1">
-                      <input
-                        type="text"
-                        autoFocus
-                        data-testid="wb-new-board-input"
-                        placeholder="画布名称..."
-                        value={newBoardName}
-                        onChange={(e) => setNewBoardName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleConfirmNewBoard();
-                          if (e.key === 'Escape') {
-                            setCreatingBoard(false);
-                            setNewBoardName('');
-                          }
-                        }}
-                        className="h-7 flex-1 min-w-0 rounded-[7px] border border-accent bg-canvas px-2 text-[12px] text-ink outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleConfirmNewBoard}
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-accent text-accent-fg cursor-pointer"
-                      >
-                        <Check size={13} />
-                      </button>
-                    </div>
-                  )}
-
-                  {wbLayout.boards.map((board) => {
-                    const active = workbenchView === 'canvas' && wbLayout.activeBoardId === board.id;
-                    return (
-                      <div
-                        key={board.id}
-                        className={cn(
-                          'group relative flex items-center gap-1 rounded-[8px] pr-1 transition-colors',
-                          active
-                            ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
-                            : 'text-ink-secondary border border-transparent hover:bg-hover/70 hover:text-ink'
-                        )}
-                      >
-                        {active && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
-                          />
-                        )}
-                        <button
-                          type="button"
-                          data-testid={`sidebar-board-${board.id}`}
-                          onClick={() => {
-                            setActiveBoard(board.id);
-                            setWorkbenchView('canvas');
-                          }}
-                          className="flex h-8 flex-1 min-w-0 items-center gap-2 px-2.5 text-[12.5px] font-medium cursor-pointer"
-                        >
-                          <LayoutDashboard
-                            size={14}
-                            className={active ? 'text-accent shrink-0' : 'text-ink-muted shrink-0'}
-                          />
-                          <span className="flex-1 truncate text-left">{board.name}</span>
-                          <span className="tabular-nums rounded-[5px] bg-subtle px-1.5 py-[1px] text-[10.5px] font-semibold text-ink-muted">
-                            {board.widgets.length}
-                          </span>
-                        </button>
-                        {wbLayout.boards.length > 1 && (
-                          <button
-                            type="button"
-                            aria-label={`删除画布${board.name}`}
-                            onClick={() => {
-                              deleteBoard(board.id);
-                              toast.info(`已删除画布「${board.name}」`);
-                            }}
-                            className="hidden group-hover:inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
-                          >
-                            <Trash2 size={11.5} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  <div className="my-2 mx-1 h-px bg-hairline" />
-                  <div className="px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-muted">
-                    独立专业模块
-                  </div>
-                </div>
-              )}
-
-              {/* Workbench Standalone Module Links */}
-              {wbModuleNav.map((item) => {
-                const active = workbenchView === item.key;
-                const btn = (
-                  <button
-                    key={item.key}
-                    type="button"
-                    data-wb-nav={item.key}
-                    aria-label={item.label}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => setWorkbenchView(item.key)}
-                    className={cn(
-                      'group relative flex w-full items-center gap-2.5 rounded-[8px] text-[12.5px] font-medium',
-                      'transition-[background-color,color] duration-140 ease-[var(--luma-ease)] cursor-pointer select-none',
-                      sidebarCollapsed ? 'h-9 justify-center px-0' : 'h-8 px-2.5',
-                      active
-                        ? 'bg-canvas text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-hairline'
-                        : 'text-ink-secondary border border-transparent hover:bg-hover/70 hover:text-ink'
-                    )}
-                  >
-                    {active && !sidebarCollapsed && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
-                      />
-                    )}
-                    <span
-                      className={cn(
-                        'inline-flex shrink-0 items-center transition-colors',
-                        active ? 'text-accent' : 'text-ink-muted group-hover:text-ink-secondary'
-                      )}
-                    >
-                      {item.icon}
-                    </span>
-                    {!sidebarCollapsed && (
-                      <>
-                        <span className="flex-1 truncate text-left">{item.label}</span>
-                        {item.badge !== undefined && (
-                          <span
-                            className={cn(
-                              'tabular-nums rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-semibold',
-                              item.badgeActive
-                                ? 'bg-accent-soft text-accent'
-                                : 'bg-subtle text-ink-muted'
-                            )}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </button>
-                );
-                return sidebarCollapsed ? (
-                  <Tooltip key={item.key} content={item.label} side="right">
-                    {btn}
-                  </Tooltip>
-                ) : (
-                  btn
-                );
-              })}
-            </nav>
-
-            {/* Workbench Sidebar Footer */}
-            {!sidebarCollapsed && (
-              <div className="shrink-0 py-2.5 px-2.5 flex flex-col gap-1.5">
-                <div className="rounded-[10px] bg-canvas/80 border border-hairline px-2.5 py-2 flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
-                      <FolderOpen size={12} className="text-accent shrink-0" />
-                      <span>默认保存目录</span>
-                    </span>
-                    <span className="tabular-nums text-ink-muted font-mono text-[10.5px]">
-                      v{version}
-                    </span>
-                  </div>
-                  <div className="truncate text-[11px] font-mono text-ink-muted">
-                    {formatDisplayPath(downloadDir)}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  data-testid="wb-back-to-browser-btn"
-                  onClick={() => setSpace('browser')}
-                  className="flex h-7 w-full items-center justify-center gap-1.5 rounded-[8px] border border-hairline bg-subtle/60 text-[11.5px] font-medium text-ink-secondary hover:border-strong hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
-                >
-                  <ArrowLeft size={12.5} />
-                  <span>切回浏览器空间</span>
-                </button>
-              </div>
-            )}
-          </>
+          <Suspense fallback={null}>
+            <WorkbenchSidebar
+              sidebarCollapsed={sidebarCollapsed}
+              workbenchView={workbenchView}
+              version={version}
+              setWorkbenchView={setWorkbenchView}
+              setSpace={setSpace}
+            />
+          </Suspense>
         )}
       </aside>
 
@@ -1102,6 +776,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 <span>{activeTransfersCount} 下载中</span>
               </button>
             )}
+
+            {space === 'browser' && <TopbarMemoryPill runningCount={runningCount} />}
 
             {space === 'browser' && runningCount > 0 && (
               <Popover

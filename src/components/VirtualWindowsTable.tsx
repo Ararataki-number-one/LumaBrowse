@@ -308,6 +308,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             profile={p}
             isTrash={isTrash}
             isRunning={running}
+            launchMode={session?.launchMode}
             lightweight
             onOpenOrFocus={onOpenOrFocus}
             onCloseProfile={onCloseProfile}
@@ -362,6 +363,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
                   screenWidth={fp.screenWidth}
                   screenHeight={fp.screenHeight}
                   isRunning={running}
+                  launchMode={session?.launchMode}
                   initialTabsCount={session?.tabsCount ?? 1}
                   initialBridge={session?.bridge ?? null}
                   detectedEngines={detectedEngines}

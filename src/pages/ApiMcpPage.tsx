@@ -8,12 +8,31 @@ const ENDPOINTS = [
   { method: 'GET', path: '/api/v1/health', desc: '检查本地 Control API 存活与版本状态' },
   { method: 'GET', path: '/api/v1/profiles', desc: '获取全部浏览器窗口列表（已自动脱敏代理凭据）' },
   { method: 'POST', path: '/api/v1/profiles', desc: '快速创建新的指纹隔离浏览器窗口' },
-  { method: 'POST', path: '/api/v1/profiles/:id/open', desc: '启动指定指纹隔离窗口并返回 PID 与 CDP 端口' },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/open',
+    desc: '启动隔离窗口（可选 JSON {"mode":"headless"|"stealth"|"visible","urls":[...]}）',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/mode',
+    desc: '无缝切换运行模式（{"mode":"visible"|"headless"|"stealth"}），支持人工观察/接管 AI',
+  },
+  {
+    method: 'GET',
+    path: '/api/v1/profiles/:id/screenshot',
+    desc: '截取运行中窗口（含 AI 无头后台）当前页面的实时 JPEG 画面',
+  },
   { method: 'POST', path: '/api/v1/profiles/:id/close', desc: '安全关闭运行中的浏览器窗口' },
   { method: 'POST', path: '/api/v1/profiles/:id/clone', desc: '克隆指定窗口并生成全新噪声指纹' },
   { method: 'GET', path: '/api/v1/profiles/:id/cdp', desc: '获取运行中窗口本机 CDP WebSocket 调试地址' },
   { method: 'POST', path: '/api/v1/profiles/:id/hot-swap-proxy', desc: '运行中零重启热切代理线路或切为直连' },
   { method: 'GET', path: '/api/v1/tabs', desc: '聚合列出全部运行中隔离窗口的实时打开标签页（兼容 /api/tabs）' },
+  {
+    method: 'GET',
+    path: '/api/v1/telemetry/memory',
+    desc: '实时读取系统、主控台及每个运行中隔离浏览器完整进程树的内存占用',
+  },
   { method: 'GET', path: '/api/v1/system/integrity', desc: '实时核验 redb 事务库与 DPAPI 密文完整性（兼容 /api/system/integrity，零明文）' },
 ];
 

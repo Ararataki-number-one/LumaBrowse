@@ -8,7 +8,9 @@ import {
   Globe,
   Info,
   KeyRound,
+  Layers,
   Play,
+  Radar,
   RotateCcw,
   Send,
   Smartphone,
@@ -73,6 +75,9 @@ export function useWindowMenu(
   }: ReturnType<typeof useWindowFilters>,
   {
     handleOpenOrFocus,
+    handleOpenWithMode,
+    handleSwitchMode,
+    handleObserveAi,
     handleRestoreSingleProfile,
     handleCopySanitized,
     handleTogglePhoneSync,
@@ -112,12 +117,62 @@ export function useWindowMenu(
     const items: ContextActionItem[] = [
       {
         key: 'open',
-        label: isRunning ? '前置聚焦该窗口' : '打开浏览器窗口',
+        label: isRunning
+          ? session?.launchMode === 'headless' || session?.launchMode === 'stealth'
+            ? '实时观察 AI 进度'
+            : '前置聚焦该窗口'
+          : '打开浏览器窗口',
         icon: <Play size={13.5} />,
         run: () => handleOpenOrFocus(p),
       },
     ];
-    if (isRunning) {
+    if (!isRunning) {
+      items.push(
+        {
+          key: 'open-headless',
+          label: '以 AI 无头后台启动',
+          icon: <Radar size={13.5} />,
+          run: () => handleOpenWithMode(p, 'headless'),
+        },
+        {
+          key: 'open-stealth',
+          label: '以隐形后台启动（0ms 切可见）',
+          icon: <Layers size={13.5} />,
+          run: () => handleOpenWithMode(p, 'stealth'),
+        }
+      );
+    } else {
+      if (session?.cdpPort && session.launchMode === 'visible') {
+        items.push({
+          key: 'observe-ai',
+          label: '实时观察画面（CDP 流）',
+          icon: <Radar size={13.5} />,
+          run: () => handleObserveAi(p),
+        });
+      }
+      if (session?.launchMode === 'headless' || session?.launchMode === 'stealth') {
+        items.push({
+          key: 'switch-visible',
+          label: session.launchMode === 'stealth' ? '0ms 切换为可见窗口' : '切换为可见桌面窗口',
+          icon: <Layers size={13.5} />,
+          run: () => handleSwitchMode(p, 'visible'),
+        });
+      } else {
+        items.push(
+          {
+            key: 'switch-stealth',
+            label: '0ms 收起至隐形后台',
+            icon: <Layers size={13.5} />,
+            run: () => handleSwitchMode(p, 'stealth'),
+          },
+          {
+            key: 'switch-headless',
+            label: '切回 AI 无头后台',
+            icon: <Radar size={13.5} />,
+            run: () => handleSwitchMode(p, 'headless'),
+          }
+        );
+      }
       items.push({
         key: 'close',
         label: '关闭运行窗口',
@@ -273,7 +328,10 @@ export function useWindowMenu(
     handleCopySanitized,
     handleExportProfileBackup,
     handleHandoffToPhone,
+    handleObserveAi,
     handleOpenOrFocus,
+    handleOpenWithMode,
+    handleSwitchMode,
     handleTogglePhoneSync,
     lookupRoute,
     openEditProfile,

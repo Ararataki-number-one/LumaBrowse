@@ -166,7 +166,48 @@ fn list_tools(dir: &Path) -> Vec<Value> {
         .is_ok()
     {
         tools.extend([
-            tool_schema("open_profile", "打开指定窗口", true, false, false),
+            json!({
+                "name": "open_profile",
+                "description": "打开指定窗口（可选 mode: visible | headless | stealth，支持 AI 无头后台与隐形后台）",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "mode": {"type": "string", "enum": ["visible", "headless", "stealth"]}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            json!({
+                "name": "switch_profile_mode",
+                "description": "无缝切换运行中窗口的显示模式（headless ⇄ visible ⇄ stealth），方便人工观察或接管 AI 进度",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "mode": {"type": "string", "enum": ["visible", "headless", "stealth"]}
+                    },
+                    "required": ["id", "mode"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            tool_schema(
+                "get_memory_telemetry",
+                "实时读取主控台、系统内存及每个运行中隔离浏览器进程树的内存占用",
+                false,
+                false,
+                true,
+            ),
+            tool_schema(
+                "capture_profile_screenshot",
+                "截取运行中窗口（含无头后台）当前页面的 JPEG 截图",
+                true,
+                false,
+                true,
+            ),
             tool_schema("close_profile", "关闭指定窗口", true, false, false),
             tool_schema(
                 "hot_swap_proxy",
@@ -220,15 +261,41 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
             })
         }
         "list_running_tabs" => Control::load(dir).and_then(|api| api.request("GET", "tabs", "")),
+        "get_memory_telemetry" => {
+            Control::load(dir).and_then(|api| api.request("GET", "telemetry/memory", ""))
+        }
         "check_system_integrity" => {
             Control::load(dir).and_then(|api| api.request("GET", "system/integrity", ""))
         }
-        "open_profile" | "close_profile" | "clone_profile" | "get_cdp_endpoint"
+        "open_profile"
+        | "switch_profile_mode"
+        | "capture_profile_screenshot"
+        | "close_profile"
+        | "clone_profile"
+        | "get_cdp_endpoint"
         | "hot_swap_proxy" => {
             let id = id_val().ok_or("Invalid profile id")?;
             let api = Control::load(dir).map_err(|_| "Control API unavailable")?;
             match name {
-                "open_profile" => api.request("POST", &format!("profiles/{id}/open"), ""),
+                "open_profile" => {
+                    let body = if let Some(m) = args["mode"].as_str() {
+                        json!({"mode": m}).to_string()
+                    } else {
+                        String::new()
+                    };
+                    api.request("POST", &format!("profiles/{id}/open"), &body)
+                }
+                "switch_profile_mode" => {
+                    let m = args["mode"].as_str().ok_or("Invalid mode")?;
+                    api.request(
+                        "POST",
+                        &format!("profiles/{id}/mode"),
+                        &json!({"mode": m}).to_string(),
+                    )
+                }
+                "capture_profile_screenshot" => {
+                    api.request("GET", &format!("profiles/{id}/screenshot"), "")
+                }
                 "close_profile" => api.request("POST", &format!("profiles/{id}/close"), ""),
                 "clone_profile" => api.request("POST", &format!("profiles/{id}/clone"), ""),
                 "get_cdp_endpoint" => api.request("GET", &format!("profiles/{id}/cdp"), ""),
@@ -333,8 +400,57 @@ fn main() {
     let res = match mode.as_str() {
         "profiles" | "windows" | "projects" | "status" | "summary" => query_snapshot(&dir, &mode),
         "tabs" => Control::load(&dir).and_then(|c| c.request("GET", "tabs", "")),
+        "memory" => Control::load(&dir).and_then(|c| c.request("GET", "telemetry/memory", "")),
         "integrity" => Control::load(&dir).and_then(|c| c.request("GET", "system/integrity", "")),
-        "open" | "close" | "clone" | "cdp" => {
+        "open" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let launch_mode = rest.get(1).and_then(|flag| match flag.as_str() {
+                "--headless" | "headless" => Some("headless"),
+                "--stealth" | "stealth" => Some("stealth"),
+                "--visible" | "visible" => Some("visible"),
+                _ => None,
+            });
+            let body = launch_mode
+                .map(|m| json!({"mode": m}).to_string())
+                .unwrap_or_default();
+            Control::load(&dir)
+                .and_then(|c| c.request("POST", &format!("profiles/{id}/open"), &body))
+        }
+        "mode" => {
+            if rest.len() != 2 {
+                usage();
+            }
+            let id = rest[0]
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let target = match rest[1].as_str() {
+                "visible" | "headless" | "stealth" => rest[1].as_str(),
+                _ => usage(),
+            };
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/mode"),
+                    &json!({"mode": target}).to_string(),
+                )
+            })
+        }
+        "screenshot" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir)
+                .and_then(|c| c.request("GET", &format!("profiles/{id}/screenshot"), ""))
+        }
+        "close" | "clone" | "cdp" => {
             let id = rest
                 .first()
                 .and_then(|s| s.parse::<u32>().ok())
@@ -379,7 +495,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | integrity) | mcp | (open | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

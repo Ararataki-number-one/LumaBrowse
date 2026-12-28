@@ -170,6 +170,7 @@ export interface AppStoreState {
   selectedProfileIds: number[];
   inspectorProfileId: number | null;
   inspectorTab: string;
+  observerProfileId: number | null;
   quickCreateOpen: boolean;
   commandPaletteOpen: boolean;
   activityDrawerOpen: boolean;
@@ -199,6 +200,7 @@ export interface AppStoreState {
   openQuickCreate: () => void;
   setSelectedProfileIds: (ids: number[]) => void;
   setInspectorProfileId: (id: number | null, tab?: string) => void;
+  setObserverProfileId: (id: number | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setActivityDrawerOpen: (open: boolean) => void;
   setShortcutsHelpOpen: (open: boolean) => void;
@@ -248,6 +250,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectedProfileIds: [],
   inspectorProfileId: null,
   inspectorTab: 'overview',
+  observerProfileId: null,
   quickCreateOpen: false,
   commandPaletteOpen: false,
   activityDrawerOpen: false,
@@ -336,6 +339,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   tabsCount: ev.tabsCount ?? existing?.tabsCount ?? 1,
                   startedAt: existing?.startedAt ?? Math.floor(Date.now() / 1000),
                   launchMs: ev.launchMs ?? existing?.launchMs ?? null,
+                  launchMode: ev.launchMode ?? existing?.launchMode ?? 'visible',
                 },
               ]
             : prev;
@@ -361,6 +365,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }),
       // High-frequency 1 Hz telemetry updates go exclusively to useTelemetryStore (zero main store / table re-renders!)
       api.onTrafficBatch((batch) => useTelemetryStore.getState().setTrafficBatch(batch)),
+      api.onMemoryTelemetry((snap) => useTelemetryStore.getState().setMemorySnapshot(snap)),
       api.onProxyTraffic((ev) => {
         useTelemetryStore.getState().setTraffic(ev.profileId, ev.snapshot);
       }),
@@ -556,6 +561,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       inspectorProfileId: id,
       inspectorTab: id === null ? 'overview' : tab ?? state.inspectorTab ?? 'overview',
     })),
+
+  setObserverProfileId: (observerProfileId) => set({ observerProfileId }),
 
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 

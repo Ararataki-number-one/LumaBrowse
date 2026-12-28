@@ -7,7 +7,7 @@ use crate::browser::win32_layout::{self, BrowserProcess};
 use crate::core::model::{Profile, normalize_runtime};
 use crate::core::vault::Result;
 use crate::network::address::valid;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -16,6 +16,33 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchMode {
+    #[default]
+    Visible,
+    Headless,
+    Stealth,
+}
+
+impl LaunchMode {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "headless" | "ai" | "background" => Self::Headless,
+            "stealth" | "hidden" => Self::Stealth,
+            _ => Self::Visible,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Visible => "visible",
+            Self::Headless => "headless",
+            Self::Stealth => "stealth",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
@@ -617,6 +644,7 @@ pub struct LaunchSpec {
     pub extensions: Vec<String>,
     pub urls: Vec<String>,
     pub background: bool,
+    pub launch_mode: LaunchMode,
     pub dark: bool,
 }
 
@@ -799,9 +827,31 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
     if let Some(port) = spec.cdp_port {
         args.push(format!("--remote-debugging-port={port}"));
     }
-    if spec.background {
-        // Real headed pipeline on dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`) — no --headless=new!
-        args.push("--window-position=0,0".into());
+    match spec.launch_mode {
+        LaunchMode::Headless => {
+            args.push("--headless=new".into());
+            args.push("--disable-backgrounding-occluded-windows".into());
+            args.push("--disable-renderer-backgrounding".into());
+        }
+        LaunchMode::Stealth => {
+            args.push("--disable-backgrounding-occluded-windows".into());
+            args.push("--disable-renderer-backgrounding".into());
+            if spec.background {
+                args.push("--window-position=0,0".into());
+            } else {
+                args.push(format!(
+                    "--window-position={},{}",
+                    win32_layout::OFFSCREEN,
+                    win32_layout::OFFSCREEN
+                ));
+            }
+        }
+        LaunchMode::Visible => {
+            if spec.background {
+                // Real headed pipeline on dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`) — no --headless=new!
+                args.push("--window-position=0,0".into());
+            }
+        }
     }
     Ok(args)
 }
@@ -852,6 +902,9 @@ pub fn prepare_camoucat_profile(profile: &Profile, spec: &LaunchSpec) -> Result<
         "-profile".into(),
         spec.directory()?.into(),
     ];
+    if spec.launch_mode == LaunchMode::Headless {
+        args.push("-headless".into());
+    }
     spec.append_urls(&mut args)?;
     let fp = &profile.config.fingerprint;
     let mut prefs = if let Some(port) = spec.bridge_port()? {
@@ -961,6 +1014,7 @@ fn chrome_with_pipe(
     extensions: Vec<String>,
     urls: Vec<String>,
     background: bool,
+    launch_mode: LaunchMode,
 ) -> Result<(BrowserProcess, Option<ChromeControl>)> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
@@ -982,12 +1036,15 @@ fn chrome_with_pipe(
         flags.push("--enable-unsafe-extension-debugging".into());
     }
     flags.push("about:blank".into());
-    let mut child = if background {
-        win32_layout::spawn_no_activate(exe, &flags, true)?
-    } else {
-        let mut command = Command::new(exe);
-        command.args(&flags);
-        BrowserProcess::Std(command.spawn()?)
+    let mut child = match launch_mode {
+        LaunchMode::Headless => win32_layout::spawn_headless_with_env(exe, &flags, true, &[])?,
+        LaunchMode::Stealth => win32_layout::spawn_stealth_with_env(exe, &flags, true, &[])?,
+        LaunchMode::Visible if background => win32_layout::spawn_no_activate(exe, &flags, true)?,
+        LaunchMode::Visible => {
+            let mut command = Command::new(exe);
+            command.args(&flags);
+            BrowserProcess::Std(command.spawn()?)
+        }
     };
     drop((read, write));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1170,33 +1227,54 @@ pub fn spawn_engine(
                     spec.extensions.clone(),
                     spec.urls.clone(),
                     spec.background,
+                    spec.launch_mode,
                 );
             }
             spec.append_urls(&mut flags)?;
-            if spec.background {
-                return Ok((
+            match spec.launch_mode {
+                LaunchMode::Headless => Ok((
+                    win32_layout::spawn_headless_with_env(&spec.executable, &flags, false, &[])?,
+                    None,
+                )),
+                LaunchMode::Stealth => Ok((
+                    win32_layout::spawn_stealth_with_env(&spec.executable, &flags, false, &[])?,
+                    None,
+                )),
+                LaunchMode::Visible if spec.background => Ok((
                     win32_layout::spawn_no_activate(&spec.executable, &flags, false)?,
                     None,
-                ));
+                )),
+                LaunchMode::Visible => {
+                    let mut command = Command::new(&spec.executable);
+                    command.args(flags);
+                    Ok((BrowserProcess::Std(command.spawn()?), None))
+                }
             }
-            let mut command = Command::new(&spec.executable);
-            command.args(flags);
-            Ok((BrowserProcess::Std(command.spawn()?), None))
         }
         EngineKind::Camoucat => {
             let (args, env) = prepare_camoucat_profile(profile, spec)?;
-            if spec.background {
-                return Ok((
+            match spec.launch_mode {
+                LaunchMode::Headless => Ok((
+                    win32_layout::spawn_headless_with_env(&spec.executable, &args, false, &env)?,
+                    None,
+                )),
+                LaunchMode::Stealth => Ok((
+                    win32_layout::spawn_stealth_with_env(&spec.executable, &args, false, &env)?,
+                    None,
+                )),
+                LaunchMode::Visible if spec.background => Ok((
                     win32_layout::spawn_no_activate_with_env(&spec.executable, &args, false, &env)?,
                     None,
-                ));
+                )),
+                LaunchMode::Visible => {
+                    let mut command = Command::new(&spec.executable);
+                    command.args(args);
+                    for (k, v) in env {
+                        command.env(k, v);
+                    }
+                    Ok((BrowserProcess::Std(command.spawn()?), None))
+                }
             }
-            let mut command = Command::new(&spec.executable);
-            command.args(args);
-            for (k, v) in env {
-                command.env(k, v);
-            }
-            Ok((BrowserProcess::Std(command.spawn()?), None))
         }
     }
 }
@@ -1229,6 +1307,7 @@ mod tests {
             extensions: vec![],
             urls: vec!["https://example.com/".into()],
             background: true,
+            launch_mode: LaunchMode::Visible,
             dark: false,
         };
         let flags = build_chromium_flags(&profile, &spec).unwrap();
@@ -1350,6 +1429,7 @@ mod tests {
             extensions: vec![],
             urls: vec!["https://example.com/".into()],
             background: true,
+            launch_mode: LaunchMode::Visible,
             dark: true,
         };
         let (args, env) = prepare_camoucat_profile(&profile, &spec)?;
@@ -1453,6 +1533,7 @@ mod tests {
             extensions: vec![],
             urls: vec![],
             background: true,
+            launch_mode: LaunchMode::Visible,
             dark: false,
         };
         let zero_flags = build_chromium_flags(&zero_noise_profile, &zero_spec)?;
@@ -1464,6 +1545,30 @@ mod tests {
         );
         assert!(zero_flags.iter().any(|f| f.starts_with("--fingerprint=")));
         assert!(zero_flags.iter().any(|f| f == "--timezone=Asia/Tokyo"));
+
+        // Verify AI Headless & Stealth flags preserve full fingerprint + proxy isolation
+        let mut headless_spec = zero_spec.clone();
+        headless_spec.launch_mode = LaunchMode::Headless;
+        let headless_flags = build_chromium_flags(&zero_noise_profile, &headless_spec)?;
+        assert!(headless_flags.contains(&"--headless=new".into()));
+        assert!(headless_flags.contains(&"--disable-backgrounding-occluded-windows".into()));
+        assert!(
+            headless_flags
+                .iter()
+                .any(|f| f.starts_with("--fingerprint="))
+        );
+
+        let mut stealth_spec = zero_spec;
+        stealth_spec.background = false;
+        stealth_spec.launch_mode = LaunchMode::Stealth;
+        let stealth_flags = build_chromium_flags(&zero_noise_profile, &stealth_spec)?;
+        assert!(!stealth_flags.contains(&"--headless=new".into()));
+        assert!(stealth_flags.contains(&"--disable-backgrounding-occluded-windows".into()));
+        assert!(
+            stealth_flags
+                .iter()
+                .any(|f| f.starts_with("--window-position=-24000,-24000"))
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

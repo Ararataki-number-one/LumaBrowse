@@ -1,6 +1,7 @@
 export type ThemeMode = 'light' | 'dark' | 'warm' | 'system';
 export type ResolvedTheme = 'light' | 'dark' | 'warm';
 export type EngineFamily = 'chromium' | 'camoucat';
+export type LaunchMode = 'visible' | 'headless' | 'stealth';
 export type LayoutMode = 'grid' | 'cascade' | 'split' | 'free';
 export type TagPatchMode = 'append' | 'remove' | 'replace';
 export type CloseBehavior = 'ask' | 'tray' | 'exit';
@@ -294,7 +295,84 @@ export interface RunningSessionView {
   tabsCount: number;
   startedAt: number;
   launchMs?: number | null;
+  launchMode?: LaunchMode;
 }
+
+export interface ProfileMemoryStats {
+  profileId: number;
+  rootPid: number;
+  privateBytes: number;
+  workingSetBytes: number;
+  processCount: number;
+}
+
+export interface MemoryTelemetrySnapshot {
+  sampledAt: number;
+  systemTotalBytes: number;
+  systemAvailBytes: number;
+  systemUsedPercent: number;
+  managerPrivateBytes: number;
+  managerWorkingSetBytes: number;
+  managerProcessCount: number;
+  totalBrowsersPrivateBytes: number;
+  totalBrowsersWorkingSetBytes: number;
+  totalBrowserProcesses: number;
+  profiles: ProfileMemoryStats[];
+}
+
+export interface PageScreenshot {
+  profileId: number;
+  targetId: string;
+  url: string;
+  title: string;
+  format: string;
+  dataBase64: string;
+}
+
+export interface ScreencastSessionInfo {
+  profileId: number;
+  targetId: string;
+  url: string;
+  title: string;
+  initialFrame?: string | null;
+}
+
+export interface ScreencastFrameEvent {
+  profileId: number;
+  targetId: string;
+  dataBase64: string;
+  deviceWidth: number;
+  deviceHeight: number;
+  timestamp: number;
+  url: string;
+  title: string;
+}
+
+export type ScreencastInput =
+  | {
+      type: 'mouse';
+      eventType: 'mousePressed' | 'mouseReleased' | 'mouseMoved' | 'mouseWheel';
+      x: number;
+      y: number;
+      button?: 'none' | 'left' | 'middle' | 'right';
+      clickCount?: number;
+      deltaX?: number;
+      deltaY?: number;
+      modifiers?: number;
+    }
+  | {
+      type: 'key';
+      eventType: 'keyDown' | 'keyUp' | 'rawKeyDown' | 'char';
+      key: string;
+      code?: string;
+      text?: string;
+      modifiers?: number;
+    }
+  | { type: 'insertText'; text: string }
+  | { type: 'navigate'; url: string }
+  | { type: 'reload' }
+  | { type: 'history'; delta: number }
+  | { type: 'stop' };
 
 export interface RunningTabItem {
   profileId: number;
@@ -687,6 +765,7 @@ export interface ProfileStatusEvent {
   tabsCount?: number;
   engineLabel?: string;
   launchMs?: number | null;
+  launchMode?: LaunchMode;
   error?: string;
 }
 

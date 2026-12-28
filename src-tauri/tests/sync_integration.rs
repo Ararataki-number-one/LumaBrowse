@@ -1438,6 +1438,7 @@ async fn two_node_iroh_phase2_tabs_list_and_remote_tab_aggregation() -> SyncResu
                 ]),
                 started_at: now(),
                 launch_ms: AtomicU64::new(120),
+                launch_mode: Mutex::new(Default::default()),
             }),
         );
         sessions.insert(
@@ -1459,6 +1460,7 @@ async fn two_node_iroh_phase2_tabs_list_and_remote_tab_aggregation() -> SyncResu
                 }]),
                 started_at: now(),
                 launch_ms: AtomicU64::new(100),
+                launch_mode: Mutex::new(Default::default()),
             }),
         );
     }
@@ -1629,6 +1631,7 @@ async fn phase3_authenticated_pc_and_apollo() -> SyncResult<()> {
             tabs: Mutex::new(vec![]),
             started_at: now(),
             launch_ms: AtomicU64::new(1),
+            launch_mode: Mutex::new(Default::default()),
         }),
     );
     for layout in ["grid", "tile", "cascade", "vertical"] {

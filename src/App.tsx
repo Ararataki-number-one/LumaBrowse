@@ -111,6 +111,9 @@ const BatchProgressPill = lazy(() =>
 const PairConfirmModal = lazy(() =>
   import('./components/PairConfirmModal').then((m) => ({ default: m.PairConfirmModal }))
 );
+const LiveAiViewerModal = lazy(() =>
+  import('./components/LiveAiViewerModal').then((m) => ({ default: m.LiveAiViewerModal }))
+);
 
 const RouteFallback: React.FC = () => <RouteSkeleton />;
 
@@ -181,6 +184,7 @@ const PageRouter: React.FC = () => {
 const LazyOverlays: React.FC = () => {
   const quickCreateOpen = useAppStore((s) => s.quickCreateOpen);
   const inspectorOpen = useAppStore((s) => s.inspectorProfileId !== null);
+  const observerOpen = useAppStore((s) => s.observerProfileId !== null);
   const commandOpen = useAppStore((s) => s.commandPaletteOpen);
   const activityOpen = useAppStore((s) => s.activityDrawerOpen);
   const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
@@ -192,6 +196,7 @@ const LazyOverlays: React.FC = () => {
     <Suspense fallback={null}>
       {quickCreateOpen && <QuickCreateModal />}
       {inspectorOpen && <ProfileDetailDrawer />}
+      {observerOpen && <LiveAiViewerModal />}
       {commandOpen && <CommandPalette />}
       {activityOpen && <ActivityDrawer />}
       {shortcutsHelpOpen && <ShortcutsHelpModal />}

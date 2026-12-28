@@ -6,8 +6,8 @@ use crate::browser::{
     cdp, cookies,
     dashboard::{self, DashboardServerContext},
     engine_manager::{self, InstalledKernel},
-    engines::{self, DetectedEngine, EngineKind, LaunchSpec},
-    fingerprint_script, win32_layout,
+    engines::{self, DetectedEngine, EngineKind, LaunchMode, LaunchSpec},
+    fingerprint_script, memory, screencast, win32_layout,
 };
 use crate::core::RecoverLock;
 use crate::core::{
@@ -50,6 +50,7 @@ pub struct RunningSessionView {
     pub tabs_count: usize,
     pub started_at: u64,
     pub launch_ms: Option<u64>,
+    pub launch_mode: LaunchMode,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -91,6 +92,7 @@ impl LiveBrowser {
         let bridge_snap = self.bridge.as_ref().map(|b| b.snapshot());
         let tabs_count = self.tabs.lock().or_recover().len();
         let ms = self.launch_ms.load(Ordering::Acquire);
+        let launch_mode = *self.launch_mode.lock().or_recover();
         RunningSessionView {
             profile_id: self.profile_id,
             engine_family: self.engine_family.clone(),
@@ -102,6 +104,7 @@ impl LiveBrowser {
             tabs_count,
             started_at: self.started_at,
             launch_ms: (ms > 0).then_some(ms),
+            launch_mode,
         }
     }
 }
@@ -252,6 +255,8 @@ impl AppState {
             ytdlp_install_cancel: Mutex::new(None),
             sync: Arc::new(SyncManager::new()),
             updater: Arc::new(UpdaterManager::new()),
+            screencasts: screencast::ScreencastManager::new(),
+            manager_hidden: AtomicBool::new(false),
             force_quit: AtomicBool::new(false),
             keep_profiles_on_exit: AtomicBool::new(false),
         });
@@ -265,6 +270,17 @@ impl AppState {
         registry::save_workbench_state(&self.data_dir, &wb)?;
         self.sync.auto_cloud.board_changed(&wb);
         Ok(())
+    }
+
+    pub fn sample_memory(&self) -> memory::MemoryTelemetrySnapshot {
+        let roots: Vec<(u32, u32)> = self
+            .sessions
+            .lock()
+            .or_recover()
+            .values()
+            .map(|s| (s.profile_id, s.pid))
+            .collect();
+        memory::sample_memory_telemetry(&roots)
     }
 
     pub(crate) fn start_telemetry(self: &Arc<Self>, app: AppHandle) {
@@ -283,23 +299,39 @@ impl AppState {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(state) = owner.upgrade() else { break };
                 tick = tick.wrapping_add(1);
-                let bridges: Vec<_> = state
-                    .sessions
-                    .lock()
-                    .or_recover()
-                    .values()
-                    .filter_map(|s| Some((s.profile_id, s.bridge.clone()?)))
-                    .collect();
-                if !bridges.is_empty() {
-                    let batch: Vec<_> = bridges
-                        .into_iter()
-                        .map(|(profile_id, bridge)| Sample {
-                            profile_id,
-                            snapshot: bridge.snapshot(),
-                            tick,
-                        })
+                let (roots, bridges) = {
+                    let sessions = state.sessions.lock().or_recover();
+                    let roots: Vec<(u32, u32)> =
+                        sessions.values().map(|s| (s.profile_id, s.pid)).collect();
+                    let bridges: Vec<(u32, Arc<ProxyBridge>)> = sessions
+                        .values()
+                        .filter_map(|s| Some((s.profile_id, s.bridge.clone()?)))
                         .collect();
-                    let _ = app.emit("proxy-traffic-batch", batch);
+                    (roots, bridges)
+                };
+                if !roots.is_empty() {
+                    if !bridges.is_empty() {
+                        let batch: Vec<_> = bridges
+                            .into_iter()
+                            .map(|(profile_id, bridge)| Sample {
+                                profile_id,
+                                snapshot: bridge.snapshot(),
+                                tick,
+                            })
+                            .collect();
+                        let _ = app.emit("proxy-traffic-batch", batch);
+                    }
+                    // Sample Win32 process-tree memory every 2s only while manager UI is visible
+                    // so minimized idle CPU keeps Wave 3's zero-wakeup baseline.
+                    if tick.is_multiple_of(2)
+                        && !state.manager_hidden.load(Ordering::Acquire)
+                        && let Ok(mem) = tokio::task::spawn_blocking(move || {
+                            memory::sample_memory_telemetry(&roots)
+                        })
+                        .await
+                    {
+                        let _ = app.emit("memory-telemetry", &mem);
+                    }
                 } else {
                     // Notify retains a permit if a profile opens between the scan and await.
                     drop(state);
@@ -561,13 +593,23 @@ impl AppState {
         app: Option<&AppHandle>,
         profile_id: u32,
     ) -> Result<RunningSessionView> {
-        self.open_profile_with_urls(app, profile_id, None)
+        self.open_profile_with_mode(app, profile_id, LaunchMode::Visible, None)
     }
 
     pub fn open_profile_with_urls(
         self: &Arc<Self>,
         app: Option<&AppHandle>,
         profile_id: u32,
+        override_urls: Option<Vec<String>>,
+    ) -> Result<RunningSessionView> {
+        self.open_profile_with_mode(app, profile_id, LaunchMode::Visible, override_urls)
+    }
+
+    pub fn open_profile_with_mode(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        launch_mode: LaunchMode,
         override_urls: Option<Vec<String>>,
     ) -> Result<RunningSessionView> {
         let launch_started = Instant::now();
@@ -577,7 +619,10 @@ impl AppState {
             loop {
                 if let Some(existing) = self.sessions.lock().or_recover().get(&profile_id).cloned()
                 {
-                    win32_layout::focus_process_window(existing.pid);
+                    let cur_mode = *existing.launch_mode.lock().or_recover();
+                    if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
+                        win32_layout::focus_process_window(existing.pid);
+                    }
                     return Ok(existing.view());
                 }
                 if self.opening_profiles.lock().or_recover().insert(profile_id) {
@@ -593,7 +638,10 @@ impl AppState {
             }
         };
         if let Some(existing) = self.sessions.lock().or_recover().get(&profile_id).cloned() {
-            win32_layout::focus_process_window(existing.pid);
+            let cur_mode = *existing.launch_mode.lock().or_recover();
+            if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
+                win32_layout::focus_process_window(existing.pid);
+            }
             return Ok(existing.view());
         }
 
@@ -769,7 +817,10 @@ impl AppState {
             Some(urls) if !urls.is_empty() => urls,
             _ => {
                 let mut urls = dashboard::filter_dashboard_urls(profile.startup_urls());
-                if show_startup_dashboard && let Some(ref dash) = dashboard_url {
+                if launch_mode == LaunchMode::Visible
+                    && show_startup_dashboard
+                    && let Some(ref dash) = dashboard_url
+                {
                     urls.insert(0, dash.clone());
                 }
                 urls
@@ -787,6 +838,7 @@ impl AppState {
             extensions: ext_paths,
             urls: startup_urls,
             background: win32_layout::background_test_mode(),
+            launch_mode,
             dark,
         };
 
@@ -810,7 +862,27 @@ impl AppState {
             tabs: Mutex::new(Vec::new()),
             started_at: now(),
             launch_ms: AtomicU64::new(initial_launch_ms),
+            launch_mode: Mutex::new(launch_mode),
         });
+
+        // On interactive desktops, cloak & hide the Stealth browser HWND off-taskbar as soon as it appears.
+        if launch_mode == LaunchMode::Stealth && !win32_layout::background_test_mode() {
+            let sess_clone = session.clone();
+            let _ = thread::Builder::new()
+                .name(format!("stealth-hide-{profile_id}"))
+                .spawn(move || {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while Instant::now() < deadline && sess_clone.alive.load(Ordering::Acquire) {
+                        if *sess_clone.launch_mode.lock().or_recover() != LaunchMode::Stealth {
+                            break;
+                        }
+                        if win32_layout::hide_process_windows_stealth(pid) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(60));
+                    }
+                });
+        }
 
         {
             self.sessions
@@ -821,7 +893,7 @@ impl AppState {
                 None,
                 "pc_control",
                 "window_changed",
-                json!({"profileId":profile_id,"running":true}),
+                json!({"profileId":profile_id,"running":true,"launchMode":launch_mode.as_str()}),
             );
             let mut lib = self.library.write().or_recover();
             if let Ok(p) = lib.get_mut(profile_id) {
@@ -841,15 +913,22 @@ impl AppState {
                     "cdpPort": cdp_port,
                     "bridgePort": view.bridge_port,
                     "pid": pid,
-                    "lastUsed":now(),"tabsCount": 0,
+                    "lastUsed": now(),
+                    "tabsCount": 0,
                     "engineLabel": resolved.label,
+                    "launchMode": launch_mode,
                 }),
             );
         }
+        let mode_cn = match launch_mode {
+            LaunchMode::Headless => "AI 无头后台",
+            LaunchMode::Stealth => "隐形后台",
+            LaunchMode::Visible => "可见窗口",
+        };
         self.log_activity(
             app,
             "success",
-            format!("已打开窗口「{}」", profile.config.name),
+            format!("已打开窗口「{}」({mode_cn})", profile.config.name),
             format!("{} · PID {}", resolved.label, pid),
         );
 
@@ -979,6 +1058,7 @@ impl AppState {
                                 "tabsCount": view.tabs_count,
                                 "engineLabel": view.engine_label,
                                 "launchMs": elapsed_ms,
+                                "launchMode": view.launch_mode,
                             }),
                         );
                     }
@@ -1012,7 +1092,128 @@ impl AppState {
             });
     }
 
+    pub fn switch_profile_mode(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        target_mode: LaunchMode,
+    ) -> Result<RunningSessionView> {
+        let session = self
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .cloned()
+            .ok_or("窗口当前未运行，无法切换显示模式")?;
+        let current_mode = *session.launch_mode.lock().or_recover();
+        if current_mode == target_mode {
+            if target_mode == LaunchMode::Visible {
+                win32_layout::focus_process_window(session.pid);
+            }
+            return Ok(session.view());
+        }
+
+        // Fast zero-restart path: Stealth ⇄ Visible toggles HWND cloak/taskbar in 0ms with 0 JS interruption!
+        if matches!(
+            (current_mode, target_mode),
+            (LaunchMode::Stealth, LaunchMode::Visible) | (LaunchMode::Visible, LaunchMode::Stealth)
+        ) {
+            let switched = match target_mode {
+                LaunchMode::Visible => {
+                    let mut ok = win32_layout::show_process_windows_visible(session.pid);
+                    if !ok {
+                        win32_layout::wait_for_process_windows(&[session.pid], 1200);
+                        ok = win32_layout::show_process_windows_visible(session.pid);
+                    }
+                    ok
+                }
+                LaunchMode::Stealth => win32_layout::hide_process_windows_stealth(session.pid),
+                LaunchMode::Headless => false,
+            };
+            if switched || win32_layout::background_test_mode() {
+                *session.launch_mode.lock().or_recover() = target_mode;
+                let view = session.view();
+                if let Some(handle) = app {
+                    let _ = handle.emit(
+                        "profile-status-changed",
+                        json!({
+                            "profileId": profile_id,
+                            "running": true,
+                            "cdpPort": view.cdp_port,
+                            "bridgePort": view.bridge_port,
+                            "pid": view.pid,
+                            "tabsCount": view.tabs_count,
+                            "engineLabel": view.engine_label,
+                            "launchMs": view.launch_ms,
+                            "launchMode": target_mode,
+                        }),
+                    );
+                }
+                self.log_activity(
+                    app,
+                    "success",
+                    format!(
+                        "窗口 #{profile_id} 已零重启切换为{}",
+                        if target_mode == LaunchMode::Visible {
+                            "可见窗口"
+                        } else {
+                            "隐形后台"
+                        }
+                    ),
+                    "进程、网页状态与 AI CDP 连接保持不断开",
+                );
+                return Ok(view);
+            }
+        }
+
+        // Seamless relaunch path (Headless ⇄ Visible / Headless ⇄ Stealth):
+        // Preserve live tabs via CDP + flush cookies/storage cleanly into the same user-data-dir.
+        self.screencasts.stop(profile_id);
+        let mut preserved_urls: Vec<String> = Vec::new();
+        if let Some(port) = session.cdp_port {
+            let live_tabs = cdp::list_page_targets_with_timeout(port, Duration::from_millis(800))
+                .unwrap_or_else(|_| session.tabs.lock().or_recover().clone());
+            for t in live_tabs {
+                let u = t.url.trim();
+                if !u.is_empty()
+                    && u != "about:blank"
+                    && cdp::is_user_visible_tab_url(u)
+                    && !dashboard::is_dashboard_url(u)
+                    && !preserved_urls.iter().any(|x| x == u)
+                {
+                    preserved_urls.push(u.to_owned());
+                }
+            }
+        }
+        let preserved_count = preserved_urls.len();
+        self.close_profile(app, profile_id)?;
+        // Brief pause to allow Windows filesystem to release Chromium SingletonLock & SQLite WAL
+        thread::sleep(Duration::from_millis(160));
+        let view = self.open_profile_with_mode(
+            app,
+            profile_id,
+            target_mode,
+            if preserved_urls.is_empty() {
+                None
+            } else {
+                Some(preserved_urls)
+            },
+        )?;
+        self.log_activity(
+            app,
+            "success",
+            format!(
+                "窗口 #{profile_id} 已无缝切换模式（{} → {}）",
+                current_mode.as_str(),
+                target_mode.as_str()
+            ),
+            format!("已保留会话目录与 Cookie，恢复 {preserved_count} 个网页标签"),
+        );
+        Ok(view)
+    }
+
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
+        self.screencasts.stop(profile_id);
         let session = self.sessions.lock().or_recover().remove(&profile_id);
         let Some(session) = session else {
             return Ok(());
@@ -1204,16 +1405,64 @@ impl AppState {
                     Err(e) => Err((400, e.to_string())),
                 }
             }
-            ApiAction::OpenProfile { id } => match self.open_profile(app, id) {
+            ApiAction::OpenProfile { id, mode, urls } => {
+                let existing_mode = self
+                    .sessions
+                    .lock()
+                    .or_recover()
+                    .get(&id)
+                    .map(|s| *s.launch_mode.lock().or_recover());
+                let res = match (existing_mode, mode) {
+                    (Some(cur), Some(wanted)) if cur != wanted => {
+                        self.switch_profile_mode(app, id, wanted)
+                    }
+                    (Some(_), _) => self.open_profile(app, id),
+                    (None, m) => {
+                        self.open_profile_with_mode(app, id, m.unwrap_or(LaunchMode::Visible), urls)
+                    }
+                };
+                match res {
+                    Ok(view) => Ok(json!({
+                        "opened": true,
+                        "profileId": id,
+                        "mode": view.launch_mode,
+                        "cdpPort": view.cdp_port,
+                        "bridgePort": view.bridge_port,
+                        "pid": view.pid,
+                    })),
+                    Err(e) => Err((409, e.to_string())),
+                }
+            }
+            ApiAction::SwitchMode { id, mode } => match self.switch_profile_mode(app, id, mode) {
                 Ok(view) => Ok(json!({
-                    "opened": true,
+                    "switched": true,
                     "profileId": id,
+                    "mode": view.launch_mode,
                     "cdpPort": view.cdp_port,
                     "bridgePort": view.bridge_port,
                     "pid": view.pid,
                 })),
                 Err(e) => Err((409, e.to_string())),
             },
+            ApiAction::CaptureScreenshot { id } => {
+                let port = self
+                    .sessions
+                    .lock()
+                    .or_recover()
+                    .get(&id)
+                    .and_then(|s| s.cdp_port);
+                match port {
+                    Some(p) => match screencast::capture_screenshot(id, p, None, 78) {
+                        Ok(shot) => serde_json::to_value(shot).map_err(|e| (500, e.to_string())),
+                        Err(e) => Err((502, e.to_string())),
+                    },
+                    None => Err((404, "该窗口未运行或不支持 CDP 截图".into())),
+                }
+            }
+            ApiAction::MemoryTelemetry => {
+                let snap = self.sample_memory();
+                serde_json::to_value(snap).map_err(|e| (500, e.to_string()))
+            }
             ApiAction::CloseProfile { id } => match self.close_profile(app, id) {
                 Ok(()) => Ok(json!({ "closed": true, "profileId": id })),
                 Err(e) => Err((400, e.to_string())),
@@ -1331,6 +1580,7 @@ impl AppState {
     }
 
     pub fn shutdown_manager_keep_profiles(&self) {
+        self.screencasts.stop_all();
         self.updater.cancel_active_download();
         self.stop_and_flush();
         self.sync.auto_cloud.on_exit();
@@ -1346,6 +1596,7 @@ impl AppState {
     }
 
     pub fn shutdown_all(&self) {
+        self.screencasts.stop_all();
         self.updater.cancel_active_download();
         self.stop_and_flush();
         self.sync.auto_cloud.on_exit();
