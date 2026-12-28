@@ -435,6 +435,7 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
             options={[
               { value: 'chromium', label: 'Fingerprint-Chromium / Chromium 真实独立内核' },
               { value: 'camoucat', label: 'Camoucat (Gecko C++ 高风控内核)' },
+              { value: 'servo', label: 'Servo (Rust 原生并行渲染内核 · 实验引擎)' },
             ]}
           />
         </div>

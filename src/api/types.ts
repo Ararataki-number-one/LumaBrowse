@@ -1,6 +1,6 @@
 export type ThemeMode = 'light' | 'dark' | 'warm' | 'system';
 export type ResolvedTheme = 'light' | 'dark' | 'warm';
-export type EngineFamily = 'chromium' | 'camoucat';
+export type EngineFamily = 'chromium' | 'camoucat' | 'servo';
 export type LaunchMode = 'visible' | 'headless' | 'stealth';
 export type LayoutMode = 'grid' | 'cascade' | 'split' | 'free';
 export type TagPatchMode = 'append' | 'remove' | 'replace';
@@ -237,6 +237,42 @@ export interface CatalogKernel {
   source: 'github-live' | 'builtin-fallback';
 }
 
+export interface KernelHealthItem {
+  id: string;
+  family: EngineFamily;
+  name: string;
+  version: string;
+  executable: string;
+  diskSizeBytes: number;
+  active: boolean;
+  healthy: boolean;
+  issues: string[];
+  repairable: boolean;
+  updateAvailable: boolean;
+  latestVersion?: string | null;
+  latestCatalogId?: string | null;
+}
+
+export interface KernelMaintenanceReport {
+  checkedAt: number;
+  totalInstalled: number;
+  healthyCount: number;
+  brokenCount: number;
+  updatesAvailable: number;
+  orphanTempCount: number;
+  orphanTempBytes: number;
+  brokenActiveFamilies: string[];
+  items: KernelHealthItem[];
+}
+
+export interface KernelStorageRepairReport {
+  removedOrphanEntries: number;
+  reclaimedBytes: number;
+  prunedManifestEntries: number;
+  clearedActiveFamilies: string[];
+  remainingInstalled: number;
+}
+
 export interface DetectedEngine {
   family: EngineFamily;
   name: string;
@@ -415,6 +451,10 @@ export interface Preferences {
   skippedUpdateVersion?: string;
   lastUpdateCheckAt?: number;
   showStartupDashboard?: boolean;
+  kernelAutoCheckUpdates?: boolean;
+  kernelUpdateIntervalHours?: number;
+  kernelAutoPullServo?: boolean;
+  lastKernelCheckAt?: number;
 }
 
 export interface ProjectSummary {

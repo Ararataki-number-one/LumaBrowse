@@ -227,6 +227,17 @@ const mockState: BootstrapState = {
       isFingerprintPatched: true,
       capabilities: ['Gecko C++ 底层指纹', '高风控抗检测', 'SOCKS5 认证', '运行中热切代理'],
     },
+    {
+      family: 'servo',
+      name: 'Servo (Rust 并行渲染 + 46 项指纹)',
+      available: false,
+      version: '',
+      path: '',
+      customPath: '',
+      detectedName: '',
+      isFingerprintPatched: false,
+      capabilities: ['Rust 并行排版 / WebRender GPU', '46 项指纹注入 (--userscripts)', '原生 prefs.json 区域/地理/WebRTC', '本地代理桥热切', '轻量无头模式', '定时拉取更新与自检维修'],
+    },
   ],
   prefs: {
     compact: false,
@@ -261,6 +272,10 @@ const mockState: BootstrapState = {
     autoCheckUpdates: true,
     skippedUpdateVersion: '',
     lastUpdateCheckAt: 0,
+    kernelAutoCheckUpdates: true,
+    kernelUpdateIntervalHours: 24,
+    kernelAutoPullServo: false,
+    lastKernelCheckAt: 0,
   },
   running: [],
   activities: [
@@ -518,7 +533,40 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           recommended: true,
           source: 'builtin-fallback',
         },
+        {
+          id: 'servo-0.9.0',
+          family: 'servo',
+          name: 'Servo (Rust 原生并行渲染 + 46 项指纹内核)',
+          version: '0.9.0',
+          url: 'https://github.com/servo/servo/releases/download/v0.9.0/servo-x86_64-windows-msvc.zip',
+          sha256: '138a9150ede0c7a0fd14c0fb2ba51742c02939d1a14600763a4fe58046722c57',
+          sizeHint: '99 MiB',
+          notes: 'Windows x64 · Linux Foundation 100% Rust 并行排版与 WebRender GPU 内核（已打通 46 项指纹 --userscripts 注入、原生 prefs.json 区域/地理/WebRTC/代理桥、无头模式、定时更新与受损自检维修）',
+          recommended: false,
+          source: 'builtin-fallback',
+        },
       ] as T;
+    case 'inspect_kernels_health':
+    case 'check_kernel_updates_now':
+      return {
+        checkedAt: MOCK_NOW,
+        totalInstalled: 0,
+        healthyCount: 0,
+        brokenCount: 0,
+        updatesAvailable: 0,
+        orphanTempCount: 0,
+        orphanTempBytes: 0,
+        brokenActiveFamilies: [],
+        items: [],
+      } as T;
+    case 'repair_kernel_storage':
+      return {
+        removedOrphanEntries: 0,
+        reclaimedBytes: 0,
+        prunedManifestEntries: 0,
+        clearedActiveFamilies: [],
+        remainingInstalled: 0,
+      } as T;
     case 'get_workbench_state':
       return {
         plugins: structuredClone(mockState.workbenchPlugins),

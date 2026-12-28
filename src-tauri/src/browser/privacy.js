@@ -194,6 +194,42 @@ gp(np,'userAgentData',()=>uad);
             defineGetter(win, 'devicePixelRatio', () => dpr);
         }
 
+        // 1.5 Timezone alignment for engines without CDP Emulation.setTimezoneOverride (e.g. Servo Rust)
+        if (policy.timezone && win.Intl?.DateTimeFormat?.prototype?.resolvedOptions) {
+            try {
+                const origResolved = win.Intl.DateTimeFormat.prototype.resolvedOptions;
+                const currentTz = origResolved.call(new win.Intl.DateTimeFormat()).timeZone;
+                if (currentTz !== policy.timezone) {
+                    const targetTz = policy.timezone;
+                    defineMethod(win.Intl.DateTimeFormat.prototype, 'resolvedOptions', function resolvedOptions() {
+                        const res = origResolved.call(this);
+                        if (res && res.timeZone === currentTz) res.timeZone = targetTz;
+                        return res;
+                    }, 'resolvedOptions');
+                    if (win.Date?.prototype?.getTimezoneOffset) {
+                        const origOffset = win.Date.prototype.getTimezoneOffset;
+                        defineMethod(win.Date.prototype, 'getTimezoneOffset', function getTimezoneOffset() {
+                            try {
+                                const parts = new win.Intl.DateTimeFormat('en-US', {
+                                    timeZone: targetTz,
+                                    timeZoneName: 'shortOffset',
+                                }).formatToParts(this);
+                                const tzPart = parts.find(p => p.type === 'timeZoneName')?.value || '';
+                                const m = tzPart.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+                                if (m) {
+                                    const sign = m[1] === '+' ? -1 : 1;
+                                    const mins = Number(m[2]) * 60 + Number(m[3] || 0);
+                                    return sign * mins;
+                                }
+                                if (tzPart === 'GMT' || tzPart === 'UTC') return 0;
+                            } catch {}
+                            return origOffset.call(this);
+                        }, 'getTimezoneOffset');
+                    }
+                }
+            } catch {}
+        }
+
         // 2. Geolocation (native-masked)
         if (policy.denyLocation || policy.location) {
             const geo = win.Geolocation?.prototype || {};

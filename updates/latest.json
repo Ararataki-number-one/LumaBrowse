@@ -1,12 +1,12 @@
 {
-    "version":  "3.7.0",
-    "tag":  "v3.7.0",
-    "publishedAt":  "2026-12-28T06:56:17Z",
-    "notes":  "# LumaBrowse v3.7.0 · 实时浏览器内存监控 \u0026 AI 无头后台 / 实时观察无缝切换\n2026-12-28 · Windows 10 / 11 x64\n本次发布围绕 **资源可观测性** 与 **AI Agent 后台自动化协作** 带来两项核心能力升级，保持纯 Rust 零 C 编译器构建与 Wave 3 低功耗首屏包体预算。\n## 实时浏览器进程树内存监控\n- **全进程树精准统计**：基于 Windows 原生 `CreateToolhelp32Snapshot` + `K32GetProcessMemoryInfo` + `GlobalMemoryStatusEx`（零新增外部 crate），单次快照完整遍历每个隔离浏览器的全部子进程树（主进程 + GPU + 网络 + 渲染器），准确区分主控台（Rust + WebView2）与各独立浏览器内存，杜绝重复统计。\n- **低功耗按需推送与全局排行**：顶栏新增「内存监控」实时胶囊，展开即可查看系统内存占比、主控台内存、浏览器总占用及按私有内存降序排列的窗口列表；列表行内同步展示单窗实时内存与进程数。主控台最小化/隐藏至托盘时自动停止内存采样，维持 Wave 3 零唤醒低功耗基线。\n- **API / CLI / MCP 开放**：新增 `GET /api/v1/telemetry/memory`、`lumactl memory` 与 MCP 工具 `get_memory_telemetry`。\n## AI 后台无头模式与 `无头 ⇄ 可见` 人工观察 / 接管\n- **三态运行模式（`visible` / `headless` / `stealth`）**：\n  - **AI 无头后台（`headless`）**：原生 Chromium `--headless=new`（及 Camoucat `-headless`），完整保留 46 项指纹参数、独立 `ProxyBridge` 代理隔离、持久化 `user-data-dir` 与本机 CDP 调试端口，0 桌面窗口、0 焦点抢占。\n  - **隐形后台（`stealth`）**：真实渲染窗口默认离屏隐形托管，支持 **0ms 零重启** 在 `隐形后台 ⇄ 可见窗口` 之间一键瞬切，保持进程、JS 状态与 AI CDP 会话完全不断开。\n- **零重启实时 CDP 画面观察与人工介入**：点击任意运行中无头/隐形窗口的「观察」或「实时观察 AI」，通过本机 RFC 6455 CDP `Page.startScreencast` 实时观看 AI 操作进度，支持多标签切换、地址栏导航、鼠标点击/滚轮/键盘与中文文本直输接管验证码或登录，无需重启 AI 进程；也可随时一键切换为可见桌面窗口（自动保留全部打开标签页与 Cookie）或切回...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.7.0/LumaBrowse-v3.7.0-Windows-x64.zip",
-    "sha256":  "3803c7d5abf95c40f7ff9822260ac268db12493fdf36174cd4eb489f96265848",
-    "sizeBytes":  12033001,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.7.0/LumaBrowse-v3.7.0-Windows-x64-Setup.exe",
-    "installerSha256":  "3f49f815faa98917eda3c4ba6d8a25a33541324101812dfe8f8c9f10e1b84f36",
-    "installerSizeBytes":  10134406
+    "version":  "3.8.0",
+    "tag":  "v3.8.0",
+    "publishedAt":  "2026-12-28T09:45:34Z",
+    "notes":  "# LumaBrowse v3.8.0 · Servo (Rust) 全量指纹引擎 + 内核定时拉取更新与健康维修中心\n2026-12-28 · Windows 10 / 11 x64\n本次发布在现有 **Fingerprint-Chromium / Chrome** 与 **Camoucat (Gecko C++)** 双引擎基础上，正式集成 Linux Foundation 开源的 **Servo（100% Rust 编写的并行排版与 WebRender GPU 浏览器引擎）** 作为第三可选独立内核，并为其打通 **46 项指纹三层注入** 与全内核通用的 **后台定时拉取更新 + PE 完整性体检与一键维修中心**。\n## 1. Servo (Rust) 原生并行内核 + 46 项指纹三层打通\n- **内核中心一键发现与在线安装**：\n  - 实时对接 `servo/servo` 官方 GitHub Releases（内置验证源 `v0.9.0 / servo-x86_64-windows-msvc.zip`，附官方 SHA-256 校验 `138a9150ede0c7a0...`），支持流式下载、断点取消、ZipSlip 安全解压、本地 `.zip` 导入与自定义 `servoshell.exe` / `servo.exe` 路径探测。\n- **三层 Rust 指纹隔离体系**：\n  1. **原生 `prefs.json` 引擎级配置**：按窗口独立生成 `--config-dir \u003csessions/id\u003e/prefs.json`，写入 `user_agent`、`intl_locale_override`、`dom_webrtc_enabled`、`dom_geolocation_enabled` + 经纬度/精度坐标，以及 `network_http_proxy_uri` / `network_https_proxy_uri` / `network_http_no_proxy`，无缝接管 LumaBrowse 本地 ProxyBridge（支持 SOCKS5/HTTP 认证与运行中热切代理）。\n  2. **原生 CLI 硬件/视口/并行线程对齐**：传入 `--window-size`、`--screen-size`、`--device-pixel-ratio`、`--layout-threads`（按指纹 `cpu_cores` 对齐）、`--user-agent`、`--headless` 无头模式与 `--userscripts \u003cprofile_dir\u003e/userscripts`。\n  3. **Document-Start 46 项指纹脚本注入 (`00-luma-fingerprint.js`)**：在文档解析前注入确定性 4...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.8.0/LumaBrowse-v3.8.0-Windows-x64.zip",
+    "sha256":  "d7af887ffbb389da32cbe8a663cc5dbbe8e6a0b48dcb14865e38b5c59ff1d615",
+    "sizeBytes":  12110055,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.8.0/LumaBrowse-v3.8.0-Windows-x64-Setup.exe",
+    "installerSha256":  "6d725bb377d2156c6db4615bbc8280f61ddb17a9ba0e8bf81d7eeb22508a7c05",
+    "installerSizeBytes":  10191527
 }

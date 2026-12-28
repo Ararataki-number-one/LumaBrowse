@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
+  Clock,
   Cpu,
   Download,
   FolderArchive,
@@ -10,13 +12,14 @@ import {
   Settings2,
   ShieldCheck,
   Trash2,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
-import type { CatalogKernel, EngineFamily } from '../api/types';
+import type { CatalogKernel, EngineFamily, KernelMaintenanceReport } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
-import { SYSTEM_KERNEL_ID, formatBytes, formatEta } from '../theme/tokens';
-import { Badge, Button, Dialog, Input, Popover, Select, toast } from '../components/ui';
+import { SYSTEM_KERNEL_ID, formatBytes, formatEta, formatTimestamp } from '../theme/tokens';
+import { Badge, Button, Dialog, Input, Popover, Select, Switch, toast } from '../components/ui';
 
 export const KernelsPage: React.FC = () => {
   const bootstrap = useAppStore((s) => s.bootstrap);
@@ -25,6 +28,10 @@ export const KernelsPage: React.FC = () => {
 
   const [catalog, setCatalog] = useState<CatalogKernel[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
+  const [healthReport, setHealthReport] = useState<KernelMaintenanceReport | null>(null);
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
 
   // Custom exe path modal
   const [pathModalFamily, setPathModalFamily] = useState<EngineFamily | null>(null);
@@ -51,15 +58,110 @@ export const KernelsPage: React.FC = () => {
     }
   }, []);
 
+  const loadHealth = useCallback(async (force = false) => {
+    try {
+      const report = await api.inspectKernelsHealth(force);
+      setHealthReport(report);
+    } catch {
+      // Ignore offline/mock transient errors
+    }
+  }, []);
+
   useEffect(() => {
     void loadCatalog(false);
-  }, [loadCatalog]);
+    void loadHealth(false);
+    let unlisten: (() => void) | undefined;
+    void api
+      .onKernelMaintenanceUpdated((report) => {
+        setHealthReport(report);
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [loadCatalog, loadHealth]);
 
   const detected = bootstrap?.detectedEngines ?? [];
   const installed = bootstrap?.installedKernels ?? [];
-  const activeMap = bootstrap?.prefs.activeKernels ?? {};
+  const prefs = bootstrap?.prefs;
+  const activeMap = prefs?.activeKernels ?? {};
   const activeChromium = detected.find((e) => e.family === 'chromium');
+  const activeServo = detected.find((e) => e.family === 'servo');
   const activeFpKernel = installed.find((k) => k.family === 'chromium' && k.isFingerprintPatched);
+
+  const handleUpdateSchedulePref = async (patch: {
+    kernelAutoCheckUpdates?: boolean;
+    kernelUpdateIntervalHours?: number;
+    kernelAutoPullServo?: boolean;
+  }) => {
+    if (!prefs) return;
+    setSavingSchedule(true);
+    try {
+      await api.savePrefs({ ...prefs, ...patch });
+      await refreshState();
+      toast.success('已保存内核定时更新策略');
+    } catch (e) {
+      toast.error(`保存定时策略失败：${String(e)}`);
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleCheckUpdatesNow = async () => {
+    setMaintenanceBusy(true);
+    try {
+      const report = await api.checkKernelUpdatesNow(prefs?.kernelAutoPullServo ?? false);
+      setHealthReport(report);
+      await loadCatalog(false);
+      await refreshState();
+      if (report.brokenCount > 0) {
+        toast.warning(`巡检发现 ${report.brokenCount} 个受损内核，请点击「重装维修」或「清理修复异常」`);
+      } else if (report.updatesAvailable > 0) {
+        toast.info(`发现 ${report.updatesAvailable} 个上游内核新版，可在下方一键拉取升级`);
+      } else {
+        toast.success('内核巡检完成：全部已安装内核均为健康且最新状态');
+      }
+    } catch (e) {
+      toast.error(`巡检更新失败：${String(e)}`);
+    } finally {
+      setMaintenanceBusy(false);
+    }
+  };
+
+  const handleRepairStorage = async () => {
+    setRepairBusy(true);
+    try {
+      const res = await api.repairKernelStorage();
+      await refreshState();
+      await loadHealth(false);
+      toast.success(
+        `维修完成：清理临时残留 ${res.removedOrphanEntries} 项、剔除损坏清单 ${res.prunedManifestEntries} 项、释放 ${formatBytes(res.reclaimedBytes)}`
+      );
+    } catch (e) {
+      toast.error(`内核清理维修失败：${String(e)}`);
+    } finally {
+      setRepairBusy(false);
+    }
+  };
+
+  const handleRepairOrUpdateKernel = async (target: CatalogKernel, label: string) => {
+    try {
+      toast.info(`开始${label} ${target.name} (v${target.version})...`);
+      await api.repairOrUpdateKernel(target);
+      await refreshState();
+      await loadHealth(false);
+      toast.success(`已完成${label}：${target.name} v${target.version}`);
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes('取消')) {
+        toast.warning('已取消内核维修下载');
+      } else {
+        toast.error(`${label}失败：${msg}`);
+      }
+    }
+  };
 
   const handleInstallCatalog = async (kernel: CatalogKernel) => {
     try {
@@ -145,7 +247,7 @@ export const KernelsPage: React.FC = () => {
               独立真实浏览器内核引擎（独立进程 + 独立数据目录 + 独立代理桥接）
             </div>
             <div className="mt-0.5 text-[12px] text-ink-secondary leading-relaxed">
-              优先使用 C++ 底层指纹版 Fingerprint-Chromium，其次无缝调用本机 Chrome / Edge / Brave（持久 CDP + 深度 Stealth 注入），并支持高风控场景可选 Camoucat (Gecko C++)。
+              优先使用 C++ 底层指纹版 Fingerprint-Chromium，其次无缝调用本机 Chrome / Edge / Brave（持久 CDP + 深度 Stealth 注入），并支持高风控 Camoucat (Gecko C++) 与 100% Rust 并行渲染引擎 Servo（全量 46 项指纹 --userscripts + 原生 prefs.json + 定时拉取更新与自检维修）。
             </div>
           </div>
         </div>
@@ -191,6 +293,7 @@ export const KernelsPage: React.FC = () => {
                 )}
                 <div className="flex flex-wrap gap-1.5">
                   {eng.isFingerprintPatched && <Badge variant="accent">C++ 底层指纹补丁</Badge>}
+                  {eng.family === 'servo' && <Badge variant="accent">Rust 原生内核</Badge>}
                   {eng.capabilities.map((cap) => (
                     <Badge key={cap}>{cap}</Badge>
                   ))}
@@ -211,6 +314,140 @@ export const KernelsPage: React.FC = () => {
               </div>
             ))}
           </div>
+        </section>
+
+        {/* Section 1.2: Scheduled Kernel Update & Maintenance Repair Center */}
+        <section
+          data-testid="kernel-maintenance-panel"
+          className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Wrench className="h-4 w-4 text-accent" />
+              <span className="text-[14px] font-semibold text-ink">
+                内核定时拉取更新与健康维修中心
+              </span>
+              {healthReport && (
+                <>
+                  <Badge variant={healthReport.brokenCount > 0 ? 'danger' : 'success'}>
+                    {healthReport.brokenCount > 0
+                      ? `发现 ${healthReport.brokenCount} 个受损需维修`
+                      : `健康 ${healthReport.healthyCount} / ${healthReport.totalInstalled}`}
+                  </Badge>
+                  {healthReport.updatesAvailable > 0 && (
+                    <Badge variant="accent">可拉取 {healthReport.updatesAvailable} 个新版</Badge>
+                  )}
+                  {healthReport.orphanTempCount > 0 && (
+                    <Badge variant="warning">
+                      残留分片 {healthReport.orphanTempCount} 项 (
+                      {formatBytes(healthReport.orphanTempBytes)})
+                    </Badge>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="kernel-inspect-health-btn"
+                onClick={() => void loadHealth(false).then(() => toast.info('已完成本地内核 PE 文件头与清单体检'))}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>深度体检</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="kernel-check-updates-btn"
+                loading={maintenanceBusy}
+                onClick={() => void handleCheckUpdatesNow()}
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>立即拉取检查更新</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="kernel-repair-storage-btn"
+                loading={repairBusy}
+                onClick={() => void handleRepairStorage()}
+              >
+                <Wrench className="h-3 w-3" />
+                <span>一键清理修复异常</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-hairline bg-subtle/60 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-[12px] text-ink cursor-pointer">
+                <Switch
+                  size="sm"
+                  aria-label="定时检查上游内核更新"
+                  data-testid="kernel-auto-check-switch"
+                  disabled={savingSchedule || !prefs}
+                  checked={prefs?.kernelAutoCheckUpdates ?? true}
+                  onCheckedChange={(v) => void handleUpdateSchedulePref({ kernelAutoCheckUpdates: v })}
+                />
+                <span>后台定时拉取上游内核更新</span>
+              </label>
+
+              <div className="flex items-center gap-1.5 text-[12px] text-ink-secondary">
+                <Clock className="h-3.5 w-3.5 text-ink-muted" />
+                <span>巡检周期</span>
+                <div style={{ width: 112 }}>
+                  <Select
+                    size="sm"
+                    aria-label="内核巡检周期"
+                    data-testid="kernel-interval-select"
+                    className="w-full"
+                    disabled={savingSchedule || !prefs || !(prefs.kernelAutoCheckUpdates ?? true)}
+                    value={String(prefs?.kernelUpdateIntervalHours ?? 24)}
+                    onValueChange={(v) => {
+                      const hrs = Number(v);
+                      if (Number.isFinite(hrs) && hrs > 0) {
+                        void handleUpdateSchedulePref({ kernelUpdateIntervalHours: hrs });
+                      }
+                    }}
+                    options={[
+                      { value: '6', label: '每 6 小时' },
+                      { value: '12', label: '每 12 小时' },
+                      { value: '24', label: '每 24 小时' },
+                      { value: '72', label: '每 3 天' },
+                      { value: '168', label: '每 7 天' },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-[12px] text-ink cursor-pointer">
+                <Switch
+                  size="sm"
+                  aria-label="Servo (Rust) 发现新版时自动后台拉取更新"
+                  data-testid="kernel-auto-pull-servo-switch"
+                  disabled={savingSchedule || !prefs || !(prefs.kernelAutoCheckUpdates ?? true)}
+                  checked={prefs?.kernelAutoPullServo ?? false}
+                  onCheckedChange={(v) => void handleUpdateSchedulePref({ kernelAutoPullServo: v })}
+                />
+                <span>Servo (Rust) 发现新版自动静默拉取并切换（仅空闲时）</span>
+              </label>
+            </div>
+
+            <span className="tabular-nums text-[11.5px] text-ink-muted">
+              上次巡检：{formatTimestamp(prefs?.lastKernelCheckAt || healthReport?.checkedAt || 0)}
+            </span>
+          </div>
+
+          {healthReport && healthReport.brokenActiveFamilies.length > 0 && (
+            <div className="flex items-start gap-2 rounded-[8px] border border-danger/35 bg-danger-soft px-3 py-1.5 text-[12px] text-danger">
+              <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>
+                检测到默认激活内核指针失效（{healthReport.brokenActiveFamilies.join(', ')}
+                ），建议点击「一键清理修复异常」自动回退至健康版本或点击下方「重装维修」。
+              </span>
+            </div>
+          )}
         </section>
 
         {/* Section 1.5: Kernel Fingerprint Health Check */}
@@ -270,6 +507,10 @@ export const KernelsPage: React.FC = () => {
                   : '--disable-blink-features=AutomationControlled',
                 ok: true,
               },
+              {
+                label: 'Servo Rust 46 项指纹 (--userscripts + prefs.json + WebRTC/时区/地理)',
+                ok: Boolean(activeServo?.available),
+              },
             ].map((item) => (
               <Badge key={item.label} variant={item.ok ? 'success' : 'default'}>
                 {item.ok ? '✓ ' : '○ '}
@@ -291,6 +532,16 @@ export const KernelsPage: React.FC = () => {
                   activeMap[k.family] === k.id ||
                   (!activeMap[k.family] &&
                     detected.find((d) => d.family === k.family)?.activeKernelId === k.id);
+                const health = healthReport?.items.find((i) => i.id === k.id);
+                const matchedCatalog =
+                  (health?.latestCatalogId
+                    ? catalog.find((c) => c.id === health.latestCatalogId)
+                    : undefined) || catalog.find((c) => c.family === k.family);
+                const repairTarget: CatalogKernel | undefined = matchedCatalog
+                  ? health?.updateAvailable
+                    ? matchedCatalog
+                    : { ...matchedCatalog, id: k.id }
+                  : undefined;
                 return (
                   <div
                     key={k.id}
@@ -311,7 +562,20 @@ export const KernelsPage: React.FC = () => {
                             <span>C++ 指纹内核</span>
                           </Badge>
                         )}
+                        {k.family === 'servo' && (
+                          <Badge variant="success">
+                            <ShieldCheck className="h-3 w-3" />
+                            <span>46 项指纹 · Rust</span>
+                          </Badge>
+                        )}
                         {k.sha256 && <Badge variant="accent">SHA-256 已校验</Badge>}
+                        {health && !health.healthy && (
+                          <Badge variant="danger" data-testid={`kernel-health-broken-${k.id}`}>
+                            <AlertTriangle className="h-3 w-3" />
+                            <span>受损需维修</span>
+                          </Badge>
+                        )}
+                        {health?.healthy && <Badge variant="success">PE 健康</Badge>}
                         {isActive && (
                           <Badge variant="success" data-testid={`kernel-active-tag-${k.id}`}>
                             <CheckCircle2 className="h-3 w-3" />
@@ -327,8 +591,42 @@ export const KernelsPage: React.FC = () => {
                         {k.diskSizeBytes ? ` · 占用 ${formatBytes(k.diskSizeBytes)}` : ''}
                         {k.sha256 ? ` · SHA256 ${k.sha256.slice(0, 16)}…` : ''}
                       </div>
+                      {health && !health.healthy && health.issues.length > 0 && (
+                        <div className="mt-1 text-[11.5px] text-danger">
+                          体检异常：{health.issues.join('；')}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {health?.updateAvailable && matchedCatalog && (
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          data-testid={`update-kernel-${k.id}`}
+                          onClick={() =>
+                            void handleRepairOrUpdateKernel(matchedCatalog, '拉取更新')
+                          }
+                        >
+                          <ArrowUpCircle className="h-3 w-3" />
+                          <span>拉取新版 v{health.latestVersion}</span>
+                        </Button>
+                      )}
+                      {repairTarget && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-testid={`repair-kernel-${k.id}`}
+                          onClick={() =>
+                            void handleRepairOrUpdateKernel(
+                              matchedCatalog || repairTarget,
+                              '重装维修'
+                            )
+                          }
+                        >
+                          <Wrench className="h-3 w-3" />
+                          <span>重装维修</span>
+                        </Button>
+                      )}
                       {!isActive && (
                         <Button
                           size="xs"
@@ -568,7 +866,13 @@ export const KernelsPage: React.FC = () => {
           if (!open) setPathModalFamily(null);
         }}
         width={520}
-        title={`自定义 ${pathModalFamily === 'camoucat' ? 'Camoucat' : 'Chromium'} 可执行文件路径`}
+        title={`自定义 ${
+          pathModalFamily === 'camoucat'
+            ? 'Camoucat'
+            : pathModalFamily === 'servo'
+              ? 'Servo (Rust)'
+              : 'Chromium'
+        } 可执行文件路径`}
         footer={
           <>
             <Button variant="outline" onClick={() => setPathModalFamily(null)}>
@@ -615,6 +919,7 @@ export const KernelsPage: React.FC = () => {
             options={[
               { value: 'chromium', label: 'Chromium / Fingerprint-Chromium' },
               { value: 'camoucat', label: 'Camoucat (Gecko)' },
+              { value: 'servo', label: 'Servo (Rust 并行内核 · servoshell.exe)' },
             ]}
           />
           <Input

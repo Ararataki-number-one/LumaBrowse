@@ -761,6 +761,7 @@ export const SettingsPage: React.FC = () => {
                 options={[
                   { value: 'chromium', label: 'Fingerprint-Chromium / Chrome' },
                   { value: 'camoucat', label: 'Camoucat (Gecko C++ 高风控)' },
+                  { value: 'servo', label: 'Servo (Rust 并行内核 · 实验)' },
                 ]}
               />
             </div>

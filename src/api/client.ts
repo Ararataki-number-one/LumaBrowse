@@ -32,6 +32,8 @@ import type {
   IntegrityHealthReport,
   IntegrityRepairReport,
   KernelDownloadProgressEvent,
+  KernelMaintenanceReport,
+  KernelStorageRepairReport,
   LaunchMode,
   LayoutMode,
   LpenvExportReport,
@@ -425,6 +427,16 @@ export const api = {
     tauriInvoke<void>('set_active_kernel', { family, kernelId }),
   setCustomEnginePath: (family: EngineFamily, path: string) =>
     tauriInvoke<DetectedEngine[]>('set_custom_engine_path', { family, path }),
+  inspectKernelsHealth: (forceRefresh = false) =>
+    tauriInvoke<KernelMaintenanceReport>('inspect_kernels_health', { forceRefresh }),
+  repairKernelStorage: () =>
+    tauriInvoke<KernelStorageRepairReport>('repair_kernel_storage'),
+  repairOrUpdateKernel: (kernel: CatalogKernel) =>
+    tauriInvoke<InstalledKernel>('repair_or_update_kernel', { kernel }),
+  checkKernelUpdatesNow: (autoPullServo?: boolean) =>
+    tauriInvoke<KernelMaintenanceReport>('check_kernel_updates_now', {
+      autoPullServo: autoPullServo ?? null,
+    }),
 
   // Extensions
   listExtensions: () => tauriInvoke<ExtensionEntry[]>('list_extensions'),
@@ -647,6 +659,8 @@ export const api = {
     tauriListen<ProxyProbeProgressEvent>('proxy-probe-progress', cb),
   onKernelDownloadProgress: (cb: (payload: KernelDownloadProgressEvent) => void) =>
     tauriListen<KernelDownloadProgressEvent>('kernel-download-progress', cb),
+  onKernelMaintenanceUpdated: (cb: (payload: KernelMaintenanceReport) => void) =>
+    tauriListen<KernelMaintenanceReport>('kernel-maintenance-updated', cb),
   onActivityLogged: (cb: (payload: ActivityEntry) => void) =>
     tauriListen<ActivityEntry>('activity-logged', cb),
   onManagerBackground: (cb: (hidden: boolean) => void) => tauriListen<boolean>('manager-background', cb),

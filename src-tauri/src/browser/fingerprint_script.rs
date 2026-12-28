@@ -73,6 +73,7 @@ pub fn privacy_script(fp: &FingerprintConfig, restricted: bool) -> Option<String
         "hints": metadata(fp),
         "platform": fp.platform,
         "languages": (fp.language_mode != "system").then_some(&fp.languages),
+        "timezone": (fp.timezone_mode != "system" && !fp.timezone.is_empty()).then_some(&fp.timezone),
         "cores": fp.cpu_cores,
         "memory": fp.device_memory,
         "screen": (fp.screen_mode == "custom").then(|| json!({

@@ -1,5 +1,7 @@
 use crate::browser::{
-    engine_manager::{self, CatalogKernel, InstalledKernel},
+    engine_manager::{
+        self, CatalogKernel, InstalledKernel, KernelMaintenanceReport, KernelStorageRepairReport,
+    },
     engines::DetectedEngine,
 };
 use crate::commands::err;
@@ -270,4 +272,149 @@ pub fn set_custom_engine_path(
     state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "set_engine_path");
     Ok(state.detected_engines())
+}
+
+#[tauri::command]
+pub async fn inspect_kernels_health(
+    state: State<'_, Arc<AppState>>,
+    force_refresh: Option<bool>,
+) -> Result<KernelMaintenanceReport, String> {
+    let catalog = if force_refresh.unwrap_or(false) {
+        let fresh = engine_manager::fetch_catalog_live().await;
+        *state.catalog_cache.lock().or_recover() = Some((now(), fresh.clone()));
+        fresh
+    } else if let Some((ts, cached)) = state.catalog_cache.lock().or_recover().clone()
+        && now().saturating_sub(ts) < 600
+    {
+        cached
+    } else {
+        engine_manager::builtin_catalog()
+    };
+    Ok(state.inspect_kernels_health(&catalog))
+}
+
+#[tauri::command]
+pub fn repair_kernel_storage(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<KernelStorageRepairReport, String> {
+    state.repair_kernel_storage(Some(&app)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn repair_or_update_kernel(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    kernel: CatalogKernel,
+) -> Result<InstalledKernel, String> {
+    let fam = normalize_runtime(&kernel.family);
+    if state.has_running_family(&fam) {
+        return Err(format!(
+            "当前有正在运行的 {fam} 窗口，请先关闭该内核窗口后再执行更新或重装维修"
+        ));
+    }
+    let cancel_token = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = state.kernel_download_cancels.lock().or_recover();
+        if let Some(prev) = map.insert(kernel.id.clone(), cancel_token.clone()) {
+            prev.store(true, Ordering::Release);
+        }
+    }
+    let app_clone = app.clone();
+    let kid = kernel.id.clone();
+    let result = engine_manager::replace_or_install_from_url_async(
+        &state.data_dir,
+        &kernel,
+        cancel_token.clone(),
+        move |prog| {
+            let _ = app_clone.emit(
+                "kernel-download-progress",
+                json!({
+                    "kernelId": kid,
+                    "percent": prog.percent,
+                    "stage": prog.stage,
+                    "downloadedBytes": prog.downloaded_bytes,
+                    "totalBytes": prog.total_bytes,
+                    "speedBytesPerSec": prog.speed_bytes_per_sec,
+                    "etaSeconds": prog.eta_seconds,
+                    "cancelled": false,
+                    "done": prog.percent >= 100,
+                }),
+            );
+        },
+    )
+    .await;
+
+    state
+        .kernel_download_cancels
+        .lock()
+        .or_recover()
+        .remove(&kernel.id);
+
+    let installed = result.map_err(|e| {
+        let msg = e.to_string();
+        let was_cancelled = cancel_token.load(Ordering::Acquire) || msg.contains("取消");
+        let _ = app.emit(
+            "kernel-download-progress",
+            json!({
+                "kernelId": kernel.id,
+                "percent": 0,
+                "stage": if was_cancelled { "已取消维修" } else { "维修失败" },
+                "downloadedBytes": 0,
+                "totalBytes": null,
+                "speedBytesPerSec": 0,
+                "etaSeconds": null,
+                "cancelled": was_cancelled,
+                "done": true,
+                "error": if was_cancelled { serde_json::Value::Null } else { json!(msg) },
+            }),
+        );
+        msg
+    })?;
+
+    {
+        let mut lib = state.library.write().or_recover();
+        lib.prefs
+            .active_kernels
+            .insert(installed.family.clone(), installed.id.clone());
+    }
+    let _ = state.persist();
+    state.invalidate_engine_cache();
+    state.emit_state_changed(Some(&app), "repair_or_update_kernel");
+    let catalog = state
+        .catalog_cache
+        .lock()
+        .or_recover()
+        .as_ref()
+        .map(|(_, c)| c.clone())
+        .unwrap_or_else(engine_manager::builtin_catalog);
+    let report = state.inspect_kernels_health(&catalog);
+    let _ = app.emit("kernel-maintenance-updated", &report);
+    state.log_activity(
+        Some(&app),
+        "success",
+        format!("已更新/维修内核 {}", installed.name),
+        format!("v{} · SHA-256 与 PE 校验通过", installed.version),
+    );
+    Ok(installed)
+}
+
+#[tauri::command]
+pub async fn check_kernel_updates_now(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    auto_pull_servo: Option<bool>,
+) -> Result<KernelMaintenanceReport, String> {
+    let allow_pull = auto_pull_servo.unwrap_or_else(|| {
+        state
+            .library
+            .read()
+            .or_recover()
+            .prefs
+            .kernel_auto_pull_servo
+    });
+    state
+        .run_kernel_maintenance_cycle(Some(&app), allow_pull)
+        .await
+        .map_err(err)
 }

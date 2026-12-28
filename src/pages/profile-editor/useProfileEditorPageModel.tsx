@@ -271,6 +271,7 @@ export function useProfileEditorPageModel() {
   );
   const chromiumEngine = bootstrap?.detectedEngines.find((e) => e.family === 'chromium');
   const camoucatEngine = bootstrap?.detectedEngines.find((e) => e.family === 'camoucat');
+  const servoEngine = bootstrap?.detectedEngines.find((e) => e.family === 'servo');
   const kernelMeta = resolveActualKernelMeta(
     config.runtime,
     bootstrap?.detectedEngines,
@@ -416,6 +417,7 @@ export function useProfileEditorPageModel() {
     fp,
     chromiumEngine,
     camoucatEngine,
+    servoEngine,
     kernelMeta,
     allTagOptions,
     fpConflicts,

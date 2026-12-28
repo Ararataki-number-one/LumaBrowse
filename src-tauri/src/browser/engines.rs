@@ -3,6 +3,7 @@
 //! WebView2 browsing shell is permanently removed in v2.0.
 use crate::browser::engine_manager::InstalledKernel;
 use crate::browser::fingerprint::FingerprintConfig;
+use crate::browser::fingerprint_script;
 use crate::browser::win32_layout::{self, BrowserProcess};
 use crate::core::model::{Profile, normalize_runtime};
 use crate::core::vault::Result;
@@ -48,12 +49,14 @@ impl LaunchMode {
 pub enum EngineKind {
     Chromium,
     Camoucat,
+    Servo,
 }
 
 impl EngineKind {
     pub fn parse(s: &str) -> Self {
         match normalize_runtime(s).as_str() {
             "camoucat" => Self::Camoucat,
+            "servo" => Self::Servo,
             _ => Self::Chromium,
         }
     }
@@ -62,6 +65,7 @@ impl EngineKind {
         match self {
             Self::Chromium => "chromium",
             Self::Camoucat => "camoucat",
+            Self::Servo => "servo",
         }
     }
 }
@@ -149,6 +153,13 @@ const CAMOUCAT_CANDIDATES: &[Candidate] = &[
     ("ProgramFiles", r"Camoufox\camoufox.exe", "Camoufox (Gecko)"),
 ];
 
+const SERVO_CANDIDATES: &[Candidate] = &[
+    ("LOCALAPPDATA", r"servo\servoshell.exe", "Servo (Rust)"),
+    ("LOCALAPPDATA", r"servo\servo.exe", "Servo (Rust)"),
+    ("ProgramFiles", r"Servo\servoshell.exe", "Servo (Rust)"),
+    ("ProgramFiles", r"Servo\servo.exe", "Servo (Rust)"),
+];
+
 pub fn is_fingerprint_chromium_path(path: &Path, runtime_version: &str) -> bool {
     let lv = runtime_version.to_ascii_lowercase();
     let lp = path.to_string_lossy().to_ascii_lowercase();
@@ -176,6 +187,25 @@ fn chromium_label(path: &Path) -> &'static str {
 
 pub fn probe_version(path: &Path, kind: EngineKind) -> Option<String> {
     let dir = path.parent()?;
+    if kind == EngineKind::Servo {
+        // Parse version from parent or grandparent directory name (e.g. `servo-0.9.0`) without spawning subprocesses.
+        for anc in [Some(dir), dir.parent()] {
+            if let Some(name) = anc.and_then(|d| d.file_name()).and_then(|s| s.to_str()) {
+                let cleaned = name
+                    .strip_prefix("servo-")
+                    .or_else(|| name.strip_prefix("Servo-"))
+                    .or_else(|| name.strip_prefix('v'));
+                if let Some(ver) = cleaned
+                    && ver.starts_with(|c: char| c.is_ascii_digit())
+                    && ver.contains('.')
+                    && ver.len() <= 32
+                {
+                    return Some(ver.to_owned());
+                }
+            }
+        }
+        return None;
+    }
     if kind == EngineKind::Camoucat {
         let mut ini = String::new();
         fs::File::open(dir.join("application.ini"))
@@ -228,7 +258,7 @@ fn detect_with(
     installed: &[InstalledKernel],
     env_dir: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<DetectedEngine> {
-    let mut engines = Vec::with_capacity(2);
+    let mut engines = Vec::with_capacity(3);
 
     // 1. Chromium family: detect system browser separately so user can always switch between managed & system kernels
     let custom_cr = custom_paths
@@ -485,6 +515,115 @@ fn detect_with(
         system_name: sys_cc_name,
         system_version: sys_cc_ver,
         fallback_notice: cc_fallback_notice,
+    });
+
+    // 3. Servo (Linux Foundation / Rust native parallel layout & WebRender GPU engine)
+    let custom_sv = custom_paths
+        .get("servo")
+        .map(|s| s.trim())
+        .unwrap_or_default();
+    let system_sv = [
+        PathBuf::from(custom_sv),
+        exe_dir.join(r"engines\servo\servoshell.exe"),
+        exe_dir.join(r"engines\servo\servo.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .map(|p| {
+        let ver = probe_version(&p, EngineKind::Servo).unwrap_or_default();
+        (p, "Servo (Rust)".to_owned(), ver)
+    })
+    .or_else(|| {
+        SERVO_CANDIDATES.iter().find_map(|&(key, rel, label)| {
+            let base = env_dir(key).filter(|p| !p.as_os_str().is_empty())?;
+            let p = base.join(rel);
+            if p.is_file() {
+                let ver = probe_version(&p, EngineKind::Servo).unwrap_or_default();
+                Some((p, label.to_owned(), ver))
+            } else {
+                None
+            }
+        })
+    });
+    let active_sv_pref = active_kernels
+        .get("servo")
+        .map(|s| s.trim())
+        .unwrap_or_default();
+    let sv_selected = if active_sv_pref == SYSTEM_KERNEL_ID {
+        system_sv
+            .clone()
+            .map(|(p, lbl, ver)| (p, lbl, ver, SYSTEM_KERNEL_ID.to_owned()))
+    } else {
+        let chosen_managed = if !active_sv_pref.is_empty() {
+            installed.iter().find(|k| {
+                k.family == "servo" && k.id == active_sv_pref && Path::new(&k.executable).is_file()
+            })
+        } else {
+            None
+        }
+        .or_else(|| {
+            installed
+                .iter()
+                .find(|k| k.family == "servo" && Path::new(&k.executable).is_file())
+        });
+        chosen_managed
+            .map(|k| {
+                (
+                    PathBuf::from(&k.executable),
+                    k.name.clone(),
+                    k.version.clone(),
+                    k.id.clone(),
+                )
+            })
+            .or_else(|| {
+                system_sv
+                    .clone()
+                    .map(|(p, lbl, ver)| (p, lbl, ver, SYSTEM_KERNEL_ID.to_owned()))
+            })
+    };
+    let (sv_avail, sv_path, sv_label, sv_ver, sv_active_id) = match sv_selected {
+        Some((p, lbl, ver, aid)) => (true, p.to_string_lossy().into_owned(), lbl, ver, aid),
+        None => (
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
+    };
+    let (sys_sv_path, sys_sv_name, sys_sv_ver) = match system_sv {
+        Some((p, lbl, ver)) => (p.to_string_lossy().into_owned(), lbl, ver),
+        None => (String::new(), String::new(), String::new()),
+    };
+    let mut sv_fallback_notice = String::new();
+    if !custom_sv.is_empty() && !Path::new(custom_sv).is_file() {
+        sv_fallback_notice = if sv_avail {
+            format!("自定义 Servo 内核路径缺失（{custom_sv}），已自动回退至 {sv_label}")
+        } else {
+            format!("自定义 Servo 内核路径缺失（{custom_sv}），请在「内核中心」重新指定或下载")
+        };
+    }
+    engines.push(DetectedEngine {
+        family: "servo".into(),
+        name: "Servo (Rust 并行渲染内核)".into(),
+        available: sv_avail,
+        version: sv_ver,
+        path: sv_path,
+        custom_path: custom_sv.into(),
+        detected_name: sv_label,
+        is_fingerprint_patched: false,
+        capabilities: vec![
+            "Rust 内存安全并行排版",
+            "46 项指纹注入 + 原生 prefs",
+            "WebRTC / 地理 / 语言隔离",
+            "本地代理桥热切",
+            "定时拉取更新与一键维修",
+        ],
+        active_kernel_id: sv_active_id,
+        system_path: sys_sv_path,
+        system_name: sys_sv_name,
+        system_version: sys_sv_ver,
+        fallback_notice: sv_fallback_notice,
     });
 
     engines
@@ -946,6 +1085,138 @@ user_pref("layout.css.prefers-color-scheme.content-override", {theme});
     Ok((args, env))
 }
 
+/// Prepares isolated `<profile_dir>/prefs.json`, document-start 46-item fingerprint userscript
+/// (`<profile_dir>/userscripts/00-luma-fingerprint.js`), CLI arguments, and environment variables
+/// for official Servo (`servoshell.exe` v0.9.0+), combining:
+/// 1) Native Servo Rust prefs (`network_http_proxy_uri`, `intl_locale_override`, `dom_webrtc_enabled`,
+///    `dom_geolocation_enabled` / test coordinates, `user_agent`)
+/// 2) Native CLI flags (`--config-dir`, `--window-size`, `--screen-size`, `--device-pixel-ratio`,
+///    `--user-agent`, `--layout-threads`, `--userscripts`, `--headless`)
+/// 3) Document-start deterministic 46-item fingerprint script (Canvas/WebGL/Audio/Rects/Navigator/Timezone/Fonts/Ports).
+pub fn prepare_servo_profile(profile: &Profile, spec: &LaunchSpec) -> Result<LaunchOptions> {
+    let config = &profile.config;
+    let fp = &config.fingerprint;
+    let dir = spec.directory()?;
+
+    fs::create_dir_all(&spec.profile_dir)?;
+    let mut prefs_map = serde_json::Map::new();
+    let mut env = Vec::new();
+    if let Some(port) = spec.bridge_port()? {
+        let proxy_uri = format!("http://127.0.0.1:{port}");
+        prefs_map.insert("network_http_proxy_uri".into(), json!(proxy_uri));
+        prefs_map.insert("network_https_proxy_uri".into(), json!(proxy_uri));
+        prefs_map.insert("network_http_no_proxy".into(), json!(""));
+        env.push(("HTTP_PROXY".into(), proxy_uri.clone()));
+        env.push(("HTTPS_PROXY".into(), proxy_uri));
+        env.push(("NO_PROXY".into(), String::new()));
+    } else {
+        prefs_map.insert("network_http_proxy_uri".into(), json!(""));
+        prefs_map.insert("network_https_proxy_uri".into(), json!(""));
+    }
+    if fp.enabled {
+        if !fp.user_agent.is_empty() {
+            prefs_map.insert("user_agent".into(), json!(fp.effective_user_agent()));
+        }
+        if fp.language_mode != "system"
+            && let Some(lang) = fp.languages.first()
+            && !lang.trim().is_empty()
+        {
+            prefs_map.insert("intl_locale_override".into(), json!(lang.trim()));
+        }
+        if fp.webrtc == "disabled" {
+            prefs_map.insert("dom_webrtc_enabled".into(), json!(false));
+        }
+        if config.restricted || fp.denies_location() {
+            prefs_map.insert("dom_geolocation_enabled".into(), json!(false));
+        } else if fp.emulates_location() {
+            prefs_map.insert("dom_geolocation_enabled".into(), json!(true));
+            prefs_map.insert("dom_geolocation_test_position_enabled".into(), json!(true));
+            prefs_map.insert(
+                "dom_geolocation_test_latitude".into(),
+                json!(fp.geo_latitude),
+            );
+            prefs_map.insert(
+                "dom_geolocation_test_longitude".into(),
+                json!(fp.geo_longitude),
+            );
+            prefs_map.insert(
+                "dom_geolocation_test_accuracy".into(),
+                json!(fp.geo_accuracy),
+            );
+        }
+    }
+    fs::write(
+        spec.profile_dir.join("prefs.json"),
+        serde_json::to_vec_pretty(&Value::Object(prefs_map))?,
+    )?;
+
+    // Generate or remove document-start 46-item fingerprint userscript for Servo's `--userscripts`
+    let userscripts_dir = spec.profile_dir.join("userscripts");
+    let fp_script_path = userscripts_dir.join("00-luma-fingerprint.js");
+    let mut use_userscripts = false;
+    if let Some(script) = fingerprint_script::privacy_script(fp, config.restricted) {
+        fs::create_dir_all(&userscripts_dir)?;
+        fs::write(&fp_script_path, script)?;
+        use_userscripts = true;
+    } else if fp_script_path.is_file() {
+        let _ = fs::remove_file(&fp_script_path);
+    }
+
+    if fp.timezone_mode != "system" && !fp.timezone.is_empty() {
+        env.push(("TZ".into(), fp.timezone.clone()));
+    }
+
+    let mut args = vec![
+        "--config-dir".into(),
+        dir.into(),
+        "--window-size".into(),
+        format!(
+            "{}x{}",
+            config.width.clamp(320, 7680),
+            config.height.clamp(240, 4320)
+        ),
+    ];
+    if fp.enabled && fp.screen_mode == "custom" {
+        args.push("--screen-size".into());
+        args.push(format!("{}x{}", fp.screen_width, fp.screen_height));
+    }
+    if fp.enabled && fp.device_pixel_ratio > 0.0 && fp.device_pixel_ratio.is_finite() {
+        args.push("--device-pixel-ratio".into());
+        args.push(format!("{:.2}", fp.device_pixel_ratio.clamp(0.5, 4.0)));
+    }
+    if fp.enabled && fp.cpu_cores > 0 {
+        args.push("--layout-threads".into());
+        args.push(fp.cpu_cores.clamp(1, 16).to_string());
+    }
+    if fp.enabled && !fp.user_agent.is_empty() {
+        args.push("--user-agent".into());
+        args.push(fp.effective_user_agent());
+    }
+    if use_userscripts
+        && let Some(us_str) = userscripts_dir.to_str()
+        && !us_str.is_empty()
+    {
+        args.push("--userscripts".into());
+        args.push(us_str.to_owned());
+    }
+    if spec.launch_mode == LaunchMode::Headless {
+        args.push("--headless".into());
+    }
+    // `servoshell` accepts a single positional URL argument.
+    let target_url = spec
+        .urls
+        .iter()
+        .find(|u| !u.trim().is_empty())
+        .map(String::as_str)
+        .unwrap_or("about:blank");
+    if target_url != "about:blank" && !valid(target_url) {
+        return Err("启动页网址无效".into());
+    }
+    args.push(target_url.into());
+
+    Ok((args, env))
+}
+
 pub struct ChromeControl(std::io::PipeWriter);
 impl ChromeControl {
     pub fn close(&mut self) {
@@ -1276,6 +1547,31 @@ pub fn spawn_engine(
                 }
             }
         }
+        EngineKind::Servo => {
+            let (args, env) = prepare_servo_profile(profile, spec)?;
+            match spec.launch_mode {
+                LaunchMode::Headless => Ok((
+                    win32_layout::spawn_headless_with_env(&spec.executable, &args, false, &env)?,
+                    None,
+                )),
+                LaunchMode::Stealth => Ok((
+                    win32_layout::spawn_stealth_with_env(&spec.executable, &args, false, &env)?,
+                    None,
+                )),
+                LaunchMode::Visible if spec.background => Ok((
+                    win32_layout::spawn_no_activate_with_env(&spec.executable, &args, false, &env)?,
+                    None,
+                )),
+                LaunchMode::Visible => {
+                    let mut command = Command::new(&spec.executable);
+                    command.args(args);
+                    for (k, v) in env {
+                        command.env(k, v);
+                    }
+                    Ok((BrowserProcess::Std(command.spawn()?), None))
+                }
+            }
+        }
     }
 }
 
@@ -1569,6 +1865,62 @@ mod tests {
                 .iter()
                 .any(|f| f.starts_with("--window-position=-24000,-24000"))
         );
+
+        // Verify Servo (Rust parallel rendering engine) profile preparation, prefs.json proxy wiring & headless flag
+        assert_eq!(EngineKind::parse("servo"), EngineKind::Servo);
+        assert_eq!(EngineKind::parse("servoshell"), EngineKind::Servo);
+        let servo_dir = dir.join("servo_prof");
+        let servo_spec = LaunchSpec {
+            profile_id: 10,
+            kind: EngineKind::Servo,
+            executable: dir.join("servo-0.9.0").join("servoshell.exe"),
+            engine_version: "0.9.0".into(),
+            is_fingerprint_patched: false,
+            profile_dir: servo_dir.clone(),
+            proxy_url: Some("http://127.0.0.1:19888".into()),
+            cdp_port: None,
+            extensions: vec![],
+            urls: vec![
+                "https://servo.org/".into(),
+                "https://ignored-second.example/".into(),
+            ],
+            background: true,
+            launch_mode: LaunchMode::Headless,
+            dark: false,
+        };
+        let (sv_args, sv_env) = prepare_servo_profile(&zero_noise_profile, &servo_spec)?;
+        assert!(sv_args.contains(&"--config-dir".into()));
+        assert!(sv_args.contains(&"--headless".into()));
+        assert!(sv_args.contains(&"--window-size".into()));
+        assert!(sv_args.contains(&"--userscripts".into()));
+        assert!(sv_args.contains(&"--layout-threads".into()));
+        assert_eq!(
+            sv_args.last().map(String::as_str),
+            Some("https://servo.org/")
+        );
+        assert!(!sv_args.iter().any(|a| a.contains("ignored-second")));
+        assert!(
+            sv_env
+                .iter()
+                .any(|(k, v)| k == "HTTP_PROXY" && v == "http://127.0.0.1:19888")
+        );
+        assert!(
+            sv_env
+                .iter()
+                .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:19888")
+        );
+        assert!(sv_env.iter().any(|(k, v)| k == "TZ" && v == "Asia/Tokyo"));
+        let sv_prefs: Value = serde_json::from_slice(&fs::read(servo_dir.join("prefs.json"))?)?;
+        assert_eq!(sv_prefs["network_http_proxy_uri"], "http://127.0.0.1:19888");
+        assert_eq!(
+            sv_prefs["network_https_proxy_uri"],
+            "http://127.0.0.1:19888"
+        );
+        assert_eq!(sv_prefs["network_http_no_proxy"], "");
+        let sv_script =
+            fs::read_to_string(servo_dir.join("userscripts").join("00-luma-fingerprint.js"))?;
+        assert!(sv_script.contains("Asia/Tokyo"));
+        assert!(sv_script.contains(&zero_noise_profile.config.fingerprint.seed.to_string()));
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

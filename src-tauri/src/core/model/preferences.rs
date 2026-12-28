@@ -61,6 +61,14 @@ pub struct Preferences {
     pub last_update_check_at: u64,
     #[serde(default = "default_true")]
     pub show_startup_dashboard: bool,
+    #[serde(default = "default_true")]
+    pub kernel_auto_check_updates: bool,
+    #[serde(default = "default_kernel_interval_hours")]
+    pub kernel_update_interval_hours: u32,
+    #[serde(default)]
+    pub kernel_auto_pull_servo: bool,
+    #[serde(default)]
+    pub last_kernel_check_at: u64,
 }
 
 pub(super) fn default_close_behavior() -> String {
@@ -73,6 +81,10 @@ pub(super) fn default_auto_check_updates() -> bool {
 
 pub(super) fn default_true() -> bool {
     true
+}
+
+pub(super) fn default_kernel_interval_hours() -> u32 {
+    24
 }
 
 pub fn default_shortcuts() -> BTreeMap<String, String> {
@@ -119,6 +131,10 @@ impl Default for Preferences {
             skipped_update_version: String::new(),
             last_update_check_at: 0,
             show_startup_dashboard: default_true(),
+            kernel_auto_check_updates: default_true(),
+            kernel_update_interval_hours: default_kernel_interval_hours(),
+            kernel_auto_pull_servo: false,
+            last_kernel_check_at: 0,
         }
     }
 }
@@ -208,6 +224,7 @@ impl Preferences {
             self.filters.truncate(24);
         }
         self.skipped_update_version = label(&self.skipped_update_version, 64, false)?;
+        self.kernel_update_interval_hours = self.kernel_update_interval_hours.clamp(1, 720);
         Ok(())
     }
 

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -63,6 +64,48 @@ pub struct CatalogKernel {
     pub source: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelHealthItem {
+    pub id: String,
+    pub family: String,
+    pub name: String,
+    pub version: String,
+    pub executable: String,
+    pub disk_size_bytes: u64,
+    pub active: bool,
+    pub healthy: bool,
+    pub issues: Vec<String>,
+    pub repairable: bool,
+    pub update_available: bool,
+    pub latest_version: Option<String>,
+    pub latest_catalog_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelMaintenanceReport {
+    pub checked_at: u64,
+    pub total_installed: usize,
+    pub healthy_count: usize,
+    pub broken_count: usize,
+    pub updates_available: usize,
+    pub orphan_temp_count: usize,
+    pub orphan_temp_bytes: u64,
+    pub broken_active_families: Vec<String>,
+    pub items: Vec<KernelHealthItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelStorageRepairReport {
+    pub removed_orphan_entries: usize,
+    pub reclaimed_bytes: u64,
+    pub pruned_manifest_entries: usize,
+    pub cleared_active_families: Vec<String>,
+    pub remaining_installed: usize,
+}
+
 pub fn builtin_catalog() -> Vec<CatalogKernel> {
     vec![
         CatalogKernel {
@@ -98,6 +141,18 @@ pub fn builtin_catalog() -> Vec<CatalogKernel> {
             sha256: "0605aabc71e05a580023bc660d07ba2bbc704c2605f641d955e35d01d27d311f".into(),
             size_hint: "198 MiB".into(),
             notes: "Windows x64 · 去谷歌化 Chromium 便携版（配合持久 CDP + Stealth 引擎）".into(),
+            recommended: false,
+            source: "builtin-fallback".into(),
+        },
+        CatalogKernel {
+            id: "servo-0.9.0".into(),
+            family: "servo".into(),
+            name: "Servo (Rust 原生并行渲染 + 46 项指纹内核)".into(),
+            version: "0.9.0".into(),
+            url: "https://github.com/servo/servo/releases/download/v0.9.0/servo-x86_64-windows-msvc.zip".into(),
+            sha256: "138a9150ede0c7a0fd14c0fb2ba51742c02939d1a14600763a4fe58046722c57".into(),
+            size_hint: "99 MiB".into(),
+            notes: "Windows x64 · Linux Foundation 100% Rust 并行排版与 WebRender GPU 内核（已打通 46 项指纹 --userscripts 注入、原生 prefs.json 区域/地理/WebRTC/代理桥、无头模式、定时更新与受损自检维修）".into(),
             recommended: false,
             source: "builtin-fallback".into(),
         },
@@ -274,7 +329,7 @@ pub async fn fetch_catalog_live() -> Vec<CatalogKernel> {
     // Skip upstream `150.0.7871.186` which has a known Canvas getImageData/readPixels renderer crash regression.
     const FP_SKIP: &[&str] = &["150.0.7871.186"];
 
-    let (fp_rel, camou_rel, ug_rel) = tokio::join!(
+    let (fp_rel, camou_rel, ug_rel, servo_rel) = tokio::join!(
         fetch_github_release(&client, "adryfish/fingerprint-chromium", FP_SKIP, |n| {
             n.ends_with(".zip") && n.contains("windows") && (n.contains("x64") || n.contains("64"))
         }),
@@ -287,6 +342,11 @@ pub async fn fetch_catalog_live() -> Vec<CatalogKernel> {
             &[],
             |n| n.ends_with(".zip") && n.contains("windows_x64")
         ),
+        fetch_github_release(&client, "servo/servo", &[], |n| {
+            n.ends_with(".zip")
+                && n.contains("windows")
+                && (n.contains("x86_64") || n.contains("x64"))
+        }),
     );
 
     if let Some((ver, url, size, sha)) = fp_rel {
@@ -325,6 +385,21 @@ pub async fn fetch_catalog_live() -> Vec<CatalogKernel> {
         }
         items[2].source = "github-live".into();
     }
+    if let Some((ver, url, size, sha)) = servo_rel {
+        let same_ver = items[3].version == ver;
+        items[3].id = format!("servo-{ver}");
+        items[3].version = ver;
+        items[3].url = url;
+        if !sha.is_empty() {
+            items[3].sha256 = sha;
+        } else if !same_ver {
+            items[3].sha256.clear();
+        }
+        if size > 0 {
+            items[3].size_hint = format_size(size);
+        }
+        items[3].source = "github-live".into();
+    }
     items
 }
 
@@ -353,6 +428,7 @@ fn expected_executables(family: &str) -> Result<&'static [&'static str]> {
     match normalize_runtime(family).as_str() {
         "chromium" => Ok(&["chrome.exe"]),
         "camoucat" => Ok(&["camoucat.exe", "camoufox.exe"]),
+        "servo" => Ok(&["servoshell.exe", "servo.exe"]),
         _ => Err("未知的浏览器内核".into()),
     }
 }
@@ -487,6 +563,343 @@ impl Drop for Staging {
     }
 }
 
+pub fn is_valid_pe_executable(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 2 {
+        return false;
+    }
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic).is_ok() && magic == *b"MZ"
+}
+
+fn parse_version_core(v: &str) -> (Vec<u64>, bool, String) {
+    let trimmed = v.trim().trim_start_matches(['v', 'V']);
+    let (main_part, pre_part) = match trimmed.split_once('-') {
+        Some((m, p)) => (m, p.to_ascii_lowercase()),
+        None => (trimmed, String::new()),
+    };
+    let nums: Vec<u64> = main_part
+        .split('.')
+        .map(|seg| {
+            let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().unwrap_or(0)
+        })
+        .collect();
+    let is_prerelease = !pre_part.is_empty()
+        && (pre_part.contains("alpha")
+            || pre_part.contains("beta")
+            || pre_part.contains("rc")
+            || pre_part.contains("pre")
+            || pre_part.contains("nightly"));
+    (nums, is_prerelease, pre_part)
+}
+
+pub fn version_is_newer(latest: &str, current: &str) -> bool {
+    let a = latest.trim();
+    let b = current.trim();
+    if a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b) {
+        return false;
+    }
+    let (a_nums, a_pre, a_tail) = parse_version_core(a);
+    let (b_nums, b_pre, b_tail) = parse_version_core(b);
+    let len = a_nums.len().max(b_nums.len());
+    for i in 0..len {
+        let av = a_nums.get(i).copied().unwrap_or(0);
+        let bv = b_nums.get(i).copied().unwrap_or(0);
+        if av != bv {
+            return av > bv;
+        }
+    }
+    if a_pre != b_pre {
+        return !a_pre && b_pre;
+    }
+    a_tail > b_tail
+}
+
+fn match_catalog_for_kernel<'a>(
+    item: &InstalledKernel,
+    catalog: &'a [CatalogKernel],
+) -> Option<&'a CatalogKernel> {
+    let fam = normalize_runtime(&item.family);
+    if fam == "chromium" {
+        let fp = item.is_fingerprint_patched;
+        catalog
+            .iter()
+            .find(|c| {
+                normalize_runtime(&c.family) == fam
+                    && is_fingerprint_patched_id(&c.id, &c.name, &c.family) == fp
+            })
+            .or_else(|| catalog.iter().find(|c| normalize_runtime(&c.family) == fam))
+    } else {
+        catalog.iter().find(|c| normalize_runtime(&c.family) == fam)
+    }
+}
+
+fn is_orphan_engine_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(".staging")
+        || lower.starts_with(".removed")
+        || lower.ends_with(".part")
+        || lower.ends_with(".tmp")
+}
+
+pub fn inspect_kernels_health(
+    root: &Path,
+    active_kernels: &BTreeMap<String, String>,
+    catalog: &[CatalogKernel],
+) -> KernelMaintenanceReport {
+    let base = root.join("engines");
+    let mut orphan_temp_count = 0usize;
+    let mut orphan_temp_bytes = 0u64;
+    if base.is_dir()
+        && reject_link(&base).is_ok()
+        && let Ok(rd) = fs::read_dir(&base)
+    {
+        for entry in rd.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            if is_orphan_engine_entry(&fname) {
+                orphan_temp_count += 1;
+                let p = entry.path();
+                let sz = entry
+                    .metadata()
+                    .map(|m| {
+                        if m.is_dir() {
+                            dir_size_bytes(&p)
+                        } else {
+                            m.len()
+                        }
+                    })
+                    .unwrap_or(0);
+                orphan_temp_bytes = orphan_temp_bytes.saturating_add(sz);
+            }
+        }
+    }
+
+    let raw_manifest = if reject_link(&base).is_ok() {
+        read_manifest(&base).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut items = Vec::with_capacity(raw_manifest.len());
+    let mut healthy_ids = std::collections::HashSet::new();
+    for k in raw_manifest {
+        let mut issues = Vec::new();
+        if check_id(&k.id).is_err() {
+            issues.push("内核编号不合法".into());
+        }
+        let dir = base.join(&k.id);
+        let exe = Path::new(&k.executable);
+        if !dir.is_dir() {
+            issues.push("内核安装目录已缺失".into());
+        } else if reject_link(&dir).is_err() {
+            issues.push("内核目录指向了不受信任的符号链接".into());
+        }
+        if !exe.is_file() {
+            issues.push("主程序可执行文件缺失".into());
+        } else {
+            let meta_len = fs::metadata(exe).map(|m| m.len()).unwrap_or(0);
+            if meta_len == 0 {
+                issues.push("主程序文件为空（0 字节，可能下载中断或被杀软清空）".into());
+            } else if !is_valid_pe_executable(exe) {
+                issues.push("主程序 PE 文件头校验异常（文件已损坏，建议重装维修）".into());
+            }
+            if let Ok(cands) = expected_executables(&k.family) {
+                let name_ok = exe
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| cands.iter().any(|c| n.eq_ignore_ascii_case(c)));
+                if !name_ok {
+                    issues.push("主程序文件名与内核家族不匹配".into());
+                }
+            } else {
+                issues.push("未知的内核家族标识".into());
+            }
+            if let (Ok(exe_c), Ok(dir_c)) = (exe.canonicalize(), dir.canonicalize())
+                && !exe_c.starts_with(&dir_c)
+            {
+                issues.push("主程序路径越出托管目录范围".into());
+            }
+        }
+
+        let matched = match_catalog_for_kernel(&k, catalog);
+        let update_available = matched.is_some_and(|c| version_is_newer(&c.version, &k.version));
+        let disk_size = if dir.is_dir() {
+            dir_size_bytes(&dir)
+        } else {
+            k.disk_size_bytes
+        };
+        let fam = normalize_runtime(&k.family);
+        let active = active_kernels.get(&fam).is_some_and(|id| id == &k.id);
+        let healthy = issues.is_empty();
+        if healthy {
+            healthy_ids.insert(k.id.clone());
+        }
+        items.push(KernelHealthItem {
+            id: k.id,
+            family: fam,
+            name: k.name,
+            version: k.version,
+            executable: k.executable,
+            disk_size_bytes: disk_size,
+            active,
+            healthy,
+            issues,
+            repairable: matched.is_some(),
+            update_available,
+            latest_version: matched.map(|c| c.version.clone()),
+            latest_catalog_id: matched.map(|c| c.id.clone()),
+        });
+    }
+
+    // Also include healthy shared kernels when validating active_kernels pointers
+    for shared in list_installed_with_shared(root) {
+        if is_valid_pe_executable(Path::new(&shared.executable)) {
+            healthy_ids.insert(shared.id);
+        }
+    }
+    let mut broken_active_families = Vec::new();
+    for (fam, active_id) in active_kernels {
+        if active_id != "__system__" && !active_id.is_empty() && !healthy_ids.contains(active_id) {
+            broken_active_families.push(fam.clone());
+        }
+    }
+
+    let healthy_count = items.iter().filter(|i| i.healthy).count();
+    let broken_count = items.len().saturating_sub(healthy_count);
+    let updates_available = items.iter().filter(|i| i.update_available).count();
+
+    KernelMaintenanceReport {
+        checked_at: now(),
+        total_installed: items.len(),
+        healthy_count,
+        broken_count,
+        updates_available,
+        orphan_temp_count,
+        orphan_temp_bytes,
+        broken_active_families,
+        items,
+    }
+}
+
+pub fn repair_kernel_storage(
+    root: &Path,
+    active_kernels: &mut BTreeMap<String, String>,
+    skip_staging: bool,
+) -> Result<KernelStorageRepairReport> {
+    let base = root.join("engines");
+    let mut removed_orphan_entries = 0usize;
+    let mut reclaimed_bytes = 0u64;
+    let mut pruned_manifest_entries = 0usize;
+
+    {
+        let _guard = STORE.lock().map_err(|_| "内核清单锁定失败")?;
+        if base.is_dir() && reject_link(&base).is_ok() {
+            if let Ok(rd) = fs::read_dir(&base) {
+                for entry in rd.flatten() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    if !is_orphan_engine_entry(&fname) {
+                        continue;
+                    }
+                    if skip_staging && fname.to_ascii_lowercase().starts_with(".staging") {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if reject_link(&path).is_err() {
+                        continue;
+                    }
+                    let is_dir = entry.metadata().map(|m| m.is_dir()).unwrap_or(false);
+                    let sz = if is_dir {
+                        dir_size_bytes(&path)
+                    } else {
+                        entry.metadata().map(|m| m.len()).unwrap_or(0)
+                    };
+                    let ok = if is_dir {
+                        fs::remove_dir_all(&path).is_ok()
+                    } else {
+                        fs::remove_file(&path).is_ok()
+                    };
+                    if ok {
+                        removed_orphan_entries += 1;
+                        reclaimed_bytes = reclaimed_bytes.saturating_add(sz);
+                    }
+                }
+            }
+
+            let manifest = read_manifest(&base).unwrap_or_default();
+            let mut kept = Vec::with_capacity(manifest.len());
+            for item in manifest {
+                let valid = verify_installed(&base, &item).unwrap_or(false)
+                    && is_valid_pe_executable(Path::new(&item.executable));
+                if valid {
+                    kept.push(item);
+                } else {
+                    pruned_manifest_entries += 1;
+                    if check_id(&item.id).is_ok() {
+                        let dir = base.join(&item.id);
+                        if dir.is_dir()
+                            && reject_link(&dir).is_ok()
+                            && dir
+                                .canonicalize()
+                                .ok()
+                                .and_then(|p| p.parent().map(Path::to_path_buf))
+                                == base.canonicalize().ok()
+                        {
+                            let sz = dir_size_bytes(&dir);
+                            if fs::remove_dir_all(&dir).is_ok() {
+                                reclaimed_bytes = reclaimed_bytes.saturating_add(sz);
+                            }
+                        }
+                    }
+                }
+            }
+            if pruned_manifest_entries > 0 {
+                write_manifest(&base, &kept)?;
+            }
+        }
+    }
+
+    let healthy_all: Vec<InstalledKernel> = list_installed_with_shared(root)
+        .into_iter()
+        .filter(|k| is_valid_pe_executable(Path::new(&k.executable)))
+        .collect();
+    let mut cleared_active_families = Vec::new();
+    let fams: Vec<(String, String)> = active_kernels
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (fam, active_id) in fams {
+        if active_id == "__system__" || active_id.is_empty() {
+            continue;
+        }
+        if !healthy_all.iter().any(|k| k.id == active_id) {
+            cleared_active_families.push(fam.clone());
+            if let Some(replacement) = healthy_all
+                .iter()
+                .find(|k| normalize_runtime(&k.family) == normalize_runtime(&fam))
+            {
+                active_kernels.insert(fam, replacement.id.clone());
+            } else {
+                active_kernels.remove(&fam);
+            }
+        }
+    }
+
+    let remaining_installed = list_installed(root).len();
+    Ok(KernelStorageRepairReport {
+        removed_orphan_entries,
+        reclaimed_bytes,
+        pruned_manifest_entries,
+        cleared_active_families,
+        remaining_installed,
+    })
+}
+
 pub fn is_fingerprint_patched_id(id: &str, name: &str, family: &str) -> bool {
     let lower_id = id.to_ascii_lowercase();
     let lower_name = name.to_ascii_lowercase();
@@ -506,6 +919,31 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
     version: &str,
     zip_path: &Path,
     expected_sha256: &str,
+    on_progress: F,
+) -> Result<InstalledKernel> {
+    install_from_zip_inner(
+        root,
+        family,
+        id,
+        name,
+        version,
+        zip_path,
+        expected_sha256,
+        false,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_from_zip_inner<F: FnMut(u8, &str)>(
+    root: &Path,
+    family: &str,
+    id: &str,
+    name: &str,
+    version: &str,
+    zip_path: &Path,
+    expected_sha256: &str,
+    replace_existing: bool,
     mut on_progress: F,
 ) -> Result<InstalledKernel> {
     let family = normalize_runtime(family);
@@ -521,13 +959,16 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
     }
     let base = managed_base(root, "engines")?;
     let dest = base.join(id);
-    if dest.try_exists()? {
+    if !replace_existing && dest.try_exists()? {
         return Err("该版本内核已安装".into());
     }
     on_progress(72, "安全解压内核包");
     let stage = Staging::new(&base)?;
     extract_zip_safe(&zip_path, &stage.0)?;
     let found = find_exe(&stage.0, candidates)?;
+    if fs::metadata(&found).map(|m| m.len()).unwrap_or(0) == 0 {
+        return Err("安装包中的可执行文件为空".into());
+    }
     let path = dest.join(found.strip_prefix(&stage.0)?);
     let disk_size_bytes = dir_size_bytes(&stage.0);
     let item = InstalledKernel {
@@ -544,16 +985,34 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
     on_progress(92, "写入内核清单");
     {
         let _guard = STORE.lock().map_err(|_| "内核清单锁定失败")?;
+        let mut backup: Option<PathBuf> = None;
         if dest.try_exists()? {
-            return Err("该版本内核已安装".into());
+            if !replace_existing {
+                return Err("该版本内核已安装".into());
+            }
+            reject_link(&dest)?;
+            let bak = base.join(unique_id(".removed"));
+            fs::rename(&dest, &bak)?;
+            backup = Some(bak);
         }
         let mut items = read_manifest(&base)?;
         items.retain(|k| !k.id.eq_ignore_ascii_case(id));
         items.push(item.clone());
-        fs::rename(&stage.0, &dest)?;
+        if let Err(err) = fs::rename(&stage.0, &dest) {
+            if let Some(bak) = backup {
+                let _ = fs::rename(bak, &dest);
+            }
+            return Err(err.into());
+        }
         if let Err(err) = write_manifest(&base, &items) {
-            let _ = fs::remove_dir_all(dest);
+            let _ = fs::remove_dir_all(&dest);
+            if let Some(bak) = backup {
+                let _ = fs::rename(bak, &dest);
+            }
             return Err(err);
+        }
+        if let Some(bak) = backup {
+            let _ = fs::remove_dir_all(bak);
         }
     }
     on_progress(100, "安装完成");
@@ -565,6 +1024,32 @@ pub async fn install_from_url_async<F>(
     root: &Path,
     item: &CatalogKernel,
     cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<InstalledKernel>
+where
+    F: FnMut(DownloadProgress) + Send,
+{
+    install_from_url_inner(root, item, cancel, false, on_progress).await
+}
+
+/// Atomically downloads and replaces (or installs) a kernel in-place for kernel repair or upgrade.
+pub async fn replace_or_install_from_url_async<F>(
+    root: &Path,
+    item: &CatalogKernel,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<InstalledKernel>
+where
+    F: FnMut(DownloadProgress) + Send,
+{
+    install_from_url_inner(root, item, cancel, true, on_progress).await
+}
+
+async fn install_from_url_inner<F>(
+    root: &Path,
+    item: &CatalogKernel,
+    cancel: Arc<AtomicBool>,
+    replace_existing: bool,
     mut on_progress: F,
 ) -> Result<InstalledKernel>
 where
@@ -671,7 +1156,7 @@ where
 
     // Run CPU-bound SHA-256 + unzip on blocking pool
     let installed = tokio::task::spawn_blocking(move || {
-        install_from_zip(
+        install_from_zip_inner(
             &root_owned,
             &item_owned.family,
             &item_owned.id,
@@ -679,6 +1164,7 @@ where
             &item_owned.version,
             &zip_owned,
             &item_owned.sha256,
+            replace_existing,
             |_, _| {},
         )
     })
@@ -774,6 +1260,25 @@ mod tests {
         assert!(k2.is_fingerprint_patched);
         assert_eq!(list_installed(&root).len(), 2);
 
+        // Servo (Rust native rendering engine) executable detection
+        let servo_zip = root.join("servo.zip");
+        make_zip_files(&servo_zip, &[("servo/servoshell.exe", b"mock servo rust")])?;
+        let servo_sha = sha256_file(&servo_zip)?;
+        let k3 = install_from_zip(
+            &root,
+            "servo",
+            "servo-0.9.0",
+            "Servo (Rust)",
+            "0.9.0",
+            &servo_zip,
+            &servo_sha,
+            |_, _| {},
+        )?;
+        assert_eq!(k3.family, "servo");
+        assert!(!k3.is_fingerprint_patched);
+        assert!(k3.executable.ends_with("servoshell.exe"));
+        assert_eq!(list_installed(&root).len(), 3);
+
         // Wrong SHA-256 must fail cleanly without leaving dir behind
         assert!(
             install_from_zip(
@@ -790,6 +1295,7 @@ mod tests {
         );
         remove_installed(&root, &k1.id)?;
         remove_installed(&root, &k2.id)?;
+        remove_installed(&root, &k3.id)?;
         assert!(list_installed(&root).is_empty());
         let _ = fs::remove_dir_all(&root);
         Ok(())
@@ -859,6 +1365,98 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "leftover staging dirs: {leftovers:?}");
         srv.abort();
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn health_inspection_and_storage_repair_catch_corrupt_servo_and_orphans() -> Result<()> {
+        let root = std::env::temp_dir().join(unique_id("luma-v2-kernel-health"));
+        fs::create_dir_all(&root)?;
+
+        // Install a valid MZ PE Servo 0.9.0 kernel
+        let servo_zip = root.join("servo.zip");
+        make_zip_files(&servo_zip, &[("servo/servoshell.exe", b"MZ-servo-0.9.0")])?;
+        let installed = install_from_zip(
+            &root,
+            "servo",
+            "servo-0.9.0",
+            "Servo (Rust)",
+            "0.9.0",
+            &servo_zip,
+            "",
+            |_, _| {},
+        )?;
+
+        let mut active = BTreeMap::new();
+        active.insert("servo".into(), installed.id.clone());
+
+        // Newer catalog version 0.10.0 should report update_available
+        let mut catalog = builtin_catalog();
+        if let Some(s) = catalog.iter_mut().find(|c| c.family == "servo") {
+            s.id = "servo-0.10.0".into();
+            s.version = "0.10.0".into();
+        }
+        let report_ok = inspect_kernels_health(&root, &active, &catalog);
+        assert_eq!(report_ok.total_installed, 1);
+        assert_eq!(report_ok.healthy_count, 1);
+        assert_eq!(report_ok.broken_count, 0);
+        assert_eq!(report_ok.updates_available, 1);
+        assert!(report_ok.items[0].update_available);
+        assert_eq!(report_ok.items[0].latest_version.as_deref(), Some("0.10.0"));
+
+        // Corrupt servoshell.exe to 0 bytes + leave an orphan .staging directory
+        fs::write(&installed.executable, b"")?;
+        let orphan_dir = root.join("engines").join(".staging-abandoned-test");
+        fs::create_dir_all(&orphan_dir)?;
+        fs::write(orphan_dir.join("package.zip.part"), vec![0xAAu8; 4096])?;
+
+        let report_broken = inspect_kernels_health(&root, &active, &catalog);
+        assert_eq!(report_broken.healthy_count, 0);
+        assert_eq!(report_broken.broken_count, 1);
+        assert_eq!(report_broken.orphan_temp_count, 1);
+        assert!(report_broken.orphan_temp_bytes >= 4096);
+        assert!(
+            report_broken
+                .broken_active_families
+                .contains(&"servo".to_owned())
+        );
+        assert!(!report_broken.items[0].healthy);
+        assert!(
+            report_broken.items[0]
+                .issues
+                .iter()
+                .any(|s| s.contains("为空"))
+        );
+
+        // Atomic in-place repair via replace_existing restores health without losing ID
+        let repaired = install_from_zip_inner(
+            &root,
+            "servo",
+            "servo-0.9.0",
+            "Servo (Rust)",
+            "0.9.0",
+            &servo_zip,
+            "",
+            true,
+            |_, _| {},
+        )?;
+        assert!(is_valid_pe_executable(Path::new(&repaired.executable)));
+
+        // Corrupt again, then run repair_kernel_storage to prune broken entry + clean orphan + fix active map
+        fs::write(&repaired.executable, b"NOT-A-PE")?;
+        let fix = repair_kernel_storage(&root, &mut active, false)?;
+        assert_eq!(fix.removed_orphan_entries, 1);
+        assert_eq!(fix.pruned_manifest_entries, 1);
+        assert!(fix.cleared_active_families.contains(&"servo".to_owned()));
+        assert!(!active.contains_key("servo"));
+        assert_eq!(fix.remaining_installed, 0);
+        assert!(!orphan_dir.exists());
+
+        assert!(version_is_newer("0.10.0", "0.9.0"));
+        assert!(!version_is_newer("0.9.0", "0.9.0"));
+        assert!(!version_is_newer("0.8.9", "0.9.0"));
+        assert!(version_is_newer("151.0.8000.1", "148.0.7778.215"));
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }

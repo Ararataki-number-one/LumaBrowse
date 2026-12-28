@@ -181,6 +181,9 @@ export function getEngineDisplayName(runtime: string, version?: string): string 
   if (runtime === 'camoucat') {
     return version ? `Camoucat ${version}` : 'Camoucat Gecko';
   }
+  if (runtime === 'servo') {
+    return version ? `Servo ${version}` : 'Servo (Rust)';
+  }
   return version ? `Chromium ${version}` : 'Chromium';
 }
 
@@ -199,13 +202,26 @@ export function resolveActualKernelMeta(
   fpBrowserVersion?: string,
   userAgentMode?: string
 ): ActualKernelMeta {
-  const family = runtime === 'camoucat' ? 'camoucat' : 'chromium';
+  const family = runtime === 'camoucat' ? 'camoucat' : runtime === 'servo' ? 'servo' : 'chromium';
   const eng = (detectedEngines || []).find((e) => e.family === family);
   const detectedMajor = eng?.version ? eng.version.split('.')[0] : '';
   const preferDetectedMajor = Boolean(
     eng?.available && eng.isFingerprintPatched && detectedMajor && userAgentMode !== 'custom'
   );
   const major = preferDetectedMajor ? detectedMajor : fpBrowserVersion || detectedMajor;
+
+  if (family === 'servo') {
+    return {
+      title: eng?.available
+        ? `Servo ${eng.version || '(Rust)'}`.trim()
+        : 'Servo (Rust 并行内核 · 未安装)',
+      shortBadge: eng?.version ? `Servo ${eng.version}` : 'Servo Rust',
+      modeTag: 'Rust 并行渲染 · 46 项指纹',
+      isFingerprintPatched: false,
+      available: Boolean(eng?.available),
+      major: eng?.version || '',
+    };
+  }
 
   if (family === 'camoucat') {
     return {

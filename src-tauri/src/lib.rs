@@ -352,7 +352,8 @@ pub fn try_run() -> Result<(), StartupError> {
                 if state.force_quit.load(Ordering::SeqCst) {
                     return;
                 }
-                state.start_telemetry(handle);
+                state.start_telemetry(handle.clone());
+                state.start_kernel_maintenance(handle);
                 tauri::async_runtime::spawn(sync::cloud_sync::watch_changes(Arc::downgrade(&state)));
                 if sync::node::should_start_transport(&state.data_dir) {
                     let _ = state.sync.ensure_started(state.clone(), Some(emitter), None).await;
@@ -523,6 +524,10 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::kernels::remove_installed_kernel,
             commands::kernels::set_active_kernel,
             commands::kernels::set_custom_engine_path,
+            commands::kernels::inspect_kernels_health,
+            commands::kernels::repair_kernel_storage,
+            commands::kernels::repair_or_update_kernel,
+            commands::kernels::check_kernel_updates_now,
             // Extensions
             commands::extensions::list_extensions,
             commands::extensions::import_extension_folder,

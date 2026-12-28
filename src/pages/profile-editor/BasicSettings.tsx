@@ -58,6 +58,7 @@ export function BasicSettings({ model }: { model: ProfileEditorPageModel }) {
     fp,
     chromiumEngine,
     camoucatEngine,
+    servoEngine,
     allTagOptions,
     noiseStrategy,
     handleApplyNoiseStrategy,
@@ -348,6 +349,13 @@ export function BasicSettings({ model }: { model: ProfileEditorPageModel }) {
                   desc: camoucatEngine?.available
                     ? `就绪 · Camoucat ${camoucatEngine.version}`
                     : '可选 Gecko 底层指纹内核（内核中心支持在线安装）',
+                },
+                {
+                  id: 'servo' as EngineFamily,
+                  title: 'Servo (Rust 原生并行 + 46 项指纹)',
+                  desc: servoEngine?.available
+                    ? `就绪 · Servo ${servoEngine.version || 'Rust'}（46 项指纹注入 + 代理桥 + 定时更新/维修）`
+                    : 'Rust 并行排版与 46 项指纹引擎（内核中心支持一键安装与定时更新）',
                 },
               ] as const
             ).map((eng) => {

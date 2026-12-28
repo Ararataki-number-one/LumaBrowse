@@ -238,6 +238,20 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 false,
                 true,
             ),
+            tool_schema(
+                "inspect_kernels_health",
+                "体检所有已安装浏览器内核（含 Servo Rust）的 PE 文件完整性、孤立临时残留与上游可更新状态",
+                false,
+                false,
+                true,
+            ),
+            tool_schema(
+                "repair_kernel_storage",
+                "一键清理内核下载孤立临时分片、剔除损坏清单项并修复失效默认内核指针",
+                false,
+                false,
+                false,
+            ),
         ]);
     }
     tools
@@ -266,6 +280,12 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
         }
         "check_system_integrity" => {
             Control::load(dir).and_then(|api| api.request("GET", "system/integrity", ""))
+        }
+        "inspect_kernels_health" => {
+            Control::load(dir).and_then(|api| api.request("GET", "kernels/health", ""))
+        }
+        "repair_kernel_storage" => {
+            Control::load(dir).and_then(|api| api.request("POST", "kernels/repair", ""))
         }
         "open_profile"
         | "switch_profile_mode"
@@ -402,6 +422,12 @@ fn main() {
         "tabs" => Control::load(&dir).and_then(|c| c.request("GET", "tabs", "")),
         "memory" => Control::load(&dir).and_then(|c| c.request("GET", "telemetry/memory", "")),
         "integrity" => Control::load(&dir).and_then(|c| c.request("GET", "system/integrity", "")),
+        "kernels-health" => {
+            Control::load(&dir).and_then(|c| c.request("GET", "kernels/health", ""))
+        }
+        "kernels-repair" => {
+            Control::load(&dir).and_then(|c| c.request("POST", "kernels/repair", ""))
+        }
         "open" => {
             let id = rest
                 .first()
@@ -495,7 +521,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity | kernels-health | kernels-repair) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

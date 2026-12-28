@@ -65,6 +65,8 @@ pub enum ApiAction {
     },
     ListRunningTabs,
     SystemIntegrity,
+    KernelsHealth,
+    KernelsRepair,
 }
 
 pub type Reply = std::result::Result<Value, (u16, String)>;
@@ -473,6 +475,8 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
         ("GET", "/api/v1/system/integrity") | ("GET", "/api/system/integrity") => {
             Ok(SystemIntegrity)
         }
+        ("GET", "/api/v1/kernels/health") => Ok(KernelsHealth),
+        ("POST", "/api/v1/kernels/repair") => Ok(KernelsRepair),
         ("POST", "/api/v1/profiles") => {
             let Create {
                 name,

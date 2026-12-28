@@ -48,6 +48,7 @@ pub fn clean_title(raw: &str, limit: usize) -> String {
 pub fn normalize_runtime(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "camoucat" | "camoufox" => "camoucat".into(),
+        "servo" | "servoshell" => "servo".into(),
         _ => "chromium".into(),
     }
 }

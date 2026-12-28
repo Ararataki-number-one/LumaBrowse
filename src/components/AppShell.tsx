@@ -313,7 +313,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const detectedChromium = detectedEngines?.find((e) => e.family === 'chromium');
   const detectedCamoucat = detectedEngines?.find((e) => e.family === 'camoucat');
-  const kernelReady = Boolean(detectedChromium?.available || detectedCamoucat?.available);
+  const detectedServo = detectedEngines?.find((e) => e.family === 'servo');
+  const kernelReady = Boolean(
+    detectedChromium?.available || detectedCamoucat?.available || detectedServo?.available
+  );
   const readyKernelLabel = detectedChromium?.available
     ? detectedChromium.isFingerprintPatched
       ? `FP-Chromium ${detectedChromium.version.split('.')[0] || ''}`.trim()
@@ -322,7 +325,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         }`.trim()
     : detectedCamoucat?.available
       ? `Camoucat ${detectedCamoucat.version}`
-      : '未安装内核';
+      : detectedServo?.available
+        ? `Servo ${detectedServo.version || 'Rust'}`.trim()
+        : '未安装内核';
 
   // Edge-inspired streamlined top 5 high-frequency workspaces
   const primaryNav: NavItemDef[] = [

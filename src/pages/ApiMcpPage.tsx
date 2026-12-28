@@ -34,6 +34,8 @@ const ENDPOINTS = [
     desc: '实时读取系统、主控台及每个运行中隔离浏览器完整进程树的内存占用',
   },
   { method: 'GET', path: '/api/v1/system/integrity', desc: '实时核验 redb 事务库与 DPAPI 密文完整性（兼容 /api/system/integrity，零明文）' },
+  { method: 'GET', path: '/api/v1/kernels/health', desc: '体检全部已安装内核（含 Servo Rust）PE 文件头完整性、残留分片与上游可更新状态' },
+  { method: 'POST', path: '/api/v1/kernels/repair', desc: '一键清理内核下载残留临时文件、剔除损坏清单项并修复失效默认内核指针' },
 ];
 
 export const ApiMcpPage: React.FC = () => {

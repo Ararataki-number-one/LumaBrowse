@@ -27,6 +27,7 @@ export const DEFAULT_COL_WIDTHS: Record<string, number> = {
 export const KERNEL_SELECT_OPTIONS = [
   { value: 'chromium', label: 'Chromium' },
   { value: 'camoucat', label: 'Camoucat' },
+  { value: 'servo', label: 'Servo (Rust)' },
 ];
 
 export const COLOR_SELECT_OPTIONS = PROFILE_COLOR_DOTS.filter((c) => c.id > 0).map((c) => ({
