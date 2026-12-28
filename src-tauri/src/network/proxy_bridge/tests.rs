@@ -539,3 +539,107 @@ fn dashboard_routes_enforce_token_hide_secrets_and_preserve_proxying() {
 
     bridge.shutdown();
 }
+
+#[test]
+fn per_profile_rules_block_mock_remap_hosts_and_capture_logs() {
+    use super::rules::{HostRule, HttpMockRule, RuleSet};
+
+    // Local mock server representing a remapped host IP (127.0.0.1)
+    let (target_ep, target_worker) = mock(|mut s| {
+        let mut r = BufReader::new(&s);
+        let h = Head::read(&mut r).unwrap();
+        assert_eq!(h.line, "GET /mapped-ok HTTP/1.1");
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nHOST_HIT!")
+            .unwrap();
+    });
+    let target_port: u16 = target_ep.rsplit_once(':').unwrap().1.parse().unwrap();
+
+    let bridge = ProxyBridge::start("").unwrap();
+    bridge.set_rules(RuleSet {
+        enabled: true,
+        block_trackers: true,
+        block_domains: vec!["blocked.example".into()],
+        hosts: vec![HostRule {
+            host: "custom.internal.test".into(),
+            target: "127.0.0.1".into(),
+            enabled: true,
+        }],
+        mocks: vec![HttpMockRule {
+            url_pattern: "api.mock.test/v1/flag".into(),
+            status: 201,
+            content_type: "application/json".into(),
+            body: r#"{"mocked":true}"#.into(),
+            enabled: true,
+        }],
+        capture_requests: true,
+    });
+
+    // 1. Custom domain blocked on CONNECT (HTTPS)
+    let mut c1 = TcpStream::connect((LOCAL, bridge.port())).unwrap();
+    c1.write_all(
+        b"CONNECT sub.blocked.example:443 HTTP/1.1\r\nHost: sub.blocked.example:443\r\n\r\n",
+    )
+    .unwrap();
+    let mut r1 = String::new();
+    c1.read_to_string(&mut r1).unwrap();
+    assert!(r1.starts_with("HTTP/1.1 403 Forbidden"), "got: {r1}");
+    assert!(r1.contains("X-LumaBrowse-Rule: blocked"));
+
+    // 2. Built-in tracker blocked on HTTP
+    let mut c2 = TcpStream::connect((LOCAL, bridge.port())).unwrap();
+    c2.write_all(
+        b"GET http://www.google-analytics.com/collect HTTP/1.1\r\nHost: www.google-analytics.com\r\n\r\n",
+    )
+    .unwrap();
+    let mut r2 = String::new();
+    c2.read_to_string(&mut r2).unwrap();
+    assert!(r2.starts_with("HTTP/1.1 403 Forbidden"), "got: {r2}");
+
+    // 3. HTTP response mocked directly inside ProxyBridge
+    let mut c3 = TcpStream::connect((LOCAL, bridge.port())).unwrap();
+    c3.write_all(b"GET http://api.mock.test/v1/flag?k=1 HTTP/1.1\r\nHost: api.mock.test\r\n\r\n")
+        .unwrap();
+    let mut r3 = String::new();
+    c3.read_to_string(&mut r3).unwrap();
+    assert!(r3.starts_with("HTTP/1.1 201 Created"), "got: {r3}");
+    assert!(r3.contains("X-LumaBrowse-Rule: mocked"));
+    assert!(r3.ends_with(r#"{"mocked":true}"#));
+
+    // 4. Custom Hosts remaps non-existent domain to 127.0.0.1 without touching OS hosts
+    let mut c4 = TcpStream::connect((LOCAL, bridge.port())).unwrap();
+    c4.write_all(
+        format!(
+            "GET http://custom.internal.test:{target_port}/mapped-ok HTTP/1.1\r\nHost: custom.internal.test:{target_port}\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut r4 = String::new();
+    c4.read_to_string(&mut r4).unwrap();
+    assert!(r4.ends_with("HOST_HIT!"), "got: {r4}");
+    target_worker.join().unwrap();
+
+    let snap = bridge.snapshot();
+    assert_eq!(snap.blocked_count, 2);
+    assert_eq!(snap.mocked_count, 1);
+    assert_eq!(snap.host_mapped_count, 1);
+
+    let logs = bridge.network_logs();
+    assert_eq!(logs.len(), 4);
+    assert!(
+        logs.iter()
+            .any(|l| l.action == "blocked" && l.host == "sub.blocked.example")
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.action == "mocked" && l.host == "api.mock.test")
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.action == "host_mapped" && l.host == "custom.internal.test")
+    );
+
+    bridge.clear_network_logs();
+    assert!(bridge.network_logs().is_empty());
+    bridge.shutdown();
+}

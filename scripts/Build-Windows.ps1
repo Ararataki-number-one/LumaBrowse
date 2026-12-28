@@ -161,19 +161,31 @@ try {
         if ($Zip) {
             $zipPath = "$destination.zip"
             if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-            # Preserve the portable root and use the strongest built-in Deflate
-            # setting where available. Windows PowerShell 5.1 supports Optimal.
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            # Write POSIX forward-slash ZIP entries explicitly so Windows PowerShell 5.1 (.NET 4.8)
+            # never emits backslash paths that the strict ZipSlip updater rejects.
+            Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
             $level = [IO.Compression.CompressionLevel]::Optimal
             if ([Enum]::IsDefined([IO.Compression.CompressionLevel], 'SmallestSize')) {
                 $level = [IO.Compression.CompressionLevel]::SmallestSize
             }
-            [IO.Compression.ZipFile]::CreateFromDirectory($destination, $zipPath, $level, $true)
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $rootName = Split-Path -Leaf $destination
+            $zipArchive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+            try {
+                Get-ChildItem -LiteralPath $destination -Recurse -File | Sort-Object FullName | ForEach-Object {
+                    $rel = $_.FullName.Substring($prefixLen).Replace('\', '/')
+                    $entryName = "$rootName/$rel"
+                    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zipArchive, $_.FullName, $entryName, $level) | Out-Null
+                }
+            } finally {
+                $zipArchive.Dispose()
+            }
             Assert-PortablePrivacy ([IO.File]::ReadAllBytes($zipPath)) 'portable ZIP'
             $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
             try {
                 foreach ($entry in $archive.Entries) {
+                    if ($entry.FullName.Contains('\') -or $entry.FullName.StartsWith('/') -or $entry.FullName.Contains(':')) {
+                        throw "Invalid non-POSIX ZIP entry path: $($entry.FullName)"
+                    }
                     $stream = $entry.Open()
                     $memory = New-Object IO.MemoryStream
                     try {
@@ -182,7 +194,7 @@ try {
                     } finally { $stream.Dispose(); $memory.Dispose() }
                 }
             } finally { $archive.Dispose() }
-            Write-Host 'Binary and ZIP privacy scan PASS (UTF-8, UTF-16LE, UTF-16BE)'
+            Write-Host 'Binary and ZIP privacy scan + POSIX entry check PASS (UTF-8, UTF-16LE, UTF-16BE)'
             $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
             $zipSize = (Get-Item -LiteralPath $zipPath).Length
             Write-Host "ZIP Created: $zipPath (SHA-256: $zipHash, Size: $zipSize bytes)"

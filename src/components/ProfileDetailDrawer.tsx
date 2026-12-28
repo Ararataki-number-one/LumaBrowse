@@ -716,7 +716,7 @@ export const ProfileDetailDrawer: React.FC = () => {
           <div className="flex flex-wrap items-center gap-1 shrink-0">
             {runningSession ? (
               <>
-                {runningSession.cdpPort && (
+                {(runningSession.cdpPort || runningSession.webdriverPort) && (
                   <Button
                     size="xs"
                     variant="soft"

@@ -1,22 +1,28 @@
 use crate::browser::{
     cdp::{self, CdpTarget},
     engines::LaunchMode,
+    env_audit::EnvironmentAuditReport,
     fingerprint::FingerprintConfig,
     memory::MemoryTelemetrySnapshot,
+    page_automation::{
+        self, ClickArgs, EvalArgs, OpenUrlArgs, PageBackend, ReadDomArgs, TypeArgs, WaitArgs,
+    },
     screencast::{self, PageScreenshot, ScreencastInput, ScreencastSessionInfo},
-    win32_layout,
+    webdriver, win32_layout,
 };
 use crate::commands::err;
 use crate::core::RecoverLock;
 use crate::core::{
     context::AppState,
     model::{
-        BookmarkItem, ProfileConfig, ProfileView, label, multiline_note, normalize_runtime, now,
+        BookmarkItem, NetworkRulesConfig, ProfileConfig, ProfileView, label, multiline_note,
+        normalize_runtime, now,
     },
     state::WindowRectView,
 };
-use crate::network::address::valid;
+use crate::network::{address::valid, proxy_bridge::NetworkLogEntry};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -627,16 +633,9 @@ pub async fn start_profile_screencast(
     max_height: Option<u32>,
     quality: Option<u8>,
 ) -> Result<ScreencastSessionInfo, String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port)
-        .ok_or("窗口未运行或不支持 CDP 实时画面观察")?;
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        st.screencasts.start(
+    tokio::task::spawn_blocking(move || match st.resolve_page_backend(profile_id) {
+        Ok(PageBackend::Cdp(port)) => st.screencasts.start(
             profile_id,
             port,
             target_id.as_deref(),
@@ -644,7 +643,17 @@ pub async fn start_profile_screencast(
             max_height.unwrap_or(800),
             quality.unwrap_or(72),
             app,
-        )
+        ),
+        Ok(PageBackend::WebDriver { port, session_id }) => st.screencasts.start_webdriver(
+            profile_id,
+            port,
+            session_id,
+            target_id.as_deref(),
+            max_width.unwrap_or(1280),
+            max_height.unwrap_or(800),
+            app,
+        ),
+        Err(e) => Err(e),
     })
     .await
     .map_err(|e| e.to_string())?
@@ -671,15 +680,169 @@ pub async fn capture_profile_screenshot(
     profile_id: u32,
     target_id: Option<String>,
 ) -> Result<PageScreenshot, String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port)
-        .ok_or("窗口未运行或不支持 CDP 截图")?;
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || match st.resolve_page_backend(profile_id) {
+        Ok(PageBackend::Cdp(port)) => {
+            screencast::capture_screenshot(profile_id, port, target_id.as_deref(), 78)
+        }
+        Ok(PageBackend::WebDriver { port, session_id }) => {
+            screencast::capture_webdriver_screenshot(
+                profile_id,
+                port,
+                &session_id,
+                target_id.as_deref(),
+            )
+        }
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn audit_profile_environment(
+    state: State<'_, Arc<AppState>>,
+    profile_id: Option<u32>,
+    config: Option<ProfileConfig>,
+    run_live_check: Option<bool>,
+) -> Result<EnvironmentAuditReport, String> {
+    let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        screencast::capture_screenshot(profile_id, port, target_id.as_deref(), 78)
+        st.audit_profile_environment(profile_id, config, run_live_check.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub fn fix_profile_environment(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<EnvironmentAuditReport, String> {
+    state
+        .fix_profile_environment(Some(&app), profile_id)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn update_profile_network_rules(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    rules: NetworkRulesConfig,
+) -> Result<NetworkRulesConfig, String> {
+    state
+        .update_profile_network_rules(Some(&app), profile_id, rules)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn get_profile_network_logs(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Vec<NetworkLogEntry> {
+    state.profile_network_logs(profile_id)
+}
+
+#[tauri::command]
+pub fn clear_profile_network_logs(state: State<'_, Arc<AppState>>, profile_id: u32) -> bool {
+    state.clear_profile_network_logs(profile_id)
+}
+
+#[tauri::command]
+pub async fn page_open_url(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: OpenUrlArgs,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let backend = st.resolve_page_backend(profile_id)?;
+        page_automation::open_url(&backend, &args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_read_dom(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: Option<ReadDomArgs>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    let parsed = args.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let backend = st.resolve_page_backend(profile_id)?;
+        page_automation::read_dom(&backend, &parsed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_click(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: ClickArgs,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let backend = st.resolve_page_backend(profile_id)?;
+        page_automation::click(&backend, &args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_type(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: TypeArgs,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let backend = st.resolve_page_backend(profile_id)?;
+        page_automation::type_text(&backend, &args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_wait(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: WaitArgs,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let backend = st.resolve_page_backend(profile_id)?;
+        page_automation::wait_for(&backend, &args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_eval_js(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: EvalArgs,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let backend = st.resolve_page_backend(profile_id)?;
+        page_automation::eval_js(&backend, &args)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -811,14 +974,12 @@ pub fn list_profile_tabs(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<Vec<CdpTarget>, String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port)
-        .ok_or("窗口未运行或不支持 CDP 标签查看")?;
-    cdp::list_page_targets(port).map_err(err)
+    match state.resolve_page_backend(profile_id).map_err(err)? {
+        PageBackend::Cdp(port) => cdp::list_page_targets(port).map_err(err),
+        PageBackend::WebDriver { port, session_id } => {
+            webdriver::list_tabs(port, &session_id, std::time::Duration::from_secs(3)).map_err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -830,14 +991,12 @@ pub fn create_profile_tab(
     if url != "about:blank" && !valid(&url) {
         return Err("网址需以 http:// 或 https:// 开头".into());
     }
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port)
-        .ok_or("窗口未运行或不支持 CDP")?;
-    cdp::create_tab(port, &url).map_err(err)
+    match state.resolve_page_backend(profile_id).map_err(err)? {
+        PageBackend::Cdp(port) => cdp::create_tab(port, &url).map_err(err),
+        PageBackend::WebDriver { port, session_id } => {
+            webdriver::new_tab(port, &session_id, &url).map_err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -846,13 +1005,19 @@ pub fn activate_profile_tab(
     profile_id: u32,
     target_id: String,
 ) -> Result<(), String> {
-    let (port, pid) = {
-        let sessions = state.sessions.lock().or_recover();
-        let s = sessions.get(&profile_id).ok_or("窗口未运行或不支持 CDP")?;
-        let port = s.cdp_port.ok_or("窗口未运行或不支持 CDP")?;
-        (port, s.pid)
-    };
-    cdp::activate_tab(port, &target_id).map_err(err)?;
+    let pid = state
+        .sessions
+        .lock()
+        .or_recover()
+        .get(&profile_id)
+        .map(|s| s.pid)
+        .ok_or("窗口未运行")?;
+    match state.resolve_page_backend(profile_id).map_err(err)? {
+        PageBackend::Cdp(port) => cdp::activate_tab(port, &target_id).map_err(err)?,
+        PageBackend::WebDriver { port, session_id } => {
+            webdriver::switch_window(port, &session_id, &target_id).map_err(err)?
+        }
+    }
     if !win32_layout::background_test_mode() {
         let _ = win32_layout::focus_process_window(pid);
     }
@@ -865,14 +1030,12 @@ pub fn close_profile_tab(
     profile_id: u32,
     target_id: String,
 ) -> Result<(), String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port)
-        .ok_or("窗口未运行或不支持 CDP")?;
-    cdp::close_tab(port, &target_id).map_err(err)
+    match state.resolve_page_backend(profile_id).map_err(err)? {
+        PageBackend::Cdp(port) => cdp::close_tab(port, &target_id).map_err(err),
+        PageBackend::WebDriver { port, session_id } => {
+            webdriver::close_tab(port, &session_id, &target_id).map_err(err)
+        }
+    }
 }
 
 #[tauri::command]

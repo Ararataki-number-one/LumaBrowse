@@ -7,17 +7,17 @@ use crate::browser::{
     dashboard::{self, DashboardServerContext},
     engine_manager::{self, InstalledKernel},
     engines::{self, DetectedEngine, EngineKind, LaunchMode, LaunchSpec},
-    fingerprint_script, memory, screencast, win32_layout,
+    env_audit, fingerprint_script, memory, page_automation, screencast, webdriver, win32_layout,
 };
 use crate::core::RecoverLock;
 use crate::core::{
-    model::{ActivityEntry, LiveSession, LiveWindow, ProfileConfig, now},
+    model::{ActivityEntry, LiveSession, LiveWindow, NetworkRulesConfig, ProfileConfig, now},
     storage::Storage,
     vault::Result,
 };
 use crate::network::{
     address, probe,
-    proxy_bridge::{BridgeSnapshot, ProxyBridge},
+    proxy_bridge::{BridgeSnapshot, HostRule, HttpMockRule, NetworkLogEntry, ProxyBridge, RuleSet},
 };
 use crate::plugins::{registry, transfers::TransferManager};
 use crate::sync::SyncManager;
@@ -45,6 +45,7 @@ pub struct RunningSessionView {
     pub engine_label: String,
     pub pid: u32,
     pub cdp_port: Option<u16>,
+    pub webdriver_port: Option<u16>,
     pub bridge_port: Option<u16>,
     pub bridge: Option<BridgeSnapshot>,
     pub tabs_count: usize,
@@ -99,6 +100,7 @@ impl LiveBrowser {
             engine_label: self.engine_label.clone(),
             pid: self.pid,
             cdp_port: self.cdp_port,
+            webdriver_port: self.webdriver_port,
             bridge_port: self.bridge.as_ref().map(|b| b.port()),
             bridge: bridge_snap,
             tabs_count,
@@ -958,12 +960,15 @@ impl AppState {
                 .align_to_kernel_major(&resolved.version);
         }
 
-        // Start per-profile local loopback ProxyBridge (supports Direct / HTTP Auth / SOCKS5 Auth + hot swap)
+        // Start per-profile local loopback ProxyBridge (supports Direct / HTTP Auth / SOCKS5 Auth + hot swap + per-profile rules)
         let bridge = if profile.config.bridge_always
             || !profile.config.proxy.is_empty()
             || show_startup_dashboard
+            || profile.config.network_rules.has_active_rules()
         {
-            Some(Arc::new(ProxyBridge::start(&profile.config.proxy)?))
+            let b = Arc::new(ProxyBridge::start(&profile.config.proxy)?);
+            b.set_rules(Self::rules_from_config(&profile.config.network_rules));
+            Some(b)
         } else {
             None
         };
@@ -1017,6 +1022,12 @@ impl AppState {
         } else {
             None
         };
+        let webdriver_port = if resolved.kind == EngineKind::Servo {
+            let listener = TcpListener::bind(("127.0.0.1", 0))?;
+            Some(listener.local_addr()?.port())
+        } else {
+            None
+        };
 
         let profile_dir = self.data_dir.join("sessions").join(profile_id.to_string());
         std::fs::create_dir_all(&profile_dir)?;
@@ -1044,6 +1055,7 @@ impl AppState {
             profile_dir,
             proxy_url: bridge.as_ref().map(|b| b.local_url()),
             cdp_port,
+            webdriver_port,
             extensions: ext_paths,
             urls: startup_urls,
             background: win32_layout::background_test_mode(),
@@ -1065,6 +1077,8 @@ impl AppState {
             engine_label: resolved.label.clone(),
             pid,
             cdp_port,
+            webdriver_port,
+            webdriver_session: Mutex::new(None),
             bridge: bridge.clone(),
             alive: alive.clone(),
             control: Mutex::new(control),
@@ -1120,6 +1134,7 @@ impl AppState {
                     "profileId": profile_id,
                     "running": true,
                     "cdpPort": cdp_port,
+                    "webdriverPort": webdriver_port,
                     "bridgePort": view.bridge_port,
                     "pid": pid,
                     "lastUsed": now(),
@@ -1155,9 +1170,284 @@ impl AppState {
                 session,
                 app.cloned(),
             );
+        } else if let Some(wd_port) = webdriver_port {
+            self.spawn_webdriver_worker(wd_port, launch_started, session, app.cloned());
         }
 
         Ok(view)
+    }
+
+    pub fn rules_from_config(cfg: &NetworkRulesConfig) -> RuleSet {
+        RuleSet {
+            enabled: cfg.enabled,
+            block_trackers: cfg.block_trackers,
+            block_domains: cfg.block_domains.clone(),
+            hosts: cfg
+                .hosts
+                .iter()
+                .map(|h| HostRule {
+                    host: h.host.clone(),
+                    target: h.target.clone(),
+                    enabled: h.enabled,
+                })
+                .collect(),
+            mocks: cfg
+                .mocks
+                .iter()
+                .map(|m| HttpMockRule {
+                    url_pattern: m.url_pattern.clone(),
+                    status: m.status,
+                    content_type: m.content_type.clone(),
+                    body: m.body.clone(),
+                    enabled: m.enabled,
+                })
+                .collect(),
+            capture_requests: cfg.capture_requests,
+        }
+    }
+
+    pub fn update_profile_network_rules(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        mut rules: NetworkRulesConfig,
+    ) -> Result<NetworkRulesConfig> {
+        rules.normalize()?;
+        {
+            let mut lib = self.library.write().or_recover();
+            let p = lib.get_mut(profile_id)?;
+            p.config.network_rules = rules.clone();
+            p.modified = now();
+            p.bump_sync_revision();
+        }
+        self.persist()?;
+        if let Some(sess) = self.sessions.lock().or_recover().get(&profile_id).cloned()
+            && let Some(ref bridge) = sess.bridge
+        {
+            bridge.set_rules(Self::rules_from_config(&rules));
+        }
+        self.emit_state_changed(app, "update_network_rules");
+        Ok(rules)
+    }
+
+    pub fn profile_network_logs(&self, profile_id: u32) -> Vec<NetworkLogEntry> {
+        self.sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .and_then(|s| s.bridge.as_ref().map(|b| b.network_logs()))
+            .unwrap_or_default()
+    }
+
+    pub fn clear_profile_network_logs(&self, profile_id: u32) -> bool {
+        if let Some(sess) = self.sessions.lock().or_recover().get(&profile_id).cloned()
+            && let Some(ref bridge) = sess.bridge
+        {
+            bridge.clear_network_logs();
+            return true;
+        }
+        false
+    }
+
+    pub fn ensure_webdriver_session(&self, profile_id: u32) -> Result<(u16, String)> {
+        let sess = self
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .cloned()
+            .ok_or("窗口当前未运行")?;
+        let port = sess
+            .webdriver_port
+            .ok_or("当前窗口未使用 Servo WebDriver 协议")?;
+        if let Some(existing) = sess.webdriver_session.lock().or_recover().clone() {
+            return Ok((port, existing));
+        }
+        let sid = webdriver::create_session(port, Duration::from_secs(4))?;
+        *sess.webdriver_session.lock().or_recover() = Some(sid.clone());
+        Ok((port, sid))
+    }
+
+    pub fn resolve_page_backend(&self, profile_id: u32) -> Result<page_automation::PageBackend> {
+        let sess = self
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .cloned()
+            .ok_or("窗口当前未运行，无法操控网页")?;
+        if let Some(port) = sess.cdp_port {
+            return Ok(page_automation::PageBackend::Cdp(port));
+        }
+        if sess.webdriver_port.is_some() {
+            let (port, session_id) = self.ensure_webdriver_session(profile_id)?;
+            return Ok(page_automation::PageBackend::WebDriver { port, session_id });
+        }
+        Err("当前窗口内核不支持实时页面直控（仅 Chromium CDP 与 Servo WebDriver 支持）".into())
+    }
+
+    pub fn audit_profile_environment(
+        &self,
+        profile_id: Option<u32>,
+        config_override: Option<ProfileConfig>,
+        run_live_check: bool,
+    ) -> Result<env_audit::EnvironmentAuditReport> {
+        let (cfg, linked_route) = {
+            let lib = self.library.read().or_recover();
+            let cfg = match (config_override, profile_id) {
+                (Some(c), _) => c,
+                (None, Some(id)) => lib.get(id)?.config.clone(),
+                (None, None) => return Err("请提供 profileId 或 config".into()),
+            };
+            let p_disp = address::proxy_display(&cfg.proxy);
+            let route = if cfg.proxy.is_empty() {
+                None
+            } else {
+                lib.routes
+                    .iter()
+                    .find(|r| {
+                        r.address == cfg.proxy
+                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
+                    })
+                    .cloned()
+            };
+            (cfg, route)
+        };
+        let detected = self.detected_engines();
+        let live_probe = if run_live_check
+            && let Some(pid) = profile_id
+            && let Ok(backend) = self.resolve_page_backend(pid)
+        {
+            page_automation::probe_live_fingerprint(&backend).ok()
+        } else {
+            None
+        };
+        Ok(env_audit::audit_profile_config(
+            &cfg,
+            linked_route.as_ref(),
+            &detected,
+            live_probe.as_ref(),
+        ))
+    }
+
+    pub fn fix_profile_environment(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+    ) -> Result<env_audit::EnvironmentAuditReport> {
+        let detected = self.detected_engines();
+        let (fixed_count, report) = {
+            let mut lib = self.library.write().or_recover();
+            let p_proxy = lib.get(profile_id)?.config.proxy.clone();
+            let p_disp = address::proxy_display(&p_proxy);
+            let linked_route = if p_proxy.is_empty() {
+                None
+            } else {
+                lib.routes
+                    .iter()
+                    .find(|r| {
+                        r.address == p_proxy
+                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
+                    })
+                    .cloned()
+            };
+            let p = lib.get_mut(profile_id)?;
+            let count =
+                env_audit::auto_fix_profile_config(&mut p.config, linked_route.as_ref(), &detected);
+            if count > 0 {
+                p.modified = now();
+                p.bump_sync_revision();
+            }
+            let rep =
+                env_audit::audit_profile_config(&p.config, linked_route.as_ref(), &detected, None);
+            (count, rep)
+        };
+        if fixed_count > 0 {
+            self.persist()?;
+            self.emit_state_changed(app, "fix_profile_environment");
+            self.log_activity(
+                app,
+                "success",
+                format!("已自动修复窗口 #{profile_id} 共 {fixed_count} 项防关联冲突"),
+                format!("修复后综合评分 {}/100 ({})", report.score, report.grade),
+            );
+        }
+        Ok(report)
+    }
+
+    fn spawn_webdriver_worker(
+        self: &Arc<Self>,
+        port: u16,
+        launch_started: Instant,
+        session: Arc<LiveBrowser>,
+        app: Option<AppHandle>,
+    ) {
+        let state = self.clone();
+        let _ = thread::Builder::new()
+            .name(format!("webdriver-{}", session.profile_id))
+            .spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(12);
+                let mut sid: Option<String> = None;
+                while Instant::now() < deadline && session.alive.load(Ordering::Acquire) {
+                    if let Ok(created) = webdriver::create_session(port, Duration::from_millis(600))
+                    {
+                        *session.webdriver_session.lock().or_recover() = Some(created.clone());
+                        sid = Some(created);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(180));
+                }
+                let Some(session_id) = sid else {
+                    return;
+                };
+                let elapsed_ms = launch_started.elapsed().as_millis().max(1) as u64;
+                session.launch_ms.store(elapsed_ms, Ordering::Release);
+                if let Some(ref handle) = app {
+                    let view = session.view();
+                    let _ = handle.emit(
+                        "profile-status-changed",
+                        json!({
+                            "profileId": session.profile_id,
+                            "running": true,
+                            "cdpPort": view.cdp_port,
+                            "webdriverPort": view.webdriver_port,
+                            "bridgePort": view.bridge_port,
+                            "pid": view.pid,
+                            "tabsCount": view.tabs_count,
+                            "engineLabel": view.engine_label,
+                            "launchMs": elapsed_ms,
+                            "launchMode": view.launch_mode,
+                        }),
+                    );
+                }
+                let mut last_sig: Vec<(String, String)> = Vec::new();
+                while session.alive.load(Ordering::Acquire) {
+                    if let Ok(targets) =
+                        webdriver::list_tabs(port, &session_id, Duration::from_millis(800))
+                    {
+                        let mut sig: Vec<(String, String)> = targets
+                            .iter()
+                            .map(|t| (t.id.clone(), t.url.clone()))
+                            .collect();
+                        sig.sort();
+                        if sig != last_sig {
+                            last_sig = sig;
+                            *session.tabs.lock().or_recover() = targets.clone();
+                            state.save_live_recovery_snapshot();
+                            if let Some(ref handle) = app {
+                                let _ = handle.emit(
+                                    "profile-tabs-updated",
+                                    json!({
+                                        "profileId": session.profile_id,
+                                        "tabs": targets,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(1200));
+                }
+            });
     }
 
     fn spawn_process_watcher(
@@ -1434,6 +1724,11 @@ impl AppState {
         if let Some(port) = session.cdp_port {
             let _ = cdp::close_browser(port);
         }
+        if let Some(wd_port) = session.webdriver_port
+            && let Some(sid) = session.webdriver_session.lock().or_recover().take()
+        {
+            let _ = webdriver::delete_session(wd_port, &sid);
+        }
         win32_layout::close_process_windows(session.pid);
         win32_layout::wait_or_terminate_pid(session.pid, 2500);
         if let Some(ref b) = session.bridge {
@@ -1653,20 +1948,76 @@ impl AppState {
                 })),
                 Err(e) => Err((409, e.to_string())),
             },
-            ApiAction::CaptureScreenshot { id } => {
-                let port = self
-                    .sessions
-                    .lock()
-                    .or_recover()
-                    .get(&id)
-                    .and_then(|s| s.cdp_port);
-                match port {
-                    Some(p) => match screencast::capture_screenshot(id, p, None, 78) {
+            ApiAction::CaptureScreenshot { id } => match self.resolve_page_backend(id) {
+                Ok(page_automation::PageBackend::Cdp(p)) => {
+                    match screencast::capture_screenshot(id, p, None, 78) {
                         Ok(shot) => serde_json::to_value(shot).map_err(|e| (500, e.to_string())),
                         Err(e) => Err((502, e.to_string())),
-                    },
-                    None => Err((404, "该窗口未运行或不支持 CDP 截图".into())),
+                    }
                 }
+                Ok(page_automation::PageBackend::WebDriver { port, session_id }) => {
+                    match screencast::capture_webdriver_screenshot(id, port, &session_id, None) {
+                        Ok(shot) => serde_json::to_value(shot).map_err(|e| (500, e.to_string())),
+                        Err(e) => Err((502, e.to_string())),
+                    }
+                }
+                Err(e) => Err((404, e.to_string())),
+            },
+            ApiAction::PageOpenUrl { id, args } => match self
+                .resolve_page_backend(id)
+                .and_then(|b| page_automation::open_url(&b, &args))
+            {
+                Ok(v) => Ok(v),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::PageReadDom { id, args } => match self
+                .resolve_page_backend(id)
+                .and_then(|b| page_automation::read_dom(&b, &args))
+            {
+                Ok(v) => Ok(v),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::PageClick { id, args } => match self
+                .resolve_page_backend(id)
+                .and_then(|b| page_automation::click(&b, &args))
+            {
+                Ok(v) => Ok(v),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::PageType { id, args } => match self
+                .resolve_page_backend(id)
+                .and_then(|b| page_automation::type_text(&b, &args))
+            {
+                Ok(v) => Ok(v),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::PageWait { id, args } => match self
+                .resolve_page_backend(id)
+                .and_then(|b| page_automation::wait_for(&b, &args))
+            {
+                Ok(v) => Ok(v),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::PageEval { id, args } => match self
+                .resolve_page_backend(id)
+                .and_then(|b| page_automation::eval_js(&b, &args))
+            {
+                Ok(v) => Ok(v),
+                Err(e) => Err((409, e.to_string())),
+            },
+            ApiAction::AuditProfile { id } => {
+                match self.audit_profile_environment(Some(id), None, true) {
+                    Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),
+                    Err(e) => Err((404, e.to_string())),
+                }
+            }
+            ApiAction::FixProfileAudit { id } => match self.fix_profile_environment(app, id) {
+                Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),
+                Err(e) => Err((404, e.to_string())),
+            },
+            ApiAction::ProfileNetworkLogs { id } => {
+                let logs = self.profile_network_logs(id);
+                Ok(json!({ "profileId": id, "count": logs.len(), "logs": logs }))
             }
             ApiAction::MemoryTelemetry => {
                 let snap = self.sample_memory();

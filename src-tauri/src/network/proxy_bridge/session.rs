@@ -12,6 +12,7 @@ use super::limits::IDLE;
 use super::limits::TIMEOUT;
 use super::relay::transfer_tunnel;
 use super::route::Upstream;
+use super::rules::{blocked_http_response, format_mock_http_response};
 use super::socks5::socks_connect;
 use super::state::Session;
 use super::state::State;
@@ -25,6 +26,7 @@ use std::io::ErrorKind;
 use std::io::Write;
 use std::net::Shutdown;
 use std::net::TcpStream;
+use std::sync::atomic::Ordering::Relaxed;
 use std::thread;
 use std::time::Duration;
 
@@ -54,10 +56,82 @@ pub(super) fn serve(
     }
     let request = Request::parse(head)?;
     let route = state.route.lock().or_recover().clone();
+    let rules = state.rules.lock().or_recover().clone();
     let is_connect = request.method == "CONNECT";
-    fail_ctx.host = request.host().to_owned();
+    let req_host = request.host().to_owned();
+    fail_ctx.host = req_host.clone();
     fail_ctx.is_plain_get = request.method == "GET";
     fail_ctx.is_direct = route.upstream == Upstream::Direct;
+
+    // 1. Per-profile domain / built-in tracker blocking (both HTTP and HTTPS CONNECT)
+    if let Some(reason) = rules.matched_block(&req_host) {
+        state.traffic.blocked.fetch_add(1, Relaxed);
+        if rules.capture_requests {
+            state.record_log(
+                &request.method,
+                &req_host,
+                request.port,
+                &request.origin,
+                "blocked",
+                &reason,
+            );
+        }
+        *replied = true;
+        client.write_all(&blocked_http_response(&reason))?;
+        return Ok(());
+    }
+
+    // 2. Per-profile HTTP response mocking (plain HTTP requests served directly inside ProxyBridge)
+    if !is_connect && let Some(mock) = rules.matched_mock(&req_host, &request.origin) {
+        state.traffic.mocked.fetch_add(1, Relaxed);
+        if rules.capture_requests {
+            state.record_log(
+                &request.method,
+                &req_host,
+                request.port,
+                &request.origin,
+                "mocked",
+                &mock.url_pattern,
+            );
+        }
+        *replied = true;
+        client.write_all(&format_mock_http_response(mock))?;
+        return Ok(());
+    }
+
+    // 3. Per-profile custom Hosts override (zero OS hosts pollution!)
+    let mapped_target = rules.matched_host_override(&req_host).map(str::to_owned);
+    let (target_host, target_authority) = if let Some(ref ip_or_host) = mapped_target {
+        state.traffic.host_mapped.fetch_add(1, Relaxed);
+        if rules.capture_requests {
+            state.record_log(
+                &request.method,
+                &req_host,
+                request.port,
+                &request.origin,
+                "host_mapped",
+                ip_or_host,
+            );
+        }
+        let auth = if ip_or_host.contains(':') && !ip_or_host.starts_with('[') {
+            format!("[{ip_or_host}]:{}", request.port)
+        } else {
+            format!("{ip_or_host}:{}", request.port)
+        };
+        (ip_or_host.clone(), auth)
+    } else {
+        if rules.capture_requests {
+            state.record_log(
+                &request.method,
+                &req_host,
+                request.port,
+                &request.origin,
+                "allow",
+                "",
+            );
+        }
+        (req_host.clone(), request.authority.clone())
+    };
 
     let body = request.head.body(true)?;
 
@@ -65,8 +139,9 @@ pub(super) fn serve(
     // When a profile binds an explicit proxy (Http/Socks5), NEVER consult or fall back to system proxy!
     let (effective_upstream, remote) = match &route.upstream {
         Upstream::Direct => {
-            if let Some(sys_upstream) =
-                resolve_system_proxy(request.host(), request.port, is_connect, state.port)
+            if mapped_target.is_none()
+                && let Some(sys_upstream) =
+                    resolve_system_proxy(&target_host, request.port, is_connect, state.port)
                 && let Some(sys_ep) = upstream_endpoint(&sys_upstream)
             {
                 match connect(sys_ep, state) {
@@ -78,12 +153,12 @@ pub(super) fn serve(
                         ) =>
                     {
                         // System proxy daemon is not running; fall back gracefully to direct connection.
-                        (Upstream::Direct, connect(&request.authority, state)?)
+                        (Upstream::Direct, connect(&target_authority, state)?)
                     }
                     Err(e) => return Err(e),
                 }
             } else {
-                (Upstream::Direct, connect(&request.authority, state)?)
+                (Upstream::Direct, connect(&target_authority, state)?)
             }
         }
         explicit @ (Upstream::Http { host_port, .. } | Upstream::Socks5 { host_port, .. }) => {
@@ -93,14 +168,14 @@ pub(super) fn serve(
 
     let upstream = &effective_upstream;
     if let Upstream::Socks5 { credentials, .. } = upstream {
-        socks_connect(&remote, credentials.as_ref(), request.host(), request.port)?;
+        socks_connect(&remote, credentials.as_ref(), &target_host, request.port)?;
     }
     let server = remote.as_ref();
     let mut output = BufReader::new(server);
     let t = &state.traffic;
     if is_connect {
         if matches!(upstream, Upstream::Http { .. }) {
-            http_connect(&mut output, &request.authority, upstream)?;
+            http_connect(&mut output, &target_authority, upstream)?;
         }
         *replied = true;
         client.write_all(ESTABLISHED)?;

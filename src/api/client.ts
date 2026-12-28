@@ -23,6 +23,7 @@ import type {
   DirectDownloadInput,
   DirectLinkProbe,
   EngineFamily,
+  EnvironmentAuditReport,
   EnvMergeSummary,
   ExtensionEntry,
   FingerprintConfig,
@@ -43,6 +44,8 @@ import type {
   MediaEngineStatus,
   MemoryTelemetrySnapshot,
   MigrationReport,
+  NetworkLogEntry,
+  NetworkRulesConfig,
   PageScreenshot,
   ParsedCloudLink,
   ParsedMediaInfo,
@@ -314,6 +317,24 @@ export const api = {
       profileId,
       targetId: targetId ?? null,
     }),
+  auditProfileEnvironment: (
+    profileId?: number | null,
+    config?: ProfileConfig | null,
+    runLiveCheck = false
+  ) =>
+    tauriInvoke<EnvironmentAuditReport>('audit_profile_environment', {
+      profileId: profileId ?? null,
+      config: config ?? null,
+      runLiveCheck,
+    }),
+  fixProfileEnvironment: (profileId: number) =>
+    tauriInvoke<EnvironmentAuditReport>('fix_profile_environment', { profileId }),
+  updateProfileNetworkRules: (profileId: number, rules: NetworkRulesConfig) =>
+    tauriInvoke<NetworkRulesConfig>('update_profile_network_rules', { profileId, rules }),
+  getProfileNetworkLogs: (profileId: number) =>
+    tauriInvoke<NetworkLogEntry[]>('get_profile_network_logs', { profileId }),
+  clearProfileNetworkLogs: (profileId: number) =>
+    tauriInvoke<boolean>('clear_profile_network_logs', { profileId }),
   closeProfile: (id: number) => tauriInvoke<void>('close_profile', { id }),
   closeAllProfiles: () => tauriInvoke<number>('close_all_profiles'),
   focusProfile: (id: number) => tauriInvoke<boolean>('focus_profile', { id }),

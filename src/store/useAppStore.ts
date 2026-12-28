@@ -334,6 +334,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   engineLabel: ev.engineLabel ?? existing?.engineLabel ?? 'Chromium',
                   pid: ev.pid ?? existing?.pid ?? 0,
                   cdpPort: ev.cdpPort ?? existing?.cdpPort ?? null,
+                  webdriverPort: ev.webdriverPort ?? existing?.webdriverPort ?? null,
                   bridgePort: ev.bridgePort ?? existing?.bridgePort ?? null,
                   bridge: existing?.bridge ?? null,
                   tabsCount: ev.tabsCount ?? existing?.tabsCount ?? 1,

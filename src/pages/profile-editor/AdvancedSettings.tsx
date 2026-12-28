@@ -6,6 +6,7 @@ import { type ProfileEditorPageModel } from './useProfileEditorPageModel';
 const FingerprintSection = React.lazy(() => import('../FingerprintSection'));
 const ExtensionsStartupSection = React.lazy(() => import('../ExtensionsStartupSection'));
 const WindowPreferencesSection = React.lazy(() => import('../WindowPreferencesSection'));
+const NetworkRulesSection = React.lazy(() => import('../NetworkRulesSection'));
 
 export function AdvancedSettings({ model }: { model: ProfileEditorPageModel }) {
   const { config, openSections, toggleSection, fp } = model;
@@ -84,6 +85,34 @@ export function AdvancedSettings({ model }: { model: ProfileEditorPageModel }) {
         {openSections['prefs-window'] && (
           <React.Suspense fallback={null}>
             <WindowPreferencesSection {...model} />
+          </React.Suspense>
+        )}
+      </section>
+
+      {/* Collapsible Section 4: Per-Profile ProxyBridge Network Rules Engine */}
+      <section className="rounded-[12px] border border-hairline bg-canvas overflow-hidden">
+        <button
+          type="button"
+          data-testid="network-rules-collapse"
+          onClick={() => toggleSection('network-rules')}
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left hover:bg-subtle/60 transition-colors cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+            {openSections['network-rules'] ? (
+              <ChevronDown className="h-4 w-4 text-ink-muted" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-ink-muted" />
+            )}
+            <span>窗口级规则引擎（独立 Hosts / 域名拦截 / HTTP Mock / 实时抓包）</span>
+          </span>
+          <Badge variant={config.networkRules?.enabled ? 'accent' : 'default'}>
+            {config.networkRules?.enabled ? '已启用' : '未开启'}
+          </Badge>
+        </button>
+
+        {openSections['network-rules'] && (
+          <React.Suspense fallback={null}>
+            <NetworkRulesSection {...model} />
           </React.Suspense>
         )}
       </section>

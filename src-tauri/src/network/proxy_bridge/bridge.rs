@@ -2,18 +2,21 @@ use super::limits::LOCAL;
 use super::route::BridgeSnapshot;
 use super::route::Route;
 use super::route::Upstream;
+use super::rules::{NetworkLogEntry, RuleSet};
 use super::state::State;
 use super::state::Traffic;
 use crate::browser::dashboard;
 use crate::browser::dashboard::DashboardServerContext;
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
+use std::collections::VecDeque;
 use std::net::Shutdown;
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::thread;
 use std::thread::JoinHandle;
@@ -32,6 +35,9 @@ impl ProxyBridge {
             slots: Arc::new(tokio::sync::Semaphore::new(128)),
             port: listener.local_addr()?.port(),
             route: Mutex::new(route),
+            rules: Mutex::new(Arc::new(RuleSet::default())),
+            logs: Mutex::new(VecDeque::new()),
+            next_log_id: AtomicU64::new(0),
             dashboard: Mutex::new(None),
             stopped: AtomicBool::new(false),
             traffic: Traffic::default(),
@@ -54,6 +60,24 @@ impl ProxyBridge {
 
     pub fn local_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port())
+    }
+
+    pub fn set_rules(&self, rules: RuleSet) {
+        *self.state.rules.lock().or_recover() = Arc::new(rules);
+    }
+
+    pub fn network_logs(&self) -> Vec<NetworkLogEntry> {
+        self.state
+            .logs
+            .lock()
+            .or_recover()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub fn clear_network_logs(&self) {
+        self.state.logs.lock().or_recover().clear();
     }
 
     pub fn set_upstream(&self, proxy_str: &str) -> Result<()> {
@@ -92,6 +116,9 @@ impl ProxyBridge {
             active: t.active.load(Relaxed),
             bytes_up: t.up.load(Relaxed),
             bytes_down: t.down.load(Relaxed),
+            blocked_count: t.blocked.load(Relaxed),
+            mocked_count: t.mocked.load(Relaxed),
+            host_mapped_count: t.host_mapped.load(Relaxed),
             last_error: self.state.last_error.lock().or_recover().to_string(),
         }
     }

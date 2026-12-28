@@ -1,6 +1,9 @@
-import { AlertTriangle, CheckCircle2, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { useState } from 'react';
+import { api } from '../../api/client';
+import type { EnvironmentAuditReport } from '../../api/types';
 import { OsIcon } from '../../components/BrandLogo';
-import { Badge, Button, Separator } from '../../components/ui';
+import { Badge, Button, Separator, toast } from '../../components/ui';
 import { cn } from '../../lib/cn';
 
 import { type ProfileEditorPageModel } from './useProfileEditorPageModel';
@@ -9,6 +12,8 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
   const {
     auditExpanded,
     setAuditExpanded,
+    editingProfileId,
+    config,
     fp,
     kernelMeta,
     fpConflicts,
@@ -16,6 +21,25 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
     proxyPreviewLabel,
     hasErrorConflict,
   } = model;
+  const [deepAudit, setDeepAudit] = useState<EnvironmentAuditReport | null>(null);
+  const [auditing, setAuditing] = useState(false);
+
+  const handleRunDeepAudit = async () => {
+    setAuditing(true);
+    try {
+      const report = await api.auditProfileEnvironment(
+        editingProfileId > 0 ? editingProfileId : null,
+        config,
+        editingProfileId > 0
+      );
+      setDeepAudit(report);
+      toast.info(`环境防关联体检得分：${report.score}/100 (${report.grade})`);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setAuditing(false);
+    }
+  };
   return (
     <>
       {/* Right Sticky Live Health Audit & Fingerprint Summary */}
@@ -106,6 +130,106 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
             )}
           </div>
         )}
+
+        {/* 100-Point Anti-Detect Deep Audit Score Card */}
+        <div
+          data-testid="env-audit-score-card"
+          className="rounded-[12px] border border-hairline bg-canvas p-3.5 flex flex-col gap-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+              <ShieldCheck className="h-4 w-4 text-accent" />
+              <span>防关联 100 分体检实验室</span>
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              data-testid="run-env-audit-btn"
+              loading={auditing}
+              onClick={() => void handleRunDeepAudit()}
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>一键体检打分</span>
+            </Button>
+          </div>
+          {deepAudit ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    data-testid="env-audit-score-value"
+                    className="tabular-nums text-[14px] font-semibold text-ink"
+                  >
+                    {deepAudit.score} / 100
+                  </span>
+                  <Badge
+                    variant={
+                      deepAudit.score >= 85
+                        ? 'success'
+                        : deepAudit.score >= 70
+                          ? 'warning'
+                          : 'danger'
+                    }
+                  >
+                    等级 {deepAudit.grade}
+                  </Badge>
+                  {deepAudit.liveVerified && <Badge variant="accent">含实机运行态复验</Badge>}
+                </div>
+                {deepAudit.fixableCount > 0 && (
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    onClick={() => {
+                      handleAutoAlignConflicts();
+                      void handleRunDeepAudit();
+                    }}
+                  >
+                    修复 {deepAudit.fixableCount} 项
+                  </Button>
+                )}
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-subtle">
+                <div
+                  style={{ width: `${deepAudit.score}%` }}
+                  className={cn(
+                    'h-full rounded-full transition-[width] duration-150',
+                    deepAudit.score >= 85
+                      ? 'bg-success'
+                      : deepAudit.score >= 70
+                        ? 'bg-warning'
+                        : 'bg-danger'
+                  )}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                {deepAudit.checks.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-[6px] bg-subtle/60 px-2 py-1 text-[11px]"
+                  >
+                    <span className="truncate text-ink">{item.title}</span>
+                    <Badge
+                      variant={
+                        item.status === 'pass'
+                          ? 'success'
+                          : item.status === 'warn'
+                            ? 'warning'
+                            : 'danger'
+                      }
+                      className="tabular-nums shrink-0"
+                    >
+                      {item.score}/{item.maxScore}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="text-[11.5px] text-ink-muted leading-relaxed">
+              点击上方按钮综合评估 WebRTC、DNS 隔离、UA/Client Hints、地域时区、Canvas/WebGL 熵值与自动化特征（10 维 100 分）。
+            </div>
+          )}
+        </div>
 
         {/* Live Environment Summary Card */}
         <div className="rounded-[12px] border border-hairline bg-subtle/60 p-4 flex flex-col gap-3">

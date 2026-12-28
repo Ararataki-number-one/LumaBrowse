@@ -37,6 +37,9 @@ pub struct BridgeSnapshot {
     pub active: u64,
     pub bytes_up: u64,
     pub bytes_down: u64,
+    pub blocked_count: u64,
+    pub mocked_count: u64,
+    pub host_mapped_count: u64,
     pub last_error: String,
 }
 

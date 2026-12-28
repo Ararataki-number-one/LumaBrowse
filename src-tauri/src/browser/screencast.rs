@@ -4,7 +4,10 @@
 //! `--headless=new` and `Stealth` background profiles) over loopback RFC 6455 WebSocket to the
 //! Tauri UI, while forwarding optional mouse, wheel, keyboard, text, and navigation actions
 //! without ever restarting the browser or disrupting AI automation sessions.
-use crate::browser::cdp::{self, CdpTarget, Client};
+use crate::browser::{
+    cdp::{self, CdpTarget, Client},
+    webdriver,
+};
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
 use crate::network::address::valid;
@@ -40,6 +43,7 @@ pub struct ScreencastSessionInfo {
     pub target_id: String,
     pub url: String,
     pub title: String,
+    pub format: String,
     pub initial_frame: Option<String>,
 }
 
@@ -48,6 +52,7 @@ pub struct ScreencastSessionInfo {
 pub struct ScreencastFrameEvent {
     pub profile_id: u32,
     pub target_id: String,
+    pub format: String,
     pub data_base64: String,
     pub device_width: u32,
     pub device_height: u32,
@@ -149,6 +154,80 @@ pub fn capture_screenshot(
         format: "jpeg".into(),
         data_base64: data,
     })
+}
+
+/// One-shot PNG screenshot capture over Servo loopback W3C WebDriver.
+pub fn capture_webdriver_screenshot(
+    profile_id: u32,
+    port: u16,
+    session_id: &str,
+    target_id: Option<&str>,
+) -> Result<PageScreenshot> {
+    if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
+        let _ = webdriver::switch_window(port, session_id, tid);
+    }
+    let data = webdriver::screenshot_png_base64(port, session_id, Duration::from_secs(6))?;
+    let url = webdriver::get_url(port, session_id, Duration::from_secs(2)).unwrap_or_default();
+    let title = webdriver::get_title(port, session_id, Duration::from_secs(2)).unwrap_or_default();
+    let handle = webdriver::current_handle(port, session_id, Duration::from_secs(2))
+        .unwrap_or_else(|_| "servo-main".into());
+    Ok(PageScreenshot {
+        profile_id,
+        target_id: handle,
+        url,
+        title,
+        format: "png".into(),
+        data_base64: data,
+    })
+}
+
+fn dispatch_webdriver_input(port: u16, session_id: &str, input: ScreencastInput) -> Result<bool> {
+    match input {
+        ScreencastInput::Mouse {
+            event_type,
+            x,
+            y,
+            button,
+            delta_x,
+            delta_y,
+            ..
+        } => {
+            let btn = button.as_deref().unwrap_or("left");
+            let _ = webdriver::dispatch_mouse(
+                port,
+                session_id,
+                &event_type,
+                x,
+                y,
+                btn,
+                delta_x.unwrap_or(0.0),
+                delta_y.unwrap_or(0.0),
+            );
+        }
+        ScreencastInput::Key {
+            event_type, key, ..
+        } => {
+            let _ = webdriver::dispatch_key(port, session_id, &event_type, &key);
+        }
+        ScreencastInput::InsertText { text } => {
+            let _ = webdriver::insert_text(port, session_id, &text);
+        }
+        ScreencastInput::Navigate { url } => {
+            webdriver::navigate(port, session_id, &url)?;
+        }
+        ScreencastInput::Reload => {
+            let _ = webdriver::refresh(port, session_id);
+        }
+        ScreencastInput::History { delta } => {
+            if delta < 0 {
+                let _ = webdriver::go_back(port, session_id);
+            } else {
+                let _ = webdriver::go_forward(port, session_id);
+            }
+        }
+        ScreencastInput::Stop => return Ok(true),
+    }
+    Ok(false)
 }
 
 fn dispatch_input(client: &mut Client, input: ScreencastInput) -> Result<bool> {
@@ -336,6 +415,7 @@ impl ScreencastManager {
             target_id: target.id.clone(),
             url: target.url.clone(),
             title: target.title.clone(),
+            format: "jpeg".into(),
             initial_frame,
         };
 
@@ -378,6 +458,7 @@ impl ScreencastManager {
                                     let ev = ScreencastFrameEvent {
                                         profile_id,
                                         target_id: target_id_owned.clone(),
+                                        format: "jpeg".into(),
                                         data_base64: data.to_owned(),
                                         device_width: meta["deviceWidth"]
                                             .as_f64()
@@ -412,6 +493,114 @@ impl ScreencastManager {
                 let _ = app.emit(
                     "browser-screencast-ended",
                     json!({ "profileId": profile_id, "targetId": target_id_owned }),
+                );
+            });
+
+        Ok(info)
+    }
+
+    /// Polling PNG live observer + interactive W3C Actions takeover for Servo (`--webdriver`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_webdriver(
+        &self,
+        profile_id: u32,
+        port: u16,
+        session_id: String,
+        target_id: Option<&str>,
+        width: u32,
+        height: u32,
+        app: AppHandle,
+    ) -> Result<ScreencastSessionInfo> {
+        self.stop(profile_id);
+        if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
+            let _ = webdriver::switch_window(port, &session_id, tid);
+        }
+        let initial_frame =
+            webdriver::screenshot_png_base64(port, &session_id, Duration::from_secs(4)).ok();
+        let cur_url =
+            webdriver::get_url(port, &session_id, Duration::from_secs(2)).unwrap_or_default();
+        let cur_title =
+            webdriver::get_title(port, &session_id, Duration::from_secs(2)).unwrap_or_default();
+        let handle = webdriver::current_handle(port, &session_id, Duration::from_secs(2))
+            .unwrap_or_else(|_| "servo-main".into());
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<ScreencastInput>();
+        {
+            self.sessions.lock().or_recover().insert(
+                profile_id,
+                ActiveScreencast {
+                    stop: stop.clone(),
+                    tx,
+                },
+            );
+        }
+
+        let info = ScreencastSessionInfo {
+            profile_id,
+            target_id: handle.clone(),
+            url: cur_url.clone(),
+            title: cur_title.clone(),
+            format: "png".into(),
+            initial_frame,
+        };
+
+        let stop_flag = stop;
+        let dev_w = width.clamp(320, 1920);
+        let dev_h = height.clamp(240, 1200);
+        let _ = thread::Builder::new()
+            .name(format!("wd-cast-{profile_id}"))
+            .spawn(move || {
+                let mut tick = 0u64;
+                let mut last_url = cur_url;
+                let mut last_title = cur_title;
+                while !stop_flag.load(Ordering::Acquire) {
+                    let mut should_stop = false;
+                    while let Ok(cmd) = rx.try_recv() {
+                        if let Ok(true) = dispatch_webdriver_input(port, &session_id, cmd) {
+                            should_stop = true;
+                            break;
+                        }
+                    }
+                    if should_stop || stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Ok(png) =
+                        webdriver::screenshot_png_base64(port, &session_id, Duration::from_secs(3))
+                    {
+                        if tick.is_multiple_of(3) {
+                            if let Ok(u) =
+                                webdriver::get_url(port, &session_id, Duration::from_millis(800))
+                            {
+                                last_url = u;
+                            }
+                            if let Ok(t) =
+                                webdriver::get_title(port, &session_id, Duration::from_millis(800))
+                            {
+                                last_title = t;
+                            }
+                        }
+                        tick = tick.wrapping_add(1);
+                        let ev = ScreencastFrameEvent {
+                            profile_id,
+                            target_id: handle.clone(),
+                            format: "png".into(),
+                            data_base64: png,
+                            device_width: dev_w,
+                            device_height: dev_h,
+                            timestamp: crate::core::model::now() as f64,
+                            url: last_url.clone(),
+                            title: last_title.clone(),
+                        };
+                        let _ = app.emit("browser-screencast-frame", &ev);
+                    } else {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(260));
+                }
+                let _ = app.emit(
+                    "browser-screencast-ended",
+                    json!({ "profileId": profile_id, "targetId": handle }),
                 );
             });
 

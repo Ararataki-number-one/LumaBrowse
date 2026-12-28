@@ -567,6 +567,23 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         clearedActiveFamilies: [],
         remainingInstalled: 0,
       } as T;
+    case 'audit_profile_environment':
+    case 'fix_profile_environment':
+      return {
+        auditedAt: MOCK_NOW,
+        score: 96,
+        grade: 'A+',
+        summary: '综合评分 96/100 (A+)：防关联配置高度一致',
+        liveVerified: false,
+        fixableCount: 0,
+        checks: [],
+      } as T;
+    case 'update_profile_network_rules':
+      return (args?.rules ?? {}) as T;
+    case 'get_profile_network_logs':
+      return [] as T;
+    case 'clear_profile_network_logs':
+      return true as T;
     case 'get_workbench_state':
       return {
         plugins: structuredClone(mockState.workbenchPlugins),

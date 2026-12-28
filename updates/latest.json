@@ -1,12 +1,12 @@
 {
-    "version":  "3.8.0",
-    "tag":  "v3.8.0",
-    "publishedAt":  "2026-12-28T09:45:34Z",
-    "notes":  "# LumaBrowse v3.8.0 · Servo (Rust) 全量指纹引擎 + 内核定时拉取更新与健康维修中心\n2026-12-28 · Windows 10 / 11 x64\n本次发布在现有 **Fingerprint-Chromium / Chrome** 与 **Camoucat (Gecko C++)** 双引擎基础上，正式集成 Linux Foundation 开源的 **Servo（100% Rust 编写的并行排版与 WebRender GPU 浏览器引擎）** 作为第三可选独立内核，并为其打通 **46 项指纹三层注入** 与全内核通用的 **后台定时拉取更新 + PE 完整性体检与一键维修中心**。\n## 1. Servo (Rust) 原生并行内核 + 46 项指纹三层打通\n- **内核中心一键发现与在线安装**：\n  - 实时对接 `servo/servo` 官方 GitHub Releases（内置验证源 `v0.9.0 / servo-x86_64-windows-msvc.zip`，附官方 SHA-256 校验 `138a9150ede0c7a0...`），支持流式下载、断点取消、ZipSlip 安全解压、本地 `.zip` 导入与自定义 `servoshell.exe` / `servo.exe` 路径探测。\n- **三层 Rust 指纹隔离体系**：\n  1. **原生 `prefs.json` 引擎级配置**：按窗口独立生成 `--config-dir \u003csessions/id\u003e/prefs.json`，写入 `user_agent`、`intl_locale_override`、`dom_webrtc_enabled`、`dom_geolocation_enabled` + 经纬度/精度坐标，以及 `network_http_proxy_uri` / `network_https_proxy_uri` / `network_http_no_proxy`，无缝接管 LumaBrowse 本地 ProxyBridge（支持 SOCKS5/HTTP 认证与运行中热切代理）。\n  2. **原生 CLI 硬件/视口/并行线程对齐**：传入 `--window-size`、`--screen-size`、`--device-pixel-ratio`、`--layout-threads`（按指纹 `cpu_cores` 对齐）、`--user-agent`、`--headless` 无头模式与 `--userscripts \u003cprofile_dir\u003e/userscripts`。\n  3. **Document-Start 46 项指纹脚本注入 (`00-luma-fingerprint.js`)**：在文档解析前注入确定性 4...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.8.0/LumaBrowse-v3.8.0-Windows-x64.zip",
-    "sha256":  "d7af887ffbb389da32cbe8a663cc5dbbe8e6a0b48dcb14865e38b5c59ff1d615",
-    "sizeBytes":  12110055,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.8.0/LumaBrowse-v3.8.0-Windows-x64-Setup.exe",
-    "installerSha256":  "6d725bb377d2156c6db4615bbc8280f61ddb17a9ba0e8bf81d7eeb22508a7c05",
-    "installerSizeBytes":  10191527
+    "version":  "3.9.0",
+    "tag":  "v3.9.0",
+    "publishedAt":  "2026-12-28T10:45:35Z",
+    "notes":  "# LumaBrowse v3.9.0 · 自动更新 ZIP 热修 + Servo WebDriver + MCP 网页直控 + ProxyBridge 规则引擎 + 100 分防关联体检\n2026-12-28 · Windows 10 / 11 x64\n## 1. P0 修复：跨版本应用内自动更新 ZIP 兼容热修\n- 根治 Windows PowerShell 5.1 下 `.NET CreateFromDirectory` 写出反斜杠 ZIP 条目路径导致 `v3.6.4` 应用内自动更新触发 `安全拦截：更新包包含非法路径格式` 的问题。\n- `scripts/Build-Windows.ps1` 全面改写为显式 POSIX 正斜杠 ZIP 写入，并加入硬门禁校验任何条目均不含 `\\`、前导 `/` 或 `:`，确保历史 `v3.6.4` 客户端可直接应用内一键热更升级。\n## 2. MCP 免 Playwright 网页直控（双引擎统一）\n- 新增纯 Rust 双引擎页面操控层（`page_automation.rs`），同一套接口透明运行于 **Chromium CDP** 与 **Servo W3C WebDriver** 之上。\n- Control API 新增 `/api/v1/profiles/:id/page/{open-url,read-dom,click,type,wait,eval}`，`lumactl.exe` 同步新增对应 CLI 命令与 6 个 MCP 工具（`page_open_url`、`page_read_dom`、`page_click`、`page_type`、`page_wait`、`page_eval_js`），外部 AI Agent 零外接 Playwright 即可直读 DOM 元素与操控任意指纹窗。\n## 3. Servo (Rust) 原生 W3C WebDriver 协议打通\n- 新增纯 Rust 本地回环 W3C WebDriver 客户端（`webdriver.rs`），启动 Servo 自动分配独立 `--webdriver=\u003cport\u003e`。\n- Servo 窗口现与 Chromium 平起平坐：支持实时标签页列表与新建/切换/关闭、PNG 截图、实时画面观察器（含 W3C Actions 键鼠人工接管）与 MCP 网页直控。\n## 4. 窗口级 ProxyBridge 规则引擎（零污染系统 hosts）\n- 依托每窗口独立本地 `ProxyBridge`，新增按窗口完全隔离的 **自定义 Hosts 映射**（`domain → IP`）、**域名与内置广告/追踪器拦截**（同时拦截 HTTP 与 HTTPS `CONNECT`）、**HTTP 响应 Mock** 与 **内存级 100 条实...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.9.0/LumaBrowse-v3.9.0-Windows-x64.zip",
+    "sha256":  "dac4bc4a7b8873843000596e15e6fde0cd5471f8c4807318ae86ab6eb41e80de",
+    "sizeBytes":  12315104,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.9.0/LumaBrowse-v3.9.0-Windows-x64-Setup.exe",
+    "installerSha256":  "ae65678265d5a8a787b5f2e1dac3d028cabb5ebc8bf052b38e266a2a73ae49a3",
+    "installerSizeBytes":  10326784
 }

@@ -188,7 +188,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
                   </div>
                 </div>
                 <div className="flex items-center gap-0.5 shrink-0">
-                  {session?.cdpPort && (
+                  {(session?.cdpPort || session?.webdriverPort) && (
                     <Tooltip content="零重启实时观察画面">
                       <Button
                         size="icon-xs"

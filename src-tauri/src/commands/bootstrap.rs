@@ -74,6 +74,7 @@ impl Serialize for Config<'_> {
             height => "height",
             theme => "theme",
             placement => "placement",
+            network_rules => "networkRules",
         );
         out.end()
     }

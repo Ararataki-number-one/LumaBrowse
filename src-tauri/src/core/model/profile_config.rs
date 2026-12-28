@@ -1,3 +1,4 @@
+use super::network_rules::NetworkRulesConfig;
 use crate::browser::fingerprint::FingerprintConfig;
 use crate::core::limits::KEEP_PROXY_SENTINEL;
 use crate::core::limits::MAX_TAGS;
@@ -44,6 +45,8 @@ pub struct ProfileConfig {
     pub height: u32,
     pub theme: String,
     pub placement: String,
+    #[serde(default)]
+    pub network_rules: NetworkRulesConfig,
 }
 
 impl Default for ProfileConfig {
@@ -73,6 +76,7 @@ impl Default for ProfileConfig {
             height: 840,
             theme: "system".into(),
             placement: "default".into(),
+            network_rules: NetworkRulesConfig::default(),
         }
     }
 }
@@ -149,6 +153,7 @@ impl ProfileConfig {
         if self.proxy != KEEP_PROXY_SENTINEL {
             proxy_arg(&self.proxy)?;
         }
+        self.network_rules.normalize()?;
         self.fingerprint.normalize()
     }
 

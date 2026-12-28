@@ -31,6 +31,8 @@ pub struct LiveBrowser {
     pub engine_label: String,
     pub pid: u32,
     pub cdp_port: Option<u16>,
+    pub webdriver_port: Option<u16>,
+    pub webdriver_session: Mutex<Option<String>>,
     pub bridge: Option<Arc<ProxyBridge>>,
     pub alive: Arc<AtomicBool>,
     pub control: Mutex<Option<ChromeControl>>,

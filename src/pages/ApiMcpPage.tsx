@@ -21,7 +21,52 @@ const ENDPOINTS = [
   {
     method: 'GET',
     path: '/api/v1/profiles/:id/screenshot',
-    desc: '截取运行中窗口（含 AI 无头后台）当前页面的实时 JPEG 画面',
+    desc: '截取运行中窗口（含 Chromium 无头与 Servo WebDriver）当前页面实时画面',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/page/open-url',
+    desc: '免 Playwright 直控网页：让指定运行中窗口跳转至目标 URL（支持 CDP & Servo WebDriver）',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/page/read-dom',
+    desc: '免 Playwright 直读网页：提取正文摘要与可交互元素 selector/text/href 列表',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/page/click',
+    desc: '免 Playwright 直控网页：按 CSS selector、可见文本或视口坐标点击页面元素',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/page/type',
+    desc: '免 Playwright 直控网页：向目标输入框填入文本（兼容 React/Vue，支持回车提交）',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/page/wait',
+    desc: '免 Playwright 直控网页：轮询等待指定 CSS selector 或页面文本出现（最长 15s）',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/page/eval',
+    desc: '免 Playwright 直控网页：在页面上下文执行 JS 表达式并返回 JSON 结果',
+  },
+  {
+    method: 'GET',
+    path: '/api/v1/profiles/:id/audit',
+    desc: '对指定窗口执行 100 分制防关联体检打分（含运行态 webdriver/时区实检）',
+  },
+  {
+    method: 'POST',
+    path: '/api/v1/profiles/:id/audit/fix',
+    desc: '一键自动修复该窗口所有可修复的防关联冲突项并返回修复后评分',
+  },
+  {
+    method: 'GET',
+    path: '/api/v1/profiles/:id/network-logs',
+    desc: '获取该运行中窗口 ProxyBridge 捕获的最近 100 条请求/屏蔽/Mock/Hosts 日志',
   },
   { method: 'POST', path: '/api/v1/profiles/:id/close', desc: '安全关闭运行中的浏览器窗口' },
   { method: 'POST', path: '/api/v1/profiles/:id/clone', desc: '克隆指定窗口并生成全新噪声指纹' },

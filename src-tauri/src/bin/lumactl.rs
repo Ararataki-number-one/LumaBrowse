@@ -252,6 +252,114 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 false,
                 false,
             ),
+            json!({
+                "name": "page_open_url",
+                "description": "免 Playwright 直控网页：让指定运行中隔离窗口（Chromium CDP 或 Servo WebDriver）打开目标 URL",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "url": {"type": "string"},
+                        "waitMs": {"type": "integer", "minimum": 0, "maximum": 8000}
+                    },
+                    "required": ["id", "url"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            json!({
+                "name": "page_read_dom",
+                "description": "免 Playwright 直读网页：提取运行中窗口当前页面的正文摘要与可交互元素列表（含 selector/text/href）",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "selector": {"type": "string"},
+                        "maxChars": {"type": "integer", "minimum": 500, "maximum": 64000}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": true, "openWorldHint": false}
+            }),
+            json!({
+                "name": "page_click",
+                "description": "免 Playwright 直控网页：按 CSS selector、可见文本或视口坐标点击运行中窗口内的页面元素",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "selector": {"type": "string"},
+                        "text": {"type": "string"},
+                        "x": {"type": "number"},
+                        "y": {"type": "number"}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            json!({
+                "name": "page_type",
+                "description": "免 Playwright 直控网页：向指定 CSS selector 输入框填入文本（兼容 React/Vue，支持清空与回车提交）",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "selector": {"type": "string"},
+                        "text": {"type": "string"},
+                        "clear": {"type": "boolean"},
+                        "pressEnter": {"type": "boolean"}
+                    },
+                    "required": ["id", "selector", "text"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            json!({
+                "name": "page_wait",
+                "description": "免 Playwright 直控网页：等待指定 CSS selector 或页面文本出现（最长 15 秒）",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "selector": {"type": "string"},
+                        "text": {"type": "string"},
+                        "timeoutMs": {"type": "integer", "minimum": 100, "maximum": 15000}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": true, "openWorldHint": false}
+            }),
+            json!({
+                "name": "page_eval_js",
+                "description": "免 Playwright 直控网页：在运行中隔离窗口页面上下文执行 JS 表达式并返回 JSON 结果",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "expression": {"type": "string"}
+                    },
+                    "required": ["id", "expression"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            tool_schema(
+                "audit_profile_environment",
+                "对指定隔离窗口执行 100 分制防关联体检打分（WebRTC/DNS/UA/时区/熵值/运行态实检）",
+                true,
+                false,
+                true,
+            ),
+            tool_schema(
+                "get_profile_network_logs",
+                "读取指定运行中窗口 ProxyBridge 捕获的最近 100 条请求、屏蔽与 Mock 日志",
+                true,
+                false,
+                true,
+            ),
         ]);
     }
     tools
@@ -290,6 +398,14 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
         "open_profile"
         | "switch_profile_mode"
         | "capture_profile_screenshot"
+        | "page_open_url"
+        | "page_read_dom"
+        | "page_click"
+        | "page_type"
+        | "page_wait"
+        | "page_eval_js"
+        | "audit_profile_environment"
+        | "get_profile_network_logs"
         | "close_profile"
         | "clone_profile"
         | "get_cdp_endpoint"
@@ -315,6 +431,42 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                 }
                 "capture_profile_screenshot" => {
                     api.request("GET", &format!("profiles/{id}/screenshot"), "")
+                }
+                "page_open_url" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/page/open-url"),
+                    &args.to_string(),
+                ),
+                "page_read_dom" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/page/read-dom"),
+                    &args.to_string(),
+                ),
+                "page_click" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/page/click"),
+                    &args.to_string(),
+                ),
+                "page_type" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/page/type"),
+                    &args.to_string(),
+                ),
+                "page_wait" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/page/wait"),
+                    &args.to_string(),
+                ),
+                "page_eval_js" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/page/eval"),
+                    &args.to_string(),
+                ),
+                "audit_profile_environment" => {
+                    api.request("GET", &format!("profiles/{id}/audit"), "")
+                }
+                "get_profile_network_logs" => {
+                    api.request("GET", &format!("profiles/{id}/network-logs"), "")
                 }
                 "close_profile" => api.request("POST", &format!("profiles/{id}/close"), ""),
                 "clone_profile" => api.request("POST", &format!("profiles/{id}/clone"), ""),
@@ -476,6 +628,95 @@ fn main() {
             Control::load(&dir)
                 .and_then(|c| c.request("GET", &format!("profiles/{id}/screenshot"), ""))
         }
+        "audit" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|c| c.request("GET", &format!("profiles/{id}/audit"), ""))
+        }
+        "page-open" => {
+            if rest.len() < 2 {
+                usage();
+            }
+            let id = rest[0]
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/page/open-url"),
+                    &json!({"url": rest[1]}).to_string(),
+                )
+            })
+        }
+        "page-dom" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let body = rest
+                .get(1)
+                .map(|sel| json!({"selector": sel}).to_string())
+                .unwrap_or_default();
+            Control::load(&dir)
+                .and_then(|c| c.request("POST", &format!("profiles/{id}/page/read-dom"), &body))
+        }
+        "page-click" => {
+            if rest.len() < 2 {
+                usage();
+            }
+            let id = rest[0]
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/page/click"),
+                    &json!({"selector": rest[1]}).to_string(),
+                )
+            })
+        }
+        "page-type" => {
+            if rest.len() < 3 {
+                usage();
+            }
+            let id = rest[0]
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/page/type"),
+                    &json!({"selector": rest[1], "text": rest[2]}).to_string(),
+                )
+            })
+        }
+        "page-eval" => {
+            if rest.len() < 2 {
+                usage();
+            }
+            let id = rest[0]
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/page/eval"),
+                    &json!({"expression": rest[1..].join(" ")}).to_string(),
+                )
+            })
+        }
         "close" | "clone" | "cdp" => {
             let id = rest
                 .first()
@@ -521,7 +762,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity | kernels-health | kernels-repair) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | close | clone | cdp) <id> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity | kernels-health | kernels-repair) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | close | clone | cdp) <id> | page-open <id> <url> | page-dom <id> [sel] | page-click <id> <sel> | page-type <id> <sel> <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

@@ -71,7 +71,8 @@ export const LiveAiViewerModal: React.FC = () => {
         setUrlInput(info.url);
         setPageTitle(info.title || info.url);
         if (info.initialFrame) {
-          setFrameSrc(`data:image/jpeg;base64,${info.initialFrame}`);
+          const mime = info.format === 'png' ? 'image/png' : 'image/jpeg';
+          setFrameSrc(`data:${mime};base64,${info.initialFrame}`);
         }
         if (tabList && tabList.length > 0) {
           setTabs(tabList);
@@ -97,7 +98,8 @@ export const LiveAiViewerModal: React.FC = () => {
     void api
       .onScreencastFrame((ev) => {
         if (!alive || ev.profileId !== observerProfileId) return;
-        setFrameSrc(`data:image/jpeg;base64,${ev.dataBase64}`);
+        const mime = ev.format === 'png' ? 'image/png' : 'image/jpeg';
+        setFrameSrc(`data:${mime};base64,${ev.dataBase64}`);
         if (ev.deviceWidth > 0 && ev.deviceHeight > 0) {
           setDeviceSize({ w: ev.deviceWidth, h: ev.deviceHeight });
         }
@@ -337,7 +339,9 @@ export const LiveAiViewerModal: React.FC = () => {
                 )}
               </div>
               <div className="text-[11px] text-ink-muted truncate">
-                零重启实时 CDP 观察流（AI 自动化进程不断开）· 已接收 {frameCount} 帧
+                {session?.engineFamily === 'servo'
+                  ? `Servo Rust WebDriver 实时观察流（支持 W3C Actions 人工接管）· 已接收 ${frameCount} 帧`
+                  : `零重启实时 CDP 观察流（AI 自动化进程不断开）· 已接收 ${frameCount} 帧`}
               </div>
             </div>
           </div>

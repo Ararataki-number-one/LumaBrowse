@@ -780,6 +780,7 @@ pub struct LaunchSpec {
     pub profile_dir: PathBuf,
     pub proxy_url: Option<String>,
     pub cdp_port: Option<u16>,
+    pub webdriver_port: Option<u16>,
     pub extensions: Vec<String>,
     pub urls: Vec<String>,
     pub background: bool,
@@ -1202,6 +1203,9 @@ pub fn prepare_servo_profile(profile: &Profile, spec: &LaunchSpec) -> Result<Lau
     if spec.launch_mode == LaunchMode::Headless {
         args.push("--headless".into());
     }
+    if let Some(wd_port) = spec.webdriver_port.filter(|&p| p > 0) {
+        args.push(format!("--webdriver={wd_port}"));
+    }
     // `servoshell` accepts a single positional URL argument.
     let target_url = spec
         .urls
@@ -1600,6 +1604,7 @@ mod tests {
             profile_dir: PathBuf::from(r"C:\data\sessions\1"),
             proxy_url: Some("http://127.0.0.1:19001".into()),
             cdp_port: Some(19002),
+            webdriver_port: None,
             extensions: vec![],
             urls: vec!["https://example.com/".into()],
             background: true,
@@ -1722,6 +1727,7 @@ mod tests {
             profile_dir: dir.join("camou_prof"),
             proxy_url: Some("http://127.0.0.1:19010".into()),
             cdp_port: None,
+            webdriver_port: None,
             extensions: vec![],
             urls: vec!["https://example.com/".into()],
             background: true,
@@ -1826,6 +1832,7 @@ mod tests {
             profile_dir: dir.join("zero_noise_prof"),
             proxy_url: None,
             cdp_port: Some(19222),
+            webdriver_port: None,
             extensions: vec![],
             urls: vec![],
             background: true,
@@ -1879,6 +1886,7 @@ mod tests {
             profile_dir: servo_dir.clone(),
             proxy_url: Some("http://127.0.0.1:19888".into()),
             cdp_port: None,
+            webdriver_port: Some(19444),
             extensions: vec![],
             urls: vec![
                 "https://servo.org/".into(),
@@ -1894,6 +1902,7 @@ mod tests {
         assert!(sv_args.contains(&"--window-size".into()));
         assert!(sv_args.contains(&"--userscripts".into()));
         assert!(sv_args.contains(&"--layout-threads".into()));
+        assert!(sv_args.contains(&"--webdriver=19444".into()));
         assert_eq!(
             sv_args.last().map(String::as_str),
             Some("https://servo.org/")

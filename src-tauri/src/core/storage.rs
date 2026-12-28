@@ -740,6 +740,7 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
                 height: item["height"].as_u64().unwrap_or(840).clamp(420, 2160) as u32,
                 theme: item["theme"].as_str().unwrap_or("system").to_owned(),
                 placement: item["placement"].as_str().unwrap_or("default").to_owned(),
+                network_rules: Default::default(),
             };
             if cfg.normalize().is_err() {
                 cfg.proxy.clear();

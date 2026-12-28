@@ -88,7 +88,7 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          {session.cdpPort && (
+          {(session.cdpPort || session.webdriverPort) && (
             <Tooltip content="零重启实时观察 AI 画面">
               <Button
                 variant="ghost"

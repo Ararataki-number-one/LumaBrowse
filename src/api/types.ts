@@ -55,6 +55,62 @@ export interface FingerprintConfig {
   macAddress: string;
 }
 
+export interface HostMappingRule {
+  host: string;
+  target: string;
+  enabled: boolean;
+}
+
+export interface MockRule {
+  urlPattern: string;
+  status: number;
+  contentType: string;
+  body: string;
+  enabled: boolean;
+}
+
+export interface NetworkRulesConfig {
+  enabled: boolean;
+  blockTrackers: boolean;
+  blockDomains: string[];
+  hosts: HostMappingRule[];
+  mocks: MockRule[];
+  captureRequests: boolean;
+}
+
+export interface NetworkLogEntry {
+  id: number;
+  at: number;
+  method: string;
+  host: string;
+  port: number;
+  path: string;
+  action: 'allow' | 'blocked' | 'mocked' | 'host_mapped' | string;
+  detail: string;
+}
+
+export interface EnvironmentAuditItem {
+  id: string;
+  category: string;
+  title: string;
+  status: 'pass' | 'warn' | 'fail';
+  score: number;
+  maxScore: number;
+  detail: string;
+  fixHint: string;
+  autoFixable: boolean;
+}
+
+export interface EnvironmentAuditReport {
+  auditedAt: number;
+  score: number;
+  grade: string;
+  summary: string;
+  liveVerified: boolean;
+  fixableCount: number;
+  checks: EnvironmentAuditItem[];
+}
+
 export interface ProfileConfig {
   fingerprint: FingerprintConfig;
   runtime: EngineFamily;
@@ -80,6 +136,7 @@ export interface ProfileConfig {
   height: number;
   theme: ThemeMode;
   placement: 'default' | 'center' | 'maximized' | 'left' | 'right';
+  networkRules?: NetworkRulesConfig;
 }
 
 export interface ProfileView {
@@ -310,6 +367,9 @@ export interface BridgeSnapshot {
   active: number;
   bytesUp: number;
   bytesDown: number;
+  blockedCount?: number;
+  mockedCount?: number;
+  hostMappedCount?: number;
   lastError: string;
 }
 
@@ -326,6 +386,7 @@ export interface RunningSessionView {
   engineLabel: string;
   pid: number;
   cdpPort: number | null;
+  webdriverPort?: number | null;
   bridgePort: number | null;
   bridge: BridgeSnapshot | null;
   tabsCount: number;
@@ -370,12 +431,14 @@ export interface ScreencastSessionInfo {
   targetId: string;
   url: string;
   title: string;
+  format?: string;
   initialFrame?: string | null;
 }
 
 export interface ScreencastFrameEvent {
   profileId: number;
   targetId: string;
+  format?: string;
   dataBase64: string;
   deviceWidth: number;
   deviceHeight: number;
@@ -800,6 +863,7 @@ export interface ProfileStatusEvent {
   profileId: number;
   running: boolean;
   cdpPort?: number | null;
+  webdriverPort?: number | null;
   bridgePort?: number | null;
   pid?: number;
   tabsCount?: number;

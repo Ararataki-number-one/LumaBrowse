@@ -1,6 +1,9 @@
 //! Opt-in 127.0.0.1 Bearer-authenticated local automation HTTP API with constant-time token check
 //! and strict Host / Origin DNS-rebinding guards.
-use crate::browser::engines::LaunchMode;
+use crate::browser::{
+    engines::LaunchMode,
+    page_types::{ClickArgs, EvalArgs, OpenUrlArgs, ReadDomArgs, TypeArgs, WaitArgs},
+};
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
 use serde::Deserialize;
@@ -47,6 +50,39 @@ pub enum ApiAction {
         mode: LaunchMode,
     },
     CaptureScreenshot {
+        id: u32,
+    },
+    PageOpenUrl {
+        id: u32,
+        args: OpenUrlArgs,
+    },
+    PageReadDom {
+        id: u32,
+        args: ReadDomArgs,
+    },
+    PageClick {
+        id: u32,
+        args: ClickArgs,
+    },
+    PageType {
+        id: u32,
+        args: TypeArgs,
+    },
+    PageWait {
+        id: u32,
+        args: WaitArgs,
+    },
+    PageEval {
+        id: u32,
+        args: EvalArgs,
+    },
+    AuditProfile {
+        id: u32,
+    },
+    FixProfileAudit {
+        id: u32,
+    },
+    ProfileNetworkLogs {
         id: u32,
     },
     MemoryTelemetry,
@@ -519,6 +555,37 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                     Ok(SwitchMode { id, mode })
                 }
                 ("GET", "screenshot") => Ok(CaptureScreenshot { id }),
+                ("POST", "page/open-url") => {
+                    let args: OpenUrlArgs = serde_json::from_slice(body).map_err(|_| 400u16)?;
+                    Ok(PageOpenUrl { id, args })
+                }
+                ("POST", "page/read-dom") => {
+                    let args: ReadDomArgs = if body.is_empty() {
+                        ReadDomArgs::default()
+                    } else {
+                        serde_json::from_slice(body).map_err(|_| 400u16)?
+                    };
+                    Ok(PageReadDom { id, args })
+                }
+                ("POST", "page/click") => {
+                    let args: ClickArgs = serde_json::from_slice(body).map_err(|_| 400u16)?;
+                    Ok(PageClick { id, args })
+                }
+                ("POST", "page/type") => {
+                    let args: TypeArgs = serde_json::from_slice(body).map_err(|_| 400u16)?;
+                    Ok(PageType { id, args })
+                }
+                ("POST", "page/wait") => {
+                    let args: WaitArgs = serde_json::from_slice(body).map_err(|_| 400u16)?;
+                    Ok(PageWait { id, args })
+                }
+                ("POST", "page/eval") => {
+                    let args: EvalArgs = serde_json::from_slice(body).map_err(|_| 400u16)?;
+                    Ok(PageEval { id, args })
+                }
+                ("GET", "audit") => Ok(AuditProfile { id }),
+                ("POST", "audit/fix") => Ok(FixProfileAudit { id }),
+                ("GET", "network-logs") => Ok(ProfileNetworkLogs { id }),
                 ("POST", "close") => Ok(CloseProfile { id }),
                 ("POST", "clone") => Ok(CloneProfile { id }),
                 ("GET", "cdp") => Ok(GetCdp { id }),
@@ -528,7 +595,9 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                 }
                 (
                     _,
-                    "open" | "mode" | "screenshot" | "close" | "clone" | "cdp" | "hot-swap-proxy",
+                    "open" | "mode" | "screenshot" | "page/open-url" | "page/read-dom"
+                    | "page/click" | "page/type" | "page/wait" | "page/eval" | "audit"
+                    | "audit/fix" | "network-logs" | "close" | "clone" | "cdp" | "hot-swap-proxy",
                 ) => Err(405),
                 _ => Err(404),
             }
