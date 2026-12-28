@@ -261,6 +261,8 @@ impl AppState {
             updater: Arc::new(UpdaterManager::new()),
             screencasts: screencast::ScreencastManager::new(),
             manager_hidden: AtomicBool::new(false),
+            manager_focused: AtomicBool::new(true),
+            focus_epoch: AtomicU64::new(0),
             force_quit: AtomicBool::new(false),
             keep_profiles_on_exit: AtomicBool::new(false),
         });
@@ -325,14 +327,21 @@ impl AppState {
                             .collect();
                         let _ = app.emit("proxy-traffic-batch", batch);
                     }
-                    // Sample Win32 process-tree memory every 2s only while manager UI is visible
-                    // so minimized idle CPU keeps Wave 3's zero-wakeup baseline.
-                    let should_sample =
-                        tick.is_multiple_of(2) && !state.manager_hidden.load(Ordering::Acquire);
+                    // Sample Win32 process-tree memory every 2s while manager is focused, or every
+                    // 10s when unfocused (0 wakeups while minimized/hidden in tray).
+                    let hidden_mgr = state.manager_hidden.load(Ordering::Acquire);
+                    let focused_mgr = state.manager_focused.load(Ordering::Acquire);
+                    let should_sample = !hidden_mgr
+                        && ((focused_mgr && tick.is_multiple_of(2))
+                            || (!focused_mgr && tick.is_multiple_of(10)));
                     let should_check_hibernate =
                         !win32_layout::background_test_mode() && tick.is_multiple_of(30);
+                    // Zero-disruption AI background Auto-Slimmer every 60s (in eco/ultra):
+                    // gently runs CDP V8/Blink GC + Win32 working-set trim on all non-foreground
+                    // browsers (Headless / Stealth / background Visible) so long-running AI sessions
+                    // never balloon in RAM while active user windows stay 100% untouched & silky.
                     let should_auto_trim =
-                        !win32_layout::background_test_mode() && tick.is_multiple_of(90);
+                        !win32_layout::background_test_mode() && tick.is_multiple_of(60);
                     if should_auto_trim {
                         let perf_mode = state
                             .library
@@ -343,21 +352,48 @@ impl AppState {
                             .clone();
                         if perf_mode != "balanced" {
                             let st_trim = state.clone();
-                            let hidden_mgr = state.manager_hidden.load(Ordering::Acquire);
+                            let bg_mgr = hidden_mgr || !focused_mgr;
                             let _ = tokio::task::spawn_blocking(move || {
-                                let bg_roots: Vec<(u32, u32)> = {
+                                let fg_pid = win32_layout::foreground_window_pid();
+                                let candidates: Vec<(u32, u32, Option<u16>, LaunchMode)> = {
                                     let sessions = st_trim.sessions.lock().or_recover();
                                     sessions
                                         .values()
-                                        .filter(|s| {
-                                            *s.launch_mode.lock().or_recover()
-                                                != LaunchMode::Visible
+                                        .map(|s| {
+                                            (
+                                                s.profile_id,
+                                                s.pid,
+                                                s.cdp_port,
+                                                *s.launch_mode.lock().or_recover(),
+                                            )
                                         })
-                                        .map(|s| (s.profile_id, s.pid))
                                         .collect()
                                 };
-                                if !bg_roots.is_empty() || hidden_mgr {
-                                    let _ = memory::trim_process_trees(&bg_roots, hidden_mgr);
+                                let mut bg_roots = Vec::new();
+                                let mut cdp_ports = Vec::new();
+                                for (id, pid, cdp_port, mode) in candidates {
+                                    let is_bg = mode != LaunchMode::Visible
+                                        || !memory::pid_in_process_tree(pid, fg_pid);
+                                    if is_bg {
+                                        bg_roots.push((id, pid));
+                                        if let Some(port) = cdp_port {
+                                            cdp_ports.push(port);
+                                        }
+                                        if mode != LaunchMode::Visible {
+                                            let _ = memory::set_process_tree_eco_qos(pid, true);
+                                        }
+                                    }
+                                }
+                                // Non-blocking V8/Blink GC across background AI browsers (zero DOM/login loss)
+                                thread::scope(|scope| {
+                                    for port in cdp_ports {
+                                        scope.spawn(move || {
+                                            let _ = cdp::purge_browser_memory(port);
+                                        });
+                                    }
+                                });
+                                if !bg_roots.is_empty() || bg_mgr {
+                                    let _ = memory::trim_process_trees(&bg_roots, bg_mgr);
                                 }
                             })
                             .await;

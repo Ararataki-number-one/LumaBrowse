@@ -1,12 +1,12 @@
 {
-    "version":  "4.1.1",
-    "tag":  "v4.1.1",
-    "publishedAt":  "2026-12-28T12:43:16Z",
-    "notes":  "# lulu浏览器 v4.1.1 · 正式更名「lulu浏览器」+ 主控台直砍 ~400 MB GPU 进程 + 任务管理器 1:1 真实内存口径\n2026-12-28 · Windows 10 / 11 x64\n`lulu浏览器 v4.1.1` 正式启用全新品牌名 **「lulu浏览器」**，并从底层根治双显卡笔记本上主控台内存占用与显示偏高的问题（无缝兼容原本地数据目录、配置与一键应用内更新，升级零数据损失）：\n## 1. 全端正式更名为「lulu浏览器」\n- 同步更新主窗口标题栏、侧栏品牌标识、系统托盘提示、隔离窗口启动工作台、单窗口桌面快捷方式（`lulu浏览器 - \u003c窗口名\u003e.lnk`）、Windows 安装向导、桌面/开始菜单快捷方式及 Windows 已安装应用名称（覆盖安装时自动替换旧 `LumaBrowse.lnk` 图标）。\n- 完整保留原有本地加密数据目录与在线自动更新通道，老版本用户可直接无痛覆盖升级或应用内热更新。\n## 2. 主控台 WebView2 底层直砍 ~400 MB GPU 进程虚拟提交\n- 针对纯管理界面主控台禁用独立 D3D12 / SkiaGraphite / Vulkan GPU 合成进程（`--disable-gpu --disable-gpu-compositing --disable-gpu-shader-disk-cache --renderer-process-limit=1`），彻底消除双显卡（Intel UHD + NVIDIA RTX）上 Edge WebView2 GPU 进程动辄预占 `~400 MB` 虚拟提交并唤醒独显的问题。\n- 主控台最小化或隐藏至托盘时自动触发 Win32 工作集瘦身，后台常驻物理内存极低。\n- **零影响隔离浏览器窗口**：所有 Fingerprint-Chromium / Camoucat / Servo 隔离窗口继续保留完整硬件加速与 WebGL/Canvas 指纹。\n## 3. 内存监控与 Windows 任务管理器 100% 同口径对齐\n- 底层升级采用 Win10 2004+ / Win11 原生 `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`（旧版系统自动回退），将顶部内存胶囊、主控台卡片、浏览器总占用与逐窗排行的主数字统一为 **Windows 任务管理器同款「真实专用物理内存」**，并将 `虚拟提交 (Commit)` 作为辅助参考展示。",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.1/LumaBrowse-v4.1.1-Windows-x64.zip",
-    "sha256":  "e2f80cf221529696db1c371fd368aa3e1af9a580babf5dff623fcf724e0537ec",
-    "sizeBytes":  12623318,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.1/LumaBrowse-v4.1.1-Windows-x64-Setup.exe",
-    "installerSha256":  "f2145b454dae3cf1fbf008ec27399006316dc57c86d1956cc92d0bb93a2287ed",
-    "installerSizeBytes":  10542220
+    "version":  "4.1.2",
+    "tag":  "v4.1.2",
+    "publishedAt":  "2026-12-28T14:32:23Z",
+    "notes":  "# lulu浏览器 v4.1.2 · AI 后台极致省内存引擎（无头零 GPU 进程 + 60 秒无感自动瘦身 + 主控台失焦自动缩至 ~30 MB）\n2026-12-28 · Windows 10 / 11 x64\n`lulu浏览器 v4.1.2` 专为 **「浏览器放后台由 AI 持续操控，偶尔切回来查看项目进度」** 的高频工作流深度重构底层内存调度：\n## 1. AI 无头后台模式零 GPU 进程（单窗再省 ~150–280 MB）\n- 在默认的 `省内存流畅 (eco)` / `极致低内存 (ultra)` 模式下，**AI 无头后台 (`headless`)** 启动自动跳过独立 D3D11/NVIDIA GPU 进程（`--disable-gpu --disable-gpu-compositing --renderer-process-limit=2 --mute-audio`），大幅压降无头后台内存；\n- 全程保持 **100% CDP / MCP / Playwright 网页控制**、**零重启实时画面观察 / AI 监控墙**，且随时点击 **「切为可见」** 即可无缝拉起完整硬件加速窗口查看进度（所有标签页与登录态完整保留）。\n## 2. 60 秒周期「无感 AI 后台自动保洁」（后台跑几小时也不膨胀）\n- 每 60 秒自动识别当前未处于前台的运行中窗口（涵盖 **AI 无头后台**、**隐形后台** 以及 **最小化或切到背景的可见窗口**），在不中断任何 AI 点击/输入、不卸载 DOM、不掉登录的前提下，并发执行 CDP `Memory.forciblyPurgeJavaScriptMemory` + `HeapProfiler.collectGarbage` 并回收 Windows 工作集。\n- 当你切回窗口看进度时，前台窗口自动跳过工作集回收，确保浏览滚动始终满帧丝滑。\n## 3. 主控台失焦 10 秒自动进入低内存态（`155 MB` → 自动缩至 `~25–40 MB`）\n- 即使不最小化主控台，只要把焦点切去其他软件或浏览器，10 秒后主控台 WebView2 自动切换至 `LOW` 内存目标级别并回收工作集（不隐藏画面、切回零白屏秒唤醒），后台内存监控频率同步降频省电。\n## 4. 双显卡低功耗集显优先（可见窗口不伤指纹、不唤醒独显）\n- 可见/隐形窗口在 `eco` / `ultra` 模式下启用 `--force_low_power_gpu` 并禁用 `SkiaGraphite` / `Vulkan` 与 Shader 磁盘缓存，在双显卡笔记本（如 Intel UHD + RTX 5060）上零损耗保留 WebGL/Canvas 指纹同时进一步压降 GPU 进程内存与发热。",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.2/LumaBrowse-v4.1.2-Windows-x64.zip",
+    "sha256":  "82897bfcfa372322b41ea06d34cd7f12caf2513f9470c512e8bdf79f776bed88",
+    "sizeBytes":  12631447,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.2/LumaBrowse-v4.1.2-Windows-x64-Setup.exe",
+    "installerSha256":  "5994939f156755448feaff459583cf1d509a407416f69e9a124c81b194e2f700",
+    "installerSizeBytes":  10542065
 }

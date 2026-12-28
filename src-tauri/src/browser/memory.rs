@@ -393,6 +393,19 @@ pub fn set_process_tree_eco_qos(root_pid: u32, enable_eco: bool) -> usize {
     updated
 }
 
+/// Returns true if `target_pid` is `root_pid` or any descendant of `root_pid`.
+pub fn pid_in_process_tree(root_pid: u32, target_pid: u32) -> bool {
+    if root_pid == 0 || target_pid == 0 {
+        return false;
+    }
+    if root_pid == target_pid {
+        return true;
+    }
+    let (existing, children) = snapshot_process_children();
+    let no_stops = HashSet::new();
+    collect_tree_pids(root_pid, &existing, &children, &no_stops).contains(&target_pid)
+}
+
 /// Immediately hints Windows to reclaim stale working-set pages across all target browser
 /// process trees (and optionally the LumaBrowse Manager WebView2 tree) without closing any tabs.
 pub fn trim_process_trees(profile_roots: &[(u32, u32)], include_manager: bool) -> usize {

@@ -76,6 +76,8 @@ pub struct AppState {
     pub updater: Arc<UpdaterManager>,
     pub screencasts: ScreencastManager,
     pub manager_hidden: AtomicBool,
+    pub manager_focused: AtomicBool,
+    pub focus_epoch: AtomicU64,
     pub force_quit: AtomicBool,
     pub keep_profiles_on_exit: AtomicBool,
 }

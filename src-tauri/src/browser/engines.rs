@@ -897,10 +897,15 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
     ];
     if perf != "balanced" {
         disable_features.push("BackForwardCache");
+        disable_features.push("SkiaGraphite");
+        disable_features.push("Vulkan");
+        disable_features.push("UseVulkan");
         args.push("--enable-features=HighEfficiencyModeAvailable,MemoryPurgeInBackground".into());
         args.push("--disable-back-forward-cache".into());
+        args.push("--disable-gpu-shader-disk-cache".into());
     }
     args.push(format!("--disable-features={}", disable_features.join(",")));
+    let is_ai_headless_eco = spec.launch_mode == LaunchMode::Headless && perf != "balanced";
     match perf {
         "ultra" => {
             args.push("--renderer-process-limit=2".into());
@@ -908,18 +913,36 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
             args.push("--disk-cache-size=33554432".into());
             args.push("--media-cache-size=16777216".into());
             args.push("--js-flags=--max-old-space-size=384 --optimize-for-size".into());
-            args.push("--disable-gpu-shader-disk-cache".into());
         }
         "eco" => {
-            args.push("--renderer-process-limit=4".into());
-            args.push("--disk-cache-size=67108864".into());
-            args.push("--media-cache-size=33554432".into());
-            args.push("--js-flags=--max-old-space-size=512 --optimize-for-size".into());
+            if is_ai_headless_eco {
+                args.push("--renderer-process-limit=2".into());
+                args.push("--disk-cache-size=33554432".into());
+                args.push("--media-cache-size=16777216".into());
+                args.push("--js-flags=--max-old-space-size=384 --optimize-for-size".into());
+            } else {
+                args.push("--renderer-process-limit=4".into());
+                args.push("--disk-cache-size=67108864".into());
+                args.push("--media-cache-size=33554432".into());
+                args.push("--js-flags=--max-old-space-size=512 --optimize-for-size".into());
+            }
         }
         _ => {}
     }
-    if !(fp.enabled && !fp.hardware_acceleration) {
-        // Keep GPU rasterization + zero-copy active for silky 60/120Hz scrolling & lower CPU load.
+    if is_ai_headless_eco {
+        // AI Headless runs unseen in the background: skip the ~280 MB D3D11/NVIDIA GPU process
+        // while keeping full CDP automation, screenshots, screencast observer & 1-click Visible switch.
+        args.push("--disable-gpu".into());
+        args.push("--disable-gpu-compositing".into());
+        if !config.mute {
+            args.push("--mute-audio".into());
+        }
+    } else if !(fp.enabled && !fp.hardware_acceleration) {
+        // Keep GPU rasterization + zero-copy active for silky 60/120Hz scrolling; prefer low-power
+        // iGPU in eco/ultra on dual-GPU laptops so dGPU stays asleep without affecting WebGL fingerprints.
+        if perf != "balanced" {
+            args.push("--force_low_power_gpu".into());
+        }
         args.push("--enable-gpu-rasterization".into());
         args.push("--enable-zero-copy".into());
     }
@@ -1667,6 +1690,7 @@ mod tests {
         let flags = build_chromium_flags(&profile, &spec).unwrap();
         assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
         assert!(flags.contains(&"--renderer-process-limit=4".into()));
+        assert!(flags.contains(&"--force_low_power_gpu".into()));
         assert!(
             flags
                 .iter()
@@ -1678,6 +1702,13 @@ mod tests {
                 .any(|a| a.contains("SpareRendererForSitePerProcess"))
         );
         assert!(flags.contains(&"--enable-gpu-rasterization".into()));
+        let headless_spec = LaunchSpec {
+            launch_mode: LaunchMode::Headless,
+            ..spec.clone()
+        };
+        let headless_flags = build_chromium_flags(&profile, &headless_spec).unwrap();
+        assert!(headless_flags.contains(&"--disable-gpu".into()));
+        assert!(headless_flags.contains(&"--renderer-process-limit=2".into()));
         let ultra_spec = LaunchSpec {
             performance_mode: "ultra".into(),
             ..spec.clone()

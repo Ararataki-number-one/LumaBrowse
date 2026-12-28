@@ -183,6 +183,20 @@ pub fn is_maximized(hwnd_raw: isize) -> bool {
     unsafe { IsZoomed(HWND(hwnd_raw as _)).as_bool() }
 }
 
+/// Returns the PID owning the current Windows foreground window (0 if none).
+pub fn foreground_window_pid() -> u32 {
+    // SAFETY: `GetForegroundWindow` and `GetWindowThreadProcessId` are read-only Win32 queries.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return 0;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid
+    }
+}
+
 fn belongs_to(hwnd: HWND, pid: u32) -> bool {
     let mut owner = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0 && owner == pid }

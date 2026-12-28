@@ -758,7 +758,7 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <div className="text-[13px] font-medium text-ink">浏览器内核省内存与流畅度模式</div>
                 <div className="text-[11.5px] text-ink-muted mt-0.5">
-                  底层精简 Chromium 空转进程、启用官方内存节省器、封顶 V8 堆与磁盘缓存，并开启 GPU 零拷贝丝滑渲染（新开窗口生效）。
+                  AI 无头后台自动禁用 GPU 进程直砍 ~280MB，可见窗口优先低功耗集显且每 60 秒对后台 AI 窗口无感 V8 瘦身（绝不中断 AI 操控与登录态），主控台失焦 10 秒自动低内存。
                 </div>
               </div>
               <div style={{ width: 186 }}>

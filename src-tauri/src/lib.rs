@@ -68,6 +68,26 @@ pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
     }
 }
 
+/// Adjusts only WebView2 memory target level without toggling controller visibility so an
+/// unfocused Manager window sitting behind a browser shrinks cleanly without white-flashing.
+pub(crate) fn webview_memory_target_only(window: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW as LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL, ICoreWebView2_19,
+    };
+    use windows::core::Interface;
+    let _ = window.with_webview(move |view| {
+        // SAFETY: Tauri runs the closure on the controller's owning thread.
+        unsafe {
+            if let Ok(core) = view.controller().CoreWebView2()
+                && let Ok(core) = core.cast::<ICoreWebView2_19>()
+            {
+                let _ = core.SetMemoryUsageTargetLevel(if low { LOW } else { NORMAL });
+            }
+        }
+    });
+}
+
 fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "tray_show", "显示主控台", true, None::<&str>)?;
     let arrange_item = MenuItem::with_id(
@@ -462,6 +482,35 @@ pub fn try_run() -> Result<(), StartupError> {
                         state_for_exit.shutdown_manager_keep_profiles();
                     } else {
                         state_for_exit.shutdown_all();
+                    }
+                }
+                WindowEvent::Focused(focused) => {
+                    state_for_exit
+                        .manager_focused
+                        .store(*focused, Ordering::Release);
+                    let epoch = state_for_exit.focus_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+                    if *focused {
+                        if let Some(web) = win.get_webview_window("main") {
+                            webview_memory_target_only(&web, false);
+                        }
+                    } else if !win32_layout::background_test_mode() {
+                        let st_idle = state_for_exit.inner().clone();
+                        let app_idle = win.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                            if st_idle.focus_epoch.load(Ordering::Acquire) == epoch
+                                && !st_idle.manager_focused.load(Ordering::Acquire)
+                                && !st_idle.force_quit.load(Ordering::Acquire)
+                            {
+                                if let Some(web) = app_idle.get_webview_window("main") {
+                                    webview_memory_target_only(&web, true);
+                                }
+                                let _ = tokio::task::spawn_blocking(|| {
+                                    let _ = browser::memory::trim_process_trees(&[], true);
+                                })
+                                .await;
+                            }
+                        });
                     }
                 }
                 WindowEvent::Resized(_) => {
