@@ -130,6 +130,15 @@ pub enum ApiAction {
         action: Value,
         humanize: bool,
     },
+    AuditFleet,
+    FixAuditFleet,
+    HibernateAll {
+        reason: String,
+    },
+    OptimizeMemory {
+        profile_id: Option<u32>,
+        include_manager: bool,
+    },
 }
 
 pub type Reply = std::result::Result<Value, (u16, String)>;
@@ -528,6 +537,15 @@ struct ModeBody {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+struct OptimizeMemBody {
+    #[serde(default)]
+    profile_id: Option<u32>,
+    #[serde(default)]
+    include_manager: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct HibernateBody {
     #[serde(default)]
     reason: Option<String>,
@@ -574,12 +592,35 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
         ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
             Ok(MemoryTelemetry)
         }
+        ("POST", "/api/v1/telemetry/memory/optimize") => {
+            let parsed: OptimizeMemBody = if body.is_empty() {
+                OptimizeMemBody::default()
+            } else {
+                serde_json::from_slice(body).map_err(|_| 400u16)?
+            };
+            Ok(OptimizeMemory {
+                profile_id: parsed.profile_id.filter(|&id| id > 0),
+                include_manager: parsed.include_manager.unwrap_or(true),
+            })
+        }
         ("GET", "/api/v1/system/integrity") | ("GET", "/api/system/integrity") => {
             Ok(SystemIntegrity)
         }
         ("GET", "/api/v1/kernels/health") => Ok(KernelsHealth),
         ("POST", "/api/v1/kernels/repair") => Ok(KernelsRepair),
         ("GET", "/api/v1/hibernated") => Ok(ListHibernated),
+        ("POST", "/api/v1/hibernated/all") => {
+            let parsed: HibernateBody = if body.is_empty() {
+                HibernateBody::default()
+            } else {
+                serde_json::from_slice(body).map_err(|_| 400u16)?
+            };
+            Ok(HibernateAll {
+                reason: parsed.reason.unwrap_or_else(|| "api-all".into()),
+            })
+        }
+        ("GET", "/api/v1/audit/fleet") => Ok(AuditFleet),
+        ("POST", "/api/v1/audit/fix-all") => Ok(FixAuditFleet),
         ("GET", "/api/v1/rpa/macros") => Ok(ListRpaMacros),
         ("POST", "/api/v1/rpa/run") => {
             let parsed: RunRpaBody = serde_json::from_slice(body).map_err(|_| 400u16)?;

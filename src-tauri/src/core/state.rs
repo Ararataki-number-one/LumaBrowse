@@ -331,6 +331,38 @@ impl AppState {
                         tick.is_multiple_of(2) && !state.manager_hidden.load(Ordering::Acquire);
                     let should_check_hibernate =
                         !win32_layout::background_test_mode() && tick.is_multiple_of(30);
+                    let should_auto_trim =
+                        !win32_layout::background_test_mode() && tick.is_multiple_of(90);
+                    if should_auto_trim {
+                        let perf_mode = state
+                            .library
+                            .read()
+                            .or_recover()
+                            .prefs
+                            .browser_performance_mode
+                            .clone();
+                        if perf_mode != "balanced" {
+                            let st_trim = state.clone();
+                            let hidden_mgr = state.manager_hidden.load(Ordering::Acquire);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let bg_roots: Vec<(u32, u32)> = {
+                                    let sessions = st_trim.sessions.lock().or_recover();
+                                    sessions
+                                        .values()
+                                        .filter(|s| {
+                                            *s.launch_mode.lock().or_recover()
+                                                != LaunchMode::Visible
+                                        })
+                                        .map(|s| (s.profile_id, s.pid))
+                                        .collect()
+                                };
+                                if !bg_roots.is_empty() || hidden_mgr {
+                                    let _ = memory::trim_process_trees(&bg_roots, hidden_mgr);
+                                }
+                            })
+                            .await;
+                        }
+                    }
                     if (should_sample || should_check_hibernate)
                         && let Ok(mem) = tokio::task::spawn_blocking(move || {
                             memory::sample_memory_telemetry(&roots)
@@ -1019,13 +1051,22 @@ impl AppState {
 
         // Always attach the per-launch token-gated startup dashboard (`工作台`) onto the loopback bridge
         let dashboard_url = if let Some(ref b) = bridge {
-            let snap = dashboard::build_dashboard_snapshot(
+            let mut snap = dashboard::build_dashboard_snapshot(
                 &profile,
                 &resolved.label,
                 &resolved.version,
                 resolved.is_fingerprint_patched,
                 matched_route.as_ref(),
             );
+            let detected_for_dash = self.detected_engines();
+            let dash_audit = env_audit::audit_profile_config(
+                &profile.config,
+                matched_route.as_ref(),
+                &detected_for_dash,
+                None,
+            );
+            snap.audit_score = dash_audit.score;
+            snap.audit_grade = dash_audit.grade;
             let state_weak = Arc::downgrade(self);
             let pid_for_probe = profile_id;
             let initial_proxy = profile.config.proxy.clone();
@@ -1090,6 +1131,13 @@ impl AppState {
                 urls
             }
         };
+        let performance_mode = self
+            .library
+            .read()
+            .or_recover()
+            .prefs
+            .browser_performance_mode
+            .clone();
         let spec = LaunchSpec {
             profile_id,
             kind: resolved.kind,
@@ -1105,10 +1153,21 @@ impl AppState {
             background: win32_layout::background_test_mode(),
             launch_mode,
             dark,
+            performance_mode: performance_mode.clone(),
         };
 
         let (child, control) = engines::spawn_engine(&profile, &spec)?;
         let pid = child.id();
+        if matches!(launch_mode, LaunchMode::Headless | LaunchMode::Stealth)
+            && performance_mode != "balanced"
+        {
+            let _ = thread::Builder::new()
+                .name(format!("eco-qos-{profile_id}"))
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(900));
+                    let _ = memory::set_process_tree_eco_qos(pid, true);
+                });
+        }
         let alive = Arc::new(AtomicBool::new(true));
         let initial_launch_ms = if cdp_port.is_none() {
             launch_started.elapsed().as_millis().max(1) as u64
@@ -2364,8 +2423,248 @@ impl AppState {
                 }
                 Err(e) => Err((400, format!("群控动作格式无效：{e}"))),
             },
+            ApiAction::AuditFleet => {
+                let rep = self.audit_all_profiles_summary();
+                serde_json::to_value(rep).map_err(|e| (500, e.to_string()))
+            }
+            ApiAction::FixAuditFleet => match self.fix_all_profiles_environment(app) {
+                Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),
+                Err(e) => Err((500, e.to_string())),
+            },
+            ApiAction::HibernateAll { reason } => {
+                match self.hibernate_all_running_profiles(app, &reason) {
+                    Ok(items) => Ok(json!({ "count": items.len(), "items": items })),
+                    Err(e) => Err((500, e.to_string())),
+                }
+            }
+            ApiAction::OptimizeMemory {
+                profile_id,
+                include_manager,
+            } => match self.optimize_browser_memory(app, profile_id, include_manager) {
+                Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),
+                Err(e) => Err((500, e.to_string())),
+            },
         };
         let _ = req.reply.send(resp);
+    }
+
+    /// Live zero-loss RAM optimization:
+    /// 1) Sends CDP `Memory.forciblyPurgeJavaScriptMemory` + `HeapProfiler.collectGarbage` to
+    ///    reclaim V8/Blink/PartitionAlloc/image caches without closing tabs or losing logins.
+    /// 2) Hints Windows `K32EmptyWorkingSet` across browser (and optionally Manager WebView2) trees.
+    /// 3) Applies Windows 11 EcoQoS to background/headless/stealth browser trees so the foreground
+    ///    window stays silky smooth.
+    pub fn optimize_browser_memory(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: Option<u32>,
+        include_manager: bool,
+    ) -> Result<memory::MemoryTrimReport> {
+        let perf_mode = self
+            .library
+            .read()
+            .or_recover()
+            .prefs
+            .browser_performance_mode
+            .clone();
+        let targets: Vec<(u32, u32, Option<u16>, LaunchMode)> = {
+            let sessions = self.sessions.lock().or_recover();
+            sessions
+                .values()
+                .filter(|s| profile_id.is_none_or(|id| id == s.profile_id))
+                .map(|s| {
+                    (
+                        s.profile_id,
+                        s.pid,
+                        s.cdp_port,
+                        *s.launch_mode.lock().or_recover(),
+                    )
+                })
+                .collect()
+        };
+        let roots: Vec<(u32, u32)> = targets.iter().map(|&(id, pid, _, _)| (id, pid)).collect();
+        let all_roots: Vec<(u32, u32)> = self
+            .sessions
+            .lock()
+            .or_recover()
+            .values()
+            .map(|s| (s.profile_id, s.pid))
+            .collect();
+
+        let before = memory::sample_memory_telemetry(&all_roots);
+        let before_ws = before.total_browsers_working_set_bytes
+            + if include_manager {
+                before.manager_working_set_bytes
+            } else {
+                0
+            };
+        let before_priv = before.total_browsers_private_bytes
+            + if include_manager {
+                before.manager_private_bytes
+            } else {
+                0
+            };
+
+        let cdp_ports: Vec<u16> = targets.iter().filter_map(|t| t.2).collect();
+        let cdp_purged_targets: usize = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(cdp_ports.len());
+            for port in cdp_ports {
+                handles.push(scope.spawn(move || cdp::purge_browser_memory(port).unwrap_or(0)));
+            }
+            handles.into_iter().filter_map(|h| h.join().ok()).sum()
+        });
+
+        let trimmed_processes = memory::trim_process_trees(&roots, include_manager);
+
+        let mut eco_qos_processes = 0usize;
+        if perf_mode != "balanced" {
+            for &(_, pid, _, mode) in &targets {
+                if matches!(mode, LaunchMode::Headless | LaunchMode::Stealth) {
+                    eco_qos_processes += memory::set_process_tree_eco_qos(pid, true);
+                }
+            }
+        }
+
+        thread::sleep(Duration::from_millis(120));
+        let after = memory::sample_memory_telemetry(&all_roots);
+        if let Some(handle) = app {
+            let _ = handle.emit("memory-telemetry", &after);
+        }
+        let after_ws = after.total_browsers_working_set_bytes
+            + if include_manager {
+                after.manager_working_set_bytes
+            } else {
+                0
+            };
+        let after_priv = after.total_browsers_private_bytes
+            + if include_manager {
+                after.manager_private_bytes
+            } else {
+                0
+            };
+
+        let report = memory::MemoryTrimReport {
+            trimmed_processes,
+            cdp_purged_targets,
+            eco_qos_processes,
+            before_working_set_bytes: before_ws,
+            after_working_set_bytes: after_ws,
+            reclaimed_working_set_bytes: before_ws.saturating_sub(after_ws),
+            before_private_bytes: before_priv,
+            after_private_bytes: after_priv,
+            reclaimed_private_bytes: before_priv.saturating_sub(after_priv),
+        };
+        self.log_activity(
+            app,
+            "success",
+            format!(
+                "一键活体内存瘦身完成：回收物理内存 {} MB",
+                report.reclaimed_working_set_bytes / (1024 * 1024)
+            ),
+            format!(
+                "V8/Blink 深度回收 {} 个页面 · 瘦身 {} 个进程 · EcoQoS {} 个后台进程",
+                report.cdp_purged_targets, report.trimmed_processes, report.eco_qos_processes
+            ),
+        );
+        Ok(report)
+    }
+
+    pub fn audit_all_profiles_summary(&self) -> env_audit::FleetAuditSummary {
+        let detected = self.detected_engines();
+        let lib = self.library.read().or_recover();
+        env_audit::audit_fleet_profiles(&lib.profiles, &lib.routes, &detected)
+    }
+
+    pub fn fix_all_profiles_environment(
+        &self,
+        app: Option<&AppHandle>,
+    ) -> Result<env_audit::FleetAutoFixReport> {
+        let detected = self.detected_engines();
+        let before = self.audit_all_profiles_summary();
+        let mut fixed_profiles = 0usize;
+        let mut total_fixes_applied = 0usize;
+        let mut snapshots_created = 0usize;
+        {
+            let mut lib = self.library.write().or_recover();
+            let routes = lib.routes.clone();
+            for p in lib
+                .profiles
+                .iter_mut()
+                .filter(|p| p.trashed == 0 && !p.archived)
+            {
+                let linked = if p.config.proxy.is_empty() {
+                    None
+                } else {
+                    let p_disp = address::proxy_display(&p.config.proxy);
+                    routes.iter().find(|r| {
+                        r.address == p.config.proxy
+                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
+                    })
+                };
+                let pre = env_audit::audit_profile_config(&p.config, linked, &detected, None);
+                if pre.fixable_count == 0 {
+                    continue;
+                }
+                if snapshots::create_snapshot(
+                    &self.data_dir,
+                    p.id,
+                    "全库体检修复前自动保护",
+                    &p.config,
+                    Vec::new(),
+                    p.config.pages.clone(),
+                )
+                .is_ok()
+                {
+                    snapshots_created += 1;
+                }
+                let applied = env_audit::auto_fix_profile_config(&mut p.config, linked, &detected);
+                if applied > 0 {
+                    p.modified = now();
+                    p.bump_sync_revision();
+                    fixed_profiles += 1;
+                    total_fixes_applied += applied;
+                }
+            }
+        }
+        if fixed_profiles > 0 {
+            self.persist()?;
+            self.emit_state_changed(app, "fix_all_profiles_environment");
+        }
+        let summary = self.audit_all_profiles_summary();
+        if fixed_profiles > 0 {
+            self.log_activity(
+                app,
+                "success",
+                format!("全库防关联一键修复完成：修正 {fixed_profiles} 个窗口（{total_fixes_applied} 项冲突）"),
+                format!(
+                    "全库均分 {} → {} · 已自动创建 {snapshots_created} 份修复前安全快照",
+                    before.average_score, summary.average_score
+                ),
+            );
+        }
+        Ok(env_audit::FleetAutoFixReport {
+            fixed_profiles,
+            total_fixes_applied,
+            snapshots_created,
+            before_average_score: before.average_score,
+            after_average_score: summary.average_score,
+            summary,
+        })
+    }
+
+    pub fn hibernate_all_running_profiles(
+        &self,
+        app: Option<&AppHandle>,
+        reason: &str,
+    ) -> Result<Vec<hibernation::HibernatedProfile>> {
+        let ids = self.running_ids();
+        let mut results = Vec::new();
+        for pid in ids {
+            if let Ok(item) = self.hibernate_profile(app, pid, reason) {
+                results.push(item);
+            }
+        }
+        Ok(results)
     }
 
     pub fn create_profile_snapshot_blocking(

@@ -117,6 +117,44 @@ export interface RpaRunReport {
   outcomes: RpaProfileRunOutcome[];
 }
 
+export interface FleetAuditProfileItem {
+  profileId: number;
+  name: string;
+  score: number;
+  grade: string;
+  fixableCount: number;
+}
+
+export interface FleetAuditSummary {
+  auditedAt: number;
+  totalProfiles: number;
+  averageScore: number;
+  needsFixCount: number;
+  aPlusCount: number;
+  items: FleetAuditProfileItem[];
+}
+
+export interface FleetAutoFixReport {
+  fixedProfiles: number;
+  totalFixesApplied: number;
+  snapshotsCreated: number;
+  beforeAverageScore: number;
+  afterAverageScore: number;
+  summary: FleetAuditSummary;
+}
+
+export interface MemoryTrimReport {
+  trimmedProcesses: number;
+  cdpPurgedTargets: number;
+  ecoQosProcesses: number;
+  beforeWorkingSetBytes: number;
+  afterWorkingSetBytes: number;
+  reclaimedWorkingSetBytes: number;
+  beforePrivateBytes: number;
+  afterPrivateBytes: number;
+  reclaimedPrivateBytes: number;
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   if (!isTauriRuntime()) {
     if (fallback !== undefined) return fallback;
@@ -170,4 +208,22 @@ export const flagshipApi = {
   deleteMacro: (macroId: string) => call<boolean>('delete_rpa_macro', { macroId }, true),
   runMacro: (macroId: string, profileIds: number[], staggerMs = 200) =>
     call<RpaRunReport>('run_rpa_macro', { macroId, profileIds, staggerMs }),
+
+  auditFleet: () =>
+    call<FleetAuditSummary>('audit_all_profiles_summary', undefined, {
+      auditedAt: 0,
+      totalProfiles: 0,
+      averageScore: 100,
+      needsFixCount: 0,
+      aPlusCount: 0,
+      items: [],
+    }),
+  fixAllProfiles: () => call<FleetAutoFixReport>('fix_all_profiles_environment'),
+  hibernateAll: (reason = 'manual-all') =>
+    call<HibernatedProfile[]>('hibernate_all_running_profiles', { reason }, []),
+  optimizeMemory: (profileId?: number, includeManager = true) =>
+    call<MemoryTrimReport>('optimize_browser_memory', {
+      profileId: profileId ?? null,
+      includeManager,
+    }),
 };

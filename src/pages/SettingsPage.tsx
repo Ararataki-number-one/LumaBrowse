@@ -753,6 +753,33 @@ export const SettingsPage: React.FC = () => {
                 />
               </div>
             </div>
+            <div className="border-t border-hairline" />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-medium text-ink">浏览器内核省内存与流畅度模式</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  底层精简 Chromium 空转进程、启用官方内存节省器、封顶 V8 堆与磁盘缓存，并开启 GPU 零拷贝丝滑渲染（新开窗口生效）。
+                </div>
+              </div>
+              <div style={{ width: 186 }}>
+                <Select
+                  aria-label="内核省内存与流畅度模式"
+                  data-testid="settings-perf-mode-select"
+                  className="w-full"
+                  value={prefs.browserPerformanceMode ?? 'eco'}
+                  onValueChange={(v) => {
+                    const mode = v as 'balanced' | 'eco' | 'ultra';
+                    void savePreferences({ browserPerformanceMode: mode });
+                    toast.success(`已切换内核模式为：${mode === 'ultra' ? '极致低内存' : mode === 'balanced' ? '原版满血' : '省内存流畅'}`);
+                  }}
+                  options={[
+                    { value: 'eco', label: '省内存流畅（推荐默认）' },
+                    { value: 'ultra', label: '极致低内存（8G/16G）' },
+                    { value: 'balanced', label: '原版满血（不限制）' },
+                  ]}
+                />
+              </div>
+            </div>
           </div>
         </section>
 

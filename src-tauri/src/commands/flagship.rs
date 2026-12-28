@@ -136,6 +136,15 @@ pub fn restore_profile_snapshot(
     let view = {
         let mut lib = state.library.write().or_recover();
         let p = lib.get_mut(profile_id).map_err(err)?;
+        // Auto-save pre-rollback safety snapshot so every rollback is itself 100% reversible
+        let _ = snapshots::create_snapshot(
+            &state.data_dir,
+            profile_id,
+            "回滚前自动保护",
+            &p.config,
+            cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default(),
+            p.config.pages.clone(),
+        );
         p.config = restored.config;
         p.modified = now();
         p.bump_sync_revision();
@@ -413,4 +422,48 @@ pub async fn run_rpa_macro(
         format!("耗时 {}ms", report.elapsed_ms),
     );
     Ok(report)
+}
+
+#[tauri::command]
+pub fn audit_all_profiles_summary(
+    state: State<'_, Arc<AppState>>,
+) -> crate::browser::env_audit::FleetAuditSummary {
+    state.audit_all_profiles_summary()
+}
+
+#[tauri::command]
+pub fn fix_all_profiles_environment(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::browser::env_audit::FleetAutoFixReport, String> {
+    state.fix_all_profiles_environment(Some(&app)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn hibernate_all_running_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    reason: Option<String>,
+) -> Result<Vec<HibernatedProfile>, String> {
+    let st = state.inner().clone();
+    let why = reason.unwrap_or_else(|| "manual-all".into());
+    tokio::task::spawn_blocking(move || st.hibernate_all_running_profiles(Some(&app), &why))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn optimize_browser_memory(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: Option<u32>,
+    include_manager: Option<bool>,
+) -> Result<memory::MemoryTrimReport, String> {
+    let st = state.inner().clone();
+    let inc_mgr = include_manager.unwrap_or(true);
+    tokio::task::spawn_blocking(move || st.optimize_browser_memory(Some(&app), profile_id, inc_mgr))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
 }

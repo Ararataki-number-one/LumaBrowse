@@ -786,6 +786,7 @@ pub struct LaunchSpec {
     pub background: bool,
     pub launch_mode: LaunchMode,
     pub dark: bool,
+    pub performance_mode: String,
 }
 
 impl LaunchSpec {
@@ -869,8 +870,59 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         "--no-default-browser-check".into(),
         "--disable-sync".into(),
         "--disable-background-networking".into(),
+        "--disable-component-update".into(),
+        "--disable-domain-reliability".into(),
+        "--disable-breakpad".into(),
+        "--disable-client-side-phishing-detection".into(),
+        "--metrics-recording-only".into(),
+        "--no-pings".into(),
         format!("--window-size={},{}", config.width, config.height),
     ];
+    // Strip zero-fingerprint-impact Chrome background daemons (spare renderer, ML optimization
+    // downloads, Cast/MediaRouter, Translate) so even a single window saves 50-100 MB immediately.
+    let perf = match spec.performance_mode.as_str() {
+        "balanced" => "balanced",
+        "ultra" => "ultra",
+        _ => "eco",
+    };
+    let mut disable_features = vec![
+        "SpareRendererForSitePerProcess",
+        "OptimizationHints",
+        "OptimizationGuideModelDownloading",
+        "MediaRouter",
+        "DialMediaRouteProvider",
+        "InterestFeedContentSuggestions",
+        "Translate",
+        "PreloadMediaEngagementData",
+    ];
+    if perf != "balanced" {
+        disable_features.push("BackForwardCache");
+        args.push("--enable-features=HighEfficiencyModeAvailable,MemoryPurgeInBackground".into());
+        args.push("--disable-back-forward-cache".into());
+    }
+    args.push(format!("--disable-features={}", disable_features.join(",")));
+    match perf {
+        "ultra" => {
+            args.push("--renderer-process-limit=2".into());
+            args.push("--process-per-site".into());
+            args.push("--disk-cache-size=33554432".into());
+            args.push("--media-cache-size=16777216".into());
+            args.push("--js-flags=--max-old-space-size=384 --optimize-for-size".into());
+            args.push("--disable-gpu-shader-disk-cache".into());
+        }
+        "eco" => {
+            args.push("--renderer-process-limit=4".into());
+            args.push("--disk-cache-size=67108864".into());
+            args.push("--media-cache-size=33554432".into());
+            args.push("--js-flags=--max-old-space-size=512 --optimize-for-size".into());
+        }
+        _ => {}
+    }
+    if !(fp.enabled && !fp.hardware_acceleration) {
+        // Keep GPU rasterization + zero-copy active for silky 60/120Hz scrolling & lower CPU load.
+        args.push("--enable-gpu-rasterization".into());
+        args.push("--enable-zero-copy".into());
+    }
     // Fingerprint-Chromium natively suppresses webdriver without triggering the unsupported-flag infobar;
     // keep the flag only for standard system Chrome/Edge fallback engines.
     if !is_fp {
@@ -1610,9 +1662,29 @@ mod tests {
             background: true,
             launch_mode: LaunchMode::Visible,
             dark: false,
+            performance_mode: "eco".into(),
         };
         let flags = build_chromium_flags(&profile, &spec).unwrap();
         assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
+        assert!(flags.contains(&"--renderer-process-limit=4".into()));
+        assert!(
+            flags
+                .iter()
+                .any(|a| a.contains("HighEfficiencyModeAvailable"))
+        );
+        assert!(
+            flags
+                .iter()
+                .any(|a| a.contains("SpareRendererForSitePerProcess"))
+        );
+        assert!(flags.contains(&"--enable-gpu-rasterization".into()));
+        let ultra_spec = LaunchSpec {
+            performance_mode: "ultra".into(),
+            ..spec.clone()
+        };
+        let ultra_flags = build_chromium_flags(&profile, &ultra_spec).unwrap();
+        assert!(ultra_flags.contains(&"--renderer-process-limit=2".into()));
+        assert!(ultra_flags.contains(&"--process-per-site".into()));
         assert!(flags.contains(&"--fingerprint-platform=macos".into()));
         assert!(flags.contains(&"--fingerprint-brand=Chrome".into()));
         assert!(flags.contains(&"--fingerprint-brand-version=148.0.7778.215".into()));
@@ -1733,6 +1805,7 @@ mod tests {
             background: true,
             launch_mode: LaunchMode::Visible,
             dark: true,
+            performance_mode: "eco".into(),
         };
         let (args, env) = prepare_camoucat_profile(&profile, &spec)?;
         assert!(args.contains(&"-no-remote".into()));
@@ -1838,6 +1911,7 @@ mod tests {
             background: true,
             launch_mode: LaunchMode::Visible,
             dark: false,
+            performance_mode: "eco".into(),
         };
         let zero_flags = build_chromium_flags(&zero_noise_profile, &zero_spec)?;
         assert!(
@@ -1895,6 +1969,7 @@ mod tests {
             background: true,
             launch_mode: LaunchMode::Headless,
             dark: false,
+            performance_mode: "eco".into(),
         };
         let (sv_args, sv_env) = prepare_servo_profile(&zero_noise_profile, &servo_spec)?;
         assert!(sv_args.contains(&"--config-dir".into()));

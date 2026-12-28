@@ -521,6 +521,7 @@ export interface Preferences {
   autoHibernateEnabled?: boolean;
   autoHibernateRamPercent?: number;
   autoHibernateIdleMins?: number;
+  browserPerformanceMode?: 'balanced' | 'eco' | 'ultra';
 }
 
 export interface ProjectSummary {

@@ -453,6 +453,40 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 },
                 "annotations": {"readOnlyHint": false, "openWorldHint": true}
             }),
+            tool_schema(
+                "audit_all_profiles_summary",
+                "一键汇总全库所有隔离窗口的 100 分制防关联健康评分、等级分布与待修复项数量",
+                false,
+                false,
+                true,
+            ),
+            tool_schema(
+                "fix_all_profiles_environment",
+                "全库防关联一键自动修复（先自动为待修窗口创建安全快照，再统一消除全部可修指纹冲突）",
+                false,
+                false,
+                false,
+            ),
+            tool_schema(
+                "hibernate_all_running_profiles",
+                "一键休眠当前全部运行中的隔离窗口，保存全部标签页并瞬间释放 100% 浏览器内存",
+                false,
+                false,
+                false,
+            ),
+            json!({
+                "name": "optimize_browser_memory",
+                "description": "活体一键内存瘦身（不关标签、不掉登录）：CDP V8/Blink 深度 GC + Win32 工作集回收 + 后台 EcoQoS 调度",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "profileId": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "includeManager": {"type": "boolean"}
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": false}
+            }),
         ]);
     }
     tools
@@ -499,6 +533,21 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
         }
         "sync_broadcast_action" => Control::load(dir)
             .and_then(|api| api.request("POST", "sync-broadcast", &args.to_string())),
+        "audit_all_profiles_summary" => {
+            Control::load(dir).and_then(|api| api.request("GET", "audit/fleet", ""))
+        }
+        "fix_all_profiles_environment" => {
+            Control::load(dir).and_then(|api| api.request("POST", "audit/fix-all", ""))
+        }
+        "hibernate_all_running_profiles" => Control::load(dir).and_then(|api| {
+            api.request(
+                "POST",
+                "hibernated/all",
+                &json!({"reason": "mcp-all"}).to_string(),
+            )
+        }),
+        "optimize_browser_memory" => Control::load(dir)
+            .and_then(|api| api.request("POST", "telemetry/memory/optimize", &args.to_string())),
         "open_profile"
         | "switch_profile_mode"
         | "capture_profile_screenshot"
@@ -697,6 +746,9 @@ fn main() {
         "profiles" | "windows" | "projects" | "status" | "summary" => query_snapshot(&dir, &mode),
         "tabs" => Control::load(&dir).and_then(|c| c.request("GET", "tabs", "")),
         "memory" => Control::load(&dir).and_then(|c| c.request("GET", "telemetry/memory", "")),
+        "memory-optimize" => {
+            Control::load(&dir).and_then(|c| c.request("POST", "telemetry/memory/optimize", ""))
+        }
         "integrity" => Control::load(&dir).and_then(|c| c.request("GET", "system/integrity", "")),
         "kernels-health" => {
             Control::load(&dir).and_then(|c| c.request("GET", "kernels/health", ""))
@@ -705,6 +757,15 @@ fn main() {
             Control::load(&dir).and_then(|c| c.request("POST", "kernels/repair", ""))
         }
         "hibernated" => Control::load(&dir).and_then(|c| c.request("GET", "hibernated", "")),
+        "hibernate-all" => Control::load(&dir).and_then(|c| {
+            c.request(
+                "POST",
+                "hibernated/all",
+                &json!({"reason": "cli-all"}).to_string(),
+            )
+        }),
+        "audit-fleet" => Control::load(&dir).and_then(|c| c.request("GET", "audit/fleet", "")),
+        "audit-fix-all" => Control::load(&dir).and_then(|c| c.request("POST", "audit/fix-all", "")),
         "rpa-list" => Control::load(&dir).and_then(|c| c.request("GET", "rpa/macros", "")),
         "hibernate" => {
             let id = rest
@@ -964,7 +1025,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity | kernels-health | kernels-repair | hibernated | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | page-click <id> <sel> | page-type <id> <sel> <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | page-click <id> <sel> | page-type <id> <sel> <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

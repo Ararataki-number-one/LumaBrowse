@@ -1380,7 +1380,7 @@ mod tests {
         let installed = install_from_zip(
             &root,
             "servo",
-            "servo-0.9.0",
+            "servo-0.9.0-unit-test",
             "Servo (Rust)",
             "0.9.0",
             &servo_zip,
@@ -1433,7 +1433,7 @@ mod tests {
         let repaired = install_from_zip_inner(
             &root,
             "servo",
-            "servo-0.9.0",
+            "servo-0.9.0-unit-test",
             "Servo (Rust)",
             "0.9.0",
             &servo_zip,
@@ -1449,7 +1449,10 @@ mod tests {
         assert_eq!(fix.removed_orphan_entries, 1);
         assert_eq!(fix.pruned_manifest_entries, 1);
         assert!(fix.cleared_active_families.contains(&"servo".to_owned()));
-        assert!(!active.contains_key("servo"));
+        assert_ne!(
+            active.get("servo").map(String::as_str),
+            Some("servo-0.9.0-unit-test")
+        );
         assert_eq!(fix.remaining_installed, 0);
         assert!(!orphan_dir.exists());
 

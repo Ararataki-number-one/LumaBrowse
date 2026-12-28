@@ -684,6 +684,30 @@ pub fn clear_cookies(port: u16) -> Result<()> {
     Ok(())
 }
 
+/// Forces immediate V8 GC + Blink Oilpan + PartitionAlloc + image cache eviction across all
+/// live page targets on a running Chromium browser without closing tabs or dropping logins.
+pub fn purge_browser_memory(port: u16) -> Result<usize> {
+    let targets = list_page_targets_with_timeout(port, Duration::from_millis(1200))?;
+    let mut purged = 0usize;
+    for target in targets.into_iter().take(24) {
+        if target.ws_url.is_empty() {
+            continue;
+        }
+        if let Ok(mut client) = Client::open(&target.ws_url) {
+            let ok_mem = client
+                .call("Memory.forciblyPurgeJavaScriptMemory", json!({}))
+                .is_ok();
+            let ok_gc = client
+                .call("HeapProfiler.collectGarbage", json!({}))
+                .is_ok();
+            if ok_mem || ok_gc {
+                purged += 1;
+            }
+        }
+    }
+    Ok(purged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

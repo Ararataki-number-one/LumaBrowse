@@ -615,6 +615,22 @@ pub fn clear_profile_data(
         return Ok(());
     }
     if clear_all {
+        if let Ok(cfg) = state
+            .library
+            .read()
+            .or_recover()
+            .get(profile_id)
+            .map(|p| p.config.clone())
+        {
+            let _ = crate::browser::snapshots::create_snapshot(
+                &state.data_dir,
+                profile_id,
+                "彻底清理前自动保护",
+                &cfg,
+                Vec::new(),
+                cfg.pages.clone(),
+            );
+        }
         fs::remove_dir_all(&dir).map_err(err)?;
     } else {
         for cache_sub in SAFE_CACHE_REL_DIRS {

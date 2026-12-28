@@ -38,6 +38,12 @@ pub struct DashboardSnapshot {
     pub fingerprint_mode: String,
     pub fp_summary: FingerprintSummary,
     pub cached_probe: Option<ProbeResult>,
+    #[serde(default)]
+    pub audit_score: u8,
+    #[serde(default)]
+    pub audit_grade: String,
+    #[serde(default)]
+    pub network_rules_summary: String,
 }
 
 pub type DashboardProbeFn = Arc<dyn Fn() -> (ProbeResult, Option<(String, String)>) + Send + Sync>;
@@ -214,6 +220,33 @@ pub fn build_dashboard_snapshot(
         })
     });
 
+    let nr = &profile.config.network_rules;
+    let mut rule_parts = Vec::new();
+    if nr.block_trackers {
+        rule_parts.push("内置广告与追踪器拦截".to_owned());
+    }
+    let hosts_cnt = nr.hosts.iter().filter(|h| h.enabled).count();
+    if hosts_cnt > 0 {
+        rule_parts.push(format!("{hosts_cnt} 条自定义 Hosts"));
+    }
+    let block_cnt = nr
+        .block_domains
+        .iter()
+        .filter(|d| !d.trim().is_empty())
+        .count();
+    if block_cnt > 0 {
+        rule_parts.push(format!("{block_cnt} 条域名屏蔽"));
+    }
+    let mock_cnt = nr.mocks.iter().filter(|m| m.enabled).count();
+    if mock_cnt > 0 {
+        rule_parts.push(format!("{mock_cnt} 条 HTTP Mock"));
+    }
+    let network_rules_summary = if rule_parts.is_empty() {
+        "默认放行（支持实时热更新规则）".into()
+    } else {
+        rule_parts.join(" · ")
+    };
+
     DashboardSnapshot {
         profile_id: profile.id,
         profile_code: format!("LB-{:03}", profile.id),
@@ -245,6 +278,9 @@ pub fn build_dashboard_snapshot(
             webrtc: fp.webrtc.clone(),
         },
         cached_probe,
+        audit_score: 0,
+        audit_grade: String::new(),
+        network_rules_summary,
     }
 }
 

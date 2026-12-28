@@ -75,6 +75,8 @@ pub struct Preferences {
     pub auto_hibernate_ram_percent: u8,
     #[serde(default = "default_hibernate_idle_mins")]
     pub auto_hibernate_idle_mins: u32,
+    #[serde(default = "default_browser_performance_mode")]
+    pub browser_performance_mode: String,
 }
 
 pub(super) fn default_close_behavior() -> String {
@@ -99,6 +101,10 @@ pub(super) fn default_hibernate_ram_percent() -> u8 {
 
 pub(super) fn default_hibernate_idle_mins() -> u32 {
     30
+}
+
+pub(super) fn default_browser_performance_mode() -> String {
+    "eco".into()
 }
 
 pub fn default_shortcuts() -> BTreeMap<String, String> {
@@ -152,6 +158,7 @@ impl Default for Preferences {
             auto_hibernate_enabled: false,
             auto_hibernate_ram_percent: default_hibernate_ram_percent(),
             auto_hibernate_idle_mins: default_hibernate_idle_mins(),
+            browser_performance_mode: default_browser_performance_mode(),
         }
     }
 }
@@ -244,6 +251,15 @@ impl Preferences {
         self.kernel_update_interval_hours = self.kernel_update_interval_hours.clamp(1, 720);
         self.auto_hibernate_ram_percent = self.auto_hibernate_ram_percent.clamp(50, 95);
         self.auto_hibernate_idle_mins = self.auto_hibernate_idle_mins.clamp(5, 720);
+        if self.browser_performance_mode.is_empty() {
+            self.browser_performance_mode = default_browser_performance_mode();
+        }
+        if !matches!(
+            self.browser_performance_mode.as_str(),
+            "balanced" | "eco" | "ultra"
+        ) {
+            return Err("浏览器性能与省内存模式无效（仅支持 balanced / eco / ultra）".into());
+        }
         Ok(())
     }
 

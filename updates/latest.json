@@ -1,12 +1,12 @@
 {
-    "version":  "4.0.0",
-    "tag":  "v4.0.0",
-    "publishedAt":  "2026-12-28T11:25:54Z",
-    "notes":  "# LumaBrowse v4.0.0 · 旗舰完全体（群控同步器 + 多窗 AI 监控墙 + 智能内存休眠开关 + 时间机器快照 + 独立桌面快捷方式 + RPA 宏）\n2026-12-28 · Windows 10 / 11 x64\n`LumaBrowse v4.0.0` 在三内核（Fingerprint-Chromium / Camoucat / Servo Rust 46 项指纹 + WebDriver）、ProxyBridge 规则引擎、100 分防关联体检与 MCP 免 Playwright 直控基础上，全面补齐面向多账号与 AI Agent 场景的 6 大旗舰生产力引擎：\n## 1. 智能内存休眠（独立总开关 + 手动/自动休眠 + 秒恢复）\n- **独立可控开关**：在顶部「实时内存监控」面板与「软件设置」同步提供 **「高内存自动休眠」开关**（默认关闭，绝不擅自休眠），支持自定义系统内存触发阈值（`75% / 80% / 85% / 90%`）与空闲时长（`15 / 30 / 60 分钟`）。\n- **一键释放与秒恢复**：每个运行中窗口支持一键「休眠释放内存」，自动保存全部真实标签页与启动模式并关闭浏览器进程释放 100% RAM；需要时在「已休眠待唤醒」区一键秒恢复全部网页标签。\n## 2. 多窗 AI 监控墙（AI Grid Wall）\n- 新增侧栏「群控与监控墙」旗舰中心，一屏并行渲染全部运行中的普通、AI 无头与隐形后台窗口实时画面（同时兼容 Chromium CDP 与 Servo WebDriver）、私密内存与当前 URL，支持 3.5s 自动刷新，点击任意画面瞬间进入人工接管模式。\n## 3. 多窗口群控同步器（Window Synchronizer）\n- 一键勾选多个运行中窗口，同步广播网址跳转、新建标签、刷新/前进/后退、元素点击、滚动与文本输入；内置 **防风控拟人抖动**（`30–120ms` 错峰延迟 + `±2px` 微偏移）以及 **按行拆分文本分发**（每行依次分发给不同窗口）。\n## 4. 轻量化 RPA 宏编排与多窗错峰批量回放\n- 内置可视化步骤编排器（`openUrl` / `wait` / `click` / `type` / `eval` / `sleep`），本地原子持久化保存宏脚本，一键在所选多窗口按可调错峰间隔并发回放并汇总逐窗结果。\n## 5. 环境「时间机器」快照回滚（DPAPI + SHA-256 防篡改）\n- 在任意窗口详情抽屉一键打快照（完整记录 46 项指纹、DPAPI 加密代理绑定、网络规则、Cookie 与打开标签页），附全载荷 SHA-256 防篡改校验，一键安全回滚到任意干净基线状态。\n## 6. 单窗口独立桌面快捷方式（`--open-profile \u003cid\u003e`）与...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.0.0/LumaBrowse-v4.0.0-Windows-x64.zip",
-    "sha256":  "7b0f3a22bdf2fd9825ca925361ae55a3190b15e17065c25c4be9700f64c62223",
-    "sizeBytes":  12570273,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.0.0/LumaBrowse-v4.0.0-Windows-x64-Setup.exe",
-    "installerSha256":  "3daf79688ab40a8c9eaada5e255d3476f4f4100ef246734d0d09b0d2fa0bc811",
-    "installerSizeBytes":  10508208
+    "version":  "4.1.0",
+    "tag":  "v4.1.0",
+    "publishedAt":  "2026-12-28T12:08:25Z",
+    "notes":  "# LumaBrowse v4.1.0 · 底层极致省内存与丝滑流畅引擎 + 工作台体检 2.0 + 全库防关联一键修复\n2026-12-28 · Windows 10 / 11 x64\n`LumaBrowse v4.1.0` 针对「单窗与多开内存占用高、滚动不够流畅」进行全栈底层重构（覆盖 Chromium 启动内核参数、Edge WebView2 主控台、Win32 工作集回收与 Windows 11 EcoQoS 效率核调度），并同步落地工作台体检 2.0、全库自动修复与首屏包体瘦身：\n## 1. 底层「极致省内存与丝滑流畅引擎」（单窗立省 35%–55% 内存）\n- **三档可控内核性能模式（默认「省内存流畅」）**：可在顶部内存弹窗与设置页随时切换 **`省内存流畅 (eco)` / `极致低内存 (ultra)` / `原版满血 (balanced)`**：\n  - **砍掉无指纹影响的 Chromium 寄生服务**：关闭 `SpareRendererForSitePerProcess`、`OptimizationHints`、`OptimizationGuideModelDownloading`、`MediaRouter`、`Translate`、`component-update`、`breakpad`，单窗冷启动立省 **50–100 MB** 并彻底消除后台磁盘/CPU 抖动。\n  - **开启官方内存节省器 + 进程/缓存/V8 堆封顶**：启用 `HighEfficiencyModeAvailable` + `MemoryPurgeInBackground`，关闭高耗 RAM 的 `BackForwardCache`，`eco` 模式限制 `4` 渲染进程 / `64 MB` 缓存 / `512 MB` V8 老生代上限，`ultra` 模式进一步收紧至 `2` 渲染进程 + `--process-per-site` 同站共享 + `384 MB` V8 上限。\n  - **丝滑渲染加速**：保留硬件加速并开启 `--enable-gpu-rasterization` + `--enable-zero-copy`，显著提升页面滚动流畅度并降低 CPU 占用。\n- **一键活体内存瘦身（不关标签、不掉登录、秒降内存）**：顶部内存弹窗与 `Ctrl+K` 新增「一键瘦身」，通过 CDP 向运行中浏览器发送 `Memory.forciblyPurgeJavaScriptMemory` + `HeapProfiler.collectGarbage` 强制释放 V8/Blink/PartitionAlloc 堆与图片解码缓存，并调用原生 Win32 `K32EmptyWorkingSet` 回收浏览器与主控台工作集。\n- **Windows...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.0/LumaBrowse-v4.1.0-Windows-x64.zip",
+    "sha256":  "1ba1a0f0f73043979a0e9906c5c8774fb46f81bb7a2cc2d559340d1d95b5a4c5",
+    "sizeBytes":  12619398,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.0/LumaBrowse-v4.1.0-Windows-x64-Setup.exe",
+    "installerSha256":  "3cb8a4d43bae1a890ed5ba6b6fd1c5abdf98b9dac4264ad11ae8f8dc6ae90a91",
+    "installerSizeBytes":  10540858
 }

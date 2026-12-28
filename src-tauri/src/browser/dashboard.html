@@ -784,8 +784,16 @@
               <span class="meta-label">网络通道:</span>
               <span class="meta-val" id="el-proxy-masked">--</span>
             </div>
+            <div class="meta-row">
+              <span class="meta-label">网络规则:</span>
+              <span class="meta-val" id="el-net-rules" data-testid="dash-net-rules">--</span>
+            </div>
           </div>
           <div class="meta-col">
+            <div class="meta-row">
+              <span class="meta-label">防关联基线:</span>
+              <span class="meta-val" id="el-audit-badge" data-testid="dash-audit-badge">--</span>
+            </div>
             <div class="note-block">
               <span class="meta-label">备注:</span>
               <div class="note-text" id="el-note">--</div>
@@ -1176,6 +1184,12 @@
         $("el-project").textContent = snap.project || "默认项目";
         $("el-os-kernel").textContent = [snap.osLabel, snap.kernelLabel].filter(Boolean).join(" / ") || "--";
         $("el-proxy-masked").textContent = snap.proxyMasked || "本机网络 · 自动跟随系统代理";
+        $("el-net-rules").textContent = snap.networkRulesSummary || "默认放行";
+        if (snap.auditScore > 0) {
+          $("el-audit-badge").textContent = snap.auditScore + " / 100 (" + (snap.auditGrade || "A") + ")";
+        } else {
+          $("el-audit-badge").textContent = "--";
+        }
         $("el-note").textContent = snap.note && snap.note.trim() ? snap.note : "--";
 
         const tagsEl = $("el-tags");

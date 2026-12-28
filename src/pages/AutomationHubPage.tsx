@@ -10,12 +10,14 @@ import {
   Plus,
   RefreshCw,
   Send,
+  ShieldCheck,
   Square,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import {
   flagshipApi,
+  type FleetAuditSummary,
   type GridWallTile,
   type RpaMacro,
   type RpaRunReport,
@@ -75,8 +77,54 @@ export const AutomationHubPage: React.FC = () => {
   const [staggerMs, setStaggerMs] = useState('250');
   const [rpaBusy, setRpaBusy] = useState(false);
   const [rpaReport, setRpaReport] = useState<RpaRunReport | null>(null);
+  const [fleetAudit, setFleetAudit] = useState<FleetAuditSummary | null>(null);
+  const [fleetBusy, setFleetBusy] = useState(false);
+  const [hibAllBusy, setHibAllBusy] = useState(false);
 
   const controllableRunning = running.filter((r) => Boolean(r.cdpPort || r.webdriverPort));
+
+  const loadFleetAudit = useCallback(async () => {
+    try {
+      const rep = await flagshipApi.auditFleet();
+      setFleetAudit(rep);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleFleetFixAll = useCallback(async () => {
+    setFleetBusy(true);
+    try {
+      const rep = await flagshipApi.fixAllProfiles();
+      setFleetAudit(rep.summary);
+      if (rep.fixedProfiles > 0) {
+        toast.success(
+          `全库一键修复完成：修正 ${rep.fixedProfiles} 个窗口（均分 ${rep.beforeAverageScore} → ${rep.afterAverageScore}，已自动创建 ${rep.snapshotsCreated} 份保护快照）`
+        );
+        void refreshState();
+      } else {
+        toast.info(`全库 ${rep.summary.totalProfiles} 个窗口均已处于最佳防关联状态`);
+      }
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setFleetBusy(false);
+    }
+  }, [refreshState]);
+
+  const handleHibernateAll = useCallback(async () => {
+    setHibAllBusy(true);
+    try {
+      const items = await flagshipApi.hibernateAll('hub-all');
+      toast.success(`已一键休眠 ${items.length} 个运行中窗口并释放内存`);
+      void refreshState();
+      setTiles([]);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setHibAllBusy(false);
+    }
+  }, [refreshState]);
 
   const refreshGrid = useCallback(async () => {
     if (running.length === 0) {
@@ -105,7 +153,8 @@ export const AutomationHubPage: React.FC = () => {
 
   useEffect(() => {
     void loadMacros();
-  }, [loadMacros]);
+    void loadFleetAudit();
+  }, [loadMacros, loadFleetAudit]);
 
   useEffect(() => {
     if (tab === 'grid-wall') {
@@ -234,6 +283,33 @@ export const AutomationHubPage: React.FC = () => {
             <Badge variant={running.length > 0 ? 'success' : 'default'}>
               {running.length} 个运行中
             </Badge>
+            {fleetAudit && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="hub-fleet-fix-btn"
+                loading={fleetBusy}
+                onClick={() => void handleFleetFixAll()}
+              >
+                <ShieldCheck className="h-3 w-3 text-success" />
+                <span>
+                  全库均分 {fleetAudit.averageScore}
+                  {fleetAudit.needsFixCount > 0 ? ` · 修复 ${fleetAudit.needsFixCount} 窗` : ' · A+'}
+                </span>
+              </Button>
+            )}
+            {running.length > 0 && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="hub-hibernate-all-btn"
+                loading={hibAllBusy}
+                onClick={() => void handleHibernateAll()}
+              >
+                <Moon className="h-3 w-3" />
+                <span>一键全员休眠</span>
+              </Button>
+            )}
           </div>
           <SegmentedTabs
             value={tab}

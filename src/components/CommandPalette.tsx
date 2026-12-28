@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowUpCircle,
   Blocks,
   Cloud,
@@ -20,13 +21,16 @@ import {
   Puzzle,
   Search,
   Settings,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Sun,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { flagshipApi } from '../api/flagshipClient';
 import type { RemotePeerTab, RunningTabItem } from '../api/types';
 import { useAppStore, type NavPage } from '../store/useAppStore';
 import { useSyncUpdaterStore } from '../store/useSyncUpdaterStore';
@@ -425,6 +429,95 @@ export const CommandPalette: React.FC = () => {
       },
     });
 
+    items.push({
+      id: 'act-optimize-memory',
+      group: '快捷动作',
+      title: '一键活体内存瘦身（不关网页秒降内存）',
+      subtitle: '强制 V8/Blink 深度垃圾回收 + Win32 工作集瘦身 + 后台 EcoQoS 提流畅，不掉登录',
+      badge: '降内存',
+      badgeVariant: 'success',
+      icon: <Zap size={14} className="text-accent" />,
+      run: async () => {
+        close();
+        try {
+          const rep = await flagshipApi.optimizeMemory(undefined, true);
+          const mb = Math.round(rep.reclaimedWorkingSetBytes / (1024 * 1024));
+          toast.success(
+            `活体瘦身完成：回收物理内存 ${mb} MB（瘦身 ${rep.trimmedProcesses} 个进程 · GC ${rep.cdpPurgedTargets} 页）`
+          );
+        } catch (e) {
+          toast.error(String(e));
+        }
+      },
+    });
+
+    items.push({
+      id: 'act-fleet-audit-fix',
+      group: '快捷动作',
+      title: '全库 100 分防关联体检与一键修复',
+      subtitle: '先为待修窗口自动创建安全快照，再统一消除 WebRTC/UA/字体/端口扫描等指纹冲突',
+      badge: '安全保护',
+      badgeVariant: 'accent',
+      icon: <ShieldCheck size={14} className="text-success" />,
+      run: async () => {
+        close();
+        try {
+          const rep = await flagshipApi.fixAllProfiles();
+          if (rep.fixedProfiles > 0) {
+            toast.success(
+              `已自动保护并修复 ${rep.fixedProfiles} 个窗口（均分 ${rep.beforeAverageScore} → ${rep.afterAverageScore}）`
+            );
+            void useAppStore.getState().refreshState();
+          } else {
+            toast.info(`全库 ${rep.summary.totalProfiles} 个窗口均已达标（均分 ${rep.afterAverageScore}）`);
+          }
+        } catch (e) {
+          toast.error(String(e));
+        }
+      },
+    });
+
+    if (runningCount > 0) {
+      items.push({
+        id: 'act-hibernate-all',
+        group: '快捷动作',
+        title: `一键休眠全部 ${runningCount} 个运行中窗口`,
+        subtitle: '自动保存全部标签页并瞬间释放 100% 浏览器内存，后续可秒级恢复',
+        badge: '释放内存',
+        badgeVariant: 'success',
+        icon: <Moon size={14} className="text-accent" />,
+        run: async () => {
+          close();
+          try {
+            const list = await flagshipApi.hibernateAll('command-palette');
+            toast.success(`已休眠 ${list.length} 个窗口并释放内存`);
+            void useAppStore.getState().refreshState();
+          } catch (e) {
+            toast.error(String(e));
+          }
+        },
+      });
+    }
+
+    items.push({
+      id: 'act-kernel-repair',
+      group: '快捷动作',
+      title: '内核 PE 完整性体检与残留修复',
+      subtitle: '扫描 Chromium / Camoucat / Servo (Rust) 可执行文件并清理孤立下载分片',
+      icon: <Cpu size={14} />,
+      run: async () => {
+        close();
+        try {
+          const rep = await api.repairKernelStorage();
+          toast.success(
+            `内核维护完成：清理 ${rep.removedOrphanEntries} 项残留 · 修复 ${rep.prunedManifestEntries} 项损坏清单`
+          );
+        } catch (e) {
+          toast.error(String(e));
+        }
+      },
+    });
+
     for (const p of (bootstrap?.profiles || []).filter((x) => x.trashed === 0)) {
       const running = runningSet.has(p.id);
       items.push({
@@ -450,6 +543,26 @@ export const CommandPalette: React.FC = () => {
           }
         },
       });
+      if (!running) {
+        items.push({
+          id: `prof-headless-${p.id}`,
+          group: '浏览器窗口',
+          title: `AI 无头后台启动：${p.config.name}`,
+          subtitle: `零弹窗后台运行 · 可随时在监控墙实时画面接管 (${formatProfileCode(p.id)})`,
+          badge: 'AI 无头',
+          badgeVariant: 'accent',
+          icon: <Activity size={13} className="text-accent" />,
+          run: async () => {
+            close();
+            try {
+              await api.openProfile(p.id, 'headless');
+              toast.success(`已以 AI 无头后台启动 ${p.config.name}`);
+            } catch (e) {
+              toast.error(String(e));
+            }
+          },
+        });
+      }
       items.push({
         id: `prof-edit-${p.id}`,
         group: '浏览器窗口',
@@ -496,6 +609,7 @@ export const CommandPalette: React.FC = () => {
 
     const navTargets: Array<{ page: NavPage; title: string; subtitle: string; icon: React.ReactNode }> = [
       { page: 'windows', title: '前往：浏览器窗口', subtitle: '查看并管理所有指纹隔离环境', icon: <LayoutGrid size={14} /> },
+      { page: 'control-hub', title: '前往：群控与监控墙', subtitle: 'AI 监控墙、多窗拟人群控同步器与轻量 RPA 宏中心', icon: <Activity size={14} /> },
       { page: 'projects', title: '前往：项目管理', subtitle: '项目分组、默认排列布局与一键启动', icon: <FolderKanban size={14} /> },
       { page: 'proxies', title: '前往：代理 IP', subtitle: '批量智能粘贴、高并发测速与地理同步', icon: <Globe size={14} /> },
       { page: 'accounts', title: '前往：平台账号', subtitle: 'DPAPI 加密账密与 RFC 6238 TOTP 动态验证码', icon: <KeyRound size={14} /> },

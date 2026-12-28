@@ -15,11 +15,30 @@ use windows::Win32::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         },
-        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            OpenProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+            ProcessPowerThrottling, SetProcessInformation,
+        },
     },
 };
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTrimReport {
+    pub trimmed_processes: usize,
+    pub cdp_purged_targets: usize,
+    pub eco_qos_processes: usize,
+    pub before_working_set_bytes: u64,
+    pub after_working_set_bytes: u64,
+    pub reclaimed_working_set_bytes: u64,
+    pub before_private_bytes: u64,
+    pub after_private_bytes: u64,
+    pub reclaimed_private_bytes: u64,
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +266,105 @@ pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetryS
         total_browser_processes,
         profiles,
     }
+}
+
+fn empty_pid_working_set(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: Opens process with minimal quota/query rights to hint Windows to trim stale working
+    // set pages, then always closes the handle.
+    unsafe {
+        let Ok(handle) = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+            false,
+            pid,
+        ) else {
+            return false;
+        };
+        let ok = K32EmptyWorkingSet(handle).as_bool();
+        let _ = CloseHandle(handle);
+        ok
+    }
+}
+
+fn apply_pid_eco_qos(pid: u32, enable_eco: bool) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: Passes properly sized `PROCESS_POWER_THROTTLING_STATE` struct to Win32
+    // `SetProcessInformation` and always closes the process handle.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) else {
+            return false;
+        };
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: if enable_eco {
+                PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            } else {
+                0
+            },
+        };
+        let ok = SetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        ok
+    }
+}
+
+/// Applies or clears Windows 11 Efficiency Mode (EcoQoS) across a browser process tree so
+/// background/headless/stealth windows yield CPU P-cores to the active foreground window.
+pub fn set_process_tree_eco_qos(root_pid: u32, enable_eco: bool) -> usize {
+    if root_pid == 0 {
+        return 0;
+    }
+    let (existing, children) = snapshot_process_children();
+    let no_stops = HashSet::new();
+    let pids = collect_tree_pids(root_pid, &existing, &children, &no_stops);
+    let mut updated = 0usize;
+    for pid in pids {
+        if apply_pid_eco_qos(pid, enable_eco) {
+            updated += 1;
+        }
+    }
+    updated
+}
+
+/// Immediately hints Windows to reclaim stale working-set pages across all target browser
+/// process trees (and optionally the LumaBrowse Manager WebView2 tree) without closing any tabs.
+pub fn trim_process_trees(profile_roots: &[(u32, u32)], include_manager: bool) -> usize {
+    let (existing, children) = snapshot_process_children();
+    let browser_roots: HashSet<u32> = profile_roots
+        .iter()
+        .map(|&(_, pid)| pid)
+        .filter(|&p| p != 0)
+        .collect();
+    let mut target_pids = HashSet::new();
+    if include_manager {
+        for pid in collect_tree_pids(std::process::id(), &existing, &children, &browser_roots) {
+            target_pids.insert(pid);
+        }
+    }
+    let no_stops = HashSet::new();
+    for &(_, root_pid) in profile_roots {
+        for pid in collect_tree_pids(root_pid, &existing, &children, &no_stops) {
+            target_pids.insert(pid);
+        }
+    }
+    let mut trimmed = 0usize;
+    for pid in target_pids {
+        if empty_pid_working_set(pid) {
+            trimmed += 1;
+        }
+    }
+    trimmed
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //! Audits 10 weighted privacy & anti-correlation dimensions across static config,
 //! proxy geo alignment, active kernel tier, and optional live browser JS verification.
 use crate::browser::{engines::DetectedEngine, page_automation::LiveFingerprintProbe};
-use crate::core::model::{ProfileConfig, Route, now};
+use crate::core::model::{Profile, ProfileConfig, Route, now};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -30,6 +30,90 @@ pub struct EnvironmentAuditReport {
     pub live_verified: bool,
     pub fixable_count: usize,
     pub checks: Vec<EnvironmentAuditItem>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetAuditProfileItem {
+    pub profile_id: u32,
+    pub name: String,
+    pub score: u8,
+    pub grade: String,
+    pub fixable_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetAuditSummary {
+    pub audited_at: u64,
+    pub total_profiles: usize,
+    pub average_score: u8,
+    pub needs_fix_count: usize,
+    pub a_plus_count: usize,
+    pub items: Vec<FleetAuditProfileItem>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetAutoFixReport {
+    pub fixed_profiles: usize,
+    pub total_fixes_applied: usize,
+    pub snapshots_created: usize,
+    pub before_average_score: u8,
+    pub after_average_score: u8,
+    pub summary: FleetAuditSummary,
+}
+
+pub fn audit_fleet_profiles(
+    profiles: &[Profile],
+    routes: &[Route],
+    detected: &[DetectedEngine],
+) -> FleetAuditSummary {
+    let mut items = Vec::new();
+    let mut sum: u64 = 0;
+    let mut needs_fix_count = 0usize;
+    let mut a_plus_count = 0usize;
+    for p in profiles.iter().filter(|p| p.trashed == 0 && !p.archived) {
+        let linked = if p.config.proxy.is_empty() {
+            None
+        } else {
+            let p_disp = crate::network::address::proxy_display(&p.config.proxy);
+            routes.iter().find(|r| {
+                r.address == p.config.proxy
+                    || (!p_disp.is_empty()
+                        && crate::network::address::proxy_display(&r.address) == p_disp)
+            })
+        };
+        let rep = audit_profile_config(&p.config, linked, detected, None);
+        sum += u64::from(rep.score);
+        if rep.fixable_count > 0 {
+            needs_fix_count += 1;
+        }
+        if rep.grade == "A+" {
+            a_plus_count += 1;
+        }
+        items.push(FleetAuditProfileItem {
+            profile_id: p.id,
+            name: p.config.name.clone(),
+            score: rep.score,
+            grade: rep.grade,
+            fixable_count: rep.fixable_count,
+        });
+    }
+    let total_profiles = items.len();
+    let average_score = if total_profiles == 0 {
+        100
+    } else {
+        (sum / total_profiles as u64) as u8
+    };
+    FleetAuditSummary {
+        audited_at: now(),
+        total_profiles,
+        average_score,
+        needs_fix_count,
+        a_plus_count,
+        items,
+    }
 }
 
 fn default_platform_for_os(os: &str) -> &'static str {
@@ -885,5 +969,23 @@ mod tests {
         assert_eq!(after.score, 100, "expected 100 after auto-fix: {after:?}");
         assert_eq!(after.grade, "A+");
         assert_eq!(after.fixable_count, 0);
+
+        let fleet = audit_fleet_profiles(
+            &[Profile {
+                id: 1,
+                config: after_cfg_clone(cfg),
+                ..Default::default()
+            }],
+            &[route],
+            &detected,
+        );
+        assert_eq!(fleet.total_profiles, 1);
+        assert_eq!(fleet.average_score, 100);
+        assert_eq!(fleet.a_plus_count, 1);
+        assert_eq!(fleet.needs_fix_count, 0);
+    }
+
+    fn after_cfg_clone(c: ProfileConfig) -> ProfileConfig {
+        c
     }
 }

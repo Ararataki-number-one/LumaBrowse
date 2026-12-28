@@ -90,7 +90,7 @@ try {
   const installed = await invoke(page, 'install_kernel_from_zip', {
     family: 'servo',
     name: 'Servo (Rust Test)',
-    version: '0.9.0',
+    version: '0.9.0-e2e',
     zipPath: mockZipPath,
     expectedSha256: '',
   });

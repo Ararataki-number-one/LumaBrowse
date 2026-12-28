@@ -272,9 +272,10 @@ pub fn try_run() -> Result<(), StartupError> {
             .initialization_script(include_str!("bootstrap.js"))
             .data_directory(webview_dir);
 
+            let lean_webview_args = "--disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=16777216 --media-cache-size=8388608 --js-flags=--max-old-space-size=256 --disable-features=msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate,BackForwardCache";
             if bg {
-                let mut extra_args = String::from(
-                    "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding",
+                let mut extra_args = format!(
+                    "{lean_webview_args} --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
                 );
                 if let Some(port) = std::env::var("LUMA_TEST_CDP_PORT")
                     .ok()
@@ -293,7 +294,9 @@ pub fn try_run() -> Result<(), StartupError> {
                         win32_layout::OFFSCREEN as f64,
                     );
             } else {
-                builder = builder.center();
+                builder = builder
+                    .additional_browser_args(lean_webview_args)
+                    .center();
             }
 
             let before = start.elapsed().as_micros();
@@ -386,6 +389,15 @@ pub fn try_run() -> Result<(), StartupError> {
                 }
                 state.start_telemetry(handle.clone());
                 state.start_kernel_maintenance(handle.clone());
+                if !win32_layout::background_test_mode() {
+                    tauri::async_runtime::spawn(async {
+                        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                        let _ = tokio::task::spawn_blocking(|| {
+                            let _ = browser::memory::trim_process_trees(&[], true);
+                        })
+                        .await;
+                    });
+                }
                 if let Some(pid) = open_profile_on_boot {
                     let st_boot = state.clone();
                     let h_boot = handle.clone();
@@ -542,6 +554,10 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::flagship::save_rpa_macro,
             commands::flagship::delete_rpa_macro,
             commands::flagship::run_rpa_macro,
+            commands::flagship::audit_all_profiles_summary,
+            commands::flagship::fix_all_profiles_environment,
+            commands::flagship::hibernate_all_running_profiles,
+            commands::flagship::optimize_browser_memory,
             commands::profiles::close_profile,
             commands::profiles::close_all_profiles,
             commands::profiles::focus_profile,

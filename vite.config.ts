@@ -79,6 +79,7 @@ export default defineConfig({
             if (
               /\/src\/(store|api|theme|utils|runtime|types)\//.test(norm) &&
               !norm.includes('mockClient') &&
+              !norm.includes('flagshipClient') &&
               !norm.includes('fingerprintAudit') &&
               !norm.endsWith('.css')
             )
@@ -127,7 +128,7 @@ export default defineConfig({
           )
             return 'app-core';
           if (norm.includes('lucide-react/dist/esm/icons/')) return 'route-icons';
-          if (norm.includes('node_modules/@tauri-apps/')) {
+          if (norm.includes('node_modules/@tauri-apps/api/')) {
             return 'app-core';
           }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, Eye, Monitor, Moon, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { Activity, Eye, Monitor, Moon, Play, RefreshCw, Square, Trash2, Zap } from 'lucide-react';
 import { api } from '../api/client';
 import { flagshipApi, type HibernatedProfile } from '../api/flagshipClient';
 import type { LaunchMode, ProfileView, RunningSessionView } from '../api/types';
@@ -29,6 +29,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   const refreshState = useAppStore((s) => s.refreshState);
   const setObserverProfileId = useAppStore((s) => s.setObserverProfileId);
   const [refreshing, setRefreshing] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
   const [hibernated, setHibernated] = useState<HibernatedProfile[]>([]);
 
   const refreshNow = useCallback(async () => {
@@ -103,17 +104,46 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             统计完整子进程树（主进程 + GPU + 渲染器 + 网络服务）
           </div>
         </div>
-        <Tooltip content="立即刷新内存采样">
-          <Button
-            size="icon-xs"
-            variant="outline"
-            aria-label="刷新内存"
-            data-testid="memory-refresh-btn"
-            onClick={() => void refreshNow()}
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-          </Button>
-        </Tooltip>
+        <div className="flex items-center gap-1.5">
+          <Tooltip content="不关标签、不掉登录：强制 V8/Blink 深度垃圾回收 + Win32 工作集瘦身 + 后台 EcoQoS">
+            <Button
+              size="xs"
+              variant="outline"
+              data-testid="memory-optimize-btn"
+              loading={optimizing}
+              onClick={async () => {
+                setOptimizing(true);
+                try {
+                  const rep = await flagshipApi.optimizeMemory(undefined, true);
+                  await refreshNow();
+                  toast.success(
+                    `活体瘦身完成：释放物理内存 ${formatBytes(rep.reclaimedWorkingSetBytes)}（瘦身 ${
+                      rep.trimmedProcesses
+                    } 个进程 · GC ${rep.cdpPurgedTargets} 页）`
+                  );
+                } catch (e) {
+                  toast.error(String(e));
+                } finally {
+                  setOptimizing(false);
+                }
+              }}
+            >
+              <Zap className="h-3 w-3 text-accent" />
+              <span>一键瘦身</span>
+            </Button>
+          </Tooltip>
+          <Tooltip content="立即刷新内存采样">
+            <Button
+              size="icon-xs"
+              variant="outline"
+              aria-label="刷新内存"
+              data-testid="memory-refresh-btn"
+              onClick={() => void refreshNow()}
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+            </Button>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Overview Metric Grid */}
@@ -163,6 +193,34 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             )}
             style={{ width: `${Math.min(100, Math.max(2, sysPct))}%` }}
           />
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11.5px] font-medium text-ink">内核省内存与流畅度模式</span>
+          <div style={{ width: 158 }}>
+            <Select
+              size="sm"
+              aria-label="浏览器内存与流畅度模式"
+              data-testid="memory-perf-mode-select"
+              className="w-full"
+              value={prefs?.browserPerformanceMode ?? 'eco'}
+              onValueChange={(v) => {
+                const mode = v as 'balanced' | 'eco' | 'ultra';
+                void savePreferences({ browserPerformanceMode: mode });
+                toast.success(
+                  mode === 'ultra'
+                    ? '已切至「极致低内存」模式（新开窗口生效：2 渲染进程封顶 + 同站共享 + 384MB V8 上限）'
+                    : mode === 'balanced'
+                      ? '已切至「原版满血」模式（不限制进程数与缓存，新开窗口生效）'
+                      : '已切至「省内存流畅」模式（推荐：关闭空转组件 + 内存节省器 + GPU 零拷贝流畅滚动）'
+                );
+              }}
+              options={[
+                { value: 'eco', label: '省内存流畅 (推荐)' },
+                { value: 'ultra', label: '极致低内存 (超省)' },
+                { value: 'balanced', label: '原版满血 (不限)' },
+              ]}
+            />
+          </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink cursor-pointer">
