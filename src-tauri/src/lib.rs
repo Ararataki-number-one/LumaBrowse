@@ -300,10 +300,10 @@ pub fn try_run() -> Result<(), StartupError> {
             .initialization_script(include_str!("bootstrap.js"))
             .data_directory(webview_dir);
 
-            // Keep Manager WebView2 ultra-lean: disable D3D12/NVIDIA/SkiaGraphite GPU process
-            // (~400 MB driver virtual commit on dual-GPU laptops!) and cap renderer to 1 process.
-            // Isolated browser profiles are completely unaffected and keep full hardware WebGL.
-            let lean_webview_args = "--disable-gpu --disable-gpu-compositing --disable-gpu-shader-disk-cache --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=16777216 --media-cache-size=8388608 --js-flags=--max-old-space-size=256 --disable-features=SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate,BackForwardCache";
+            // Keep Manager WebView2 silky 60/120Hz (full D3D11 hardware compositing on low-power iGPU)
+            // while stripping Edge 159's heavy SkiaGraphite / Dawn D3D12 / Vulkan / background bloat.
+            // Never pass --disable-gpu here: software rasterizing a HiDPI transparent Mica window causes UI stutter!
+            let lean_webview_args = "--force_low_power_gpu --use-angle=d3d11 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=33554432 --media-cache-size=16777216 --disable-features=SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate";
             if bg {
                 let mut extra_args = format!(
                     "{lean_webview_args} --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
@@ -420,15 +420,6 @@ pub fn try_run() -> Result<(), StartupError> {
                 }
                 state.start_telemetry(handle.clone());
                 state.start_kernel_maintenance(handle.clone());
-                if !win32_layout::background_test_mode() {
-                    tauri::async_runtime::spawn(async {
-                        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-                        let _ = tokio::task::spawn_blocking(|| {
-                            let _ = browser::memory::trim_process_trees(&[], true);
-                        })
-                        .await;
-                    });
-                }
                 if let Some(pid) = open_profile_on_boot {
                     let st_boot = state.clone();
                     let h_boot = handle.clone();
@@ -497,18 +488,15 @@ pub fn try_run() -> Result<(), StartupError> {
                         let st_idle = state_for_exit.inner().clone();
                         let app_idle = win.app_handle().clone();
                         tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                             if st_idle.focus_epoch.load(Ordering::Acquire) == epoch
                                 && !st_idle.manager_focused.load(Ordering::Acquire)
                                 && !st_idle.force_quit.load(Ordering::Acquire)
+                                && let Some(web) = app_idle.get_webview_window("main")
                             {
-                                if let Some(web) = app_idle.get_webview_window("main") {
-                                    webview_memory_target_only(&web, true);
-                                }
-                                let _ = tokio::task::spawn_blocking(|| {
-                                    let _ = browser::memory::trim_process_trees(&[], true);
-                                })
-                                .await;
+                                // Use Microsoft's gentle LOW memory target only (no K32EmptyWorkingSet)
+                                // so clicking back into the Manager has 0 page-fault stutter!
+                                webview_memory_target_only(&web, true);
                             }
                         });
                     }

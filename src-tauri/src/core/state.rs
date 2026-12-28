@@ -336,13 +336,13 @@ impl AppState {
                             || (!focused_mgr && tick.is_multiple_of(10)));
                     let should_check_hibernate =
                         !win32_layout::background_test_mode() && tick.is_multiple_of(30);
-                    // Zero-disruption AI background Auto-Slimmer every 60s (in eco/ultra):
-                    // gently runs CDP V8/Blink GC + Win32 working-set trim on all non-foreground
-                    // browsers (Headless / Stealth / background Visible) so long-running AI sessions
-                    // never balloon in RAM while active user windows stay 100% untouched & silky.
-                    let should_auto_trim =
-                        !win32_layout::background_test_mode() && tick.is_multiple_of(60);
-                    if should_auto_trim {
+                    // Gentle zero-stutter V8/Blink GC every 180s (3 min) ONLY on non-foreground
+                    // browsers in eco/ultra mode. Intentionally does NOT call K32EmptyWorkingSet
+                    // on timers because evicting live executable/heap pages causes page-fault
+                    // micro-freezes when the user clicks back into the browser!
+                    let should_auto_gc =
+                        !win32_layout::background_test_mode() && tick.is_multiple_of(180);
+                    if should_auto_gc {
                         let perf_mode = state
                             .library
                             .read()
@@ -351,40 +351,21 @@ impl AppState {
                             .browser_performance_mode
                             .clone();
                         if perf_mode != "balanced" {
-                            let st_trim = state.clone();
-                            let bg_mgr = hidden_mgr || !focused_mgr;
+                            let st_gc = state.clone();
                             let _ = tokio::task::spawn_blocking(move || {
                                 let fg_pid = win32_layout::foreground_window_pid();
-                                let candidates: Vec<(u32, u32, Option<u16>, LaunchMode)> = {
-                                    let sessions = st_trim.sessions.lock().or_recover();
+                                let cdp_ports: Vec<u16> = {
+                                    let sessions = st_gc.sessions.lock().or_recover();
                                     sessions
                                         .values()
-                                        .map(|s| {
-                                            (
-                                                s.profile_id,
-                                                s.pid,
-                                                s.cdp_port,
-                                                *s.launch_mode.lock().or_recover(),
-                                            )
+                                        .filter_map(|s| {
+                                            let mode = *s.launch_mode.lock().or_recover();
+                                            let is_bg = mode != LaunchMode::Visible
+                                                || !memory::pid_in_process_tree(s.pid, fg_pid);
+                                            if is_bg { s.cdp_port } else { None }
                                         })
                                         .collect()
                                 };
-                                let mut bg_roots = Vec::new();
-                                let mut cdp_ports = Vec::new();
-                                for (id, pid, cdp_port, mode) in candidates {
-                                    let is_bg = mode != LaunchMode::Visible
-                                        || !memory::pid_in_process_tree(pid, fg_pid);
-                                    if is_bg {
-                                        bg_roots.push((id, pid));
-                                        if let Some(port) = cdp_port {
-                                            cdp_ports.push(port);
-                                        }
-                                        if mode != LaunchMode::Visible {
-                                            let _ = memory::set_process_tree_eco_qos(pid, true);
-                                        }
-                                    }
-                                }
-                                // Non-blocking V8/Blink GC across background AI browsers (zero DOM/login loss)
                                 thread::scope(|scope| {
                                     for port in cdp_ports {
                                         scope.spawn(move || {
@@ -392,9 +373,6 @@ impl AppState {
                                         });
                                     }
                                 });
-                                if !bg_roots.is_empty() || bg_mgr {
-                                    let _ = memory::trim_process_trees(&bg_roots, bg_mgr);
-                                }
                             })
                             .await;
                         }
@@ -1194,9 +1172,9 @@ impl AppState {
 
         let (child, control) = engines::spawn_engine(&profile, &spec)?;
         let pid = child.id();
-        if matches!(launch_mode, LaunchMode::Headless | LaunchMode::Stealth)
-            && performance_mode != "balanced"
-        {
+        // Only apply Windows 11 EcoQoS throttling in `ultra` Headless mode; keep P-cores
+        // unlocked in `eco` / `balanced` so pages and AI actions stay maximally snappy.
+        if launch_mode == LaunchMode::Headless && performance_mode == "ultra" {
             let _ = thread::Builder::new()
                 .name(format!("eco-qos-{profile_id}"))
                 .spawn(move || {
@@ -2553,9 +2531,9 @@ impl AppState {
         let trimmed_processes = memory::trim_process_trees(&roots, include_manager);
 
         let mut eco_qos_processes = 0usize;
-        if perf_mode != "balanced" {
+        if perf_mode == "ultra" {
             for &(_, pid, _, mode) in &targets {
-                if matches!(mode, LaunchMode::Headless | LaunchMode::Stealth) {
+                if mode == LaunchMode::Headless {
                     eco_qos_processes += memory::set_process_tree_eco_qos(pid, true);
                 }
             }

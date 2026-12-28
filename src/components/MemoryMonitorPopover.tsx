@@ -224,14 +224,14 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
                 void savePreferences({ browserPerformanceMode: mode });
                 toast.success(
                   mode === 'ultra'
-                    ? '已切至「极致低内存」模式（新开窗口生效：2 渲染进程封顶 + 同站共享 + 384MB V8 上限）'
+                    ? '已切至「极致低内存」模式（3 进程同站共享 + 无头禁用 GPU + 后台 EcoQoS，新开窗口生效）'
                     : mode === 'balanced'
                       ? '已切至「原版满血」模式（不限制进程数与缓存，新开窗口生效）'
-                      : '已切至「省内存流畅」模式（推荐：关闭空转组件 + 内存节省器 + GPU 零拷贝流畅滚动）'
+                      : '已切至「流畅省内存」模式（满血 V8 JIT + D3D11 集显硬件加速 + 原生内存节省器 + 后台无卡顿 GC）'
                 );
               }}
               options={[
-                { value: 'eco', label: '省内存流畅 (推荐)' },
+                { value: 'eco', label: '流畅省内存 (推荐)' },
                 { value: 'ultra', label: '极致低内存 (超省)' },
                 { value: 'balanced', label: '原版满血 (不限)' },
               ]}

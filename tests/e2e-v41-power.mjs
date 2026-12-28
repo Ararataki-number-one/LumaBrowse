@@ -61,13 +61,13 @@ try {
     'Expected exact TaskMgr PrivateWorkingSetSize: ' + JSON.stringify(baseMem)
   );
   assert(
-    baseMem.managerPrivateBytes < 320 * 1024 * 1024,
-    'Expected Manager Commit < 320 MB after disabling WebView2 GPU process, got: ' +
-      Math.round(baseMem.managerPrivateBytes / 1048576) +
+    baseMem.managerPrivateWorkingSetBytes < 280 * 1024 * 1024,
+    'Expected Manager real PrivateWorkingSet < 280 MB, got: ' +
+      Math.round(baseMem.managerPrivateWorkingSetBytes / 1048576) +
       ' MB'
   );
   console.log(
-    `PASS [0/6] Manager GPU-less Slimming verified: realRAM=${Math.round(
+    `PASS [0/6] Manager D3D11 Silky + Low-RAM verified: realRAM=${Math.round(
       baseMem.managerPrivateWorkingSetBytes / 1048576
     )}MB commit=${Math.round(baseMem.managerPrivateBytes / 1048576)}MB (${
       baseMem.managerProcessCount

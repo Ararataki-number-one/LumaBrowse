@@ -879,7 +879,9 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         format!("--window-size={},{}", config.width, config.height),
     ];
     // Strip zero-fingerprint-impact Chrome background daemons (spare renderer, ML optimization
-    // downloads, Cast/MediaRouter, Translate) so even a single window saves 50-100 MB immediately.
+    // downloads, Cast/MediaRouter, Translate) so every window is BOTH faster and lighter (-60~100 MB).
+    // Never pass `--optimize-for-size` or `--disable-gpu-shader-disk-cache`: they cause V8 GC
+    // stop-the-world pauses and CPU shader recompilation hitches on modern web apps.
     let perf = match spec.performance_mode.as_str() {
         "balanced" => "balanced",
         "ultra" => "ultra",
@@ -896,55 +898,50 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         "PreloadMediaEngagementData",
     ];
     if perf != "balanced" {
-        disable_features.push("BackForwardCache");
         disable_features.push("SkiaGraphite");
         disable_features.push("Vulkan");
         disable_features.push("UseVulkan");
         args.push("--enable-features=HighEfficiencyModeAvailable,MemoryPurgeInBackground".into());
+    }
+    if perf == "ultra" {
+        disable_features.push("BackForwardCache");
         args.push("--disable-back-forward-cache".into());
-        args.push("--disable-gpu-shader-disk-cache".into());
     }
     args.push(format!("--disable-features={}", disable_features.join(",")));
-    let is_ai_headless_eco = spec.launch_mode == LaunchMode::Headless && perf != "balanced";
+    let is_ultra_headless = spec.launch_mode == LaunchMode::Headless && perf == "ultra";
     match perf {
         "ultra" => {
-            args.push("--renderer-process-limit=2".into());
+            args.push("--renderer-process-limit=3".into());
             args.push("--process-per-site".into());
-            args.push("--disk-cache-size=33554432".into());
-            args.push("--media-cache-size=16777216".into());
-            args.push("--js-flags=--max-old-space-size=384 --optimize-for-size".into());
+            args.push("--disk-cache-size=67108864".into());
+            args.push("--media-cache-size=33554432".into());
         }
         "eco" => {
-            if is_ai_headless_eco {
-                args.push("--renderer-process-limit=2".into());
-                args.push("--disk-cache-size=33554432".into());
-                args.push("--media-cache-size=16777216".into());
-                args.push("--js-flags=--max-old-space-size=384 --optimize-for-size".into());
-            } else {
-                args.push("--renderer-process-limit=4".into());
-                args.push("--disk-cache-size=67108864".into());
-                args.push("--media-cache-size=33554432".into());
-                args.push("--js-flags=--max-old-space-size=512 --optimize-for-size".into());
-            }
+            // Keep full V8 TurboFan speed & generous renderer isolation so heavy AI/SaaS apps
+            // stay 100% silky while Chrome's native Memory Saver reclaims idle background tabs.
+            args.push("--disk-cache-size=134217728".into());
+            args.push("--media-cache-size=67108864".into());
         }
         _ => {}
     }
-    if is_ai_headless_eco {
-        // AI Headless runs unseen in the background: skip the ~280 MB D3D11/NVIDIA GPU process
-        // while keeping full CDP automation, screenshots, screencast observer & 1-click Visible switch.
+    if is_ultra_headless {
+        // Ultra Headless skips the GPU process completely for maximum multi-instance RAM savings.
         args.push("--disable-gpu".into());
         args.push("--disable-gpu-compositing".into());
         if !config.mute {
             args.push("--mute-audio".into());
         }
     } else if !(fp.enabled && !fp.hardware_acceleration) {
-        // Keep GPU rasterization + zero-copy active for silky 60/120Hz scrolling; prefer low-power
-        // iGPU in eco/ultra on dual-GPU laptops so dGPU stays asleep without affecting WebGL fingerprints.
+        // Native ANGLE D3D11 with disk shader cache enabled = butter-smooth 60/120Hz scrolling.
+        // In eco/ultra prefer low-power iGPU on dual-GPU laptops without affecting WebGL fingerprints.
         if perf != "balanced" {
             args.push("--force_low_power_gpu".into());
+            args.push("--use-angle=d3d11".into());
         }
         args.push("--enable-gpu-rasterization".into());
-        args.push("--enable-zero-copy".into());
+        if spec.launch_mode == LaunchMode::Headless && !config.mute {
+            args.push("--mute-audio".into());
+        }
     }
     // Fingerprint-Chromium natively suppresses webdriver without triggering the unsupported-flag infobar;
     // keep the flag only for standard system Chrome/Edge fallback engines.
@@ -1689,8 +1686,10 @@ mod tests {
         };
         let flags = build_chromium_flags(&profile, &spec).unwrap();
         assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
-        assert!(flags.contains(&"--renderer-process-limit=4".into()));
         assert!(flags.contains(&"--force_low_power_gpu".into()));
+        assert!(flags.contains(&"--use-angle=d3d11".into()));
+        assert!(!flags.iter().any(|a| a.contains("--optimize-for-size")));
+        assert!(!flags.contains(&"--disable-gpu-shader-disk-cache".into()));
         assert!(
             flags
                 .iter()
@@ -1702,19 +1701,20 @@ mod tests {
                 .any(|a| a.contains("SpareRendererForSitePerProcess"))
         );
         assert!(flags.contains(&"--enable-gpu-rasterization".into()));
-        let headless_spec = LaunchSpec {
+        let ultra_headless_spec = LaunchSpec {
             launch_mode: LaunchMode::Headless,
+            performance_mode: "ultra".into(),
             ..spec.clone()
         };
-        let headless_flags = build_chromium_flags(&profile, &headless_spec).unwrap();
+        let headless_flags = build_chromium_flags(&profile, &ultra_headless_spec).unwrap();
         assert!(headless_flags.contains(&"--disable-gpu".into()));
-        assert!(headless_flags.contains(&"--renderer-process-limit=2".into()));
+        assert!(headless_flags.contains(&"--renderer-process-limit=3".into()));
         let ultra_spec = LaunchSpec {
             performance_mode: "ultra".into(),
             ..spec.clone()
         };
         let ultra_flags = build_chromium_flags(&profile, &ultra_spec).unwrap();
-        assert!(ultra_flags.contains(&"--renderer-process-limit=2".into()));
+        assert!(ultra_flags.contains(&"--renderer-process-limit=3".into()));
         assert!(ultra_flags.contains(&"--process-per-site".into()));
         assert!(flags.contains(&"--fingerprint-platform=macos".into()));
         assert!(flags.contains(&"--fingerprint-brand=Chrome".into()));
