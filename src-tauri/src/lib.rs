@@ -58,6 +58,14 @@ pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
             }
         }
     });
+    if background && !win32_layout::background_test_mode() {
+        let _ = std::thread::Builder::new()
+            .name("mgr-bg-trim".into())
+            .spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = browser::memory::trim_process_trees(&[], true);
+            });
+    }
 }
 
 fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
@@ -84,7 +92,7 @@ fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()
     )?;
 
     let mut tray_builder = TrayIconBuilder::with_id("luma-main-tray")
-        .tooltip("LumaBrowse — 本地多窗口指纹浏览器")
+        .tooltip("lulu浏览器 — 本地多窗口指纹浏览器")
         .menu(&menu)
         .show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon().cloned() {
@@ -217,7 +225,7 @@ fn report_startup_error(error: StartupError) {
         };
         // SAFETY: strings live through this synchronous Windows dialog.
         unsafe {
-            MessageBoxW(None, &HSTRING::from(hint), w!("LumaBrowse"), MB_ICONERROR);
+            MessageBoxW(None, &HSTRING::from(hint), w!("lulu浏览器"), MB_ICONERROR);
         }
     }
     use std::io::Write;
@@ -262,7 +270,7 @@ pub fn try_run() -> Result<(), StartupError> {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .title("LumaBrowse")
+            .title("lulu浏览器")
             .inner_size(1380.0, 860.0)
             .min_inner_size(860.0, 620.0)
             .decorations(false)
@@ -272,7 +280,10 @@ pub fn try_run() -> Result<(), StartupError> {
             .initialization_script(include_str!("bootstrap.js"))
             .data_directory(webview_dir);
 
-            let lean_webview_args = "--disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=16777216 --media-cache-size=8388608 --js-flags=--max-old-space-size=256 --disable-features=msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate,BackForwardCache";
+            // Keep Manager WebView2 ultra-lean: disable D3D12/NVIDIA/SkiaGraphite GPU process
+            // (~400 MB driver virtual commit on dual-GPU laptops!) and cap renderer to 1 process.
+            // Isolated browser profiles are completely unaffected and keep full hardware WebGL.
+            let lean_webview_args = "--disable-gpu --disable-gpu-compositing --disable-gpu-shader-disk-cache --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=16777216 --media-cache-size=8388608 --js-flags=--max-old-space-size=256 --disable-features=SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate,BackForwardCache";
             if bg {
                 let mut extra_args = format!(
                     "{lean_webview_args} --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"

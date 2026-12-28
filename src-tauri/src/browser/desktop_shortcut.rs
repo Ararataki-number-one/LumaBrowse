@@ -225,10 +225,10 @@ fn sanitize_shortcut_filename(profile_id: u32, profile_name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
     let base = if trimmed.is_empty() {
-        format!("LumaBrowse 窗口 #{profile_id}")
+        format!("lulu浏览器 窗口 #{profile_id}")
     } else {
         let short: String = trimmed.chars().take(48).collect();
-        format!("LumaBrowse - {short}")
+        format!("lulu浏览器 - {short}")
     };
     format!("{base}.lnk")
 }
@@ -268,7 +268,7 @@ pub fn create_profile_desktop_shortcut(
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let args = format!("--open-profile {profile_id}");
-    let desc = format!("直接启动 LumaBrowse 隔离窗口 #{profile_id}");
+    let desc = format!("直接启动 lulu浏览器 隔离窗口 #{profile_id}");
 
     let script = format!(
         "$ws = New-Object -ComObject WScript.Shell; \

@@ -1,4 +1,4 @@
-# Run after Build-Windows.ps1 -Zip -Installer -NoUpdateManifest.
+﻿# Run after Build-Windows.ps1 -Zip -Installer -NoUpdateManifest.
 [CmdletBinding()]
 param([string]$PreviousSetup)
 $ErrorActionPreference = 'Stop'
@@ -28,7 +28,7 @@ if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath "HKLM:\$key") -or
 }
 function Get-LiveLinks {
     foreach ($folder in 'DesktopDirectory','Programs','CommonDesktopDirectory','CommonPrograms') {
-        $relative = if ($folder.EndsWith('Programs')) {'LumaBrowse\LumaBrowse.lnk'} else {'LumaBrowse.lnk'}
+        $relative = if ($folder.EndsWith('Programs')) {'lulu浏览器\lulu浏览器.lnk'} else {'lulu浏览器.lnk'}
         $file = Join-Path ([Environment]::GetFolderPath($folder)) $relative
         if (Test-Path -LiteralPath $file) { "$folder $((Get-FileHash -LiteralPath $file).Hash)" }
     }
@@ -67,16 +67,16 @@ function Invoke-Quiet([string]$File, [string]$Arguments) {
 function Test-Registration([string]$Expected) {
     $entry = Get-ItemProperty -LiteralPath $reg
     if ($entry.InstallLocation.TrimEnd('\') -ne $dir -or $entry.DisplayVersion -ne $Expected -or
-        $entry.DisplayIcon -notlike "*$exe*" -or $entry.Publisher -ne 'LumaBrowse' -or
+        $entry.DisplayIcon -notlike "*$exe*" -or $entry.Publisher -ne 'lulu浏览器' -or
         $entry.UninstallString.Trim('"') -ne $uninstall) { throw 'Wrong uninstall registration' }
 }
 
 function Test-Shortcut([string]$Kind) {
-    $path = Join-Path $dir "test-shell\$Kind\LumaBrowse.lnk"
+    $path = Join-Path $dir "test-shell\$Kind\lulu浏览器.lnk"
     if (!(Test-Path -LiteralPath $path)) { throw "Missing $Kind shortcut" }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
     $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $path))
-    $id = $folder.ParseName('LumaBrowse.lnk').ExtendedProperty('System.AppUserModel.ID')
+    $id = $folder.ParseName('lulu浏览器.lnk').ExtendedProperty('System.AppUserModel.ID')
     if ($link.TargetPath -ne $exe -or $link.WorkingDirectory -ne $dir -or
         $link.IconLocation -notlike "*$exe*" -or $id -cne $appId) { throw "Invalid $Kind shortcut" }
 }
@@ -88,7 +88,7 @@ function Remove-FixtureInstall {
         for ($i=0; $i -lt 80 -and (Test-Path -LiteralPath $uninstall); $i++) { Start-Sleep -Milliseconds 125 }
     }
     if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $uninstall) -or
-        (Test-Path -LiteralPath $exe) -or (Test-Path -Path "$dir\test-shell\*\LumaBrowse.lnk")) {
+        (Test-Path -LiteralPath $exe) -or (Test-Path -Path "$dir\test-shell\*\lulu浏览器.lnk")) {
         throw 'Uninstall incomplete'
     }
 }
@@ -134,7 +134,7 @@ try {
     Invoke-Quiet $setup ($argsBase + ' /TASKS="" /LANG=zhCN')
     Test-Registration $version
     Test-Shortcut group
-    if (Test-Path -LiteralPath "$dir\test-shell\desktop\LumaBrowse.lnk") { throw 'Desktop task was not disabled' }
+    if (Test-Path -LiteralPath "$dir\test-shell\desktop\lulu浏览器.lnk") { throw 'Desktop task was not disabled' }
     Remove-FixtureInstall
     Write-Host 'PASS silent /TASKS="" and uninstall'
 } finally {

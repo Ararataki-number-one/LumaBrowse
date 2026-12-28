@@ -92,7 +92,7 @@ export const PairConfirmModal: React.FC = () => {
     >
       <div className="flex flex-col gap-3">
         <p className="m-0 text-[12.5px] leading-relaxed text-ink-secondary">
-          有一台新设备通过一次性配对码请求连接本机 LumaBrowse。请核对以下设备名称与 Ed25519 公钥指纹后再决定是否授权。
+          有一台新设备通过一次性配对码请求连接本机 lulu浏览器。请核对以下设备名称与 Ed25519 公钥指纹后再决定是否授权。
         </p>
 
         <div className="rounded-[10px] border border-hairline bg-subtle/75 p-3 flex flex-col gap-2 text-[12.5px]">

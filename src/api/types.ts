@@ -400,6 +400,7 @@ export interface ProfileMemoryStats {
   rootPid: number;
   privateBytes: number;
   workingSetBytes: number;
+  privateWorkingSetBytes?: number;
   processCount: number;
 }
 
@@ -410,9 +411,11 @@ export interface MemoryTelemetrySnapshot {
   systemUsedPercent: number;
   managerPrivateBytes: number;
   managerWorkingSetBytes: number;
+  managerPrivateWorkingSetBytes?: number;
   managerProcessCount: number;
   totalBrowsersPrivateBytes: number;
   totalBrowsersWorkingSetBytes: number;
+  totalBrowsersPrivateWorkingSetBytes?: number;
   totalBrowserProcesses: number;
   profiles: ProfileMemoryStats[];
 }

@@ -47,6 +47,7 @@ pub struct ProfileMemoryStats {
     pub root_pid: u32,
     pub private_bytes: u64,
     pub working_set_bytes: u64,
+    pub private_working_set_bytes: u64,
     pub process_count: u32,
 }
 
@@ -59,11 +60,33 @@ pub struct MemoryTelemetrySnapshot {
     pub system_used_percent: u8,
     pub manager_private_bytes: u64,
     pub manager_working_set_bytes: u64,
+    pub manager_private_working_set_bytes: u64,
     pub manager_process_count: u32,
     pub total_browsers_private_bytes: u64,
     pub total_browsers_working_set_bytes: u64,
+    pub total_browsers_private_working_set_bytes: u64,
     pub total_browser_processes: u32,
     pub profiles: Vec<ProfileMemoryStats>,
+}
+
+/// Win10 2004+ / Win11 `PROCESS_MEMORY_COUNTERS_EX2` layout providing `PrivateWorkingSetSize`
+/// (the exact 1:1 metric displayed in Windows Task Manager's "Memory" column).
+#[repr(C)]
+#[derive(Default)]
+struct ProcessMemoryCountersEx2 {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+    private_working_set_size: usize,
+    shared_commit_usage: u64,
 }
 
 fn unix_now_secs() -> u64 {
@@ -87,7 +110,7 @@ fn query_system_memory() -> (u64, u64, u8) {
     (status.ullTotalPhys, status.ullAvailPhys, pct)
 }
 
-fn query_process_memory(pid: u32) -> Option<(u64, u64)> {
+fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
     if pid == 0 {
         return None;
     }
@@ -97,6 +120,25 @@ fn query_process_memory(pid: u32) -> Option<(u64, u64)> {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return None;
         };
+        let mut ex2 = ProcessMemoryCountersEx2 {
+            cb: size_of::<ProcessMemoryCountersEx2>() as u32,
+            ..Default::default()
+        };
+        if K32GetProcessMemoryInfo(
+            handle,
+            (&mut ex2 as *mut ProcessMemoryCountersEx2).cast(),
+            size_of::<ProcessMemoryCountersEx2>() as u32,
+        )
+        .as_bool()
+        {
+            let _ = CloseHandle(handle);
+            return Some((
+                ex2.private_usage as u64,
+                ex2.working_set_size as u64,
+                ex2.private_working_set_size as u64,
+            ));
+        }
+
         let mut counters = PROCESS_MEMORY_COUNTERS_EX {
             cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
             ..Default::default()
@@ -113,7 +155,8 @@ fn query_process_memory(pid: u32) -> Option<(u64, u64)> {
         }
         let private_bytes = counters.PrivateUsage as u64;
         let working_set_bytes = counters.WorkingSetSize as u64;
-        Some((private_bytes, working_set_bytes))
+        let private_ws = working_set_bytes.min(private_bytes);
+        Some((private_bytes, working_set_bytes, private_ws))
     }
 }
 
@@ -188,23 +231,25 @@ fn sum_tree_memory(
     existing: &HashSet<u32>,
     children: &HashMap<u32, Vec<u32>>,
     stop_boundaries: &HashSet<u32>,
-    mem_cache: &mut HashMap<u32, Option<(u64, u64)>>,
-) -> (u64, u64, u32) {
+    mem_cache: &mut HashMap<u32, Option<(u64, u64, u64)>>,
+) -> (u64, u64, u64, u32) {
     let pids = collect_tree_pids(root_pid, existing, children, stop_boundaries);
     let mut priv_total = 0u64;
     let mut ws_total = 0u64;
+    let mut priv_ws_total = 0u64;
     let mut count = 0u32;
     for pid in pids {
         let entry = *mem_cache
             .entry(pid)
             .or_insert_with(|| query_process_memory(pid));
-        if let Some((p, w)) = entry {
+        if let Some((p, w, pws)) = entry {
             priv_total = priv_total.saturating_add(p);
             ws_total = ws_total.saturating_add(w);
+            priv_ws_total = priv_ws_total.saturating_add(pws);
             count = count.saturating_add(1);
         }
     }
-    (priv_total, ws_total, count)
+    (priv_total, ws_total, priv_ws_total, count)
 }
 
 /// Samples system RAM, the LumaBrowse host + WebView2 process tree, and each running browser
@@ -212,7 +257,7 @@ fn sum_tree_memory(
 pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetrySnapshot {
     let (system_total_bytes, system_avail_bytes, system_used_percent) = query_system_memory();
     let (existing, children) = snapshot_process_children();
-    let mut mem_cache: HashMap<u32, Option<(u64, u64)>> = HashMap::new();
+    let mut mem_cache: HashMap<u32, Option<(u64, u64, u64)>> = HashMap::new();
 
     // Exclude spawned browser roots from the manager tree so Chromium/Camoucat children
     // spawned directly by lumabrowse.exe are never double-counted as manager RAM.
@@ -223,7 +268,12 @@ pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetryS
         .collect();
 
     let manager_pid = std::process::id();
-    let (manager_private_bytes, manager_working_set_bytes, manager_process_count) = sum_tree_memory(
+    let (
+        manager_private_bytes,
+        manager_working_set_bytes,
+        manager_private_working_set_bytes,
+        manager_process_count,
+    ) = sum_tree_memory(
         manager_pid,
         &existing,
         &children,
@@ -235,20 +285,24 @@ pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetryS
     let mut profiles = Vec::with_capacity(profile_roots.len());
     let mut total_browsers_private_bytes = 0u64;
     let mut total_browsers_working_set_bytes = 0u64;
+    let mut total_browsers_private_working_set_bytes = 0u64;
     let mut total_browser_processes = 0u32;
 
     for &(profile_id, root_pid) in profile_roots {
-        let (private_bytes, working_set_bytes, process_count) =
+        let (private_bytes, working_set_bytes, private_working_set_bytes, process_count) =
             sum_tree_memory(root_pid, &existing, &children, &no_stops, &mut mem_cache);
         total_browsers_private_bytes = total_browsers_private_bytes.saturating_add(private_bytes);
         total_browsers_working_set_bytes =
             total_browsers_working_set_bytes.saturating_add(working_set_bytes);
+        total_browsers_private_working_set_bytes =
+            total_browsers_private_working_set_bytes.saturating_add(private_working_set_bytes);
         total_browser_processes = total_browser_processes.saturating_add(process_count);
         profiles.push(ProfileMemoryStats {
             profile_id,
             root_pid,
             private_bytes,
             working_set_bytes,
+            private_working_set_bytes,
             process_count,
         });
     }
@@ -260,9 +314,11 @@ pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetryS
         system_used_percent,
         manager_private_bytes,
         manager_working_set_bytes,
+        manager_private_working_set_bytes,
         manager_process_count,
         total_browsers_private_bytes,
         total_browsers_working_set_bytes,
+        total_browsers_private_working_set_bytes,
         total_browser_processes,
         profiles,
     }
@@ -397,6 +453,8 @@ mod tests {
         assert!(snap.system_used_percent <= 100);
         assert!(snap.manager_process_count >= 1);
         assert!(snap.manager_working_set_bytes > 0);
+        assert!(snap.manager_private_working_set_bytes > 0);
+        assert!(snap.manager_private_working_set_bytes <= snap.manager_working_set_bytes);
         assert_eq!(snap.profiles.len(), 2);
         assert_eq!(snap.profiles[0].process_count, 0);
         assert_eq!(snap.profiles[1].process_count, 0);

@@ -1,12 +1,12 @@
 {
-    "version":  "4.1.0",
-    "tag":  "v4.1.0",
-    "publishedAt":  "2026-12-28T12:08:25Z",
-    "notes":  "# LumaBrowse v4.1.0 · 底层极致省内存与丝滑流畅引擎 + 工作台体检 2.0 + 全库防关联一键修复\n2026-12-28 · Windows 10 / 11 x64\n`LumaBrowse v4.1.0` 针对「单窗与多开内存占用高、滚动不够流畅」进行全栈底层重构（覆盖 Chromium 启动内核参数、Edge WebView2 主控台、Win32 工作集回收与 Windows 11 EcoQoS 效率核调度），并同步落地工作台体检 2.0、全库自动修复与首屏包体瘦身：\n## 1. 底层「极致省内存与丝滑流畅引擎」（单窗立省 35%–55% 内存）\n- **三档可控内核性能模式（默认「省内存流畅」）**：可在顶部内存弹窗与设置页随时切换 **`省内存流畅 (eco)` / `极致低内存 (ultra)` / `原版满血 (balanced)`**：\n  - **砍掉无指纹影响的 Chromium 寄生服务**：关闭 `SpareRendererForSitePerProcess`、`OptimizationHints`、`OptimizationGuideModelDownloading`、`MediaRouter`、`Translate`、`component-update`、`breakpad`，单窗冷启动立省 **50–100 MB** 并彻底消除后台磁盘/CPU 抖动。\n  - **开启官方内存节省器 + 进程/缓存/V8 堆封顶**：启用 `HighEfficiencyModeAvailable` + `MemoryPurgeInBackground`，关闭高耗 RAM 的 `BackForwardCache`，`eco` 模式限制 `4` 渲染进程 / `64 MB` 缓存 / `512 MB` V8 老生代上限，`ultra` 模式进一步收紧至 `2` 渲染进程 + `--process-per-site` 同站共享 + `384 MB` V8 上限。\n  - **丝滑渲染加速**：保留硬件加速并开启 `--enable-gpu-rasterization` + `--enable-zero-copy`，显著提升页面滚动流畅度并降低 CPU 占用。\n- **一键活体内存瘦身（不关标签、不掉登录、秒降内存）**：顶部内存弹窗与 `Ctrl+K` 新增「一键瘦身」，通过 CDP 向运行中浏览器发送 `Memory.forciblyPurgeJavaScriptMemory` + `HeapProfiler.collectGarbage` 强制释放 V8/Blink/PartitionAlloc 堆与图片解码缓存，并调用原生 Win32 `K32EmptyWorkingSet` 回收浏览器与主控台工作集。\n- **Windows...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.0/LumaBrowse-v4.1.0-Windows-x64.zip",
-    "sha256":  "1ba1a0f0f73043979a0e9906c5c8774fb46f81bb7a2cc2d559340d1d95b5a4c5",
-    "sizeBytes":  12619398,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.0/LumaBrowse-v4.1.0-Windows-x64-Setup.exe",
-    "installerSha256":  "3cb8a4d43bae1a890ed5ba6b6fd1c5abdf98b9dac4264ad11ae8f8dc6ae90a91",
-    "installerSizeBytes":  10540858
+    "version":  "4.1.1",
+    "tag":  "v4.1.1",
+    "publishedAt":  "2026-12-28T12:43:16Z",
+    "notes":  "# lulu浏览器 v4.1.1 · 正式更名「lulu浏览器」+ 主控台直砍 ~400 MB GPU 进程 + 任务管理器 1:1 真实内存口径\n2026-12-28 · Windows 10 / 11 x64\n`lulu浏览器 v4.1.1` 正式启用全新品牌名 **「lulu浏览器」**，并从底层根治双显卡笔记本上主控台内存占用与显示偏高的问题（无缝兼容原本地数据目录、配置与一键应用内更新，升级零数据损失）：\n## 1. 全端正式更名为「lulu浏览器」\n- 同步更新主窗口标题栏、侧栏品牌标识、系统托盘提示、隔离窗口启动工作台、单窗口桌面快捷方式（`lulu浏览器 - \u003c窗口名\u003e.lnk`）、Windows 安装向导、桌面/开始菜单快捷方式及 Windows 已安装应用名称（覆盖安装时自动替换旧 `LumaBrowse.lnk` 图标）。\n- 完整保留原有本地加密数据目录与在线自动更新通道，老版本用户可直接无痛覆盖升级或应用内热更新。\n## 2. 主控台 WebView2 底层直砍 ~400 MB GPU 进程虚拟提交\n- 针对纯管理界面主控台禁用独立 D3D12 / SkiaGraphite / Vulkan GPU 合成进程（`--disable-gpu --disable-gpu-compositing --disable-gpu-shader-disk-cache --renderer-process-limit=1`），彻底消除双显卡（Intel UHD + NVIDIA RTX）上 Edge WebView2 GPU 进程动辄预占 `~400 MB` 虚拟提交并唤醒独显的问题。\n- 主控台最小化或隐藏至托盘时自动触发 Win32 工作集瘦身，后台常驻物理内存极低。\n- **零影响隔离浏览器窗口**：所有 Fingerprint-Chromium / Camoucat / Servo 隔离窗口继续保留完整硬件加速与 WebGL/Canvas 指纹。\n## 3. 内存监控与 Windows 任务管理器 100% 同口径对齐\n- 底层升级采用 Win10 2004+ / Win11 原生 `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`（旧版系统自动回退），将顶部内存胶囊、主控台卡片、浏览器总占用与逐窗排行的主数字统一为 **Windows 任务管理器同款「真实专用物理内存」**，并将 `虚拟提交 (Commit)` 作为辅助参考展示。",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.1/LumaBrowse-v4.1.1-Windows-x64.zip",
+    "sha256":  "e2f80cf221529696db1c371fd368aa3e1af9a580babf5dff623fcf724e0537ec",
+    "sizeBytes":  12623318,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.1/LumaBrowse-v4.1.1-Windows-x64-Setup.exe",
+    "installerSha256":  "f2145b454dae3cf1fbf008ec27399006316dc57c86d1956cc92d0bb93a2287ed",
+    "installerSizeBytes":  10542220
 }

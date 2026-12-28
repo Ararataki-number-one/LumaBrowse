@@ -57,8 +57,14 @@ const TopbarMemoryPill: React.FC<{ runningCount: number }> = React.memo(({ runni
   const [open, setOpen] = useState(false);
   const totalBytes = useTelemetryStore((s) =>
     runningCount > 0
-      ? s.memorySnapshot?.totalBrowsersPrivateBytes ?? 0
-      : s.memorySnapshot?.managerPrivateBytes ?? 0
+      ? (s.memorySnapshot?.totalBrowsersPrivateWorkingSetBytes ||
+          s.memorySnapshot?.totalBrowsersWorkingSetBytes ||
+          s.memorySnapshot?.totalBrowsersPrivateBytes ||
+          0)
+      : (s.memorySnapshot?.managerPrivateWorkingSetBytes ||
+          s.memorySnapshot?.managerWorkingSetBytes ||
+          s.memorySnapshot?.managerPrivateBytes ||
+          0)
   );
   const sysPct = useTelemetryStore((s) => s.memorySnapshot?.systemUsedPercent ?? 0);
   const label =
@@ -553,7 +559,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <BrandLogo size={24} />
             {!sidebarCollapsed && (
               <span className="truncate text-[14.5px] font-bold tracking-[-0.025em] text-ink">
-                Luma浏览器
+                lulu浏览器
               </span>
             )}
           </div>

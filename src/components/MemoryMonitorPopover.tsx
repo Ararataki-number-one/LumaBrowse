@@ -77,7 +77,11 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
       session: sessionMap.get(item.profileId),
       profile: profileMap.get(item.profileId),
     }));
-    rows.sort((a, b) => b.stats.privateBytes - a.stats.privateBytes);
+    rows.sort(
+      (a, b) =>
+        (b.stats.privateWorkingSetBytes || b.stats.workingSetBytes || b.stats.privateBytes) -
+        (a.stats.privateWorkingSetBytes || a.stats.workingSetBytes || a.stats.privateBytes)
+    );
     return rows;
   }, [profileMap, sessionMap, snapshot?.profiles]);
 
@@ -101,7 +105,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             </Badge>
           </div>
           <div className="text-[11px] text-ink-muted mt-0.5 tabular-nums">
-            统计完整子进程树（主进程 + GPU + 渲染器 + 网络服务）
+            与任务管理器同口径（真实专用物理内存）· 完整统计子进程树
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -149,15 +153,21 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
       {/* Overview Metric Grid */}
       <div className="grid grid-cols-3 gap-2 p-3 border-b border-hairline bg-subtle/50">
         <div className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-2">
-          <div className="text-[10.5px] text-ink-muted">浏览器总占用</div>
+          <div className="text-[10.5px] text-ink-muted">浏览器实际内存</div>
           <div
             data-testid="memory-total-browsers"
             className="mt-0.5 text-[13.5px] font-semibold text-ink tabular-nums"
           >
-            {formatBytes(snapshot?.totalBrowsersPrivateBytes ?? 0)}
+            {formatBytes(
+              snapshot?.totalBrowsersPrivateWorkingSetBytes ||
+                snapshot?.totalBrowsersWorkingSetBytes ||
+                snapshot?.totalBrowsersPrivateBytes ||
+                0
+            )}
           </div>
           <div className="text-[10px] text-ink-muted tabular-nums">
-            {running.length} 窗 · {snapshot?.totalBrowserProcesses ?? 0} 进程
+            {running.length} 窗 · {snapshot?.totalBrowserProcesses ?? 0} 进程 · 提交{' '}
+            {formatBytes(snapshot?.totalBrowsersPrivateBytes ?? 0)}
           </div>
         </div>
         <div className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-2">
@@ -166,10 +176,16 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             data-testid="memory-manager-bytes"
             className="mt-0.5 text-[13.5px] font-semibold text-ink tabular-nums"
           >
-            {formatBytes(snapshot?.managerPrivateBytes ?? 0)}
+            {formatBytes(
+              snapshot?.managerPrivateWorkingSetBytes ||
+                snapshot?.managerWorkingSetBytes ||
+                snapshot?.managerPrivateBytes ||
+                0
+            )}
           </div>
           <div className="text-[10px] text-ink-muted tabular-nums">
-            工作集 {formatBytes(snapshot?.managerWorkingSetBytes ?? 0)}
+            {snapshot?.managerProcessCount ?? 0} 进程 · 提交{' '}
+            {formatBytes(snapshot?.managerPrivateBytes ?? 0)}
           </div>
         </div>
         <div className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-2">
@@ -289,7 +305,9 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
           ranked.map(({ stats, session, profile }) => {
             const name = profile?.config.name ?? `窗口 #${stats.profileId}`;
             const m = modeMeta(session?.launchMode);
-            const highMem = stats.privateBytes >= 1.5 * 1024 * 1024 * 1024;
+            const realBytes =
+              stats.privateWorkingSetBytes || stats.workingSetBytes || stats.privateBytes;
+            const highMem = realBytes >= 1.2 * 1024 * 1024 * 1024;
             return (
               <div
                 key={stats.profileId}
@@ -308,10 +326,10 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
                   </div>
                   <div className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-muted tabular-nums">
                     <span className={cn('font-semibold', highMem ? 'text-warning' : 'text-ink-secondary')}>
-                      私有 {formatBytes(stats.privateBytes)}
+                      内存 {formatBytes(realBytes)}
                     </span>
                     <span>·</span>
-                    <span>物理 {formatBytes(stats.workingSetBytes)}</span>
+                    <span>提交 {formatBytes(stats.privateBytes)}</span>
                     <span>·</span>
                     <span>{stats.processCount} 进程</span>
                   </div>

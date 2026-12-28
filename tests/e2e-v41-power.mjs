@@ -54,6 +54,26 @@ try {
   await page.waitForSelector('[data-row-profile-id]', { timeout: 25000 });
 
   // 1. Verify Eco Memory Engine defaults to 'eco' and switches cleanly to 'ultra' & back
+  const baseMem = await invoke(page, 'get_memory_telemetry');
+  assert(
+    baseMem.managerPrivateWorkingSetBytes > 0 &&
+      baseMem.managerPrivateWorkingSetBytes <= baseMem.managerWorkingSetBytes,
+    'Expected exact TaskMgr PrivateWorkingSetSize: ' + JSON.stringify(baseMem)
+  );
+  assert(
+    baseMem.managerPrivateBytes < 320 * 1024 * 1024,
+    'Expected Manager Commit < 320 MB after disabling WebView2 GPU process, got: ' +
+      Math.round(baseMem.managerPrivateBytes / 1048576) +
+      ' MB'
+  );
+  console.log(
+    `PASS [0/6] Manager GPU-less Slimming verified: realRAM=${Math.round(
+      baseMem.managerPrivateWorkingSetBytes / 1048576
+    )}MB commit=${Math.round(baseMem.managerPrivateBytes / 1048576)}MB (${
+      baseMem.managerProcessCount
+    }P)`
+  );
+
   const prefs0 = await invoke(page, 'get_prefs');
   assert.equal(prefs0.browserPerformanceMode, 'eco', 'Expected default browserPerformanceMode=eco');
   await invoke(page, 'save_prefs', { prefs: { ...prefs0, browserPerformanceMode: 'ultra' } });

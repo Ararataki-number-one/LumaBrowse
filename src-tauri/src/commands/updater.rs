@@ -106,7 +106,7 @@ pub async fn updater_download_update(
     state.log_activity(
         Some(&app),
         "info",
-        format!("开始下载并校验 LumaBrowse v{target_ver}"),
+        format!("开始下载并校验 lulu浏览器 v{target_ver}"),
         "启用官方 HTTPS 域名白名单 + 整包与文件清单双重 SHA-256 校验",
     );
 
@@ -120,7 +120,7 @@ pub async fn updater_download_update(
                 state_arc.log_activity(
                     Some(&app_clone),
                     "success",
-                    format!("LumaBrowse v{target_ver} 更新包已通过双重 SHA-256 校验"),
+                    format!("lulu浏览器 v{target_ver} 更新包已通过双重 SHA-256 校验"),
                     "可在「软件设置」点击「立即重启并安装」完成便携覆盖升级",
                 );
             }

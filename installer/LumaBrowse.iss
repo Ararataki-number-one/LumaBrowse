@@ -9,13 +9,13 @@
 
 [Setup]
 AppId={#ProductId}
-AppName=LumaBrowse
+AppName=lulu浏览器
 AppVersion={#AppVersion}
-AppPublisher=LumaBrowse
+AppPublisher=lulu浏览器
 AppPublisherURL=https://github.com/Ararataki-number-one/LumaBrowse
 AppUpdatesURL=https://github.com/Ararataki-number-one/LumaBrowse/releases
 DefaultDirName={autopf}\LumaBrowse
-DefaultGroupName=LumaBrowse
+DefaultGroupName=lulu浏览器
 DisableDirPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -30,11 +30,11 @@ CloseApplications=yes
 RestartApplications=no
 UsePreviousTasks=yes
 UsePreviousAppDir=yes
-UninstallDisplayName=LumaBrowse
+UninstallDisplayName=lulu浏览器
 UninstallDisplayIcon={app}\LumaBrowse.exe
 SetupIconFile=..\src-tauri\icons\icon.ico
 VersionInfoVersion={#AppVersion}.0
-VersionInfoProductName=LumaBrowse
+VersionInfoProductName=lulu浏览器
 VersionInfoProductVersion={#AppVersion}
 OutputBaseFilename=LumaBrowse-v{#AppVersion}-Windows-x64-Setup
 
@@ -44,6 +44,10 @@ Name: "zhCN"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[InstallDelete]
+Type: files; Name: "{code:ShellFolder|desktop}\LumaBrowse.lnk"
+Type: files; Name: "{code:ShellFolder|group}\LumaBrowse.lnk"
 
 [Files]
 ; Only deploy the portable release allowlist. Inno owns just these files.
@@ -55,11 +59,11 @@ Source: "{#PayloadDir}\SHA256SUMS.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{code:ShellFolder|group}\LumaBrowse"; Filename: "{app}\LumaBrowse.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaBrowse.exe"; AppUserModelID: "{#ProductId}"
-Name: "{code:ShellFolder|desktop}\LumaBrowse"; Filename: "{app}\LumaBrowse.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaBrowse.exe"; AppUserModelID: "{#ProductId}"; Tasks: desktopicon
+Name: "{code:ShellFolder|group}\lulu浏览器"; Filename: "{app}\LumaBrowse.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaBrowse.exe"; AppUserModelID: "{#ProductId}"
+Name: "{code:ShellFolder|desktop}\lulu浏览器"; Filename: "{app}\LumaBrowse.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LumaBrowse.exe"; AppUserModelID: "{#ProductId}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\LumaBrowse.exe"; Description: "{cm:LaunchProgram,LumaBrowse}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\LumaBrowse.exe"; Description: "{cm:LaunchProgram,lulu浏览器}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 function ShellFolder(Kind: String): String;

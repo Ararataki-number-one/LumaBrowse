@@ -242,7 +242,7 @@ export const SettingsPage: React.FC = () => {
     setInstallingUpdate(true);
     try {
       await api.updaterInstallAndRestart(closeProfilesOnUpdate);
-      toast.success('正在启动便携原子替换并重启 LumaBrowse...');
+      toast.success('正在启动便携原子替换并重启 lulu浏览器...');
     } catch (e) {
       setInstallingUpdate(false);
       toast.error(`启动安装失败：${String(e)}`);
@@ -340,7 +340,7 @@ export const SettingsPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[13.5px] font-semibold text-ink">
-                    LumaBrowse v{availUpdate.version}
+                    lulu浏览器 v{availUpdate.version}
                   </span>
                   {availUpdate.sizeBytes > 0 && (
                     <Badge className="tabular-nums">{formatBytes(availUpdate.sizeBytes)}</Badge>
@@ -688,7 +688,7 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <div className="text-[13px] font-medium text-ink">启动时默认打开页面</div>
                 <div className="text-[11.5px] text-ink-muted mt-0.5">
-                  自定义每次冷启动进入 LumaBrowse 后首先呈现的工作台页面
+                  自定义每次冷启动进入 lulu浏览器 后首先呈现的工作台页面
                 </div>
               </div>
               <Select
