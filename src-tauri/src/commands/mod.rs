@@ -3,6 +3,7 @@ pub mod api;
 mod bootstrap;
 pub mod cookies;
 pub mod extensions;
+pub mod flagship;
 pub mod kernels;
 pub mod profiles;
 pub mod proxies;

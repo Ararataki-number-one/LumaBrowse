@@ -69,6 +69,12 @@ pub struct Preferences {
     pub kernel_auto_pull_servo: bool,
     #[serde(default)]
     pub last_kernel_check_at: u64,
+    #[serde(default)]
+    pub auto_hibernate_enabled: bool,
+    #[serde(default = "default_hibernate_ram_percent")]
+    pub auto_hibernate_ram_percent: u8,
+    #[serde(default = "default_hibernate_idle_mins")]
+    pub auto_hibernate_idle_mins: u32,
 }
 
 pub(super) fn default_close_behavior() -> String {
@@ -85,6 +91,14 @@ pub(super) fn default_true() -> bool {
 
 pub(super) fn default_kernel_interval_hours() -> u32 {
     24
+}
+
+pub(super) fn default_hibernate_ram_percent() -> u8 {
+    80
+}
+
+pub(super) fn default_hibernate_idle_mins() -> u32 {
+    30
 }
 
 pub fn default_shortcuts() -> BTreeMap<String, String> {
@@ -135,6 +149,9 @@ impl Default for Preferences {
             kernel_update_interval_hours: default_kernel_interval_hours(),
             kernel_auto_pull_servo: false,
             last_kernel_check_at: 0,
+            auto_hibernate_enabled: false,
+            auto_hibernate_ram_percent: default_hibernate_ram_percent(),
+            auto_hibernate_idle_mins: default_hibernate_idle_mins(),
         }
     }
 }
@@ -225,6 +242,8 @@ impl Preferences {
         }
         self.skipped_update_version = label(&self.skipped_update_version, 64, false)?;
         self.kernel_update_interval_hours = self.kernel_update_interval_hours.clamp(1, 720);
+        self.auto_hibernate_ram_percent = self.auto_hibernate_ram_percent.clamp(50, 95);
+        self.auto_hibernate_idle_mins = self.auto_hibernate_idle_mins.clamp(5, 720);
         Ok(())
     }
 

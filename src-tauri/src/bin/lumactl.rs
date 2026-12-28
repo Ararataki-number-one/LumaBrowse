@@ -360,6 +360,99 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 false,
                 true,
             ),
+            tool_schema(
+                "list_hibernated_profiles",
+                "列出所有已智能休眠的隔离窗口（含冻结标签页数量与释放前内存）",
+                false,
+                false,
+                true,
+            ),
+            json!({
+                "name": "hibernate_profile",
+                "description": "立即休眠指定运行中窗口：保存全部标签页并关闭进程释放内存，后续可秒级原样唤醒",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "reason": {"type": "string"}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            json!({
+                "name": "wake_hibernated_profile",
+                "description": "秒级唤醒已休眠窗口并自动恢复冻结前打开的全部标签页",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "mode": {"type": "string", "enum": ["visible", "headless", "stealth"]}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            tool_schema(
+                "list_profile_snapshots",
+                "列出指定隔离窗口的所有时间机器快照（含 SHA-256 校验与 Cookie/标签数）",
+                true,
+                false,
+                true,
+            ),
+            json!({
+                "name": "create_profile_snapshot",
+                "description": "为指定隔离窗口创建带 SHA-256 完整性保护与 DPAPI 代理加密的时间机器快照",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "label": {"type": "string"}
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            tool_schema(
+                "list_rpa_macros",
+                "列出已保存的全部轻量 RPA 自动化宏脚本",
+                false,
+                false,
+                true,
+            ),
+            json!({
+                "name": "run_rpa_macro",
+                "description": "在多个运行中隔离窗口上按交错延迟回放指定 RPA 自动化宏脚本",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "macroId": {"type": "string"},
+                        "profileIds": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                        "staggerMs": {"type": "integer", "minimum": 0, "maximum": 10000}
+                    },
+                    "required": ["macroId", "profileIds"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
+            json!({
+                "name": "sync_broadcast_action",
+                "description": "多窗口群控同步广播（支持 openUrl/click/type/scroll/evalJs，自动叠加拟人随机延迟与像素抖动）",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "profileIds": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                        "action": {"type": "object"},
+                        "humanize": {"type": "boolean"}
+                    },
+                    "required": ["profileIds", "action"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "openWorldHint": true}
+            }),
         ]);
     }
     tools
@@ -395,6 +488,17 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
         "repair_kernel_storage" => {
             Control::load(dir).and_then(|api| api.request("POST", "kernels/repair", ""))
         }
+        "list_hibernated_profiles" => {
+            Control::load(dir).and_then(|api| api.request("GET", "hibernated", ""))
+        }
+        "list_rpa_macros" => {
+            Control::load(dir).and_then(|api| api.request("GET", "rpa/macros", ""))
+        }
+        "run_rpa_macro" => {
+            Control::load(dir).and_then(|api| api.request("POST", "rpa/run", &args.to_string()))
+        }
+        "sync_broadcast_action" => Control::load(dir)
+            .and_then(|api| api.request("POST", "sync-broadcast", &args.to_string())),
         "open_profile"
         | "switch_profile_mode"
         | "capture_profile_screenshot"
@@ -406,6 +510,10 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
         | "page_eval_js"
         | "audit_profile_environment"
         | "get_profile_network_logs"
+        | "hibernate_profile"
+        | "wake_hibernated_profile"
+        | "list_profile_snapshots"
+        | "create_profile_snapshot"
         | "close_profile"
         | "clone_profile"
         | "get_cdp_endpoint"
@@ -468,6 +576,22 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                 "get_profile_network_logs" => {
                     api.request("GET", &format!("profiles/{id}/network-logs"), "")
                 }
+                "hibernate_profile" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/hibernate"),
+                    &args.to_string(),
+                ),
+                "wake_hibernated_profile" => {
+                    api.request("POST", &format!("profiles/{id}/wake"), &args.to_string())
+                }
+                "list_profile_snapshots" => {
+                    api.request("GET", &format!("profiles/{id}/snapshots"), "")
+                }
+                "create_profile_snapshot" => api.request(
+                    "POST",
+                    &format!("profiles/{id}/snapshots"),
+                    &args.to_string(),
+                ),
                 "close_profile" => api.request("POST", &format!("profiles/{id}/close"), ""),
                 "clone_profile" => api.request("POST", &format!("profiles/{id}/clone"), ""),
                 "get_cdp_endpoint" => api.request("GET", &format!("profiles/{id}/cdp"), ""),
@@ -579,6 +703,84 @@ fn main() {
         }
         "kernels-repair" => {
             Control::load(&dir).and_then(|c| c.request("POST", "kernels/repair", ""))
+        }
+        "hibernated" => Control::load(&dir).and_then(|c| c.request("GET", "hibernated", "")),
+        "rpa-list" => Control::load(&dir).and_then(|c| c.request("GET", "rpa/macros", "")),
+        "hibernate" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/hibernate"),
+                    &json!({"reason": "cli"}).to_string(),
+                )
+            })
+        }
+        "wake" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let launch_mode = rest.get(1).and_then(|flag| match flag.as_str() {
+                "--headless" | "headless" => Some("headless"),
+                "--stealth" | "stealth" => Some("stealth"),
+                "--visible" | "visible" => Some("visible"),
+                _ => None,
+            });
+            let body = launch_mode
+                .map(|m| json!({"mode": m}).to_string())
+                .unwrap_or_default();
+            Control::load(&dir)
+                .and_then(|c| c.request("POST", &format!("profiles/{id}/wake"), &body))
+        }
+        "snapshots" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir)
+                .and_then(|c| c.request("GET", &format!("profiles/{id}/snapshots"), ""))
+        }
+        "snapshot-create" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let label = rest.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    &format!("profiles/{id}/snapshots"),
+                    &json!({"label": label}).to_string(),
+                )
+            })
+        }
+        "rpa-run" => {
+            if rest.len() < 2 {
+                usage();
+            }
+            let ids: Vec<u32> = rest[1]
+                .split(',')
+                .filter_map(|s| s.trim().parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .collect();
+            if ids.is_empty() {
+                usage();
+            }
+            Control::load(&dir).and_then(|c| {
+                c.request(
+                    "POST",
+                    "rpa/run",
+                    &json!({"macroId": rest[0], "profileIds": ids}).to_string(),
+                )
+            })
         }
         "open" => {
             let id = rest
@@ -762,7 +964,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity | kernels-health | kernels-repair) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | close | clone | cdp) <id> | page-open <id> <url> | page-dom <id> [sel] | page-click <id> <sel> | page-type <id> <sel> <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | integrity | kernels-health | kernels-repair | hibernated | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | page-click <id> <sel> | page-type <id> <sel> <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

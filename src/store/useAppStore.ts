@@ -66,6 +66,7 @@ export type WorkbenchView = 'canvas' | 'video-downloader' | 'cloud-drive' | 'tra
 export type NavPage =
   | 'windows'
   | 'create'
+  | 'control-hub'
   | 'projects'
   | 'proxies'
   | 'accounts'
@@ -83,6 +84,7 @@ export const DEFAULT_START_PAGE_KEY = 'luma_default_start_page_v1';
 export const VALID_START_PAGES: StartPageChoice[] = [
   'windows',
   'workbench',
+  'control-hub',
   'projects',
   'proxies',
   'accounts',

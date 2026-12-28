@@ -112,6 +112,7 @@ fn spawn_mock_http_server(routes: Vec<MockRoute>) -> (u16, Arc<AtomicBool>) {
         while !stop_flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                     let mut reader = StdBufReader::new(stream.try_clone().unwrap());
                     let mut req_line = String::new();

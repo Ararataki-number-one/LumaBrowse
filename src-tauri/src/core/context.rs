@@ -3,6 +3,7 @@ use crate::{
     automation::control_api::ControlServer,
     browser::{
         cdp::CdpTarget,
+        desktop_shortcut::InstanceIpcServer,
         engine_manager::{CatalogKernel, InstalledKernel},
         engines::{ChromeControl, DetectedEngine, LaunchMode},
         screencast::ScreencastManager,
@@ -62,6 +63,7 @@ pub struct AppState {
     pub next_activity_id: AtomicU64,
     pub recovery: Mutex<Option<LiveSession>>,
     pub control_server: Mutex<Option<ControlServer>>,
+    pub instance_ipc: Mutex<Option<InstanceIpcServer>>,
     pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
     pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,

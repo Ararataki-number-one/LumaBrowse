@@ -1243,11 +1243,9 @@ mod tests {
         let save_dir = dir.join("dl");
         fs::create_dir_all(&save_dir).unwrap();
 
-        // Bind a dead port as explicit proxy on a new profile
-        let dead_port = {
-            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // Use reserved loopback port 1 (guaranteed never allocated as an ephemeral port by
+        // concurrent tests) so parallel test runs can never accidentally reuse the port.
+        let dead_port: u16 = 1;
         let target_payload = b"DIRECT_SERVER_SHOULD_NOT_BE_REACHED".to_vec();
         let (target_port, _) = spawn_range_http_server(target_payload);
 

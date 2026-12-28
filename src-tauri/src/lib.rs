@@ -231,6 +231,12 @@ pub fn try_run() -> Result<(), StartupError> {
     let webview_dir = data_dir.join("manager_webview");
     let exe_dir = resolve_exe_dir();
     let updated_from = updater::parse_updated_from_arg(std::env::args());
+    let open_profile_on_boot = browser::desktop_shortcut::parse_open_profile_arg(std::env::args());
+    // Single-instance IPC relay: if LumaBrowse is already running on this data_dir, forward
+    // `--open-profile <id>` (from a desktop shortcut) or main-window wake request and exit 0.
+    if browser::desktop_shortcut::try_forward_to_running_instance(&data_dir, open_profile_on_boot) {
+        return Ok(());
+    }
     // Open redb and discover engines in parallel with the hidden WebView2
     // controller. Both have to succeed before showing or handling user input.
     let loading = std::thread::Builder::new()
@@ -303,6 +309,32 @@ pub fn try_run() -> Result<(), StartupError> {
                 }
             };
             app.manage(state_for_setup.clone());
+            // Start authenticated loopback single-instance relay so desktop `.lnk` shortcuts
+            // (`--open-profile <id>`) work seamlessly even while LumaBrowse is already running.
+            {
+                let st_ipc = state_for_setup.clone();
+                let h_ipc = app.handle().clone();
+                if let Ok(srv) =
+                    browser::desktop_shortcut::InstanceIpcServer::start(&state_for_setup.data_dir, move |pid_opt| {
+                        if let Some(pid) = pid_opt {
+                            let st_open = st_ipc.clone();
+                            let h_open = h_ipc.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = st_open.open_profile(Some(&h_open), pid);
+                            });
+                        } else if !bg
+                            && let Some(main_win) = h_ipc.get_webview_window("main")
+                        {
+                            webview_memory(&main_win, false);
+                            let _ = main_win.show();
+                            let _ = main_win.unminimize();
+                            let _ = main_win.set_focus();
+                        }
+                    })
+                {
+                    *state_for_setup.instance_ipc.lock().or_recover() = Some(srv);
+                }
+            }
             if bg && std::env::var_os("LUMA_STAGE_TRACE").is_some() {
                 let stamps = serde_json::json!({
                     "entry": entry.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros(),
@@ -353,7 +385,15 @@ pub fn try_run() -> Result<(), StartupError> {
                     return;
                 }
                 state.start_telemetry(handle.clone());
-                state.start_kernel_maintenance(handle);
+                state.start_kernel_maintenance(handle.clone());
+                if let Some(pid) = open_profile_on_boot {
+                    let st_boot = state.clone();
+                    let h_boot = handle.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = st_boot.open_profile(Some(&h_boot), pid);
+                    })
+                    .await;
+                }
                 tauri::async_runtime::spawn(sync::cloud_sync::watch_changes(Arc::downgrade(&state)));
                 if sync::node::should_start_transport(&state.data_dir) {
                     let _ = state.sync.ensure_started(state.clone(), Some(emitter), None).await;
@@ -486,6 +526,22 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::profiles::page_type,
             commands::profiles::page_wait,
             commands::profiles::page_eval_js,
+            // v4.0.0 Flagship Suite (Hibernation, Snapshots, Desktop Shortcuts, AI Grid Wall, Synchronizer & RPA Macros)
+            commands::flagship::list_hibernated_profiles,
+            commands::flagship::hibernate_profile,
+            commands::flagship::wake_hibernated_profile,
+            commands::flagship::discard_hibernated_profile,
+            commands::flagship::list_profile_snapshots,
+            commands::flagship::create_profile_snapshot,
+            commands::flagship::restore_profile_snapshot,
+            commands::flagship::delete_profile_snapshot,
+            commands::flagship::create_profile_desktop_shortcut,
+            commands::flagship::capture_grid_wall_snapshots,
+            commands::flagship::sync_broadcast_action,
+            commands::flagship::list_rpa_macros,
+            commands::flagship::save_rpa_macro,
+            commands::flagship::delete_rpa_macro,
+            commands::flagship::run_rpa_macro,
             commands::profiles::close_profile,
             commands::profiles::close_all_profiles,
             commands::profiles::focus_profile,

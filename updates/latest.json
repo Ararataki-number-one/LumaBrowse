@@ -1,12 +1,12 @@
 {
-    "version":  "3.9.0",
-    "tag":  "v3.9.0",
-    "publishedAt":  "2026-12-28T10:45:35Z",
-    "notes":  "# LumaBrowse v3.9.0 · 自动更新 ZIP 热修 + Servo WebDriver + MCP 网页直控 + ProxyBridge 规则引擎 + 100 分防关联体检\n2026-12-28 · Windows 10 / 11 x64\n## 1. P0 修复：跨版本应用内自动更新 ZIP 兼容热修\n- 根治 Windows PowerShell 5.1 下 `.NET CreateFromDirectory` 写出反斜杠 ZIP 条目路径导致 `v3.6.4` 应用内自动更新触发 `安全拦截：更新包包含非法路径格式` 的问题。\n- `scripts/Build-Windows.ps1` 全面改写为显式 POSIX 正斜杠 ZIP 写入，并加入硬门禁校验任何条目均不含 `\\`、前导 `/` 或 `:`，确保历史 `v3.6.4` 客户端可直接应用内一键热更升级。\n## 2. MCP 免 Playwright 网页直控（双引擎统一）\n- 新增纯 Rust 双引擎页面操控层（`page_automation.rs`），同一套接口透明运行于 **Chromium CDP** 与 **Servo W3C WebDriver** 之上。\n- Control API 新增 `/api/v1/profiles/:id/page/{open-url,read-dom,click,type,wait,eval}`，`lumactl.exe` 同步新增对应 CLI 命令与 6 个 MCP 工具（`page_open_url`、`page_read_dom`、`page_click`、`page_type`、`page_wait`、`page_eval_js`），外部 AI Agent 零外接 Playwright 即可直读 DOM 元素与操控任意指纹窗。\n## 3. Servo (Rust) 原生 W3C WebDriver 协议打通\n- 新增纯 Rust 本地回环 W3C WebDriver 客户端（`webdriver.rs`），启动 Servo 自动分配独立 `--webdriver=\u003cport\u003e`。\n- Servo 窗口现与 Chromium 平起平坐：支持实时标签页列表与新建/切换/关闭、PNG 截图、实时画面观察器（含 W3C Actions 键鼠人工接管）与 MCP 网页直控。\n## 4. 窗口级 ProxyBridge 规则引擎（零污染系统 hosts）\n- 依托每窗口独立本地 `ProxyBridge`，新增按窗口完全隔离的 **自定义 Hosts 映射**（`domain → IP`）、**域名与内置广告/追踪器拦截**（同时拦截 HTTP 与 HTTPS `CONNECT`）、**HTTP 响应 Mock** 与 **内存级 100 条实...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.9.0/LumaBrowse-v3.9.0-Windows-x64.zip",
-    "sha256":  "dac4bc4a7b8873843000596e15e6fde0cd5471f8c4807318ae86ab6eb41e80de",
-    "sizeBytes":  12315104,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.9.0/LumaBrowse-v3.9.0-Windows-x64-Setup.exe",
-    "installerSha256":  "ae65678265d5a8a787b5f2e1dac3d028cabb5ebc8bf052b38e266a2a73ae49a3",
-    "installerSizeBytes":  10326784
+    "version":  "4.0.0",
+    "tag":  "v4.0.0",
+    "publishedAt":  "2026-12-28T11:25:54Z",
+    "notes":  "# LumaBrowse v4.0.0 · 旗舰完全体（群控同步器 + 多窗 AI 监控墙 + 智能内存休眠开关 + 时间机器快照 + 独立桌面快捷方式 + RPA 宏）\n2026-12-28 · Windows 10 / 11 x64\n`LumaBrowse v4.0.0` 在三内核（Fingerprint-Chromium / Camoucat / Servo Rust 46 项指纹 + WebDriver）、ProxyBridge 规则引擎、100 分防关联体检与 MCP 免 Playwright 直控基础上，全面补齐面向多账号与 AI Agent 场景的 6 大旗舰生产力引擎：\n## 1. 智能内存休眠（独立总开关 + 手动/自动休眠 + 秒恢复）\n- **独立可控开关**：在顶部「实时内存监控」面板与「软件设置」同步提供 **「高内存自动休眠」开关**（默认关闭，绝不擅自休眠），支持自定义系统内存触发阈值（`75% / 80% / 85% / 90%`）与空闲时长（`15 / 30 / 60 分钟`）。\n- **一键释放与秒恢复**：每个运行中窗口支持一键「休眠释放内存」，自动保存全部真实标签页与启动模式并关闭浏览器进程释放 100% RAM；需要时在「已休眠待唤醒」区一键秒恢复全部网页标签。\n## 2. 多窗 AI 监控墙（AI Grid Wall）\n- 新增侧栏「群控与监控墙」旗舰中心，一屏并行渲染全部运行中的普通、AI 无头与隐形后台窗口实时画面（同时兼容 Chromium CDP 与 Servo WebDriver）、私密内存与当前 URL，支持 3.5s 自动刷新，点击任意画面瞬间进入人工接管模式。\n## 3. 多窗口群控同步器（Window Synchronizer）\n- 一键勾选多个运行中窗口，同步广播网址跳转、新建标签、刷新/前进/后退、元素点击、滚动与文本输入；内置 **防风控拟人抖动**（`30–120ms` 错峰延迟 + `±2px` 微偏移）以及 **按行拆分文本分发**（每行依次分发给不同窗口）。\n## 4. 轻量化 RPA 宏编排与多窗错峰批量回放\n- 内置可视化步骤编排器（`openUrl` / `wait` / `click` / `type` / `eval` / `sleep`），本地原子持久化保存宏脚本，一键在所选多窗口按可调错峰间隔并发回放并汇总逐窗结果。\n## 5. 环境「时间机器」快照回滚（DPAPI + SHA-256 防篡改）\n- 在任意窗口详情抽屉一键打快照（完整记录 46 项指纹、DPAPI 加密代理绑定、网络规则、Cookie 与打开标签页），附全载荷 SHA-256 防篡改校验，一键安全回滚到任意干净基线状态。\n## 6. 单窗口独立桌面快捷方式（`--open-profile \u003cid\u003e`）与...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.0.0/LumaBrowse-v4.0.0-Windows-x64.zip",
+    "sha256":  "7b0f3a22bdf2fd9825ca925361ae55a3190b15e17065c25c4be9700f64c62223",
+    "sizeBytes":  12570273,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.0.0/LumaBrowse-v4.0.0-Windows-x64-Setup.exe",
+    "installerSha256":  "3daf79688ab40a8c9eaada5e255d3476f4f4100ef246734d0d09b0d2fa0bc811",
+    "installerSizeBytes":  10508208
 }

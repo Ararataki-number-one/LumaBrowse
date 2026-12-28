@@ -518,6 +518,9 @@ export interface Preferences {
   kernelUpdateIntervalHours?: number;
   kernelAutoPullServo?: boolean;
   lastKernelCheckAt?: number;
+  autoHibernateEnabled?: boolean;
+  autoHibernateRamPercent?: number;
+  autoHibernateIdleMins?: number;
 }
 
 export interface ProjectSummary {

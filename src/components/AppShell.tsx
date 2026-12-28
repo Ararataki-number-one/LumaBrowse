@@ -105,6 +105,7 @@ const TopbarMemoryPill: React.FC<{ runningCount: number }> = React.memo(({ runni
 const PAGE_TITLES: Record<NavPage, string> = {
   windows: '浏览器窗口',
   create: '创建 / 编辑窗口',
+  'control-hub': '群控与自动化',
   projects: '项目管理',
   proxies: '代理 IP',
   accounts: '平台账号',
@@ -336,6 +337,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       label: '浏览器窗口',
       icon: <LayoutGrid size={15} strokeWidth={1.75} />,
       badge: runningCount > 0 ? `${runningCount}/${activeProfilesCount}` : activeProfilesCount,
+      badgeRunning: runningCount > 0,
+    },
+    {
+      key: 'control-hub',
+      label: '群控与监控墙',
+      icon: <Activity size={15} strokeWidth={1.75} />,
+      badge: runningCount > 0 ? `${runningCount} 活` : undefined,
       badgeRunning: runningCount > 0,
     },
     {

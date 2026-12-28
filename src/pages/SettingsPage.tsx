@@ -88,6 +88,7 @@ const BIG_THEME_CARDS: Array<{
 
 const START_PAGE_OPTIONS: Array<{ value: StartPageChoice; label: string }> = [
   { value: 'windows', label: '浏览器窗口（默认）' },
+  { value: 'control-hub', label: '群控与监控墙' },
   { value: 'workbench', label: '个人工作台（模块化桌面）' },
   { value: 'projects', label: '项目管理' },
   { value: 'proxies', label: '代理 IP' },
@@ -730,6 +731,25 @@ export const SettingsPage: React.FC = () => {
                     { value: 'tray', label: '最小化到托盘' },
                     { value: 'exit', label: '直接退出' },
                   ]}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+              <div>
+                <div className="text-[13px] font-medium text-ink">高内存智能自动休眠</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  开启后当系统内存超过阈值，自动将长期空闲窗口的全部标签页安全保存并休眠释放内存（默认关闭）
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch
+                  aria-label="高内存智能自动休眠"
+                  data-testid="settings-auto-hibernate-switch"
+                  checked={Boolean(prefs.autoHibernateEnabled)}
+                  onCheckedChange={(v) => {
+                    void savePreferences({ autoHibernateEnabled: v });
+                    toast.success(v ? '已开启智能内存自动休眠' : '已关闭智能内存自动休眠');
+                  }}
                 />
               </div>
             </div>

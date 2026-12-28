@@ -716,7 +716,7 @@ pub fn auto_fix_profile_config(
         config.bridge_always = true;
         fixed += 1;
     }
-    if has_proxy && fp.webrtc == "real" {
+    if fp.webrtc == "real" {
         fp.webrtc = "disabled".into();
         fixed += 1;
     }

@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, Eye, Monitor, RefreshCw, Square } from 'lucide-react';
+import { Activity, Eye, Monitor, Moon, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
+import { flagshipApi, type HibernatedProfile } from '../api/flagshipClient';
 import type { LaunchMode, ProfileView, RunningSessionView } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
-import { Badge, Button, Tooltip, toast } from './ui';
+import { Badge, Button, Select, Switch, Tooltip, toast } from './ui';
 
 interface MemoryMonitorPopoverProps {
   onDismiss: () => void;
@@ -23,14 +24,22 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   const setMemorySnapshot = useTelemetryStore((s) => s.setMemorySnapshot);
   const running = useAppStore((s) => s.bootstrap?.running ?? []);
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
+  const prefs = useAppStore((s) => s.bootstrap?.prefs);
+  const savePreferences = useAppStore((s) => s.savePreferences);
+  const refreshState = useAppStore((s) => s.refreshState);
   const setObserverProfileId = useAppStore((s) => s.setObserverProfileId);
   const [refreshing, setRefreshing] = useState(false);
+  const [hibernated, setHibernated] = useState<HibernatedProfile[]>([]);
 
   const refreshNow = useCallback(async () => {
     setRefreshing(true);
     try {
-      const next = await api.getMemoryTelemetry();
+      const [next, hibs] = await Promise.all([
+        api.getMemoryTelemetry(),
+        flagshipApi.listHibernated().catch(() => []),
+      ]);
       if (next) setMemorySnapshot(next);
+      setHibernated(hibs || []);
     } catch {
       // ignore transient errors
     } finally {
@@ -40,6 +49,13 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
 
   useEffect(() => {
     void refreshNow();
+    let off: (() => void) | undefined;
+    void flagshipApi.onHibernatedUpdated((list) => setHibernated(list || [])).then((fn) => {
+      off = fn;
+    });
+    return () => {
+      off?.();
+    };
   }, [refreshNow]);
 
   const profileMap = useMemo(() => {
@@ -137,8 +153,8 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
         </div>
       </div>
 
-      {/* System RAM Progress Bar */}
-      <div className="px-3.5 py-2 border-b border-hairline">
+      {/* System RAM Progress Bar + Auto-Hibernation Toggle Switch */}
+      <div className="px-3.5 py-2.5 border-b border-hairline flex flex-col gap-2">
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
           <div
             className={cn(
@@ -147,6 +163,61 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             )}
             style={{ width: `${Math.min(100, Math.max(2, sysPct))}%` }}
           />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink cursor-pointer">
+            <Switch
+              size="sm"
+              aria-label="开启智能内存自动休眠"
+              data-testid="auto-hibernate-switch"
+              checked={Boolean(prefs?.autoHibernateEnabled)}
+              onCheckedChange={(v) => {
+                void savePreferences({ autoHibernateEnabled: v });
+                toast.info(v ? '已开启智能内存自动休眠保护' : '已关闭智能内存自动休眠');
+              }}
+            />
+            <Moon className="h-3 w-3 text-accent" />
+            <span>高内存自动休眠</span>
+          </label>
+          {prefs?.autoHibernateEnabled && (
+            <div className="flex items-center gap-1">
+              <div style={{ width: 76 }}>
+                <Select
+                  size="sm"
+                  aria-label="触发休眠内存阈值"
+                  className="w-full"
+                  value={String(prefs.autoHibernateRamPercent ?? 80)}
+                  onValueChange={(v) => {
+                    const n = Number(v);
+                    if (n >= 50) void savePreferences({ autoHibernateRamPercent: n });
+                  }}
+                  options={[
+                    { value: '75', label: '> 75%' },
+                    { value: '80', label: '> 80%' },
+                    { value: '85', label: '> 85%' },
+                    { value: '90', label: '> 90%' },
+                  ]}
+                />
+              </div>
+              <div style={{ width: 84 }}>
+                <Select
+                  size="sm"
+                  aria-label="空闲休眠分钟数"
+                  className="w-full"
+                  value={String(prefs.autoHibernateIdleMins ?? 30)}
+                  onValueChange={(v) => {
+                    const n = Number(v);
+                    if (n >= 5) void savePreferences({ autoHibernateIdleMins: n });
+                  }}
+                  options={[
+                    { value: '15', label: '闲 15m' },
+                    { value: '30', label: '闲 30m' },
+                    { value: '60', label: '闲 60m' },
+                  ]}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -222,6 +293,30 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
                       </Button>
                     </Tooltip>
                   )}
+                  <Tooltip content="一键休眠（保存全部标签并释放 100% 内存）">
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label="休眠释放"
+                      data-testid={`memory-hibernate-btn-${stats.profileId}`}
+                      onClick={async () => {
+                        try {
+                          const res = await flagshipApi.hibernateProfile(stats.profileId, 'manual');
+                          await refreshState();
+                          toast.success(
+                            `已休眠「${name}」（保存 ${res.urls.length} 个标签，释放 ${formatBytes(
+                              res.freedMemoryBytes
+                            )}）`
+                          );
+                          void refreshNow();
+                        } catch (e) {
+                          toast.error(String(e));
+                        }
+                      }}
+                    >
+                      <Moon className="h-3.5 w-3.5 text-accent" />
+                    </Button>
+                  </Tooltip>
                   <Tooltip content="关闭窗口释放内存">
                     <Button
                       size="icon-xs"
@@ -247,6 +342,67 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
           })
         )}
       </div>
+      {/* Hibernated Profiles Quick-Wake Strip */}
+      {hibernated.length > 0 && (
+        <div
+          data-testid="hibernated-profiles-strip"
+          className="border-t border-hairline bg-subtle/50 p-2.5 flex flex-col gap-1.5"
+        >
+          <div className="flex items-center justify-between text-[11.5px] font-semibold text-ink">
+            <span className="inline-flex items-center gap-1.5">
+              <Moon className="h-3 w-3 text-accent" />
+              <span>已休眠待唤醒 ({hibernated.length})</span>
+            </span>
+          </div>
+          {hibernated.slice(0, 5).map((h) => (
+            <div
+              key={h.profileId}
+              data-testid={`hibernated-row-${h.profileId}`}
+              className="flex items-center justify-between gap-2 rounded-[8px] border border-hairline bg-canvas px-2.5 py-1.5"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12px] font-medium text-ink">
+                  {formatProfileCode(h.profileId)} {h.profileName}
+                </div>
+                <div className="text-[10.5px] text-ink-muted tabular-nums">
+                  保留 {h.urls.length} 标签 · 已释放 {formatBytes(h.freedMemoryBytes)}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  size="xs"
+                  variant="primary"
+                  data-testid={`memory-wake-btn-${h.profileId}`}
+                  onClick={async () => {
+                    try {
+                      await flagshipApi.wakeHibernated(h.profileId);
+                      await refreshState();
+                      toast.success(`已秒恢复「${h.profileName}」与全部标签页`);
+                      void refreshNow();
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                  }}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>秒恢复</span>
+                </Button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="丢弃休眠记录"
+                  onClick={async () => {
+                    await flagshipApi.discardHibernated(h.profileId);
+                    void refreshNow();
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

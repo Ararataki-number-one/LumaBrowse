@@ -103,6 +103,33 @@ pub enum ApiAction {
     SystemIntegrity,
     KernelsHealth,
     KernelsRepair,
+    ListHibernated,
+    HibernateProfile {
+        id: u32,
+        reason: String,
+    },
+    WakeProfile {
+        id: u32,
+        mode: Option<LaunchMode>,
+    },
+    ListSnapshots {
+        id: u32,
+    },
+    CreateSnapshot {
+        id: u32,
+        label: String,
+    },
+    ListRpaMacros,
+    RunRpaMacro {
+        macro_id: String,
+        profile_ids: Vec<u32>,
+        stagger_ms: u64,
+    },
+    SyncBroadcast {
+        profile_ids: Vec<u32>,
+        action: Value,
+        humanize: bool,
+    },
 }
 
 pub type Reply = std::result::Result<Value, (u16, String)>;
@@ -499,6 +526,45 @@ struct ModeBody {
     mode: LaunchMode,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct HibernateBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WakeBody {
+    #[serde(default)]
+    mode: Option<LaunchMode>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotBody {
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunRpaBody {
+    macro_id: String,
+    profile_ids: Vec<u32>,
+    #[serde(default)]
+    stagger_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncBroadcastBody {
+    profile_ids: Vec<u32>,
+    action: Value,
+    #[serde(default)]
+    humanize: Option<bool>,
+}
+
 fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
     use ApiAction::*;
     match (method, path) {
@@ -513,6 +579,24 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
         }
         ("GET", "/api/v1/kernels/health") => Ok(KernelsHealth),
         ("POST", "/api/v1/kernels/repair") => Ok(KernelsRepair),
+        ("GET", "/api/v1/hibernated") => Ok(ListHibernated),
+        ("GET", "/api/v1/rpa/macros") => Ok(ListRpaMacros),
+        ("POST", "/api/v1/rpa/run") => {
+            let parsed: RunRpaBody = serde_json::from_slice(body).map_err(|_| 400u16)?;
+            Ok(RunRpaMacro {
+                macro_id: parsed.macro_id,
+                profile_ids: parsed.profile_ids,
+                stagger_ms: parsed.stagger_ms.unwrap_or(200),
+            })
+        }
+        ("POST", "/api/v1/sync-broadcast") => {
+            let parsed: SyncBroadcastBody = serde_json::from_slice(body).map_err(|_| 400u16)?;
+            Ok(SyncBroadcast {
+                profile_ids: parsed.profile_ids,
+                action: parsed.action,
+                humanize: parsed.humanize.unwrap_or(true),
+            })
+        }
         ("POST", "/api/v1/profiles") => {
             let Create {
                 name,
@@ -593,11 +677,46 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                     let Swap { proxy } = serde_json::from_slice(body).map_err(|_| 400u16)?;
                     Ok(HotSwapProxy { id, proxy })
                 }
+                ("POST", "hibernate") => {
+                    let parsed: HibernateBody = if body.is_empty() {
+                        HibernateBody::default()
+                    } else {
+                        serde_json::from_slice(body).map_err(|_| 400u16)?
+                    };
+                    Ok(HibernateProfile {
+                        id,
+                        reason: parsed.reason.unwrap_or_else(|| "api".into()),
+                    })
+                }
+                ("POST", "wake") => {
+                    let parsed: WakeBody = if body.is_empty() {
+                        WakeBody::default()
+                    } else {
+                        serde_json::from_slice(body).map_err(|_| 400u16)?
+                    };
+                    Ok(WakeProfile {
+                        id,
+                        mode: parsed.mode,
+                    })
+                }
+                ("GET", "snapshots") => Ok(ListSnapshots { id }),
+                ("POST", "snapshots") => {
+                    let parsed: SnapshotBody = if body.is_empty() {
+                        SnapshotBody::default()
+                    } else {
+                        serde_json::from_slice(body).map_err(|_| 400u16)?
+                    };
+                    Ok(CreateSnapshot {
+                        id,
+                        label: parsed.label.unwrap_or_default(),
+                    })
+                }
                 (
                     _,
                     "open" | "mode" | "screenshot" | "page/open-url" | "page/read-dom"
                     | "page/click" | "page/type" | "page/wait" | "page/eval" | "audit"
-                    | "audit/fix" | "network-logs" | "close" | "clone" | "cdp" | "hot-swap-proxy",
+                    | "audit/fix" | "network-logs" | "close" | "clone" | "cdp" | "hot-swap-proxy"
+                    | "hibernate" | "wake" | "snapshots",
                 ) => Err(405),
                 _ => Err(404),
             }

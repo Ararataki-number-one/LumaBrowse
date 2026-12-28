@@ -42,6 +42,9 @@ function lazyPreloadable(loader: () => Promise<{ default: React.FC }>) {
 const ProfileEditorPage = lazyPreloadable(() =>
   import('./pages/ProfileEditorPage').then((m) => ({ default: m.ProfileEditorPage }))
 );
+const AutomationHubPage = lazyPreloadable(() =>
+  import('./pages/AutomationHubPage').then((m) => ({ default: m.AutomationHubPage }))
+);
 const ProjectsPage = lazyPreloadable(() =>
   import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage }))
 );
@@ -167,6 +170,7 @@ const PageRouter: React.FC = () => {
   return (
     <Suspense fallback={<RouteFallback />}>
       {page === 'create' && <ProfileEditorPage />}
+      {page === 'control-hub' && <AutomationHubPage />}
       {page === 'projects' && <ProjectsPage />}
       {page === 'proxies' && <ProxiesPage />}
       {page === 'accounts' && <AccountsPage />}
@@ -285,6 +289,7 @@ export const App: React.FC = () => {
           });
         preloader = createPreloader({
           create: ProfileEditorPage.preload,
+          'control-hub': AutomationHubPage.preload,
           drawer: () => import('./components/ProfileDetailDrawer'),
           projects: ProjectsPage.preload,
           proxies: ProxiesPage.preload,

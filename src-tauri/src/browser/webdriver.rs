@@ -589,6 +589,7 @@ pub(crate) mod tests {
                     thread::sleep(Duration::from_millis(10));
                     continue;
                 };
+                let _ = sock.set_nonblocking(false);
                 let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut r = BufReader::new(sock.try_clone().unwrap());
                 let mut req_line = String::new();

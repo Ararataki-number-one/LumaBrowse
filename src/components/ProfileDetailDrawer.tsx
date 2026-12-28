@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
+import { flagshipApi, type ProfileSnapshotMeta } from '../api/flagshipClient';
 import type {
   BookmarkItem,
   CdpTarget,
@@ -121,6 +122,17 @@ export const ProfileDetailDrawer: React.FC = () => {
   const [bmUrl, setBmUrl] = useState('');
   const [bmSaving, setBmSaving] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [snapshots, setSnapshots] = useState<ProfileSnapshotMeta[]>([]);
+  const [snapLabel, setSnapLabel] = useState('');
+  const [snapBusy, setSnapBusy] = useState(false);
+
+  useEffect(() => {
+    if (!inspectorProfileId) return;
+    void flagshipApi
+      .listSnapshots(inspectorProfileId)
+      .then((list) => setSnapshots(list || []))
+      .catch(() => setSnapshots([]));
+  }, [inspectorProfileId]);
   const [sendLinkOpen, setSendLinkOpen] = useState(false);
   const [sendLinkText, setSendLinkText] = useState('');
   const [sendingLink, setSendingLink] = useState(false);
@@ -789,6 +801,22 @@ export const ProfileDetailDrawer: React.FC = () => {
                 <Button
                   size="xs"
                   variant="outline"
+                  data-testid="drawer-desktop-shortcut-btn"
+                  onClick={async () => {
+                    try {
+                      const res = await flagshipApi.createDesktopShortcut(profile.id);
+                      toast.success(`已创建桌面快捷方式：${res.shortcutPath}`);
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                  }}
+                >
+                  <Monitor className="h-3 w-3" />
+                  <span>桌面快捷方式</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
                   data-testid="drawer-open-headless-btn"
                   onClick={async () => {
                     try {
@@ -855,6 +883,94 @@ export const ProfileDetailDrawer: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Time-Machine Snapshots Quick Strip */}
+        <div
+          data-testid="drawer-snapshots-strip"
+          className="rounded-[10px] border border-hairline bg-subtle/60 px-3 py-2 flex flex-col gap-2 shrink-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-ink">
+              时间机器快照 ({snapshots.length}) · SHA-256 校验防篡改
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Input
+                size="sm"
+                style={{ width: 148 }}
+                data-testid="drawer-snapshot-label-input"
+                placeholder="快照备注（如：养号完成）"
+                value={snapLabel}
+                onChange={(e) => setSnapLabel(e.target.value)}
+              />
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="drawer-create-snapshot-btn"
+                loading={snapBusy}
+                onClick={async () => {
+                  setSnapBusy(true);
+                  try {
+                    const meta = await flagshipApi.createSnapshot(
+                      profile.id,
+                      snapLabel.trim() || '环境基线快照'
+                    );
+                    setSnapLabel('');
+                    setSnapshots((prev) => [meta, ...prev]);
+                    toast.success(`已创建快照「${meta.label}」`);
+                  } catch (e) {
+                    toast.error(String(e));
+                  } finally {
+                    setSnapBusy(false);
+                  }
+                }}
+              >
+                <span>打快照</span>
+              </Button>
+            </div>
+          </div>
+          {snapshots.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {snapshots.slice(0, 4).map((sn) => (
+                <div
+                  key={sn.id}
+                  data-testid={`snapshot-chip-${sn.id}`}
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-hairline bg-canvas px-2 py-1 text-[11px]"
+                >
+                  <span className="font-medium text-ink">{sn.label}</span>
+                  <span className="text-ink-muted tabular-nums">
+                    {sn.cookieCount}C/{sn.tabCount}T
+                  </span>
+                  <button
+                    type="button"
+                    className="text-accent hover:underline cursor-pointer"
+                    onClick={async () => {
+                      try {
+                        await flagshipApi.restoreSnapshot(profile.id, sn.id);
+                        await refreshState();
+                        toast.success(`已回滚至快照「${sn.label}」`);
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
+                    }}
+                  >
+                    回滚
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="删除快照"
+                    className="text-danger hover:underline cursor-pointer"
+                    onClick={async () => {
+                      await flagshipApi.deleteSnapshot(profile.id, sn.id);
+                      setSnapshots((prev) => prev.filter((x) => x.id !== sn.id));
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Sliding Base UI Tabs */}
         <div className="shrink-0">

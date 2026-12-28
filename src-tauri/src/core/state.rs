@@ -7,7 +7,8 @@ use crate::browser::{
     dashboard::{self, DashboardServerContext},
     engine_manager::{self, InstalledKernel},
     engines::{self, DetectedEngine, EngineKind, LaunchMode, LaunchSpec},
-    env_audit, fingerprint_script, memory, page_automation, screencast, webdriver, win32_layout,
+    env_audit, fingerprint_script, hibernation, memory, page_automation, rpa, screencast,
+    snapshots, webdriver, win32_layout,
 };
 use crate::core::RecoverLock;
 use crate::core::{
@@ -247,6 +248,7 @@ impl AppState {
             next_activity_id: AtomicU64::new(next_id),
             recovery: Mutex::new(recovery),
             control_server: Mutex::new(None),
+            instance_ipc: Mutex::new(None),
             catalog_cache: Mutex::new(None),
             kernel_download_cancels: Mutex::new(BTreeMap::new()),
             installed_kernels_cache: Mutex::new(Some(installed)),
@@ -325,14 +327,56 @@ impl AppState {
                     }
                     // Sample Win32 process-tree memory every 2s only while manager UI is visible
                     // so minimized idle CPU keeps Wave 3's zero-wakeup baseline.
-                    if tick.is_multiple_of(2)
-                        && !state.manager_hidden.load(Ordering::Acquire)
+                    let should_sample =
+                        tick.is_multiple_of(2) && !state.manager_hidden.load(Ordering::Acquire);
+                    let should_check_hibernate =
+                        !win32_layout::background_test_mode() && tick.is_multiple_of(30);
+                    if (should_sample || should_check_hibernate)
                         && let Ok(mem) = tokio::task::spawn_blocking(move || {
                             memory::sample_memory_telemetry(&roots)
                         })
                         .await
                     {
-                        let _ = app.emit("memory-telemetry", &mem);
+                        if should_sample {
+                            let _ = app.emit("memory-telemetry", &mem);
+                        }
+                        if should_check_hibernate {
+                            let (auto_hib, ram_limit, idle_mins) = {
+                                let lib = state.library.read().or_recover();
+                                (
+                                    lib.prefs.auto_hibernate_enabled,
+                                    lib.prefs.auto_hibernate_ram_percent,
+                                    lib.prefs.auto_hibernate_idle_mins,
+                                )
+                            };
+                            if auto_hib && mem.system_used_percent >= ram_limit {
+                                let idle_cutoff = now().saturating_sub(u64::from(idle_mins) * 60);
+                                let candidate = {
+                                    let sessions = state.sessions.lock().or_recover();
+                                    mem.profiles
+                                        .iter()
+                                        .filter(|p| {
+                                            sessions
+                                                .get(&p.profile_id)
+                                                .is_some_and(|s| s.started_at <= idle_cutoff)
+                                        })
+                                        .max_by_key(|p| p.private_bytes)
+                                        .map(|p| p.profile_id)
+                                };
+                                if let Some(target_pid) = candidate {
+                                    let st_hib = state.clone();
+                                    let app_hib = app.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        let _ = st_hib.hibernate_profile(
+                                            Some(&app_hib),
+                                            target_pid,
+                                            "auto-ram-guard",
+                                        );
+                                    })
+                                    .await;
+                                }
+                            }
+                        }
                     }
                 } else {
                     // Notify retains a permit if a profile opens between the scan and await.
@@ -1711,6 +1755,114 @@ impl AppState {
         Ok(view)
     }
 
+    pub fn hibernate_profile(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        reason: &str,
+    ) -> Result<hibernation::HibernatedProfile> {
+        let session = self
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .cloned()
+            .ok_or("窗口当前未运行，无需休眠")?;
+        let profile_name = self
+            .library
+            .read()
+            .or_recover()
+            .get(profile_id)
+            .map(|p| p.config.name.clone())
+            .unwrap_or_else(|_| format!("窗口 #{profile_id}"));
+        let launch_mode = *session.launch_mode.lock().or_recover();
+        let mem = memory::sample_memory_telemetry(&[(profile_id, session.pid)]);
+        let freed_memory_bytes = mem.profiles.first().map(|p| p.private_bytes).unwrap_or(0);
+
+        let mut urls: Vec<String> = Vec::new();
+        match self.resolve_page_backend(profile_id) {
+            Ok(page_automation::PageBackend::Cdp(port)) => {
+                let list = cdp::list_page_targets_with_timeout(port, Duration::from_millis(800))
+                    .unwrap_or_else(|_| session.tabs.lock().or_recover().clone());
+                for t in list {
+                    let u = t.url.trim();
+                    if !u.is_empty()
+                        && u != "about:blank"
+                        && cdp::is_user_visible_tab_url(u)
+                        && !dashboard::is_dashboard_url(u)
+                        && !urls.iter().any(|x| x == u)
+                    {
+                        urls.push(u.to_owned());
+                    }
+                }
+            }
+            Ok(page_automation::PageBackend::WebDriver { port, session_id }) => {
+                let list = webdriver::list_tabs(port, &session_id, Duration::from_secs(2))
+                    .unwrap_or_else(|_| session.tabs.lock().or_recover().clone());
+                for t in list {
+                    let u = t.url.trim();
+                    if !u.is_empty() && u != "about:blank" && !urls.iter().any(|x| x == u) {
+                        urls.push(u.to_owned());
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+
+        self.close_profile(app, profile_id)?;
+        let entry = hibernation::HibernatedProfile {
+            profile_id,
+            profile_name: profile_name.clone(),
+            hibernated_at: now(),
+            urls,
+            launch_mode,
+            freed_memory_bytes,
+            reason: reason.to_owned(),
+        };
+        let list = hibernation::upsert_hibernated(&self.data_dir, entry.clone())?;
+        if let Some(handle) = app {
+            let _ = handle.emit("hibernated-updated", &list);
+        }
+        let mb = (freed_memory_bytes as f64) / (1024.0 * 1024.0);
+        self.log_activity(
+            app,
+            "success",
+            format!("已休眠窗口「{profile_name}」并释放 {mb:.0} MB 内存"),
+            format!(
+                "已保存 {} 个网页标签，点击唤醒可一键秒恢复",
+                entry.urls.len()
+            ),
+        );
+        Ok(entry)
+    }
+
+    pub fn wake_hibernated_profile(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        mode_override: Option<LaunchMode>,
+    ) -> Result<RunningSessionView> {
+        let saved = hibernation::take_hibernated(&self.data_dir, profile_id)?;
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "hibernated-updated",
+                hibernation::load_hibernated(&self.data_dir),
+            );
+        }
+        let (mode, urls) = match saved {
+            Some(entry) => (
+                mode_override.unwrap_or(entry.launch_mode),
+                if entry.urls.is_empty() {
+                    None
+                } else {
+                    Some(entry.urls)
+                },
+            ),
+            None => (mode_override.unwrap_or(LaunchMode::Visible), None),
+        };
+        self.open_profile_with_mode(app, profile_id, mode, urls)
+    }
+
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
         self.screencasts.stop(profile_id);
         let session = self.sessions.lock().or_recover().remove(&profile_id);
@@ -2131,8 +2283,152 @@ impl AppState {
                 Ok(report) => serde_json::to_value(report).map_err(|e| (500, e.to_string())),
                 Err(e) => Err((500, e.to_string())),
             },
+            ApiAction::ListHibernated => {
+                let items = hibernation::load_hibernated(&self.data_dir);
+                Ok(json!({ "count": items.len(), "items": items }))
+            }
+            ApiAction::HibernateProfile { id, reason } => {
+                match self.hibernate_profile(app, id, &reason) {
+                    Ok(item) => serde_json::to_value(item).map_err(|e| (500, e.to_string())),
+                    Err(e) => Err((409, e.to_string())),
+                }
+            }
+            ApiAction::WakeProfile { id, mode } => {
+                match self.wake_hibernated_profile(app, id, mode) {
+                    Ok(view) => Ok(json!({
+                        "woken": true,
+                        "profileId": id,
+                        "mode": view.launch_mode,
+                        "cdpPort": view.cdp_port,
+                        "webdriverPort": view.webdriver_port,
+                        "pid": view.pid,
+                    })),
+                    Err(e) => Err((409, e.to_string())),
+                }
+            }
+            ApiAction::ListSnapshots { id } => {
+                let items = snapshots::list_snapshots(&self.data_dir, id);
+                Ok(json!({ "profileId": id, "count": items.len(), "snapshots": items }))
+            }
+            ApiAction::CreateSnapshot { id, label } => {
+                match self.create_profile_snapshot_blocking(app, id, &label) {
+                    Ok(meta) => serde_json::to_value(meta).map_err(|e| (500, e.to_string())),
+                    Err(e) => Err((400, e.to_string())),
+                }
+            }
+            ApiAction::ListRpaMacros => {
+                let macros = rpa::load_macros(&self.data_dir);
+                Ok(json!({ "count": macros.len(), "macros": macros }))
+            }
+            ApiAction::RunRpaMacro {
+                macro_id,
+                profile_ids,
+                stagger_ms,
+            } => {
+                if profile_ids.is_empty() {
+                    Err((400, "请选择至少 1 个运行中窗口".into()))
+                } else if let Some(found) = rpa::load_macros(&self.data_dir)
+                    .into_iter()
+                    .find(|m| m.id == macro_id)
+                {
+                    let targets: Vec<_> = profile_ids
+                        .into_iter()
+                        .filter_map(|pid| self.resolve_page_backend(pid).ok().map(|b| (pid, b)))
+                        .collect();
+                    if targets.is_empty() {
+                        Err((409, "所选窗口均未运行或不支持自动化回放".into()))
+                    } else {
+                        let rep = rpa::run_macro_on_targets(targets, &found, stagger_ms);
+                        serde_json::to_value(rep).map_err(|e| (500, e.to_string()))
+                    }
+                } else {
+                    Err((404, "找不到指定的 RPA 宏脚本".into()))
+                }
+            }
+            ApiAction::SyncBroadcast {
+                profile_ids,
+                action,
+                humanize,
+            } => match serde_json::from_value::<rpa::SyncBroadcastAction>(action) {
+                Ok(act) => {
+                    let targets: Vec<_> = profile_ids
+                        .into_iter()
+                        .filter_map(|pid| self.resolve_page_backend(pid).ok().map(|b| (pid, b)))
+                        .collect();
+                    if targets.is_empty() {
+                        Err((409, "所选窗口均未运行或不支持群控协议".into()))
+                    } else {
+                        let rep = rpa::run_sync_broadcast(targets, act, humanize);
+                        serde_json::to_value(rep).map_err(|e| (500, e.to_string()))
+                    }
+                }
+                Err(e) => Err((400, format!("群控动作格式无效：{e}"))),
+            },
         };
         let _ = req.reply.send(resp);
+    }
+
+    pub fn create_profile_snapshot_blocking(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        label: &str,
+    ) -> Result<snapshots::ProfileSnapshotMeta> {
+        let cfg = {
+            let lib = self.library.read().or_recover();
+            lib.get(profile_id)?.config.clone()
+        };
+        let (live_cookies, live_urls) = match self.resolve_page_backend(profile_id) {
+            Ok(page_automation::PageBackend::Cdp(port)) => {
+                let ck = cdp::get_cookies(port).unwrap_or_default();
+                let urls: Vec<String> =
+                    cdp::list_page_targets_with_timeout(port, Duration::from_millis(800))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|t| t.url)
+                        .filter(|u| {
+                            !u.is_empty()
+                                && u != "about:blank"
+                                && cdp::is_user_visible_tab_url(u)
+                                && !dashboard::is_dashboard_url(u)
+                        })
+                        .collect();
+                (ck, urls)
+            }
+            Ok(page_automation::PageBackend::WebDriver { port, session_id }) => {
+                let urls: Vec<String> =
+                    webdriver::list_tabs(port, &session_id, Duration::from_secs(2))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|t| t.url)
+                        .filter(|u| !u.is_empty() && u != "about:blank")
+                        .collect();
+                (Vec::new(), urls)
+            }
+            Err(_) => {
+                let offline_ck =
+                    cookies::read_pending(&self.data_dir, profile_id).unwrap_or_default();
+                (offline_ck, cfg.pages.clone())
+            }
+        };
+        let meta = snapshots::create_snapshot(
+            &self.data_dir,
+            profile_id,
+            label,
+            &cfg,
+            live_cookies,
+            live_urls,
+        )?;
+        self.log_activity(
+            app,
+            "success",
+            format!("已创建窗口 #{profile_id} 时间机器快照「{}」", meta.label),
+            format!(
+                "{} 条 Cookie · {} 个标签页 · SHA-256 校验保护",
+                meta.cookie_count, meta.tab_count
+            ),
+        );
+        Ok(meta)
     }
 
     pub fn flush_all(&self) -> Result<()> {
@@ -2168,6 +2464,9 @@ impl AppState {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
         }
+        if let Some(ipc) = self.instance_ipc.lock().or_recover().take() {
+            ipc.shutdown();
+        }
     }
 
     pub fn shutdown_all(&self) {
@@ -2184,6 +2483,9 @@ impl AppState {
         if let Some(srv) = self.control_server.lock().or_recover().take() {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
+        }
+        if let Some(ipc) = self.instance_ipc.lock().or_recover().take() {
+            ipc.shutdown();
         }
     }
 }
