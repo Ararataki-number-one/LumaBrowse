@@ -15,14 +15,15 @@ import { chromium } from 'playwright';
 
 const root = path.resolve(import.meta.dirname, '..');
 const artifacts = fs.realpathSync(path.join(root, 'artifacts'));
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const source = fs.realpathSync(process.argv[2] || path.join(artifacts,
-  'release-v4.7.0/LumaBrowse-v4.7.0-Windows-x64/LumaBrowse.exe'));
+  `release-v${version}/LumaBrowse-v${version}-Windows-x64/LumaBrowse.exe`));
 assert.equal(path.basename(source).toLowerCase(), 'lumabrowse.exe');
 const scratch = fs.mkdtempSync(path.join(artifacts, 'v470-soak-'));
 const cwd = path.join(scratch, 'bin');
 const data = path.join(scratch, 'data');
 const binary = path.join(cwd, 'LumaBrowse.exe');
-const reportPath = path.join(artifacts, 'chaos-v4.7.0.json');
+const reportPath = path.join(artifacts, `chaos-v${version}.json`);
 Object.assign(process.env, {
   LUMA_TEST_BACKGROUND: '1', LUMA_BACKGROUND_TEST: '1', LUMA_DATA_DIR: data,
   LUMA_KERNELS_DIR: data, LUMA_QA_ROOT: scratch, TEMP: scratch, TMP: scratch,
@@ -31,7 +32,7 @@ const { getFreePort, invoke, waitForHttp, waitForCondition, startForegroundWatch
   await import('./e2e-v340-phase3-companions-cloud.mjs');
 
 const report = {
-  version: '4.7.0', startedAt: new Date().toISOString(), passed: false,
+  version, startedAt: new Date().toISOString(), passed: false,
   binarySha256: createHash('sha256').update(fs.readFileSync(source)).digest('hex'),
   seed: randomBytes(4).readUInt32LE() || 1, rounds: [], integrity: [],
 };

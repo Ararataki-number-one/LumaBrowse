@@ -35,7 +35,7 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
             size="sm"
             style={{ width: 148 }}
             data-testid="drawer-snapshot-label-input"
-            placeholder="快照备注（如：养号完成）"
+            placeholder="快照备注（可选）"
             value={snapLabel}
             onChange={(e) => setSnapLabel(e.target.value)}
           />

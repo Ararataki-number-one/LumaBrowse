@@ -4,6 +4,98 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
+// Run by the Windows drill in a disposable workspace after the packaged app
+// exits. Neither decrypted records nor fixture commands enter the desktop IPC.
+#[test]
+fn golden_upgrade_verifier() -> lumabrowse_lib::core::vault::Result<()> {
+    use lumabrowse_lib::{
+        browser::{cookies, hibernation, snapshots},
+        core::storage::Storage,
+        updater,
+    };
+    use sha2::{Digest, Sha256};
+    use std::{env, fs, path::PathBuf};
+
+    let dir = env::current_dir()?;
+    let Some(operation) = env::var_os("LUMA_GOLDEN_CHECK") else {
+        // A directory with a manifest but no payload must fail closed.
+        let dir = env::temp_dir().join(unique_id("invalid-package"));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("SHA256SUMS.txt"), b"")?;
+        assert!(updater::locate_and_verify_extracted_package(&dir).is_err());
+        fs::remove_dir_all(dir)?;
+        return Ok(());
+    };
+    assert!(
+        dir.starts_with(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .ok_or("root")?
+                .join("v50.tmp/install-test")
+        )
+    );
+    assert_eq!(dir, env::temp_dir());
+    if operation == "archive" {
+        let archive = dir.join("candidate.zip");
+        let stage = dir.join("stage");
+        assert!(!stage.try_exists()?);
+        updater::extract_update_zip_safe(&archive, &stage)?;
+        let verified = updater::locate_and_verify_extracted_package(&stage)?;
+        let portable = dir.join("portable");
+        updater::apply_staged_files_atomic(&portable, &verified)?;
+        assert_eq!(
+            updater::sha256_file(&portable.join("LumaBrowse.exe"))?,
+            updater::sha256_file(&verified.join("LumaBrowse.exe"))?
+        );
+        println!("verified={}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    assert_eq!(operation, "data");
+    let data = dir.join("data");
+    assert!(data.join("lumabrowse.redb").is_file());
+    let storage = Storage::open(&data)?;
+    let lib = storage.load_library()?;
+    let (ok, checked, healthy, corrupt) = storage.verify_redb_dpapi_health();
+    assert!(ok && checked > 0 && checked == healthy && corrupt == 0);
+    assert!(!lib.prefs.api_token.is_empty());
+    assert!(lib.routes.iter().all(|r| r.address.contains('@')));
+    assert!(
+        lib.accounts
+            .iter()
+            .all(|a| !a.password.is_empty() && !a.totp_secret.is_empty())
+    );
+    // Compare the full unmasked library, including credentials, instead of
+    // comparing masked values or randomly salted ciphertext. Serialize through
+    // Value for stable map key ordering across separate processes.
+    let mut records = vec![
+        serde_json::to_value(&lib)?,
+        serde_json::to_value(hibernation::load_hibernated(&data))?,
+    ];
+    let mut restored = 0;
+    for p in &lib.profiles {
+        let mut metas = snapshots::list_snapshots(&data, p.id);
+        metas.sort_by(|a, b| a.id.cmp(&b.id));
+        for meta in metas {
+            let snapshot = snapshots::load_snapshot_for_restore(&data, p.id, &meta.id)?;
+            assert!(snapshot.config == p.config && snapshot.config.proxy.contains('@'));
+            assert!(snapshot.urls == p.config.pages && !snapshot.urls.is_empty());
+            let pending = cookies::read_pending(&data, p.id)?;
+            assert!(snapshot.cookies == pending && !pending.is_empty());
+            records.push(serde_json::to_value((
+                snapshot.meta,
+                snapshot.config,
+                snapshot.urls,
+                snapshot.cookies,
+            ))?);
+            restored += 1;
+        }
+    }
+    assert_eq!(restored, 2);
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&records)?);
+    println!("decoded={:x}", Sha256::digest(&*bytes));
+    Ok(())
+}
+
 /// The packaged loopback suite also runs this test executable against its own
 /// new temporary directory. No fixture injection is compiled into the client.
 #[test]

@@ -172,7 +172,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const resolvedDark = useAppStore((s) => s.resolvedDark);
   const reduceTransparency = useAppStore((s) => s.reduceTransparency);
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
-  const version = useAppStore((s) => s.bootstrap?.version ?? '4.7.0');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '5.0.0');
   const syncStatus = useSyncUpdaterStore((s) => s.syncStatus);
   const hasUnskippedUpdate = useSyncUpdaterStore((s) => Boolean(s.updateStatus?.hasUnskippedUpdate));
   const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
@@ -349,7 +349,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       key: 'control-hub',
       label: '群控与监控墙',
       icon: <Activity size={15} strokeWidth={1.75} />,
-      badge: runningCount > 0 ? `${runningCount} 活` : undefined,
+      badge: runningCount > 0 ? `${runningCount} 运行` : undefined,
       badgeRunning: runningCount > 0,
     },
     {
@@ -664,7 +664,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   {!sidebarCollapsed && (
                     <>
                       <span className="flex-1 text-left">创建窗口</span>
-                      <kbd className="rounded-[4px] bg-white/16 px-1 py-0 text-[10px] font-mono opacity-90">
+                      <kbd className="rounded-[4px] border border-hairline px-1 py-0 text-[10px] font-mono">
                         {shortcuts.newProfile}
                       </kbd>
                     </>
@@ -909,7 +909,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 <Bell size={14} />
                 {unreadActivities > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-danger px-1 text-[9.5px] font-bold text-white tabular-nums">
+                  <span className="absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-danger px-1 text-[9.5px] font-bold text-accent-fg tabular-nums">
                     {unreadActivities > 9 ? '9+' : unreadActivities}
                   </span>
                 )}

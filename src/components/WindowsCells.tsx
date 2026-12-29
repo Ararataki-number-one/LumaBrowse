@@ -232,7 +232,7 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
         onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
         className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
       >
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           <Tooltip content={`${kmeta.title} · ${kmeta.modeTag}`}>
             <Badge variant={badgeVariant} className="py-0 px-1.5 text-[10.5px] shrink-0">
               {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}

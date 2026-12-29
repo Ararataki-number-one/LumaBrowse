@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>春季选品复核</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f4f5ed; color: #213d33; font: 20px "Microsoft YaHei UI", sans-serif }
+  header, main { width: min(88%, 1080px); margin: auto }
+  header { display: flex; justify-content: space-between; padding: 4vh 0; border-bottom: 2px solid #cdd9cc }
+  b { font-weight: 600 }
+  h1 { font-size: 2.3em; letter-spacing: .04em; margin: 6vh 0 3vh }
+  small { color: #496655 }
+  section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2vw; margin: 5vh 0 }
+  article { border: 1px solid #d8e1d5; border-radius: 16px; padding: 3vh 2vw; background: white }
+  strong { font: 650 2.6em 'Segoe UI'; display: block; margin: 1vh auto }
+  progress { display: block; width: 100%; accent-color: #388061; height: 14px }
+  button { background: #24533e; color: white; font: inherit; border: 0; border-radius: 12px; padding: 13px 26px }
+</style>
+<header><b>青禾工作室</b><small>品牌运营　 /　 商品目录</small></header>
+<main>
+  <h1>春季选品复核</h1>
+  <div>共 36 件候选商品，已完成 30 件复核。</div>
+  <section>
+    <article>家居用品<strong>12 / 12</strong><progress max="12" value="12"></progress></article>
+    <article>日用文具<strong>10 / 12</strong><progress max="12" value="10"></progress></article>
+    <article>户外装备<strong>8 / 12</strong><progress max="12" value="8"></progress></article>
+  </section>
+  <button onclick="this.textContent='已筛选 · 6 件待复核'">查看待复核商品</button>
+</main>
+</html>

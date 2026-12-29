@@ -3,12 +3,13 @@
   #error PayloadDir is required
 #endif
 #ifndef AppVersion
-  #define AppVersion "4.7.0"
+  #define AppVersion "5.0.0"
 #endif
 #define ProductId "dev.lumabrowse.desktop"
 
 [Setup]
-AppId={#ProductId}
+AppId={code:SetupId}
+CreateUninstallRegKey=not IsIsolatedDrill
 AppName=lulu浏览器
 AppVersion={#AppVersion}
 AppPublisher=lulu浏览器
@@ -28,6 +29,9 @@ Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
 RestartApplications=no
+; AppId is resolved at runtime, after language and privilege selection.
+UsePreviousLanguage=no
+UsePreviousPrivileges=no
 UsePreviousTasks=yes
 UsePreviousAppDir=yes
 UninstallDisplayName=lulu浏览器
@@ -66,6 +70,28 @@ Name: "{code:ShellFolder|desktop}\lulu浏览器"; Filename: "{app}\LumaBrowse.ex
 Filename: "{app}\LumaBrowse.exe"; Description: "{cm:LaunchProgram,lulu浏览器}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
+{ Only the isolated upgrade drill suppresses registration. Keep the normal
+  installation and the registration test on the original product identity. }
+function IsIsolatedDrill: Boolean;
+begin
+  Result := WizardSilent and (GetEnv('LUMA_INSTALL_TEST') = '1') and
+    (GetEnv('LUMA_INSTALL_DRILL') = '1');
+end;
+
+function SetupId(Param: String): String;
+begin
+  Result := '{#ProductId}';
+  if IsIsolatedDrill then Result := Result + '.isolated';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if (GetEnv('LUMA_INSTALL_DRILL') = '1') and
+     (not IsIsolatedDrill or (CompareText(ExpandConstant('{app}'), GetEnv('LUMA_INSTALL_TARGET')) <> 0)) then
+    Result := 'Invalid isolated installation target';
+end;
+
 function ShellFolder(Kind: String): String;
 begin
   { Silent integration tests never resolve a live desktop or Start menu.

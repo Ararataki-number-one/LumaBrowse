@@ -15,6 +15,34 @@ import { Badge, Button, Popover, toast } from '../ui';
 import type { DrawerProps } from './types';
 import { PhoneSync } from './PhoneSync';
 
+function AuditScore({ profile, runningSession }: DrawerProps) {
+  const [score, setScore] = useState<number>();
+  const [auditing, setAuditing] = useState(false);
+  const audit = async () => {
+    setAuditing(true);
+    try {
+      const report = await api.auditProfileEnvironment(profile.id, null, !!runningSession);
+      setScore(report.score);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setAuditing(false);
+    }
+  };
+  return (
+    <Button
+      size="xs"
+      variant="soft"
+      data-testid="drawer-audit-score"
+      title={runningSession ? '检查当前配置和运行环境' : '检查已保存的配置'}
+      loading={auditing}
+      onClick={() => void audit()}
+    >
+      {score == null ? '体检打分' : `${score}/100`}
+    </Button>
+  );
+}
+
 export function Overview({ profile, runningSession }: DrawerProps) {
   const bootstrap = useFields('routes', 'detectedEngines');
   const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
@@ -296,6 +324,11 @@ export function Overview({ profile, runningSession }: DrawerProps) {
               className={cn('h-3.5 w-3.5', hasVersionMismatch ? 'text-warning' : 'text-success')}
             />
             <span>防关联一致性体检</span>
+            <AuditScore
+              key={`${profile.syncRevision}-${runningSession?.pid}`}
+              profile={profile}
+              runningSession={runningSession}
+            />
           </span>
           <div className="flex flex-wrap gap-1.5">
             {hasVersionMismatch && !runningSession && (

@@ -1,12 +1,12 @@
 {
-  "version": "4.7.0",
-  "tag": "v4.7.0",
-  "publishedAt": "2026-12-29T11:03:33Z",
-  "notes": "# lulu浏览器 v4.7.0 · 桌面端安全与稳定性\n- 多窗口并发启动、休眠和退出时，标签页查询与崩溃恢复分开读取会话和资料库。工作台、可信设备和额度池按顺序保存，写盘期间仍可读取已提交的状态。\n- 新建环境快照中的 Cookie 和标签页地址，以及会话恢复记录，使用当前 Windows 用户的 DPAPI 加密。旧版记录仍可读取。迁移数据前请使用应用内导出功能。\n- 加强桌面快捷方式、单实例通信、内核路径和更新包校验。代理请求日志省略查询串，实时观察限制排队的输入数量。\n- 七个 Rust 大文件拆分为 53 个生产文件，保留原有模块入口。前端仅更新版本号。\n## 防御性审查与回归\n| 风险 | 修改与回归测试 |\n| --- | --- |\n| 标签页查询与恢复写入取锁顺序相反，退出通知可能重入 | 先复制会话引用，释放会话锁后通知。 `concurrent_tab_listing_and_recovery_use_independent_snapshots`、`process_watcher_handles_both_exit_signals_under_200ms` |\n| 保存、云恢复和可信设备更新持锁写盘 | 按序预留写入，提交期间保留旧值供读取。 `readers_see_committed_state_and_writers_queue`、`database_ownership_is_returned_after_unwind`、`trusted_peer_persists_relay_and_direct_addrs_across_reload_and_resolves`、`metrics_batch_threshold_timer_and_shutdown` |\n| 休眠记录并发覆盖，实时输入积压 | 串行更新并原子替换，唤醒成功再移除记录。观察流最多排队 256 条。 `concurrent_hibernation_keeps_all_profiles`、`saturated_input_does_not_block_stop` |\n| 快捷方式名称参与脚本解析，单实例消息可被截断 | 固定脚本从环境变量取值，IPC 校验换行、长度和总时限。 `shortcut_quotes_are_literal_data`、`ipc_requires_terminator_within_limit` |\n| 内核与扩展路径含糊，启动参数边界不清 | 限定本地绝对路径，校验程序、扩展清单、启动页和回环代理端口。 `engine_paths_must_be_local_and_unambiguous`、`launch_rejects_invalid_bridge_and_positional_flags` |\n| 目录联接、跨窗口快照和非法恢复目...",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.7.0/LumaBrowse-v4.7.0-Windows-x64.zip",
-  "sha256": "94fc47d30ec7bb8d60c2c24f72d48ef0f0049b2b5dd768829e408e5bbe6892fc",
-  "sizeBytes": 13324052,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.7.0/LumaBrowse-v4.7.0-Windows-x64-Setup.exe",
-  "installerSha256": "b2ef14983fd3d21a8a549440a02eaa70f402b4c9baafe28e39d2f099e43649f0",
-  "installerSizeBytes": 11040141
+  "version": "5.0.0",
+  "tag": "v5.0.0",
+  "publishedAt": "2026-12-29T12:24:05Z",
+  "notes": "# lulu浏览器 v5.0.0 Golden · Windows x64\n从 v4.2.0 到 v5.0.0，桌面端集中改进了多窗口响应、AI 接管、内存回收和本地数据保护。\n- **v4.2 · 窗口响应**　窗口启停、批量编辑和备份恢复改用异步 IPC。系统在浏览器退出时通知主控台。流量和内存读数未变化时跳过推送，连续导航合并写盘。\n- **v4.3 · AI Runtime 2.0**　实时观察器显示动作时间线和页面自愈入口。手动接管默认持续 120 秒，外部写入返回 HTTP 423，仍可查看页面和截图。MCP 支持按页面快照中的短引用点击和输入。\n- **v4.4 · 内存管理**　「一键瘦身」保留主标签，通过 Chromium 原生接口冻结后台普通标签。缓存清理仅处理已关闭窗口的指定目录，保留登录数据、书签、扩展和着色器缓存。\n- **v4.5 · 代理与隐私**　「按代理校准地理」优先读取 15 分钟内的成功测速结果，变更前保存快照。修复系统 Chromium 的 WebRTC 和 Canvas 保护脚本加载问题，扩展百分制体检。\n- **v4.6 · AI 网关 3.0**　「智能健康加权」综合余量、成功率、连续故障与首包延迟。网关可在响应开始前切换故障账号，流式输出开始后不会重放。网关自检无需调用模型。\n- **v4.7 · 稳定性与安全**　修复会话锁顺序、并发休眠写入和退出通知问题。新快照中的 Cookie 和标签页地址由 Windows DPAPI 保护。更新器先检查归档路径，再校验文件清单。\n- **v5.0 · 视觉与升级**　优化暖砂、浅色和深色主题对比度，给运行徽标留出空间。窗口详情可直接体检打分，内存面板区分专用工作集与提交量。软件更新、自动休眠和性能模式集中在设置页顶部。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.0.0/LumaBrowse-v5.0.0-Windows-x64.zip",
+  "sha256": "5a882b3f42004ca4d316999a451eef09bf46ca33bb180cf163213640d5eb181f",
+  "sizeBytes": 13324474,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.0.0/LumaBrowse-v5.0.0-Windows-x64-Setup.exe",
+  "installerSha256": "9a2afcb8454b7d5f7695b2052da2ebd058c58e213bea952515453da47701d4fd",
+  "installerSizeBytes": 11039594
 }

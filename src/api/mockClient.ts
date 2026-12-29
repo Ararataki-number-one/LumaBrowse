@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '4.7.0',
+  version: '5.0.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -283,7 +283,7 @@ const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v4.7.0 预览模式已就绪',
+      message: 'lulu浏览器 v5.0.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],
@@ -312,7 +312,7 @@ const mockState: BootstrapState = {
       category: 'media',
       kind: 'builtin',
       icon: 'video',
-      author: 'LumaBrowse 官方内置',
+      author: 'lulu浏览器 官方内置',
       permissions: ['隔离 Cookie', '独立代理', 'yt-dlp / FFmpeg'],
       entryUrl: '',
       defaultProfileId: 0,
@@ -330,7 +330,7 @@ const mockState: BootstrapState = {
       category: 'cloud',
       kind: 'builtin',
       icon: 'cloud',
-      author: 'LumaBrowse 官方内置',
+      author: 'lulu浏览器 官方内置',
       permissions: ['17 家网盘识别', '原生直链下载', '环境账号隔离'],
       entryUrl: '',
       defaultProfileId: 0,
@@ -677,7 +677,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         running: true,
         starting: false,
         nodeId: 'mocknode1234567890abcdef1234567890abcdef1234567890abcdef12345678',
-        deviceName: 'LumaBrowse · DemoPC',
+        deviceName: 'lulu浏览器 · DemoPC',
         relayUrl: 'https://relay.iroh.network/',
         directAddrs: ['192.168.1.88:54210'],
         trustedPeers: [],
@@ -733,7 +733,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '4.7.0',
+        currentVersion: '5.0.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

@@ -13,11 +13,11 @@ export const WARM_TAG_PALETTE = [
 ];
 
 export const DEFAULT_COL_WIDTHS: Record<string, number> = {
-  code: 188,
+  code: 164,
   name: 134,
   action: 102,
-  kernel: 150,
-  note: 140,
+  kernel: 186,
+  note: 128,
   tags: 114,
   project: 78,
   lastUsed: 78,

@@ -155,7 +155,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             </Badge>
           </div>
           <div className="text-[11px] text-ink-muted mt-0.5 tabular-nums">
-            与任务管理器同口径（真实专用物理内存）· 完整统计子进程树
+            任务管理器专用工作集 · 包含子进程
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -216,8 +216,8 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             )}
           </div>
           <div className="text-[10px] text-ink-muted tabular-nums">
-            {running.length} 窗 · {snapshot?.totalBrowserProcesses ?? 0} 进程 · 提交{' '}
-            {formatBytes(snapshot?.totalBrowsersPrivateBytes ?? 0)}
+            {running.length} 窗 · {snapshot?.totalBrowserProcesses ?? 0} 进程
+            <span className="block">提交 {formatBytes(snapshot?.totalBrowsersPrivateBytes ?? 0)}</span>
           </div>
         </div>
         <div className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-2">
@@ -234,8 +234,8 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             )}
           </div>
           <div className="text-[10px] text-ink-muted tabular-nums">
-            {snapshot?.managerProcessCount ?? 0} 进程 · 提交{' '}
-            {formatBytes(snapshot?.managerPrivateBytes ?? 0)}
+            {snapshot?.managerProcessCount ?? 0} 进程
+            <span className="block">提交 {formatBytes(snapshot?.managerPrivateBytes ?? 0)}</span>
           </div>
         </div>
         <div className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-2">
@@ -244,7 +244,8 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             {formatBytes(snapshot?.systemAvailBytes ?? 0)}
           </div>
           <div className="text-[10px] text-ink-muted tabular-nums">
-            已用 {formatBytes(sysUsed)} / {formatBytes(sysTotal)}
+            已用 {formatBytes(sysUsed)}
+            <span className="block">总计 {formatBytes(sysTotal)}</span>
           </div>
         </div>
       </div>
