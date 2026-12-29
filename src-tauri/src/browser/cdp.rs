@@ -36,10 +36,6 @@ fn connect_with_timeout(port: u16, timeout: Duration) -> Result<BufReader<TcpStr
     Ok(BufReader::new(s))
 }
 
-fn connect(port: u16) -> Result<BufReader<TcpStream>> {
-    connect_with_timeout(port, TIMEOUT)
-}
-
 fn headers(reader: &mut impl BufRead, status: &str) -> Result<Vec<(String, String)>> {
     let mut limited = reader.take(16 * 1024);
     let mut line = String::new();
@@ -300,8 +296,12 @@ pub(crate) struct Client {
 
 impl Client {
     pub(crate) fn open(url: &str) -> Result<Self> {
+        Self::open_with_timeout(url, TIMEOUT)
+    }
+
+    pub(crate) fn open_with_timeout(url: &str, timeout: Duration) -> Result<Self> {
         let (port, path) = endpoint(url)?;
-        let mut socket = connect(port)?;
+        let mut socket = connect_with_timeout(port, timeout.min(TIMEOUT))?;
         let key = STANDARD.encode(random_bytes::<16>()?);
         write!(
             socket.get_mut(),
@@ -386,12 +386,21 @@ impl Client {
     }
 
     pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_timeout(method, params, TIMEOUT)
+    }
+
+    pub(crate) fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         self.id += 1;
         self.send(
             1,
             &serde_json::to_vec(&json!({"id":self.id,"method":method,"params":params}))?,
         )?;
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             let mut reply = self.message(deadline)?;
             if reply["id"] != self.id {
@@ -509,13 +518,13 @@ pub fn run_fingerprint_session(
     )?;
     client.send_command(None, "Target.setDiscoverTargets", json!({"discover": true}))?;
     let mut pages = HashSet::<String>::new();
-    let mut last_sig: Vec<(String, String)> = Vec::new();
+    let mut last_sig = Vec::new();
     let mut last_poll = Instant::now();
     let mut emit_if_changed = |force: bool| {
         if let Ok(targets) = list_page_targets(port) {
-            let mut sig: Vec<(String, String)> = targets
+            let mut sig: Vec<_> = targets
                 .iter()
-                .map(|t| (t.id.clone(), t.url.clone()))
+                .map(|t| (t.id.clone(), t.url.clone(), t.title.clone()))
                 .collect();
             sig.sort();
             if force || sig != last_sig {

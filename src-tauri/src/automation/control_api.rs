@@ -2,7 +2,10 @@
 //! and strict Host / Origin DNS-rebinding guards.
 use crate::browser::{
     engines::LaunchMode,
-    page_types::{ClickArgs, EvalArgs, OpenUrlArgs, ReadDomArgs, TypeArgs, WaitArgs},
+    page_types::{
+        ClickArgs, EvalArgs, OpenUrlArgs, ReadDomArgs, RecoverArgs, SnapshotArgs, TypeArgs,
+        WaitArgs, WaitIdleArgs,
+    },
 };
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
@@ -59,6 +62,24 @@ pub enum ApiAction {
     PageReadDom {
         id: u32,
         args: ReadDomArgs,
+    },
+    AiActivity {
+        id: Option<u32>,
+    },
+    PageSnapshot {
+        id: u32,
+        args: SnapshotArgs,
+    },
+    PageWaitIdle {
+        id: u32,
+        args: WaitIdleArgs,
+    },
+    PageDiagnostics {
+        id: u32,
+    },
+    PageRecover {
+        id: u32,
+        args: RecoverArgs,
     },
     PageClick {
         id: u32,
@@ -395,6 +416,7 @@ fn reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         409 => "Conflict",
         413 => "Payload Too Large",
+        423 => "Locked",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
@@ -583,11 +605,20 @@ struct SyncBroadcastBody {
     humanize: Option<bool>,
 }
 
+fn page_options<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Parsed<T> {
+    if body.is_empty() {
+        Ok(T::default())
+    } else {
+        serde_json::from_slice(body).map_err(|_| 400)
+    }
+}
+
 fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
     use ApiAction::*;
     match (method, path) {
         ("GET", "/api/v1/health") => Ok(Health),
         ("GET", "/api/v1/profiles") => Ok(ListProfiles),
+        ("GET", "/api/v1/ai-activity") => Ok(AiActivity { id: None }),
         ("GET", "/api/v1/tabs") | ("GET", "/api/tabs") => Ok(ListRunningTabs),
         ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
             Ok(MemoryTelemetry)
@@ -692,6 +723,20 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                     };
                     Ok(PageReadDom { id, args })
                 }
+                ("GET", "ai-activity") => Ok(AiActivity { id: Some(id) }),
+                ("GET", "page/diagnostics") => Ok(PageDiagnostics { id }),
+                ("POST", "page/snapshot") => Ok(PageSnapshot {
+                    id,
+                    args: page_options(body)?,
+                }),
+                ("POST", "page/wait-idle") => Ok(PageWaitIdle {
+                    id,
+                    args: page_options(body)?,
+                }),
+                ("POST", "page/recover") => Ok(PageRecover {
+                    id,
+                    args: page_options(body)?,
+                }),
                 ("POST", "page/click") => {
                     let args: ClickArgs = serde_json::from_slice(body).map_err(|_| 400u16)?;
                     Ok(PageClick { id, args })

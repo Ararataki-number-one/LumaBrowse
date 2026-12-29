@@ -1,12 +1,12 @@
 {
-  "version": "4.2.0",
-  "tag": "v4.2.0",
-  "publishedAt": "2026-12-29T03:32:49Z",
-  "notes": "# lulu浏览器 v4.2.0 · 多窗口响应与后台资源优化\nWindows 10 / 11 x64\n- 打开与关闭窗口、批量编辑、Cookie 迁移、备份恢复、内核维护等操作移至后台执行，减少主控台拖动和点击时的等待。\n- 浏览器退出时由系统通知主控台。WebDriver 在主控台失焦或隐藏后降低刷新频率，自动化网格暂停抓图，避免慢帧堆积。\n- 合并连续导航产生的会话快照，正常退出时同步写入。流量和内存指标没有变化时跳过重复推送。\n- 保留 D3D11 硬件加速、V8 默认优化和着色器缓存。Chromium 磁盘缓存上限在「省内存流畅」模式下为 128 MiB，在「极致低内存」模式下为 32 MiB。「原版满血」模式沿用浏览器默认设置。\n本次升级沿用原有数据目录、账号加密方式和配置格式。安装版和便携版均保留原有可执行文件名。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.2.0/LumaBrowse-v4.2.0-Windows-x64.zip",
-  "sha256": "298a774f8b042797fa418af6177bfa79e60a66c20bc88542e0a1ee7336027d3e",
-  "sizeBytes": 13091745,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.2.0/LumaBrowse-v4.2.0-Windows-x64-Setup.exe",
-  "installerSha256": "a336eecf2b9c86f7bc56505bee6236583e9e28cbc93984d658955c5dcd3add36",
-  "installerSizeBytes": 10874218
+  "version": "4.3.0",
+  "tag": "v4.3.0",
+  "publishedAt": "2026-12-29T04:31:59Z",
+  "notes": "# lulu浏览器 v4.3.0 · 后台 AI 观察与人工接管\nWindows 10 / 11 x64\n- 从「运行中窗口速控」进入实时观察器，查看 AI 最近的动作、耗时和页面变化。遇到登录、人机验证或访问受限时，浏览器只提醒你处理。\n- 点击「接管并暂停 AI」，当前窗口暂停接收控制 API 和 MCP 的写入请求，仍可读取页面和截图。默认接管 120 秒，可延长或随时「交还 AI」。接管期间外部写入返回 HTTP 423。\n- 「页面自愈」可在当前浏览器进程内重新加载网页，或在标签失效时恢复上次访问的地址，保留登录会话。\n- Chromium 和 Servo 均支持紧凑快照、按短引用点击或输入、等待页面稳定和页面诊断。实时观察会跳过重复画面，Servo 空闲时降低抓图频率。\n## 本机自动化\n启用本地控制 API 后，可用 `lumactl ai-activity [id]` 查看活动。MCP 新增 `get_ai_activity`、`page_snapshot`、`page_wait_idle`、`page_diagnostics` 和 `page_recover`。将快照中的 `ref` 传给 `page_click` 或 `page_type`，页面变化后请重新获取快照。\n每个运行窗口在内存中保留最近 40 条记录，概览展示 8 条。窗口退出后记录清除。接管锁只约束本地控制 API 和 MCP，直接连接浏览器调试端口的第三方程序不受此锁控制。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.3.0/LumaBrowse-v4.3.0-Windows-x64.zip",
+  "sha256": "fb47a924656f008381ef20b2520a4cc06c6cefc844d12647ed383556b3beff21",
+  "sizeBytes": 13205805,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.3.0/LumaBrowse-v4.3.0-Windows-x64-Setup.exe",
+  "installerSha256": "6dd9b5249027da2fe0c85037e5aa9dcc9ded945e4406ccb4fe6f0f30528cb421",
+  "installerSizeBytes": 10958059
 }

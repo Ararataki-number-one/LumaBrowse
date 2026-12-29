@@ -349,6 +349,13 @@ pub fn try_run() -> Result<(), StartupError> {
                 }
             };
             app.manage(state_for_setup.clone());
+            let activity_handle = app.handle().clone();
+            let activity_state = Arc::downgrade(&state_for_setup);
+            state_for_setup.ai_activity.on_change(move |profile_id| {
+                if activity_state.upgrade().is_some_and(|st| !st.manager_hidden.load(Ordering::Acquire)) {
+                    let _ = activity_handle.emit("ai-activity-updated", serde_json::json!({ "profileId": profile_id }));
+                }
+            });
             // Start authenticated loopback single-instance relay so desktop `.lnk` shortcuts
             // (`--open-profile <id>`) work seamlessly even while LumaBrowse is already running.
             {
@@ -587,6 +594,13 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::profiles::update_profile_network_rules,
             commands::profiles::get_profile_network_logs,
             commands::profiles::clear_profile_network_logs,
+            commands::profiles::get_ai_activity_overview,
+            commands::profiles::get_profile_ai_timeline,
+            commands::profiles::set_profile_human_takeover,
+            commands::profiles::page_snapshot,
+            commands::profiles::page_wait_idle,
+            commands::profiles::page_diagnostics,
+            commands::profiles::recover_profile_page,
             commands::profiles::page_open_url,
             commands::profiles::page_read_dom,
             commands::profiles::page_click,

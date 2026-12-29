@@ -21,7 +21,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 
@@ -339,19 +339,121 @@ fn dispatch_input(client: &mut Client, input: ScreencastInput) -> Result<bool> {
     Ok(false)
 }
 
+fn frame_hash(data: &str) -> u64 {
+    data.as_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        })
+}
+
+struct FrameCadence {
+    last: Option<(u64, Instant)>,
+    last_activity_at: Instant,
+}
+
+impl FrameCadence {
+    fn new() -> Self {
+        Self {
+            last: None,
+            last_activity_at: Instant::now(),
+        }
+    }
+
+    fn should_emit(&mut self, data: &str, now: Instant) -> bool {
+        let hash = frame_hash(data);
+        if let Some((prev, emitted)) = self.last
+            && prev == hash
+        {
+            if now.duration_since(emitted) < Duration::from_secs(2) {
+                return false;
+            }
+        } else {
+            self.last_activity_at = now;
+        }
+        self.last = Some((hash, now));
+        true
+    }
+
+    fn interval(&self, now: Instant) -> Duration {
+        if now.duration_since(self.last_activity_at) < Duration::from_secs(3) {
+            Duration::from_millis(160)
+        } else {
+            Duration::from_millis(900)
+        }
+    }
+}
+
 struct ActiveScreencast {
     stop: Arc<AtomicBool>,
     tx: Sender<ScreencastInput>,
 }
 
+impl Drop for ActiveScreencast {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.tx.send(ScreencastInput::Stop);
+    }
+}
+
+type Streams = Mutex<BTreeMap<u32, ActiveScreencast>>;
+
+// Reserve before the first blocking call. A stop during startup, a failed
+// handshake, and overlapping starts must all retire the right worker.
+struct StreamGuard {
+    sessions: std::sync::Weak<Streams>,
+    profile_id: u32,
+    stop: Arc<AtomicBool>,
+}
+
+impl StreamGuard {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        if let Some(sessions) = self.sessions.upgrade() {
+            let mut map = sessions.lock().or_recover();
+            if map
+                .get(&self.profile_id)
+                .is_some_and(|s| Arc::ptr_eq(&s.stop, &self.stop))
+            {
+                map.remove(&self.profile_id);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ScreencastManager {
-    sessions: Mutex<BTreeMap<u32, ActiveScreencast>>,
+    sessions: Arc<Streams>,
 }
 
 impl ScreencastManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn reserve(&self, profile_id: u32) -> (StreamGuard, mpsc::Receiver<ScreencastInput>) {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.sessions.lock().or_recover().insert(
+            profile_id,
+            ActiveScreencast {
+                stop: stop.clone(),
+                tx,
+            },
+        );
+        (
+            StreamGuard {
+                sessions: Arc::downgrade(&self.sessions),
+                profile_id,
+                stop,
+            },
+            rx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -365,7 +467,7 @@ impl ScreencastManager {
         quality: u8,
         app: AppHandle,
     ) -> Result<ScreencastSessionInfo> {
-        self.stop(profile_id);
+        let (stream, rx) = self.reserve(profile_id);
 
         let target = select_target(port, target_id)?;
         let mut client = Client::open(&target.ws_url)?;
@@ -398,16 +500,8 @@ impl ScreencastManager {
             }),
         )?;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<ScreencastInput>();
-        {
-            self.sessions.lock().or_recover().insert(
-                profile_id,
-                ActiveScreencast {
-                    stop: stop.clone(),
-                    tx,
-                },
-            );
+        if stream.stopped() {
+            return Err("观察流已取消".into());
         }
 
         let info = ScreencastSessionInfo {
@@ -422,13 +516,16 @@ impl ScreencastManager {
         let mut cur_url = target.url;
         let cur_title = target.title;
         let target_id_owned = target.id;
-        let stop_flag = stop;
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name(format!("screencast-{profile_id}"))
             .spawn(move || {
-                while !stop_flag.load(Ordering::Acquire) {
+                let mut cadence = FrameCadence::new();
+                while !stream.stopped() {
                     let mut should_stop = false;
-                    while let Ok(cmd) = rx.try_recv() {
+                    while !stream.stopped()
+                        && let Ok(cmd) = rx.try_recv()
+                    {
+                        cadence.last_activity_at = Instant::now();
                         match dispatch_input(&mut client, cmd) {
                             Ok(true) | Err(_) => {
                                 should_stop = true;
@@ -437,22 +534,28 @@ impl ScreencastManager {
                             Ok(false) => {}
                         }
                     }
-                    if should_stop || stop_flag.load(Ordering::Acquire) {
+                    if should_stop || stream.stopped() {
                         break;
                     }
                     match client.poll_message(Duration::from_millis(35)) {
                         Ok(Some(msg)) => match msg["method"].as_str() {
                             Some("Page.screencastFrame") => {
                                 let params = &msg["params"];
-                                if let Some(sid) = params["sessionId"].as_i64() {
-                                    let _ = client.send_command(
-                                        None,
-                                        "Page.screencastFrameAck",
-                                        json!({ "sessionId": sid }),
-                                    );
+                                if let Some(sid) = params["sessionId"].as_i64()
+                                    && client
+                                        .send_command(
+                                            None,
+                                            "Page.screencastFrameAck",
+                                            json!({ "sessionId": sid }),
+                                        )
+                                        .is_err()
+                                {
+                                    break;
                                 }
                                 if let Some(data) = params["data"].as_str()
                                     && !data.is_empty()
+                                    && !stream.stopped()
+                                    && cadence.should_emit(data, Instant::now())
                                 {
                                     let meta = &params["metadata"];
                                     let ev = ScreencastFrameEvent {
@@ -490,11 +593,14 @@ impl ScreencastManager {
                     }
                 }
                 let _ = client.send_command(None, "Page.stopScreencast", json!({}));
+                if stream.stopped() {
+                    return;
+                }
                 let _ = app.emit(
                     "browser-screencast-ended",
                     json!({ "profileId": profile_id, "targetId": target_id_owned }),
                 );
-            });
+            })?;
 
         Ok(info)
     }
@@ -511,7 +617,7 @@ impl ScreencastManager {
         height: u32,
         app: AppHandle,
     ) -> Result<ScreencastSessionInfo> {
-        self.stop(profile_id);
+        let (stream, rx) = self.reserve(profile_id);
         if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
             let _ = webdriver::switch_window(port, &session_id, tid);
         }
@@ -524,16 +630,8 @@ impl ScreencastManager {
         let handle = webdriver::current_handle(port, &session_id, Duration::from_secs(2))
             .unwrap_or_else(|_| "servo-main".into());
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<ScreencastInput>();
-        {
-            self.sessions.lock().or_recover().insert(
-                profile_id,
-                ActiveScreencast {
-                    stop: stop.clone(),
-                    tx,
-                },
-            );
+        if stream.stopped() {
+            return Err("观察流已取消".into());
         }
 
         let info = ScreencastSessionInfo {
@@ -545,29 +643,45 @@ impl ScreencastManager {
             initial_frame,
         };
 
-        let stop_flag = stop;
         let dev_w = width.clamp(320, 1920);
         let dev_h = height.clamp(240, 1200);
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name(format!("wd-cast-{profile_id}"))
             .spawn(move || {
+                let mut cadence = FrameCadence::new();
                 let mut tick = 0u64;
                 let mut last_url = cur_url;
                 let mut last_title = cur_title;
-                while !stop_flag.load(Ordering::Acquire) {
-                    let mut should_stop = false;
-                    while let Ok(cmd) = rx.try_recv() {
-                        if let Ok(true) = dispatch_webdriver_input(port, &session_id, cmd) {
-                            should_stop = true;
-                            break;
+                'poll: while !stream.stopped() {
+                    match rx.recv_timeout(cadence.interval(Instant::now())) {
+                        Ok(first) => {
+                            for cmd in std::iter::once(first).chain(rx.try_iter()).take(32) {
+                                if stream.stopped()
+                                    || matches!(
+                                        dispatch_webdriver_input(port, &session_id, cmd),
+                                        Ok(true)
+                                    )
+                                {
+                                    break 'poll;
+                                }
+                                cadence.last_activity_at = Instant::now();
+                            }
                         }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    if should_stop || stop_flag.load(Ordering::Acquire) {
+                    if stream.stopped() {
                         break;
                     }
                     if let Ok(png) =
                         webdriver::screenshot_png_base64(port, &session_id, Duration::from_secs(3))
                     {
+                        if stream.stopped() {
+                            break;
+                        }
+                        if !cadence.should_emit(&png, Instant::now()) {
+                            continue;
+                        }
                         if tick.is_multiple_of(3) {
                             if let Ok(u) =
                                 webdriver::get_url(port, &session_id, Duration::from_millis(800))
@@ -581,6 +695,9 @@ impl ScreencastManager {
                             }
                         }
                         tick = tick.wrapping_add(1);
+                        if stream.stopped() {
+                            break;
+                        }
                         let ev = ScreencastFrameEvent {
                             profile_id,
                             target_id: handle.clone(),
@@ -596,13 +713,15 @@ impl ScreencastManager {
                     } else {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(260));
+                }
+                if stream.stopped() {
+                    return;
                 }
                 let _ = app.emit(
                     "browser-screencast-ended",
                     json!({ "profileId": profile_id, "targetId": handle }),
                 );
-            });
+            })?;
 
         Ok(info)
     }
@@ -619,32 +738,53 @@ impl ScreencastManager {
     }
 
     pub fn stop(&self, profile_id: u32) -> bool {
-        let removed = self.sessions.lock().or_recover().remove(&profile_id);
-        if let Some(active) = removed {
-            active.stop.store(true, Ordering::Release);
-            let _ = active.tx.send(ScreencastInput::Stop);
-            true
-        } else {
-            false
-        }
+        self.sessions
+            .lock()
+            .or_recover()
+            .remove(&profile_id)
+            .is_some()
     }
 
     pub fn stop_all(&self) {
-        let all: Vec<ActiveScreencast> = {
-            let mut guard = self.sessions.lock().or_recover();
-            let keys: Vec<u32> = guard.keys().copied().collect();
-            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
-        };
-        for active in all {
-            active.stop.store(true, Ordering::Release);
-            let _ = active.tx.send(ScreencastInput::Stop);
-        }
+        self.sessions.lock().or_recover().clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fnv_frame_heartbeat_and_activity() {
+        assert_eq!(frame_hash("hello"), 0xa430d84680aabd0b);
+        let mut c = FrameCadence::new();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(c.should_emit("a", start));
+        assert!(!c.should_emit("a", at(1999)));
+        assert!(c.should_emit("a", at(2000)));
+        assert_eq!(c.interval(at(2999)), Duration::from_millis(160));
+        assert_eq!(c.interval(at(3000)), Duration::from_millis(900));
+        assert!(c.should_emit("b", at(3001)));
+        assert_eq!(c.interval(at(3001)), Duration::from_millis(160));
+        c.last_activity_at = at(7000);
+        assert_eq!(c.interval(at(7000)), Duration::from_millis(160));
+    }
+
+    #[test]
+    fn restart_retires_only_the_old_worker() {
+        let manager = ScreencastManager::new();
+        let (old, rx) = manager.reserve(1);
+        let (new, next) = manager.reserve(1);
+        assert!(old.stopped());
+        assert!(matches!(rx.try_recv(), Ok(ScreencastInput::Stop)));
+        drop(old);
+        assert!(!new.stopped());
+        assert!(manager.stop(1));
+        assert!(new.stopped());
+        assert!(matches!(next.try_recv(), Ok(ScreencastInput::Stop)));
+        assert!(!manager.stop(1));
+    }
 
     #[test]
     fn screencast_input_deserializes_safely() {

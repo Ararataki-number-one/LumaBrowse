@@ -1,4 +1,4 @@
-import type { BootstrapState, FingerprintConfig, ProfileConfig, TotpPreview } from './types';
+import type { AiProfileSummary, BootstrapState, FingerprintConfig, ProfileConfig, TotpPreview } from './types';
 
 const MOCK_NOW = Math.floor(Date.now() / 1000);
 
@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '4.2.0',
+  version: '4.3.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -283,7 +283,7 @@ const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v4.2.0 预览模式已就绪',
+      message: 'lulu浏览器 v4.3.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],
@@ -343,6 +343,23 @@ const mockState: BootstrapState = {
   ],
 };
 
+const previewLocks = new Map<number, number>();
+function previewActivity(profileId: number): AiProfileSummary {
+  const seconds = Math.max(0, (previewLocks.get(profileId) ?? 0) - Math.floor(Date.now() / 1000));
+  return {
+    profileId,
+    status: seconds ? 'human_takeover' : 'idle',
+    humanTakeover: seconds > 0,
+    takeoverUntil: seconds ? previewLocks.get(profileId) ?? null : null,
+    takeoverRemainingSecs: seconds,
+    takeoverReason: null,
+    alertReason: null,
+    lastAction: null,
+    lastActionAt: null,
+    recentEvents: [],
+  };
+}
+
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   switch (cmd) {
     case 'get_bootstrap_state':
@@ -366,6 +383,16 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return [] as T;
     case 'list_all_running_tabs':
       return [] as T;
+    case 'get_ai_activity_overview':
+      return mockState.running.map((s) => previewActivity(s.profileId)) as T;
+    case 'get_profile_ai_timeline':
+      return previewActivity(Number(args?.profileId)) as T;
+    case 'set_profile_human_takeover': {
+      const id = Number(args?.profileId);
+      if (args?.active) previewLocks.set(id, Math.floor(Date.now() / 1000) + Number(args.durationSecs));
+      else previewLocks.delete(id);
+      return previewActivity(id) as T;
+    }
     case 'get_memory_telemetry':
       return {
         sampledAt: Math.floor(Date.now() / 1000),
@@ -693,7 +720,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '4.2.0',
+        currentVersion: '4.3.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

@@ -1,3 +1,4 @@
+pub mod ai_activity;
 pub mod cdp;
 pub mod cookies;
 pub mod dashboard;

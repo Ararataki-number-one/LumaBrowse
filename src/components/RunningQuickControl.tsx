@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Columns2, Eye, Focus, Ghost, LayoutGrid, Layers, Monitor, Power, Radar, Square } from 'lucide-react';
 import { api } from '../api/client';
-import type { LaunchMode, LayoutMode, ProfileView, RunningSessionView } from '../api/types';
+import { useAiActivity } from './useAiActivity';
+import type { AiProfileSummary, LaunchMode, LayoutMode, ProfileView, RunningSessionView } from '../api/types';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
@@ -12,6 +13,7 @@ import { Badge, Button, Tooltip, toast } from './ui';
 interface RunningQuickRowProps {
   session: RunningSessionView;
   profile?: ProfileView;
+  activity?: AiProfileSummary;
   onFocus: (id: number) => void;
   onObserve: (id: number) => void;
   onSwitchMode: (id: number, mode: LaunchMode) => void;
@@ -20,7 +22,7 @@ interface RunningQuickRowProps {
 }
 
 const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
-  ({ session, profile, onFocus, onObserve, onSwitchMode, onInspect, onClose }) => {
+  ({ session, profile, activity, onFocus, onObserve, onSwitchMode, onInspect, onClose }) => {
     const liveTraffic = useTelemetryStore((s) => s.trafficByProfileId[session.profileId]);
     const liveTabsCount = useTelemetryStore((s) => s.tabsCountByProfileId[session.profileId]);
     const liveMem = useTelemetryStore((s) => s.memoryByProfileId[session.profileId]);
@@ -29,6 +31,12 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
     const os = profile?.config.fingerprint.os ?? 'windows';
     const name = profile?.config.name ?? `窗口 #${session.profileId}`;
     const mode = session.launchMode ?? 'visible';
+
+    const cue = activity?.humanTakeover
+      ? '人工接管中'
+      : activity?.alertReason
+        ? '需人工介入'
+        : activity?.lastAction;
 
     const modeLabel =
       bridge?.mode === 'socks5'
@@ -64,6 +72,18 @@ const RunningQuickRow: React.FC<RunningQuickRowProps> = React.memo(
               )}
             </div>
             <div className="tabular-nums mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+              {cue && (
+                <button
+                  type="button"
+                  className="truncate cursor-pointer font-medium text-accent"
+                  style={{ maxWidth: 145 }}
+                  data-testid={`quick-run-activity-${session.profileId}`}
+                  title={activity?.alertReason || cue}
+                  onClick={() => onObserve(session.profileId)}
+                >
+                  {cue}
+                </button>
+              )}
               <span>PID {session.pid}</span>
               <span>·</span>
               <span>{tabsCount} 标签</span>
@@ -173,6 +193,7 @@ interface RunningQuickControlProps {
 }
 
 export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDismiss }) => {
+  const { profiles: activity } = useAiActivity();
   const running = useAppStore((s) => s.bootstrap?.running ?? []);
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
   const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
@@ -284,6 +305,7 @@ export const RunningQuickControl: React.FC<RunningQuickControlProps> = ({ onDism
             <RunningQuickRow
               key={sess.profileId}
               session={sess}
+              activity={activity.get(sess.profileId)}
               profile={profileMap.get(sess.profileId)}
               onFocus={(id) => void handleFocus(id)}
               onObserve={handleObserve}

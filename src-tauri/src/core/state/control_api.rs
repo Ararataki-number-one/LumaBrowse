@@ -1,7 +1,9 @@
 use super::{AppState, ControlApiStatus};
 use crate::automation::control_api::{
-    ApiAction, ApiRequest, ControlServer, generate_token, remove_runtime_file, write_runtime_file,
+    ApiAction, ApiRequest, ControlServer, Reply, generate_token, remove_runtime_file,
+    write_runtime_file,
 };
+use crate::browser::ai_activity::{AiProfileSummary, detect_human_attention_cue};
 use crate::browser::engines::LaunchMode;
 use crate::browser::{
     cdp, engine_manager, hibernation, page_automation, rpa, screencast, snapshots,
@@ -9,9 +11,9 @@ use crate::browser::{
 use crate::core::RecoverLock;
 use crate::core::model::ProfileConfig;
 use crate::core::vault::Result;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 impl AppState {
@@ -93,8 +95,174 @@ impl AppState {
         Ok(self.control_api_status())
     }
 
+    pub fn ai_overview(&self) -> Vec<AiProfileSummary> {
+        let mut ids: Vec<_> = self.running_ids().into_iter().collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .filter_map(|id| self.ai_activity.summary(id, 8))
+            .collect()
+    }
+
+    pub fn page_diagnostics(&self, id: u32) -> Result<Value> {
+        let backend = self.resolve_page_backend(id)?;
+        let mut result = page_automation::diagnostics(&backend).unwrap_or_else(|_| {
+            json!({"healthy":false,"responsive":false,"readyState":null,"url":null,"title":null,"interactiveCount":0})
+        });
+        let cue = detect_human_attention_cue(
+            result["url"].as_str().unwrap_or_default(),
+            result["title"].as_str().unwrap_or_default(),
+        );
+        if cue.is_some() {
+            self.ai_activity.attention(id, cue.clone());
+        }
+        let activity = self.ai_activity.summary(id, 8).ok_or("窗口已关闭")?;
+        result["attentionCue"] = json!(cue.or_else(|| activity.alert_reason.clone()));
+        result["needsHuman"] = json!(activity.status == "needs_human");
+        result["activity"] = json!(activity);
+        Ok(result)
+    }
+
+    pub fn recover_page(&self, id: u32, args: &page_automation::RecoverArgs) -> Result<Value> {
+        let start = Instant::now();
+        let last = self.ai_activity.recovery_url(id);
+        let result = self
+            .resolve_page_backend(id)
+            .and_then(|backend| page_automation::recover(&backend, args, last.as_deref()));
+        self.ai_activity.action(
+            id,
+            "recovery",
+            if result.is_ok() {
+                "已请求恢复页面"
+            } else {
+                "页面恢复失败"
+            },
+            start.elapsed().as_millis() as u64,
+            result.is_ok(),
+        );
+        result
+    }
+
     fn dispatch_api_request(self: &Arc<Self>, app: Option<&AppHandle>, req: ApiRequest) {
-        let resp = match req.action {
+        let _ = req.reply.send(self.control_action(app, req.action));
+    }
+
+    // Only the external control surface passes this gate. Local viewer input and
+    // the desktop-only release command remain available throughout takeover.
+    pub(super) fn control_action(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        action: ApiAction,
+    ) -> Reply {
+        use ApiAction::*;
+        let (name, ids, writes) = match &action {
+            OpenProfile { id, .. } => ("open_profile", vec![*id], true),
+            SwitchMode { id, .. } => ("switch_profile_mode", vec![*id], true),
+            CloseProfile { id } => ("close_profile", vec![*id], true),
+            WakeProfile { id, .. } => ("wake_profile", vec![*id], true),
+            HibernateProfile { id, .. } => ("hibernate_profile", vec![*id], true),
+            HotSwapProxy { id, .. } => ("hot_swap_proxy", vec![*id], true),
+            FixProfileAudit { id } => ("fix_profile_audit", vec![*id], true),
+            CaptureScreenshot { id } => ("capture_screenshot", vec![*id], false),
+            PageOpenUrl { id, .. } => ("page_open_url", vec![*id], true),
+            PageReadDom { id, .. } => ("page_read_dom", vec![*id], false),
+            PageSnapshot { id, .. } => ("page_snapshot", vec![*id], false),
+            PageClick { id, .. } => ("page_click", vec![*id], true),
+            PageType { id, .. } => ("page_type", vec![*id], true),
+            PageWait { id, .. } => ("page_wait", vec![*id], false),
+            PageWaitIdle { id, .. } => ("page_wait_idle", vec![*id], false),
+            PageEval { id, .. } => ("page_eval_js", vec![*id], true),
+            PageDiagnostics { id } => ("page_diagnostics", vec![*id], false),
+            PageRecover { id, .. } => ("page_recover", vec![*id], true),
+            SyncBroadcast { profile_ids, .. } => ("sync_broadcast", profile_ids.clone(), true),
+            RunRpaMacro { profile_ids, .. } => ("run_rpa_macro", profile_ids.clone(), true),
+            HibernateAll { .. }
+            | FixAuditFleet
+            | OptimizeMemory {
+                profile_id: None, ..
+            } => (
+                "批量管理窗口",
+                self.running_ids().into_iter().collect(),
+                true,
+            ),
+            OptimizeMemory {
+                profile_id: Some(id),
+                ..
+            } => ("optimize_browser_memory", vec![*id], true),
+            Health
+            | ListProfiles
+            | CreateProfile { .. }
+            | CloneProfile { .. }
+            | GetCdp { .. }
+            | AiActivity { .. }
+            | ListRunningTabs
+            | SystemIntegrity
+            | KernelsHealth
+            | KernelsRepair
+            | ListHibernated
+            | ListSnapshots { .. }
+            | CreateSnapshot { .. }
+            | ListRpaMacros
+            | AuditFleet
+            | AuditProfile { .. }
+            | ProfileNetworkLogs { .. }
+            | MemoryTelemetry => return self.execute_action(app, action),
+        };
+        if writes {
+            for &id in &ids {
+                if let Some(msg) = self.ai_activity.takeover_block_message(id) {
+                    return Err((423, msg));
+                }
+            }
+        }
+        let started = Instant::now();
+        let response = self.execute_action(app, action);
+        let elapsed = started.elapsed().as_millis() as u64;
+        for id in ids {
+            let ok = response.as_ref().is_ok_and(|v| {
+                if let Some(outcomes) = v["outcomes"].as_array() {
+                    return outcomes
+                        .iter()
+                        .any(|o| o["profileId"] == id && o["ok"] == true);
+                }
+                v["matched"] != false
+                    && v["clicked"] != false
+                    && v["typed"] != false
+                    && v["idle"] != false
+                    && v["timedOut"] != true
+                    && v["responsive"] != false
+            });
+            self.ai_activity.action(id, "mcp", name, elapsed, ok);
+        }
+        response
+    }
+
+    fn execute_action(self: &Arc<Self>, app: Option<&AppHandle>, action: ApiAction) -> Reply {
+        let page = |result: Result<Value>| result.map_err(|e| (409, e.to_string()));
+        let blocked = std::sync::OnceLock::new();
+        let recheck = |id| -> Result<()> {
+            if let Some(message) = self.ai_activity.takeover_block_message(id) {
+                let _ = blocked.set(message.clone());
+                return Err(message.into());
+            }
+            Ok(())
+        };
+        match action {
+            ApiAction::AiActivity { id: None } => Ok(json!(self.ai_overview())),
+            ApiAction::AiActivity { id: Some(id) } => self
+                .ai_activity
+                .summary(id, 40)
+                .map(|s| json!(s))
+                .ok_or_else(|| (404, "窗口未运行".into())),
+            ApiAction::PageSnapshot { id, args } => page(
+                self.resolve_page_backend(id)
+                    .and_then(|b| page_automation::snapshot(&b, &args)),
+            ),
+            ApiAction::PageWaitIdle { id, args } => page(
+                self.resolve_page_backend(id)
+                    .and_then(|b| page_automation::wait_idle(&b, &args)),
+            ),
+            ApiAction::PageDiagnostics { id } => page(self.page_diagnostics(id)),
+            ApiAction::PageRecover { id, args } => page(self.recover_page(id, &args)),
             ApiAction::Health => Ok(json!({
                 "ok": true,
                 "version": env!("CARGO_PKG_VERSION"),
@@ -404,7 +572,10 @@ impl AppState {
                     if targets.is_empty() {
                         Err((409, "所选窗口均未运行或不支持自动化回放".into()))
                     } else {
-                        let rep = rpa::run_macro_on_targets(targets, &found, stagger_ms);
+                        let rep = rpa::run_macro_guarded(targets, &found, stagger_ms, &recheck);
+                        if let Some(msg) = blocked.get() {
+                            return Err((423, msg.clone()));
+                        }
                         serde_json::to_value(rep).map_err(|e| (500, e.to_string()))
                     }
                 } else {
@@ -424,7 +595,10 @@ impl AppState {
                     if targets.is_empty() {
                         Err((409, "所选窗口均未运行或不支持群控协议".into()))
                     } else {
-                        let rep = rpa::run_sync_broadcast(targets, act, humanize);
+                        let rep = rpa::run_sync_guarded(targets, act, humanize, &recheck);
+                        if let Some(msg) = blocked.get() {
+                            return Err((423, msg.clone()));
+                        }
                         serde_json::to_value(rep).map_err(|e| (500, e.to_string()))
                     }
                 }
@@ -451,7 +625,6 @@ impl AppState {
                 Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),
                 Err(e) => Err((500, e.to_string())),
             },
-        };
-        let _ = req.reply.send(resp);
+        }
     }
 }

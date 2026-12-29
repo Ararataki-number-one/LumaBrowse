@@ -1,11 +1,13 @@
 use crate::browser::{
+    ai_activity::AiProfileSummary,
     cdp::{self, CdpTarget},
     engines::LaunchMode,
     env_audit::EnvironmentAuditReport,
     fingerprint::FingerprintConfig,
     memory::MemoryTelemetrySnapshot,
     page_automation::{
-        self, ClickArgs, EvalArgs, OpenUrlArgs, PageBackend, ReadDomArgs, TypeArgs, WaitArgs,
+        self, ClickArgs, EvalArgs, OpenUrlArgs, PageBackend, ReadDomArgs, RecoverArgs,
+        SnapshotArgs, TypeArgs, WaitArgs, WaitIdleArgs,
     },
     screencast::{self, PageScreenshot, ScreencastInput, ScreencastSessionInfo},
     webdriver, win32_layout,
@@ -835,6 +837,102 @@ pub fn get_profile_network_logs(
 #[tauri::command]
 pub fn clear_profile_network_logs(state: State<'_, Arc<AppState>>, profile_id: u32) -> bool {
     state.clear_profile_network_logs(profile_id)
+}
+
+#[tauri::command]
+pub async fn get_ai_activity_overview(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<AiProfileSummary>, String> {
+    Ok(state.ai_overview())
+}
+
+#[tauri::command]
+pub async fn get_profile_ai_timeline(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<AiProfileSummary, String> {
+    state
+        .ai_activity
+        .summary(profile_id, 40)
+        .ok_or_else(|| "窗口未运行".into())
+}
+
+#[tauri::command]
+pub async fn set_profile_human_takeover(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    active: bool,
+    duration_secs: Option<u64>,
+    reason: Option<String>,
+) -> Result<AiProfileSummary, String> {
+    state
+        .ai_activity
+        .set_takeover(profile_id, active, duration_secs, reason.as_deref())
+        .ok_or_else(|| "窗口未运行".into())
+}
+
+#[tauri::command]
+pub async fn page_snapshot(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: Option<SnapshotArgs>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        page_automation::snapshot(
+            &st.resolve_page_backend(profile_id)?,
+            &args.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_wait_idle(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    args: Option<WaitIdleArgs>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        page_automation::wait_idle(
+            &st.resolve_page_backend(profile_id)?,
+            &args.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn page_diagnostics(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || st.page_diagnostics(profile_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn recover_profile_page(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    url: Option<String>,
+    target_id: Option<String>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        st.recover_page(profile_id, &RecoverArgs { url, target_id })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 #[tauri::command]

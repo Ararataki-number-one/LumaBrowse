@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useAiActivity } from './useAiActivity';
 import type { CdpTarget, LaunchMode } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
@@ -47,6 +48,20 @@ export const LiveAiViewerModal: React.FC = () => {
   const [error, setError] = useState<string>('');
   const [tabs, setTabs] = useState<CdpTarget[]>([]);
   const [pasteText, setPasteText] = useState<string>('');
+
+  const { profiles, replace, hidden } = useAiActivity(observerProfileId);
+  const activity = observerProfileId ? profiles.get(observerProfileId) : undefined;
+  const until = activity?.takeoverUntil;
+  const [seconds, setSeconds] = useState<number>();
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (!until || hidden) return;
+    const tick = () => setSeconds(Math.max(0, until - Math.floor(Date.now() / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [until, hidden]);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const lastMoveAt = useRef<number>(0);
@@ -295,6 +310,28 @@ export const LiveAiViewerModal: React.FC = () => {
     }
   };
 
+  const control = async (action: 'recover' | 'lock' | 'release') => {
+    if (!observerProfileId || pending) return;
+    setPending(true);
+    try {
+      if (action === 'recover') {
+        const result = await api.recoverProfilePage(observerProfileId, undefined, activeTargetId || undefined);
+        if (useAppStore.getState().observerProfileId === observerProfileId) {
+          await startStream(observerProfileId, result.targetId);
+        }
+      } else {
+        const next = await api.setProfileHumanTakeover(observerProfileId, action === 'lock');
+        replace(next);
+        setSeconds(next.takeoverRemainingSecs);
+        if (next.humanTakeover) setInteractive(true);
+      }
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setPending(false);
+    }
+  };
+
   const curMode: LaunchMode = session?.launchMode ?? 'visible';
   const modeBadge = useMemo(() => {
     if (curMode === 'headless') return { label: 'AI 无头后台', variant: 'accent' as const };
@@ -451,7 +488,7 @@ export const LiveAiViewerModal: React.FC = () => {
 
           <div className="flex items-center gap-1.5 rounded-[8px] border border-hairline bg-subtle/60 px-2 py-1">
             <Hand className={cn('h-3.5 w-3.5', interactive ? 'text-accent' : 'text-ink-muted')} />
-            <span className="text-[11.5px] text-ink-secondary">人工接管交互</span>
+            <span className="text-[11.5px] text-ink-secondary">键鼠交互</span>
             <Switch
               size="sm"
               aria-label="开启人工接管鼠标键盘"
@@ -479,6 +516,34 @@ export const LiveAiViewerModal: React.FC = () => {
               </Button>
             </Tooltip>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-b border-hairline bg-subtle/50 px-3 py-1.5">
+          {activity?.humanTakeover ? (
+            <>
+              <Badge variant="warning" className="tabular-nums">
+                人工接管中 · 剩余 {seconds ?? activity.takeoverRemainingSecs}s
+              </Badge>
+              <Button size="xs" variant="primary" disabled={pending} data-testid="viewer-release"
+                onClick={() => void control('release')}>交还 AI</Button>
+              <Button size="xs" variant="outline" disabled={pending}
+                onClick={() => void control('lock')}>延长</Button>
+            </>
+          ) : (
+            <Button size="xs" variant="primary" disabled={pending} data-testid="viewer-takeover"
+              onClick={() => void control('lock')}>
+              <Hand className="h-3.5 w-3.5" />接管并暂停 AI
+            </Button>
+          )}
+          <Button size="xs" variant="outline" disabled={pending || connecting} data-testid="viewer-recover"
+            onClick={() => void control('recover')}>页面自愈</Button>
+          {activity?.alertReason ? (
+            <Badge variant="warning">{activity.alertReason}</Badge>
+          ) : (
+            <span className="truncate text-[11.5px] text-ink-muted">
+              {activity?.humanTakeover ? 'AI 仅可观察，到期自动交还' : '接管后暂停外部 AI 写入 120 秒'}
+            </span>
+          )}
         </div>
 
         {/* Multi-Tab Switcher Bar */}
@@ -548,6 +613,26 @@ export const LiveAiViewerModal: React.FC = () => {
             </div>
           )}
         </div>
+        <details className="shrink-0 border-t border-hairline bg-subtle/50 px-3 py-1.5 text-[11.5px]">
+          <summary className="cursor-pointer text-ink-secondary" data-testid="viewer-timeline">
+            AI 动作时间线
+            <span className="text-ink-muted"> · {activity?.lastAction || '暂无动作'}</span>
+          </summary>
+          <div style={{ maxHeight: '20vh' }} className="overflow-y-auto">
+            {activity?.recentEvents.slice(0, 8).map((event) => (
+              <div key={event.id} className="flex items-center gap-2 py-1 tabular-nums">
+                <span className="text-ink-muted">
+                  {new Date(event.timestamp * 1000).toLocaleTimeString('zh-CN', { hour12: false })}
+                </span>
+                <span title={event.detail ?? event.url ?? event.summary}
+                  className={cn('truncate flex-1', event.ok ? 'text-ink' : 'text-danger')}>
+                  {event.summary}
+                </span>
+                {event.durationMs != null && <span className="text-ink-muted">{event.durationMs} ms</span>}
+              </div>
+            ))}
+          </div>
+        </details>
       </div>
     </div>
   );

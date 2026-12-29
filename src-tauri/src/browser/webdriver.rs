@@ -279,12 +279,21 @@ pub fn current_handle(port: u16, session_id: &str, timeout: Duration) -> Result<
 }
 
 pub fn switch_window(port: u16, session_id: &str, handle: &str) -> Result<()> {
+    switch_with_timeout(port, session_id, handle, DEFAULT_TIMEOUT)
+}
+
+pub(crate) fn switch_with_timeout(
+    port: u16,
+    session_id: &str,
+    handle: &str,
+    timeout: Duration,
+) -> Result<()> {
     let (st, body) = request_with_timeout(
         port,
         "POST",
         &format!("/session/{session_id}/window"),
         Some(&json!({ "handle": handle })),
-        DEFAULT_TIMEOUT,
+        timeout.min(DEFAULT_TIMEOUT),
     )?;
     let _ = check_wd_reply(st, body, "switch_window")?;
     Ok(())
@@ -305,10 +314,10 @@ pub fn new_tab(port: u16, session_id: &str, url: &str) -> Result<CdpTarget> {
         .unwrap_or_default()
         .to_owned();
     if !handle.is_empty() {
-        let _ = switch_window(port, session_id, &handle);
+        switch_window(port, session_id, &handle)?;
     }
     if !url.trim().is_empty() && url.trim() != "about:blank" {
-        let _ = navigate(port, session_id, url);
+        navigate(port, session_id, url)?;
     }
     let title = get_title(port, session_id, Duration::from_secs(2)).unwrap_or_default();
     let cur_url = get_url(port, session_id, Duration::from_secs(2)).unwrap_or_else(|_| url.into());
@@ -399,12 +408,22 @@ pub fn screenshot_png_base64(port: u16, session_id: &str, timeout: Duration) -> 
 }
 
 pub fn execute_sync(port: u16, session_id: &str, script: &str, args: Vec<Value>) -> Result<Value> {
+    execute_with_timeout(port, session_id, script, args, Duration::from_secs(10))
+}
+
+pub(crate) fn execute_with_timeout(
+    port: u16,
+    session_id: &str,
+    script: &str,
+    args: Vec<Value>,
+    timeout: Duration,
+) -> Result<Value> {
     let (st, body) = request_with_timeout(
         port,
         "POST",
         &format!("/session/{session_id}/execute/sync"),
         Some(&json!({ "script": script, "args": args })),
-        Duration::from_secs(10),
+        timeout,
     )?;
     check_wd_reply(st, body, "execute_sync")
 }
@@ -645,6 +664,10 @@ pub(crate) mod tests {
                                     "elements": [{"index": 0, "tag": "button", "text": "Submit", "selector": "#go"}]
                                 }
                             })
+                        } else if s.contains("compactTree") {
+                            json!({"value":{"url":cur_url,"elements":[{"ref":"e1","tag":"button"}]}})
+                        } else if s.contains("interactiveCount") || s.contains("signature:") {
+                            json!({"value":{"url":cur_url,"title":cur_title,"interactiveCount":1,"readyState":"complete","signature":[1,2,3]}})
                         } else if s.contains("clicked") {
                             json!({ "value": { "matched": true, "tag": "button", "text": "Submit", "url": cur_url } })
                         } else {

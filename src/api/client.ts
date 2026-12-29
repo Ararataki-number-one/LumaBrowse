@@ -3,6 +3,15 @@ import { listen } from '@tauri-apps/api/event';
 import type {
   ActivePairingView,
   ActivityEntry,
+  AiProfileSummary,
+  ClickArgs,
+  PageDiagnostics,
+  PageIdle,
+  PageRecovery,
+  PageSnapshot,
+  SnapshotArgs,
+  TypeArgs,
+  WaitIdleArgs,
   AppUpdateStatus,
   BackupPreview,
   BatchCloneProfilePayload,
@@ -296,6 +305,22 @@ export const api = {
   switchProfileMode: (id: number, mode: LaunchMode) =>
     tauriInvoke<RunningSessionView>('switch_profile_mode', { id, mode }),
   getMemoryTelemetry: () => tauriInvoke<MemoryTelemetrySnapshot>('get_memory_telemetry'),
+  getAiActivityOverview: () => tauriInvoke<AiProfileSummary[]>('get_ai_activity_overview'),
+  getProfileAiTimeline: (profileId: number) =>
+    tauriInvoke<AiProfileSummary>('get_profile_ai_timeline', { profileId }),
+  setProfileHumanTakeover: (profileId: number, active: boolean, durationSecs = 120, reason?: string) =>
+    tauriInvoke<AiProfileSummary>('set_profile_human_takeover', { profileId, active, durationSecs, reason }),
+  recoverProfilePage: (profileId: number, url?: string, targetId?: string) =>
+    tauriInvoke<PageRecovery>('recover_profile_page', { profileId, url, targetId }),
+  pageDiagnostics: (profileId: number) => tauriInvoke<PageDiagnostics>('page_diagnostics', { profileId }),
+  pageSnapshot: (profileId: number, args: SnapshotArgs = {}) =>
+    tauriInvoke<PageSnapshot>('page_snapshot', { profileId, args }),
+  pageWaitIdle: (profileId: number, args: WaitIdleArgs = {}) =>
+    tauriInvoke<PageIdle>('page_wait_idle', { profileId, args }),
+  pageClick: (profileId: number, args: ClickArgs) =>
+    tauriInvoke<{ matched: boolean; clicked: boolean }>('page_click', { profileId, args }),
+  pageType: (profileId: number, args: TypeArgs) =>
+    tauriInvoke<{ matched: boolean; typed: boolean }>('page_type', { profileId, args }),
   startProfileScreencast: (
     profileId: number,
     targetId?: string | null,
@@ -670,6 +695,8 @@ export const api = {
   onTrafficBatch:(cb:(payload:ProxyTrafficEvent[])=>void)=>tauriListen<ProxyTrafficEvent[]>('proxy-traffic-batch',cb),
   onMemoryTelemetry: (cb: (payload: MemoryTelemetrySnapshot) => void) =>
     tauriListen<MemoryTelemetrySnapshot>('memory-telemetry', cb),
+  onAiActivityUpdated: (cb: (payload: { profileId: number }) => void) =>
+    tauriListen<{ profileId: number }>('ai-activity-updated', cb),
   onScreencastFrame: (cb: (payload: ScreencastFrameEvent) => void) =>
     tauriListen<ScreencastFrameEvent>('browser-screencast-frame', cb),
   onScreencastEnded: (cb: (payload: { profileId: number; targetId: string }) => void) =>

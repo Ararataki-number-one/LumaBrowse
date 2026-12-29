@@ -1,4 +1,5 @@
 use super::{AppState, LiveBrowser};
+use crate::browser::ai_activity::detect_human_attention_cue;
 use crate::browser::{cdp, cookies, fingerprint_script, page_automation, webdriver, win32_layout};
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
@@ -81,6 +82,57 @@ impl AppState {
         }
     }
 
+    fn tabs_changed(
+        &self,
+        session: &LiveBrowser,
+        targets: Vec<cdp::CdpTarget>,
+        app: Option<&AppHandle>,
+    ) {
+        let mut tabs = session.tabs.lock().or_recover();
+        if !session.alive.load(Ordering::Acquire) {
+            return;
+        }
+        let previous: std::collections::HashMap<_, _> = tabs.iter().map(|t| (&t.id, t)).collect();
+        let mut urls_changed = targets.len() != tabs.len();
+        let mut changed = urls_changed;
+        for t in targets.iter().rev() {
+            let old = previous.get(&t.id);
+            let moved = old.is_none_or(|old| old.url != t.url);
+            urls_changed |= moved;
+            if moved || old.is_none_or(|old| old.title != t.title) {
+                changed = true;
+                if !t.url.is_empty() && cdp::is_user_visible_tab_url(&t.url) {
+                    self.ai_activity
+                        .navigation(session.profile_id, &t.url, &t.title);
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        let cue = targets
+            .iter()
+            .filter(|t| cdp::is_user_visible_tab_url(&t.url))
+            .find_map(|t| detect_human_attention_cue(&t.url, &t.title));
+        self.ai_activity.attention(session.profile_id, cue);
+        *tabs = targets.clone();
+        drop(tabs);
+        // Title-only updates should never cause a recovery file write.
+        if urls_changed {
+            self.save_live_recovery_snapshot();
+        }
+        if let Some(handle) = app
+            && (urls_changed || !self.manager_hidden.load(Ordering::Acquire))
+        {
+            let _ = handle.emit(
+                "profile-tabs-updated",
+                json!({
+                    "profileId": session.profile_id, "tabs": targets,
+                }),
+            );
+        }
+    }
+
     pub(super) fn spawn_webdriver_worker(
         self: &Arc<Self>,
         port: u16,
@@ -126,30 +178,11 @@ impl AppState {
                         }),
                     );
                 }
-                let mut last_sig: Vec<(String, String)> = Vec::new();
                 while session.alive.load(Ordering::Acquire) {
                     if let Ok(targets) =
                         webdriver::list_tabs(port, &session_id, Duration::from_millis(800))
                     {
-                        let mut sig: Vec<(String, String)> = targets
-                            .iter()
-                            .map(|t| (t.id.clone(), t.url.clone()))
-                            .collect();
-                        sig.sort();
-                        if sig != last_sig && session.alive.load(Ordering::Acquire) {
-                            last_sig = sig;
-                            *session.tabs.lock().or_recover() = targets.clone();
-                            state.save_live_recovery_snapshot();
-                            if let Some(ref handle) = app {
-                                let _ = handle.emit(
-                                    "profile-tabs-updated",
-                                    json!({
-                                        "profileId": session.profile_id,
-                                        "tabs": targets,
-                                    }),
-                                );
-                            }
-                        }
+                        state.tabs_changed(&session, targets, app.as_ref());
                     }
                     state.wait_for_webdriver_poll(&session, false);
                 }
@@ -177,6 +210,8 @@ impl AppState {
                         .is_some_and(|s| Arc::ptr_eq(s, &session))
                     {
                         sessions.remove(&session.profile_id);
+                        state.ai_activity.clear_profile(session.profile_id);
+                        state.screencasts.stop(session.profile_id);
                         true
                     } else {
                         false
@@ -283,22 +318,7 @@ impl AppState {
                     &script,
                     is_fingerprint_patched,
                     || alive_flag.load(Ordering::Acquire),
-                    |targets| {
-                        if !session.alive.load(Ordering::Acquire) {
-                            return;
-                        }
-                        *session.tabs.lock().or_recover() = targets.clone();
-                        state.save_live_recovery_snapshot();
-                        if let Some(ref handle) = app {
-                            let _ = handle.emit(
-                                "profile-tabs-updated",
-                                json!({
-                                    "profileId": session.profile_id,
-                                    "tabs": targets,
-                                }),
-                            );
-                        }
-                    },
+                    |targets| state.tabs_changed(&session, targets, app.as_ref()),
                 );
             });
     }

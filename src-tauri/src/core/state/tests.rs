@@ -62,6 +62,8 @@ fn process_watcher_handles_both_exit_signals_under_200ms() -> Result<()> {
             .lock()
             .or_recover()
             .insert(1, session.clone());
+        state.ai_activity.start_profile(1);
+        state.ai_activity.set_takeover(1, true, None, None);
         let watcher = state.spawn_process_watcher(child, session.clone(), None)?;
         thread::sleep(Duration::from_millis(25));
         assert!(session.alive.load(Ordering::Acquire));
@@ -73,6 +75,7 @@ fn process_watcher_handles_both_exit_signals_under_200ms() -> Result<()> {
         eprintln!("native={native}, watcher exit {elapsed:?}");
         assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
         assert!(!session.alive.load(Ordering::Acquire));
+        assert!(state.ai_activity.summary(1, 40).is_none());
         assert!(state.running_ids().is_empty());
     }
     drop(state);
@@ -218,6 +221,94 @@ async fn preference_burst_commits_once_and_reopens() -> Result<()> {
         Some(&119)
     );
     drop(fresh);
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn external_takeover_blocks_single_and_multi_profile_mutations_only() -> Result<()> {
+    use crate::automation::control_api::ApiAction::*;
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.clone(), root.clone())?;
+    state.sessions.lock().or_recover().insert(1, browser(1, 0));
+    state.ai_activity.start_profile(1);
+    state.ai_activity.set_takeover(1, true, None, None);
+    let action = |a| state.control_action(None, a);
+    let click = || PageClick {
+        id: 1,
+        args: Default::default(),
+    };
+    for mutation in [
+        click(),
+        PageType {
+            id: 1,
+            args: Default::default(),
+        },
+        PageEval {
+            id: 1,
+            args: Default::default(),
+        },
+        PageOpenUrl {
+            id: 1,
+            args: Default::default(),
+        },
+        PageRecover {
+            id: 1,
+            args: Default::default(),
+        },
+        OpenProfile {
+            id: 1,
+            mode: Some(LaunchMode::Visible),
+            urls: None,
+        },
+        SwitchMode {
+            id: 1,
+            mode: LaunchMode::Visible,
+        },
+        CloseProfile { id: 1 },
+        HibernateProfile {
+            id: 1,
+            reason: String::new(),
+        },
+        HibernateAll {
+            reason: String::new(),
+        },
+        HotSwapProxy {
+            id: 1,
+            proxy: String::new(),
+        },
+        SyncBroadcast {
+            profile_ids: vec![2, 1],
+            action: serde_json::Value::Null,
+            humanize: false,
+        },
+        RunRpaMacro {
+            profile_ids: vec![2, 1],
+            macro_id: String::new(),
+            stagger_ms: 0,
+        },
+    ] {
+        assert!(matches!(action(mutation),Err((423,msg)) if msg.contains("交还 AI")));
+    }
+    assert!(action(ListProfiles).is_ok());
+    assert!(
+        matches!(action(AiActivity{id:None}),Ok(v) if v[0]["recentEvents"].as_array().is_some_and(|a|a.len()==8))
+    );
+    assert!(
+        matches!(action(AiActivity{id:Some(1)}),Ok(v) if v["humanTakeover"]==true && v["recentEvents"][0]["ok"]==false)
+    );
+    // No transport in this fixture: an unblocked request reaches backend resolution.
+    assert!(matches!(
+        action(PageSnapshot {
+            id: 1,
+            args: Default::default()
+        }),
+        Err((409, _))
+    ));
+    state.ai_activity.set_takeover(1, false, None, None);
+    assert!(matches!(action(click()), Err((409, _))));
+    state.sessions.lock().or_recover().remove(&1);
+    drop(state);
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }

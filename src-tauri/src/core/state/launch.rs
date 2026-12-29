@@ -407,10 +407,11 @@ impl AppState {
         }
 
         {
-            self.sessions
-                .lock()
-                .or_recover()
-                .insert(profile_id, session.clone());
+            {
+                let mut sessions = self.sessions.lock().or_recover();
+                self.ai_activity.start_profile(profile_id);
+                sessions.insert(profile_id, session.clone());
+            }
             self.sync.events.publish(
                 None,
                 "pc_control",

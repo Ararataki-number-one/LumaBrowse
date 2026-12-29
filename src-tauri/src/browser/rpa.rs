@@ -191,6 +191,7 @@ fn execute_sync_one(
             let v = page_automation::click(
                 backend,
                 &ClickArgs {
+                    ref_id: None,
                     selector: selector.clone(),
                     text: text.clone(),
                     x: x.map(|v| (v + dx).max(0.0)),
@@ -198,7 +199,7 @@ fn execute_sync_one(
                     target_id: None,
                 },
             )?;
-            if v["matched"].as_bool() == Some(false) {
+            if v["matched"] == false || v["clicked"] == false {
                 return Err("未找到目标元素".into());
             }
             Ok(v["tag"].as_str().unwrap_or("clicked").to_owned())
@@ -223,14 +224,15 @@ fn execute_sync_one(
             let v = page_automation::type_text(
                 backend,
                 &TypeArgs {
-                    selector: selector.clone(),
+                    selector: Some(selector.clone()),
+                    ref_id: None,
                     text: chosen,
                     clear: *clear,
                     press_enter: *press_enter,
                     target_id: None,
                 },
             )?;
-            if v["matched"].as_bool() == Some(false) {
+            if v["matched"] == false || v["typed"] == false {
                 return Err("未找到输入元素".into());
             }
             Ok(format!("len={}", v["length"].as_u64().unwrap_or(0)))
@@ -311,6 +313,15 @@ pub fn run_sync_broadcast(
     action: SyncBroadcastAction,
     humanize: bool,
 ) -> SyncBroadcastReport {
+    run_sync_guarded(targets, action, humanize, &|_| Ok(()))
+}
+
+pub fn run_sync_guarded(
+    targets: Vec<(u32, PageBackend)>,
+    action: SyncBroadcastAction,
+    humanize: bool,
+    check: &(impl Fn(u32) -> Result<()> + Sync),
+) -> SyncBroadcastReport {
     let started = Instant::now();
     let seed = now().wrapping_mul(6364136223846793005);
     let total = targets.len();
@@ -328,7 +339,9 @@ pub fn run_sync_broadcast(
                 if delay_ms > 0 {
                     thread::sleep(Duration::from_millis(delay_ms));
                 }
-                match execute_sync_one(&backend, act_ref, idx, dx, dy) {
+                match check(profile_id)
+                    .and_then(|_| execute_sync_one(&backend, act_ref, idx, dx, dy))
+                {
                     Ok(detail) => SyncProfileOutcome {
                         profile_id,
                         ok: true,
@@ -415,6 +428,15 @@ pub fn run_macro_on_targets(
     item: &RpaMacro,
     stagger_ms: u64,
 ) -> RpaRunReport {
+    run_macro_guarded(targets, item, stagger_ms, &|_| Ok(()))
+}
+
+pub fn run_macro_guarded(
+    targets: Vec<(u32, PageBackend)>,
+    item: &RpaMacro,
+    stagger_ms: u64,
+    check: &(impl Fn(u32) -> Result<()> + Sync),
+) -> RpaRunReport {
     let started = Instant::now();
     let total = targets.len();
     let total_steps = item.steps.len();
@@ -431,7 +453,7 @@ pub fn run_macro_on_targets(
                 let mut completed = 0usize;
                 let mut last_val = Value::Null;
                 for step in steps {
-                    let res = match step {
+                    let res = check(profile_id).and_then(|_| match step {
                         RpaStep::OpenUrl { url, wait_ms } => page_automation::open_url(
                             &backend,
                             &OpenUrlArgs {
@@ -461,6 +483,7 @@ pub fn run_macro_on_targets(
                         } => page_automation::click(
                             &backend,
                             &ClickArgs {
+                                ref_id: None,
                                 selector,
                                 text,
                                 x,
@@ -476,7 +499,8 @@ pub fn run_macro_on_targets(
                         } => page_automation::type_text(
                             &backend,
                             &TypeArgs {
-                                selector,
+                                selector: Some(selector),
+                                ref_id: None,
                                 text,
                                 clear,
                                 press_enter,
@@ -494,7 +518,7 @@ pub fn run_macro_on_targets(
                             thread::sleep(Duration::from_millis(ms.min(15_000)));
                             Ok(serde_json::json!({ "sleptMs": ms.min(15_000) }))
                         }
-                    };
+                    });
                     match res {
                         Ok(v) => {
                             completed += 1;

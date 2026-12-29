@@ -283,12 +283,53 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 "annotations": {"readOnlyHint": true, "openWorldHint": false}
             }),
             json!({
+                "name":"get_ai_activity",
+                "description":"查看运行窗口的 AI 动作、人工提醒与接管锁。传 id 返回最近 40 条，不传则每窗口 8 条。",
+                "inputSchema":{"type":"object","properties":{"id":{"type":"integer","minimum":1,"maximum":u32::MAX}},"additionalProperties":false},
+                "annotations":{"readOnlyHint":true,"openWorldHint":false}
+            }),
+            json!({
+                "name":"page_snapshot",
+                "description":"紧凑网页快照与可点击、可输入的短 ref。页面变化后请重新获取。",
+                "inputSchema":{"type":"object","properties":{
+                    "id":{"type":"integer","minimum":1,"maximum":u32::MAX},
+                    "targetId":{"type":"string"},"selector":{"type":"string"},
+                    "maxElements":{"type":"integer","minimum":10,"maximum":200,"default":80},
+                    "maxChars":{"type":"integer","minimum":400,"maximum":24000,"default":4000}
+                },"required":["id"],"additionalProperties":false},
+                "annotations":{"readOnlyHint":true,"openWorldHint":false}
+            }),
+            json!({
+                "name":"page_wait_idle",
+                "description":"等待页面加载完成且 DOM 文本与元素数量稳定。",
+                "inputSchema":{"type":"object","properties":{
+                    "id":{"type":"integer","minimum":1,"maximum":u32::MAX},
+                    "targetId":{"type":"string"},
+                    "quietMs":{"type":"integer","minimum":150,"maximum":4000,"default":500},
+                    "timeoutMs":{"type":"integer","minimum":500,"maximum":20000,"default":10000}
+                },"required":["id"],"additionalProperties":false},
+                "annotations":{"readOnlyHint":true,"openWorldHint":false}
+            }),
+            tool_schema("page_diagnostics","检查网页响应、可交互元素、人工验证提醒与 AI 活动。需要人工介入时请等待用户处理。",true,false,true),
+            json!({
+                "name":"page_recover",
+                "description":"在当前浏览器会话中重载卡住的网页或恢复上次地址。验证与登录请交由人工处理。",
+                "inputSchema":{"type":"object","properties":{
+                    "id":{"type":"integer","minimum":1,"maximum":u32::MAX},
+                    "targetId":{"type":"string"},"url":{"type":"string"}
+                },"required":["id"],"additionalProperties":false},
+                "annotations":{"readOnlyHint":false,"openWorldHint":true}
+            }),
+            json!({
                 "name": "page_click",
-                "description": "免 Playwright 直控网页：按 CSS selector、可见文本或视口坐标点击运行中窗口内的页面元素",
+                "description": "免 Playwright 直控网页：按快照 ref、CSS selector、可见文本或视口坐标点击运行中窗口内的页面元素",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "targetId":{"type":"string"},
+                        "ref":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,16}$"},
+                        "refId":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,16}$"},
                         "selector": {"type": "string"},
                         "text": {"type": "string"},
                         "x": {"type": "number"},
@@ -301,17 +342,21 @@ fn list_tools(dir: &Path) -> Vec<Value> {
             }),
             json!({
                 "name": "page_type",
-                "description": "免 Playwright 直控网页：向指定 CSS selector 输入框填入文本（兼容 React/Vue，支持清空与回车提交）",
+                "description": "免 Playwright 直控网页：向快照 ref 或 CSS selector 指定的输入框填入文本（兼容 React/Vue，支持清空与回车提交）",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                        "targetId":{"type":"string"},
+                        "ref":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,16}$"},
+                        "refId":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,16}$"},
                         "selector": {"type": "string"},
                         "text": {"type": "string"},
                         "clear": {"type": "boolean"},
                         "pressEnter": {"type": "boolean"}
                     },
-                    "required": ["id", "selector", "text"],
+                    "required": ["id", "text"],
+                    "anyOf":[{"required":["selector"]},{"required":["ref"]},{"required":["refId"]}],
                     "additionalProperties": false
                 },
                 "annotations": {"readOnlyHint": false, "openWorldHint": true}
@@ -509,6 +554,17 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                     .ok_or_else(|| "找不到指定窗口".into())
             })
         }
+        "get_ai_activity" => {
+            let path = if args.get("id").is_some() {
+                format!(
+                    "profiles/{}/ai-activity",
+                    id_val().ok_or("Invalid profile id")?
+                )
+            } else {
+                "ai-activity".into()
+            };
+            Control::load(dir).and_then(|api| api.request("GET", &path, ""))
+        }
         "list_running_tabs" => Control::load(dir).and_then(|api| api.request("GET", "tabs", "")),
         "get_memory_telemetry" => {
             Control::load(dir).and_then(|api| api.request("GET", "telemetry/memory", ""))
@@ -553,6 +609,10 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
         | "capture_profile_screenshot"
         | "page_open_url"
         | "page_read_dom"
+        | "page_snapshot"
+        | "page_wait_idle"
+        | "page_diagnostics"
+        | "page_recover"
         | "page_click"
         | "page_type"
         | "page_wait"
@@ -599,6 +659,17 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                     &format!("profiles/{id}/page/read-dom"),
                     &args.to_string(),
                 ),
+                "page_diagnostics" => {
+                    api.request("GET", &format!("profiles/{id}/page/diagnostics"), "")
+                }
+                "page_snapshot" | "page_wait_idle" | "page_recover" => {
+                    let op = name.trim_start_matches("page_").replace('_', "-");
+                    api.request(
+                        "POST",
+                        &format!("profiles/{id}/page/{op}"),
+                        &args.to_string(),
+                    )
+                }
                 "page_click" => api.request(
                     "POST",
                     &format!("profiles/{id}/page/click"),
@@ -899,6 +970,39 @@ fn main() {
                 .unwrap_or_else(|| usage());
             Control::load(&dir).and_then(|c| c.request("GET", &format!("profiles/{id}/audit"), ""))
         }
+        "ai-activity" | "get-ai-activity" | "get_ai_activity" => {
+            let path = if rest.is_empty() {
+                "ai-activity".into()
+            } else {
+                let id = rest[0]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&v| v > 0)
+                    .unwrap_or_else(|| usage());
+                format!("profiles/{id}/ai-activity")
+            };
+            Control::load(&dir).and_then(|c| c.request("GET", &path, ""))
+        }
+        "page-snapshot" | "page-wait-idle" | "page-diagnostics" | "page-recover"
+        | "page_snapshot" | "page_wait_idle" | "page_diagnostics" | "page_recover" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or_else(|| usage());
+            let op = mode[5..].replace('_', "-");
+            let path = format!("profiles/{id}/page/{op}");
+            Control::load(&dir).and_then(|c|{
+                if op=="diagnostics" {return c.request("GET",&path,"");}
+                let number = |idx:usize|rest.get(idx).map(|v|v.parse::<u64>().unwrap_or_else(|_|usage()));
+                let body = match op.as_str() {
+                    "snapshot" => json!({"selector":rest.get(1),"maxElements":number(2),"maxChars":number(3),"targetId":rest.get(4)}),
+                    "wait-idle" => json!({"quietMs":number(1),"timeoutMs":number(2),"targetId":rest.get(3)}),
+                    _ => json!({"url":rest.get(1),"targetId":rest.get(2)}),
+                };
+                c.request("POST",&path,&body.to_string())
+            })
+        }
         "page-open" => {
             if rest.len() < 2 {
                 usage();
@@ -929,37 +1033,26 @@ fn main() {
             Control::load(&dir)
                 .and_then(|c| c.request("POST", &format!("profiles/{id}/page/read-dom"), &body))
         }
-        "page-click" => {
-            if rest.len() < 2 {
-                usage();
-            }
-            let id = rest[0]
-                .parse::<u32>()
-                .ok()
-                .filter(|&n| n > 0)
+        "page-click" | "page-type" => {
+            let id = rest
+                .first()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0)
                 .unwrap_or_else(|| usage());
+            let (mut body, idx) = match rest.get(1).map(String::as_str) {
+                Some("--ref") => (json!({"ref":rest.get(2).unwrap_or_else(||usage())}), 3),
+                Some(selector) => (json!({"selector":selector}), 2),
+                None => usage(),
+            };
+            if mode == "page-type" {
+                body["text"] = json!(rest.get(idx).unwrap_or_else(|| usage()));
+            }
+            let op = &mode[5..];
             Control::load(&dir).and_then(|c| {
                 c.request(
                     "POST",
-                    &format!("profiles/{id}/page/click"),
-                    &json!({"selector": rest[1]}).to_string(),
-                )
-            })
-        }
-        "page-type" => {
-            if rest.len() < 3 {
-                usage();
-            }
-            let id = rest[0]
-                .parse::<u32>()
-                .ok()
-                .filter(|&n| n > 0)
-                .unwrap_or_else(|| usage());
-            Control::load(&dir).and_then(|c| {
-                c.request(
-                    "POST",
-                    &format!("profiles/{id}/page/type"),
-                    &json!({"selector": rest[1], "text": rest[2]}).to_string(),
+                    &format!("profiles/{id}/page/{op}"),
+                    &body.to_string(),
                 )
             })
         }
@@ -1025,7 +1118,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | page-click <id> <sel> | page-type <id> <sel> <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | ai-activity [id] | page-snapshot <id> [sel] [maxElements] [maxChars] [targetId] | page-wait-idle <id> [quietMs] [timeoutMs] [targetId] | page-diagnostics <id> | page-recover <id> [url] [targetId] | page-click <id> (<sel>|--ref <ref>) | page-type <id> (<sel>|--ref <ref>) <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

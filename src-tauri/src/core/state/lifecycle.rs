@@ -179,7 +179,11 @@ impl AppState {
 
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
         self.screencasts.stop(profile_id);
-        let session = self.sessions.lock().or_recover().remove(&profile_id);
+        let session = {
+            let mut sessions = self.sessions.lock().or_recover();
+            self.ai_activity.clear_profile(profile_id);
+            sessions.remove(&profile_id)
+        };
         let Some(session) = session else {
             return Ok(());
         };

@@ -210,6 +210,7 @@ impl AppState {
             ytdlp_install_cancel: Mutex::new(None),
             sync: Arc::new(SyncManager::new()),
             updater: Arc::new(UpdaterManager::new()),
+            ai_activity: Default::default(),
             screencasts: screencast::ScreencastManager::new(),
             manager_hidden: AtomicBool::new(false),
             manager_focused: AtomicBool::new(true),
