@@ -155,6 +155,7 @@ impl AppState {
     ) -> Reply {
         use ApiAction::*;
         let (name, ids, writes) = match &action {
+            FreezeInactiveTabs { id, .. } => ("freeze_inactive_tabs", vec![*id], true),
             OpenProfile { id, .. } => ("open_profile", vec![*id], true),
             SwitchMode { id, .. } => ("switch_profile_mode", vec![*id], true),
             CloseProfile { id } => ("close_profile", vec![*id], true),
@@ -205,6 +206,8 @@ impl AppState {
             | AuditFleet
             | AuditProfile { .. }
             | ProfileNetworkLogs { .. }
+            | ScanCaches
+            | CleanCaches { .. }
             | MemoryTelemetry => return self.execute_action(app, action),
         };
         if writes {
@@ -617,6 +620,14 @@ impl AppState {
                     Ok(items) => Ok(json!({ "count": items.len(), "items": items })),
                     Err(e) => Err((500, e.to_string())),
                 }
+            }
+            ApiAction::FreezeInactiveTabs { id, keep_target_id } => page(
+                self.freeze_inactive_profile_tabs(app, id, keep_target_id.as_deref())
+                    .map(|rep| json!(rep)),
+            ),
+            ApiAction::ScanCaches => Ok(json!(self.scan_browser_caches())),
+            ApiAction::CleanCaches { profile_id } => {
+                page(self.clean_browser_caches(profile_id).map(|rep| json!(rep)))
             }
             ApiAction::OptimizeMemory {
                 profile_id,

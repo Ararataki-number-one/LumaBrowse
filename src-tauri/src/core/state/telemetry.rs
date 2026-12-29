@@ -267,7 +267,7 @@ impl AppState {
                 {
                     scope.spawn(move || {
                         if session.alive.load(Ordering::Acquire) {
-                            let _ = cdp::purge_browser_memory(port);
+                            let _ = cdp::purge_browser_memory(port, None);
                         }
                     });
                 }

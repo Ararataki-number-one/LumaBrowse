@@ -107,7 +107,11 @@ impl AppState {
                     }
                     return Ok(existing.view());
                 }
-                if self.opening_profiles.lock().or_recover().insert(profile_id) {
+                let reserved = {
+                    let _gate = self.cache_gate.read().or_recover();
+                    self.opening_profiles.lock().or_recover().insert(profile_id)
+                };
+                if reserved {
                     break OpeningGuard {
                         set: &self.opening_profiles,
                         id: profile_id,

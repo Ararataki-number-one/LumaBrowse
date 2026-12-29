@@ -172,6 +172,12 @@ fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
 }
 
 fn snapshot_process_children() -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
+    snapshot_children_matching(|_| true)
+}
+
+fn snapshot_children_matching(
+    include: impl Fn(&PROCESSENTRY32W) -> bool,
+) -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
     let mut existing = HashSet::with_capacity(256);
     let mut children: HashMap<u32, Vec<u32>> = HashMap::with_capacity(128);
     // SAFETY: The bindings reject INVALID_HANDLE_VALUE. OwnedHandle closes the snapshot on every path.
@@ -188,7 +194,7 @@ fn snapshot_process_children() -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
             loop {
                 let pid = entry.th32ProcessID;
                 let ppid = entry.th32ParentProcessID;
-                if pid != 0 {
+                if pid != 0 && include(&entry) {
                     existing.insert(pid);
                     if ppid != 0 && ppid != pid {
                         children.entry(ppid).or_default().push(pid);
@@ -412,34 +418,19 @@ pub fn pid_in_process_tree(root_pid: u32, target_pid: u32) -> bool {
     collect_tree_pids(root_pid, &existing, &children, &no_stops).contains(&target_pid)
 }
 
-/// Immediately hints Windows to reclaim stale working-set pages across all target browser
-/// process trees (and optionally the LumaBrowse Manager WebView2 tree) without closing any tabs.
-pub fn trim_process_trees(profile_roots: &[(u32, u32)], include_manager: bool) -> usize {
-    let (existing, children) = snapshot_process_children();
-    let browser_roots: HashSet<u32> = profile_roots
-        .iter()
-        .map(|&(_, pid)| pid)
-        .filter(|&p| p != 0)
-        .collect();
-    let mut target_pids = HashSet::with_capacity(existing.len().min(16 + profile_roots.len() * 8));
-    if include_manager {
-        for pid in collect_tree_pids(std::process::id(), &existing, &children, &browser_roots) {
-            target_pids.insert(pid);
-        }
-    }
-    let no_stops = HashSet::new();
-    for &(_, root_pid) in profile_roots {
-        for pid in collect_tree_pids(root_pid, &existing, &children, &no_stops) {
-            target_pids.insert(pid);
-        }
-    }
-    let mut trimmed = 0usize;
-    for pid in target_pids {
-        if empty_pid_working_set(pid) {
-            trimmed += 1;
-        }
-    }
-    trimmed
+/// Only the manager and WebView2 descendants may be trimmed. A Chromium
+/// profile is also a child of the manager, including during launch/teardown.
+pub fn trim_manager_working_set() -> usize {
+    let (existing, children) = snapshot_children_matching(|entry| {
+        let name = &entry.szExeFile;
+        let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        entry.th32ProcessID == std::process::id()
+            || String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("msedgewebview2.exe")
+    });
+    collect_tree_pids(std::process::id(), &existing, &children, &HashSet::new())
+        .into_iter()
+        .filter(|&pid| empty_pid_working_set(pid))
+        .count()
 }
 
 #[cfg(test)]

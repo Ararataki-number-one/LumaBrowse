@@ -64,6 +64,7 @@ pub struct AppState {
     pub storage: Mutex<Storage>,
     pub library: RwLock<Library>,
     pub sessions: Mutex<BTreeMap<u32, Arc<LiveBrowser>>>,
+    pub(crate) cache_gate: RwLock<()>,
     pub opening_profiles: Mutex<HashSet<u32>>,
     pub activities: Mutex<Vec<ActivityEntry>>,
     pub unread_activities: AtomicU64,

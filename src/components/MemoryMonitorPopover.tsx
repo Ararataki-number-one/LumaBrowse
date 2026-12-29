@@ -19,6 +19,56 @@ function modeMeta(mode?: LaunchMode): { label: string; variant: 'accent' | 'warn
   return { label: '可见', variant: 'success' };
 }
 
+function CacheCleanup() {
+  const [bytes, setBytes] = useState<number>();
+  const [cleaning, setCleaning] = useState(false);
+  const scanning = React.useRef(false);
+  const generation = React.useRef(0);
+  const mb = (n: number) => (n / 1048576).toFixed(2) + ' MB';
+
+  const scan = async () => {
+    if (scanning.current || cleaning) return;
+    scanning.current = true;
+    const id = generation.current;
+    try {
+      const report = await api.scanBrowserCaches();
+      if (id === generation.current) setBytes(report.totalReclaimableBytes);
+    } catch {
+      if (id === generation.current) setBytes(undefined);
+    } finally {
+      scanning.current = false;
+    }
+  };
+
+  const clean = async () => {
+    generation.current++;
+    setCleaning(true);
+    try {
+      const report = await api.cleanBrowserCaches();
+      setBytes(undefined);
+      toast.success(
+        `已清理 ${report.filesRemoved} 个文件，释放 ${mb(report.reclaimedBytes)}，跳过 ${report.runningSkipped} 个运行窗口`
+      );
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-2" onMouseEnter={scan} onFocus={scan}>
+      <span className="text-[11px] text-ink-muted tabular-nums">
+        {bytes === undefined ? '仅清理已关闭窗口，保留登录数据' : `可清理 ${mb(bytes)} · 保留登录数据`}
+      </span>
+      <Button size="xs" variant="outline" loading={cleaning} onClick={clean} data-testid="memory-clean-cache-btn">
+        <Trash2 className="h-3 w-3" />
+        清理过期缓存
+      </Button>
+    </div>
+  );
+}
+
 export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDismiss }) => {
   const snapshot = useTelemetryStore((s) => s.memorySnapshot);
   const setMemorySnapshot = useTelemetryStore((s) => s.setMemorySnapshot);
@@ -109,7 +159,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
           </div>
         </div>
         <div className="flex items-center gap-1.5">
-          <Tooltip content="不关标签、不掉登录：强制 V8/Blink 深度垃圾回收 + Win32 工作集瘦身 + 后台 EcoQoS">
+          <Tooltip content="保留主标签，冻结后台标签并回收 V8 与 Blink 内存">
             <Button
               size="xs"
               variant="outline"
@@ -293,6 +343,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             </div>
           )}
         </div>
+        <CacheCleanup />
       </div>
 
       {/* Per-Profile Process-Tree Breakdown */}

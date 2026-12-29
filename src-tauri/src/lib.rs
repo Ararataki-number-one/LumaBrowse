@@ -69,7 +69,7 @@ pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
             .name("mgr-bg-trim".into())
             .spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(600));
-                let _ = browser::memory::trim_process_trees(&[], true);
+                let _ = browser::memory::trim_manager_working_set();
             });
     }
 }
@@ -585,6 +585,9 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::profiles::open_profile,
             commands::profiles::switch_profile_mode,
             commands::profiles::get_memory_telemetry,
+            commands::profiles::freeze_profile_background_tabs,
+            commands::system::scan_browser_caches,
+            commands::system::clean_browser_caches,
             commands::profiles::start_profile_screencast,
             commands::profiles::stop_profile_screencast,
             commands::profiles::send_screencast_input,

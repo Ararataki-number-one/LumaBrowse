@@ -101,7 +101,9 @@ export default defineConfig({
             if (norm.includes('/src/components/AppShell')) return 'app-core';
             if (
               norm.includes('/src/pages/WindowsPage') ||
-              (norm.includes('/src/pages/windows/') && !norm.endsWith('/Dialogs.tsx'))
+              (norm.includes('/src/pages/windows/') &&
+                !norm.includes('/windows/paged/') &&
+                !norm.endsWith('/Dialogs.tsx'))
             ) {
               return 'page-windows';
             }

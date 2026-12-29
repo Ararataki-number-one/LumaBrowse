@@ -19,22 +19,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-pub const SAFE_CACHE_REL_DIRS: &[&str] = &[
-    "Default/Cache",
-    "Default/Code Cache",
-    "Default/GPUCache",
-    "Default/DawnGraphiteCache",
-    "Default/DawnWebGPUCache",
-    "Default/Service Worker/CacheStorage",
-    "Default/Service Worker/ScriptCache",
-    "GrShaderCache",
-    "GraphiteDawnCache",
-    "ShaderCache",
-    "DawnCache",
-    "Crashpad",
-    "BrowserMetrics",
-    "cache2",
-];
+use crate::browser::cache_cleaner::{CacheCleanReport, CacheScanReport, visit_cache};
+
+#[tauri::command]
+pub async fn scan_browser_caches(
+    state: State<'_, Arc<AppState>>,
+) -> Result<CacheScanReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.scan_browser_caches())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn clean_browser_caches(
+    state: State<'_, Arc<AppState>>,
+    profile_id: Option<u32>,
+) -> Result<CacheCleanReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.clean_browser_caches(profile_id).map_err(err))
+        .await
+        .map_err(err)?
+}
 
 pub use crate::core::integrity::{IntegrityHealthReport, IntegrityIssue};
 use crate::core::integrity::{dir_size_bytes, inspect_library_integrity};
@@ -665,40 +671,37 @@ pub async fn clear_profile_data(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        if state.running_ids().contains(&profile_id) {
-            return Err("请先关闭该窗口再清理本地数据".into());
-        }
-        let dir = state.data_dir.join("sessions").join(profile_id.to_string());
-        if !dir.exists() {
-            return Ok(());
-        }
-        if clear_all {
-            if let Ok(cfg) = state
-                .library
-                .read()
-                .or_recover()
-                .get(profile_id)
-                .map(|p| p.config.clone())
-            {
-                let _ = crate::browser::snapshots::create_snapshot(
-                    &state.data_dir,
-                    profile_id,
-                    "彻底清理前自动保护",
-                    &cfg,
-                    Vec::new(),
-                    cfg.pages.clone(),
-                );
+        state.with_cache_access(|busy| {
+            if busy.contains(&profile_id) {
+                return Err("请先关闭该窗口再清理本地数据".into());
             }
-            fs::remove_dir_all(&dir).map_err(err)?;
-        } else {
-            for cache_sub in SAFE_CACHE_REL_DIRS {
-                let p = dir.join(cache_sub);
-                if p.exists() {
-                    let _ = fs::remove_dir_all(p);
+            let dir = state.data_dir.join("sessions").join(profile_id.to_string());
+            if !dir.exists() {
+                return Ok(());
+            }
+            if clear_all {
+                if let Ok(cfg) = state
+                    .library
+                    .read()
+                    .or_recover()
+                    .get(profile_id)
+                    .map(|p| p.config.clone())
+                {
+                    let _ = crate::browser::snapshots::create_snapshot(
+                        &state.data_dir,
+                        profile_id,
+                        "彻底清理前自动保护",
+                        &cfg,
+                        Vec::new(),
+                        cfg.pages.clone(),
+                    );
                 }
+                fs::remove_dir_all(&dir).map_err(err)?;
+            } else {
+                visit_cache(&state.data_dir, profile_id, true);
             }
-        }
-        Ok(())
+            Ok(())
+        })
     })
     .await
     .map_err(err)?
@@ -753,13 +756,7 @@ pub fn analyze_storage_at_with_extra_kernels(
                 continue;
             };
             let total_bytes = dir_size_bytes(&path);
-            let mut cache_bytes = 0u64;
-            for rel in SAFE_CACHE_REL_DIRS {
-                let sub = path.join(rel);
-                if sub.exists() {
-                    cache_bytes = cache_bytes.saturating_add(dir_size_bytes(&sub));
-                }
-            }
+            let (_, cache_bytes) = visit_cache(data_dir, pid, false);
             let cache_bytes = cache_bytes.min(total_bytes);
             let state_bytes = total_bytes.saturating_sub(cache_bytes);
             let is_running = running_ids.contains(&pid);
@@ -848,21 +845,8 @@ pub fn prune_caches_at(
             skipped_running += 1;
             continue;
         }
-        let session_dir = sessions_root.join(pid.to_string());
-        if !session_dir.is_dir() {
-            continue;
-        }
-        let mut freed_this = 0u64;
-        for rel in SAFE_CACHE_REL_DIRS {
-            let sub = session_dir.join(rel);
-            if sub.exists() {
-                let sz = dir_size_bytes(&sub);
-                if fs::remove_dir_all(&sub).is_ok() {
-                    freed_this = freed_this.saturating_add(sz);
-                }
-            }
-        }
-        if freed_this > 0 {
+        let (files, freed_this) = visit_cache(data_dir, pid, true);
+        if files > 0 {
             cleaned_profiles += 1;
             freed_bytes = freed_bytes.saturating_add(freed_this);
         }
@@ -939,10 +923,9 @@ pub async fn prune_profile_caches(
     state: State<'_, Arc<AppState>>,
     ids: Option<Vec<u32>>,
 ) -> Result<PruneCachesReport, String> {
-    let data_dir = state.data_dir.clone();
-    let running_ids = state.running_ids();
+    let st = state.inner().clone();
     let report = tokio::task::spawn_blocking(move || {
-        prune_caches_at(&data_dir, ids.as_deref(), &running_ids)
+        st.with_cache_access(|busy| prune_caches_at(&st.data_dir, ids.as_deref(), busy))
     })
     .await
     .map_err(|e| format!("清理浏览器缓存失败：{e}"))?;
@@ -1234,7 +1217,7 @@ mod tests {
 
         // Profile 1 (stopped): has login state + large cache
         let p1 = dir.join("sessions").join("1");
-        fs::create_dir_all(p1.join("Default").join("Cache")).unwrap();
+        fs::create_dir_all(p1.join("Default").join("Cache").join("Cache_Data")).unwrap();
         fs::create_dir_all(p1.join("Default").join("Code Cache")).unwrap();
         fs::create_dir_all(p1.join("Default").join("Local Storage").join("leveldb")).unwrap();
         fs::create_dir_all(p1.join("GrShaderCache")).unwrap();
@@ -1254,7 +1237,10 @@ mod tests {
         fs::write(p1.join("Default").join("Bookmarks"), b"{\"roots\":{}}").unwrap();
         fs::write(p1.join("Default").join("Preferences"), b"{\"ok\":true}").unwrap();
         fs::write(
-            p1.join("Default").join("Cache").join("f_001"),
+            p1.join("Default")
+                .join("Cache")
+                .join("Cache_Data")
+                .join("f_001"),
             vec![0xAA; 128 * 1024],
         )
         .unwrap();
@@ -1271,9 +1257,12 @@ mod tests {
 
         // Profile 2 (running): must be skipped completely
         let p2 = dir.join("sessions").join("2");
-        fs::create_dir_all(p2.join("Default").join("Cache")).unwrap();
+        fs::create_dir_all(p2.join("Default").join("Cache").join("Cache_Data")).unwrap();
         fs::write(
-            p2.join("Default").join("Cache").join("live.bin"),
+            p2.join("Default")
+                .join("Cache")
+                .join("Cache_Data")
+                .join("live.bin"),
             vec![0xDD; 50 * 1024],
         )
         .unwrap();
@@ -1306,10 +1295,16 @@ mod tests {
         );
         assert!(p1.join("Default").join("Bookmarks").is_file());
         assert!(p1.join("Default").join("Preferences").is_file());
-        assert!(!p1.join("Default").join("Cache").exists());
+        assert!(!p1.join("Default").join("Cache").join("Cache_Data").exists());
         assert!(!p1.join("Default").join("Code Cache").exists());
         assert!(!p1.join("GrShaderCache").exists());
-        assert!(p2.join("Default").join("Cache").join("live.bin").is_file());
+        assert!(
+            p2.join("Default")
+                .join("Cache")
+                .join("Cache_Data")
+                .join("live.bin")
+                .is_file()
+        );
 
         let after = analyze_storage_at(&dir, &meta, &running);
         assert_eq!(after.prunable_cache_bytes, 0);

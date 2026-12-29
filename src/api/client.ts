@@ -54,6 +54,9 @@ import type {
   MediaDownloadInput,
   MediaEngineStatus,
   MemoryTelemetrySnapshot,
+  FreezeTabsReport,
+  CacheScanReport,
+  CacheCleanReport,
   MigrationReport,
   NetworkLogEntry,
   NetworkRulesConfig,
@@ -304,6 +307,11 @@ export const api = {
     }),
   switchProfileMode: (id: number, mode: LaunchMode) =>
     tauriInvoke<RunningSessionView>('switch_profile_mode', { id, mode }),
+  freezeProfileBackgroundTabs: (profileId: number, keepTargetId?: string) =>
+    tauriInvoke<FreezeTabsReport>('freeze_profile_background_tabs', { profileId, keepTargetId }),
+  scanBrowserCaches: () => tauriInvoke<CacheScanReport>('scan_browser_caches'),
+  cleanBrowserCaches: (profileId?: number) =>
+    tauriInvoke<CacheCleanReport>('clean_browser_caches', { profileId }),
   getMemoryTelemetry: () => tauriInvoke<MemoryTelemetrySnapshot>('get_memory_telemetry'),
   getAiActivityOverview: () => tauriInvoke<AiProfileSummary[]>('get_ai_activity_overview'),
   getProfileAiTimeline: (profileId: number) =>

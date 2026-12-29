@@ -179,6 +179,8 @@ impl AppState {
 
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
         self.screencasts.stop(profile_id);
+        // Session removal precedes Chromium exit. Keep maintenance out of that gap.
+        let closing = self.cache_gate.read().or_recover();
         let session = {
             let mut sessions = self.sessions.lock().or_recover();
             self.ai_activity.clear_profile(profile_id);
@@ -202,6 +204,7 @@ impl AppState {
         }
         win32_layout::close_process_windows(session.pid);
         win32_layout::wait_or_terminate_pid(session.pid, 2500);
+        drop(closing);
         if let Some(ref b) = session.bridge {
             b.shutdown();
         }

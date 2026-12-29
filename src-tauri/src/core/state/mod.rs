@@ -193,6 +193,7 @@ impl AppState {
             storage: Mutex::new(storage),
             library: RwLock::new(library),
             sessions: Mutex::new(BTreeMap::new()),
+            cache_gate: Default::default(),
             opening_profiles: Mutex::new(HashSet::new()),
             activities: Mutex::new(boot_activities),
             unread_activities: AtomicU64::new(unread_init),

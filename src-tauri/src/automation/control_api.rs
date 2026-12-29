@@ -156,6 +156,14 @@ pub enum ApiAction {
     HibernateAll {
         reason: String,
     },
+    ScanCaches,
+    CleanCaches {
+        profile_id: Option<u32>,
+    },
+    FreezeInactiveTabs {
+        id: u32,
+        keep_target_id: Option<String>,
+    },
     OptimizeMemory {
         profile_id: Option<u32>,
         include_manager: bool,
@@ -567,6 +575,18 @@ struct OptimizeMemBody {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FreezeBody {
+    keep_target_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CleanBody {
+    profile_id: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct HibernateBody {
     #[serde(default)]
@@ -623,12 +643,18 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
         ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
             Ok(MemoryTelemetry)
         }
-        ("POST", "/api/v1/telemetry/memory/optimize") => {
-            let parsed: OptimizeMemBody = if body.is_empty() {
-                OptimizeMemBody::default()
-            } else {
-                serde_json::from_slice(body).map_err(|_| 400u16)?
-            };
+        ("GET", "/api/v1/maintenance/cache-scan") => Ok(ScanCaches),
+        ("POST", "/api/v1/maintenance/cache-clean") => {
+            let args: CleanBody = page_options(body)?;
+            if args.profile_id == Some(0) {
+                return Err(400);
+            }
+            Ok(CleanCaches {
+                profile_id: args.profile_id,
+            })
+        }
+        ("POST", "/api/v1/memory/optimize" | "/api/v1/telemetry/memory/optimize") => {
+            let parsed: OptimizeMemBody = page_options(body)?;
             Ok(OptimizeMemory {
                 profile_id: parsed.profile_id.filter(|&id| id > 0),
                 include_manager: parsed.include_manager.unwrap_or(true),
@@ -694,6 +720,13 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                 .filter(|&id| id > 0 && !number.starts_with('+'))
                 .ok_or(400u16)?;
             match (method, op) {
+                ("POST", "tabs/freeze-inactive") => {
+                    let args: FreezeBody = page_options(body)?;
+                    Ok(FreezeInactiveTabs {
+                        id,
+                        keep_target_id: args.keep_target_id,
+                    })
+                }
                 ("POST", "open") => {
                     let parsed = if body.is_empty() {
                         OpenBody::default()
@@ -834,6 +867,49 @@ mod tests {
             head.split_whitespace().nth(1).unwrap().parse().unwrap(),
             serde_json::from_str(data).unwrap(),
         )
+    }
+
+    #[test]
+    fn maintenance_routes_keep_the_requested_scope() {
+        use ApiAction::*;
+        let cache = "/api/v1/maintenance/cache-clean";
+        let freeze = "/api/v1/profiles/42/tabs/freeze-inactive";
+        assert!(matches!(
+            route("POST", cache, br#"{"profileId":7}"#),
+            Ok(CleanCaches {
+                profile_id: Some(7)
+            })
+        ));
+        for bad in [
+            br#"{"id":7}"#.as_slice(),
+            br#"{"profileId":0}"#,
+            br#"{"profileId":"7"}"#,
+        ] {
+            assert!(matches!(route("POST", cache, bad), Err(400)));
+        }
+        assert!(matches!(route("GET", cache, b""), Err(404)));
+        assert!(
+            matches!(route("POST",freeze,br#"{"keepTargetId":"primary"}"#), Ok(FreezeInactiveTabs {id:42,keep_target_id:Some(id)}) if id=="primary")
+        );
+        assert!(matches!(
+            route("POST", freeze, b""),
+            Ok(FreezeInactiveTabs {
+                id: 42,
+                keep_target_id: None
+            })
+        ));
+        for path in [
+            "/api/v1/memory/optimize",
+            "/api/v1/telemetry/memory/optimize",
+        ] {
+            assert!(matches!(
+                route("POST", path, br#"{"profileId":42,"includeManager":false}"#),
+                Ok(OptimizeMemory {
+                    profile_id: Some(42),
+                    include_manager: false
+                })
+            ));
+        }
     }
 
     #[test]

@@ -1,6 +1,9 @@
 use super::AppState;
 use crate::browser::engines::LaunchMode;
-use crate::browser::{cdp, memory};
+use crate::browser::{
+    cache_cleaner::{self, CacheCleanReport, CacheScanReport},
+    cdp, memory,
+};
 use crate::core::RecoverLock;
 use crate::core::vault::Result;
 use std::thread;
@@ -8,11 +11,70 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 impl AppState {
-    /// Live zero-loss RAM optimization:
-    /// 1) Sends CDP `Memory.forciblyPurgeJavaScriptMemory` + `HeapProfiler.collectGarbage` to
-    ///    reclaim V8/Blink/PartitionAlloc/image caches without closing tabs or losing logins.
-    /// 2) Hints Windows `K32EmptyWorkingSet` across browser (and optionally Manager WebView2) trees.
-    /// 3) Applies EcoQoS only to headless browsers in ultra mode.
+    // Freeze launch registration and shutdown across the running-id snapshot + I/O,
+    // without blocking library, telemetry or session readers during the disk walk.
+    pub(crate) fn with_cache_access<T>(
+        &self,
+        task: impl FnOnce(&std::collections::HashSet<u32>) -> T,
+    ) -> T {
+        let _gate = self.cache_gate.write().or_recover();
+        let mut busy = self.opening_profiles.lock().or_recover().clone();
+        busy.extend(self.running_ids());
+        task(&busy)
+    }
+
+    fn cache_profiles(&self) -> Vec<(u32, String)> {
+        self.library
+            .read()
+            .or_recover()
+            .profiles
+            .iter()
+            .map(|p| (p.id, p.config.name.clone()))
+            .collect()
+    }
+
+    pub fn scan_browser_caches(&self) -> CacheScanReport {
+        let profiles = self.cache_profiles();
+        self.with_cache_access(|busy| {
+            cache_cleaner::scan_profiles_cache(&self.data_dir, &profiles, busy)
+        })
+    }
+
+    pub fn clean_browser_caches(&self, profile_id: Option<u32>) -> Result<CacheCleanReport> {
+        let profiles = self.cache_profiles();
+        self.with_cache_access(|busy| {
+            cache_cleaner::clean_profiles_cache(&self.data_dir, &profiles, busy, profile_id)
+        })
+    }
+
+    pub fn freeze_inactive_profile_tabs(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        keep_target_id: Option<&str>,
+    ) -> Result<cdp::FreezeTabsReport> {
+        let port = self
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .and_then(|session| session.cdp_port)
+            .ok_or("窗口未运行或不支持 Chromium CDP")?;
+        let mut report = cdp::freeze_inactive_tabs(port, keep_target_id)?;
+        report.profile_id = profile_id;
+        self.log_activity(
+            app,
+            "info",
+            format!(
+                "窗口 #{profile_id} 已冻结 {} 个后台标签",
+                report.frozen_count
+            ),
+            format!("保留或跳过 {} 个标签", report.skipped_count),
+        );
+        Ok(report)
+    }
+
+    /// Chromium handles its own working set. Only trim the optional manager WebView tree.
     pub fn optimize_browser_memory(
         &self,
         app: Option<&AppHandle>,
@@ -41,7 +103,6 @@ impl AppState {
                 })
                 .collect()
         };
-        let roots: Vec<(u32, u32)> = targets.iter().map(|&(id, pid, _, _)| (id, pid)).collect();
         let all_roots: Vec<(u32, u32)> = self
             .sessions
             .lock()
@@ -68,12 +129,27 @@ impl AppState {
         let cdp_purged_targets: usize = thread::scope(|scope| {
             let mut handles = Vec::with_capacity(cdp_ports.len());
             for port in cdp_ports {
-                handles.push(scope.spawn(move || cdp::purge_browser_memory(port).unwrap_or(0)));
+                handles.push(scope.spawn(move || {
+                    let Ok(report) = cdp::freeze_inactive_tabs(port, None) else {
+                        return 0;
+                    };
+                    // Preserve single-tab GC and never purge the primary page of a multi-tab session.
+                    let keep = if report.total_tabs > 1 {
+                        report.kept_target_id.as_deref()
+                    } else {
+                        None
+                    };
+                    cdp::purge_browser_memory(port, keep).unwrap_or(0)
+                }));
             }
             handles.into_iter().filter_map(|h| h.join().ok()).sum()
         });
 
-        let trimmed_processes = memory::trim_process_trees(&roots, include_manager);
+        let trimmed_processes = if include_manager {
+            memory::trim_manager_working_set()
+        } else {
+            0
+        };
 
         let mut eco_qos_processes = 0usize;
         if perf_mode == "ultra" {

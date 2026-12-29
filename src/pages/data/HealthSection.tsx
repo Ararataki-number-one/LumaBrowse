@@ -235,8 +235,7 @@ export function HealthSection({ model }: { model: DataPageModel }) {
                   )}
                 </div>
                 <p className="m-0 mt-1 text-[12px] text-ink-muted">
-                  仅清除已关闭窗口的 Cache / Code Cache / GPUCache / ShaderCache / Crashpad，100% 保留
-                  Cookies、LocalStorage、书签与登录态。
+                  只清理已关闭窗口的网页缓存、代码缓存和崩溃报告等，保留 Cookie、登录数据、书签、GPUCache 和 ShaderCache。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">

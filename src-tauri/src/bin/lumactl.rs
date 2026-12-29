@@ -520,8 +520,26 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 false,
             ),
             json!({
+                "name": "freeze_inactive_tabs",
+                "description": "通过 Chromium 冻结后台标签，保留指定或首个普通标签",
+                "inputSchema": { "type":"object", "properties": {
+                    "id":{"type":"integer","minimum":1,"maximum":u32::MAX},
+                    "keepTargetId":{"type":"string"}
+                }, "required":["id"], "additionalProperties":false },
+                "annotations":{"readOnlyHint":false,"openWorldHint":false}
+            }),
+            tool_schema("scan_browser_caches","统计已停止窗口可清理的缓存",false,false,true),
+            json!({
+                "name":"clean_browser_caches",
+                "description":"按白名单清理已停止窗口的磁盘缓存，可指定窗口，保留登录数据和 GPU 着色器",
+                "inputSchema":{"type":"object","properties":{
+                    "profileId":{"type":"integer","minimum":1,"maximum":u32::MAX}
+                },"additionalProperties":false},
+                "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}
+            }),
+            json!({
                 "name": "optimize_browser_memory",
-                "description": "活体一键内存瘦身（不关标签、不掉登录）：CDP V8/Blink 深度 GC + Win32 工作集回收 + 后台 EcoQoS 调度",
+                "description": "活体一键内存瘦身（不关标签、不掉登录）：冻结后台标签 + V8/Blink 深度 GC + 管理器工作集回收 + 后台 EcoQoS 调度",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -602,6 +620,27 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                 &json!({"reason": "mcp-all"}).to_string(),
             )
         }),
+        "freeze_inactive_tabs" => {
+            let id = id_val().ok_or("Invalid profile id")?;
+            Control::load(dir).and_then(|api| {
+                api.request(
+                    "POST",
+                    &format!("profiles/{id}/tabs/freeze-inactive"),
+                    &json!({"keepTargetId":args["keepTargetId"]}).to_string(),
+                )
+            })
+        }
+        "scan_browser_caches" => {
+            Control::load(dir).and_then(|api| api.request("GET", "maintenance/cache-scan", ""))
+        }
+        "clean_browser_caches" => {
+            let body = if args.is_null() {
+                String::new()
+            } else {
+                args.to_string()
+            };
+            Control::load(dir).and_then(|api| api.request("POST", "maintenance/cache-clean", &body))
+        }
         "optimize_browser_memory" => Control::load(dir)
             .and_then(|api| api.request("POST", "telemetry/memory/optimize", &args.to_string())),
         "open_profile"
@@ -817,6 +856,38 @@ fn main() {
         "profiles" | "windows" | "projects" | "status" | "summary" => query_snapshot(&dir, &mode),
         "tabs" => Control::load(&dir).and_then(|c| c.request("GET", "tabs", "")),
         "memory" => Control::load(&dir).and_then(|c| c.request("GET", "telemetry/memory", "")),
+        "freeze-inactive-tabs" | "freeze_inactive_tabs" => {
+            let id = rest
+                .first()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            Control::load(&dir).and_then(|api| {
+                api.request(
+                    "POST",
+                    &format!("profiles/{id}/tabs/freeze-inactive"),
+                    &json!({"keepTargetId":rest.get(1)}).to_string(),
+                )
+            })
+        }
+        "cache-scan" => {
+            Control::load(&dir).and_then(|api| api.request("GET", "maintenance/cache-scan", ""))
+        }
+        "cache-clean" => {
+            let id = rest.first().map(|v| {
+                v.parse::<u32>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .unwrap_or_else(|| usage())
+            });
+            Control::load(&dir).and_then(|api| {
+                api.request(
+                    "POST",
+                    "maintenance/cache-clean",
+                    &json!({"profileId":id}).to_string(),
+                )
+            })
+        }
         "memory-optimize" => {
             Control::load(&dir).and_then(|c| c.request("POST", "telemetry/memory/optimize", ""))
         }
@@ -1118,7 +1189,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | ai-activity [id] | page-snapshot <id> [sel] [maxElements] [maxChars] [targetId] | page-wait-idle <id> [quietMs] [timeoutMs] [targetId] | page-diagnostics <id> | page-recover <id> [url] [targetId] | page-click <id> (<sel>|--ref <ref>) | page-type <id> (<sel>|--ref <ref>) <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | freeze-inactive-tabs <id> [keepTargetId] | cache-scan | cache-clean [id] | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | ai-activity [id] | page-snapshot <id> [sel] [maxElements] [maxChars] [targetId] | page-wait-idle <id> [quietMs] [timeoutMs] [targetId] | page-diagnostics <id> | page-recover <id> [url] [targetId] | page-click <id> (<sel>|--ref <ref>) | page-type <id> (<sel>|--ref <ref>) <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

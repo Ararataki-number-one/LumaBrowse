@@ -1,4 +1,5 @@
 pub mod ai_activity;
+pub mod cache_cleaner;
 pub mod cdp;
 pub mod cookies;
 pub mod dashboard;

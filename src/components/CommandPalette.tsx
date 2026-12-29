@@ -433,7 +433,7 @@ export const CommandPalette: React.FC = () => {
       id: 'act-optimize-memory',
       group: '快捷动作',
       title: '一键活体内存瘦身（不关网页秒降内存）',
-      subtitle: '强制 V8/Blink 深度垃圾回收 + Win32 工作集瘦身 + 后台 EcoQoS 提流畅，不掉登录',
+      subtitle: '保留主标签，冻结后台标签并回收 V8 与 Blink 内存',
       badge: '降内存',
       badgeVariant: 'success',
       icon: <Zap size={14} className="text-accent" />,

@@ -686,6 +686,23 @@ pub async fn switch_profile_mode(
 }
 
 #[tauri::command]
+pub async fn freeze_profile_background_tabs(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    keep_target_id: Option<String>,
+) -> Result<cdp::FreezeTabsReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .freeze_inactive_profile_tabs(Some(&app), profile_id, keep_target_id.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
 pub async fn get_memory_telemetry(
     state: State<'_, Arc<AppState>>,
 ) -> Result<MemoryTelemetrySnapshot, String> {

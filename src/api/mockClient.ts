@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '4.3.0',
+  version: '4.4.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -283,7 +283,7 @@ const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v4.3.0 预览模式已就绪',
+      message: 'lulu浏览器 v4.4.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],
@@ -393,6 +393,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       else previewLocks.delete(id);
       return previewActivity(id) as T;
     }
+    case 'scan_browser_caches':
+      return { totalReclaimableBytes: 0, totalFiles: 0, runningSkipped: 0, profiles: [] } as T;
+    case 'clean_browser_caches':
+      return { profilesScanned: 0, profilesCleaned: 0, runningSkipped: 0, filesRemoved: 0, reclaimedBytes: 0 } as T;
+    case 'freeze_profile_background_tabs':
+      return { profileId: args?.profileId, totalTabs: 0, keptTargetId: null, frozenCount: 0, skippedCount: 0 } as T;
     case 'get_memory_telemetry':
       return {
         sampledAt: Math.floor(Date.now() / 1000),
@@ -720,7 +726,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '4.3.0',
+        currentVersion: '4.4.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

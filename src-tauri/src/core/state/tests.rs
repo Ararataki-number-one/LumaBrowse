@@ -226,6 +226,41 @@ async fn preference_burst_commits_once_and_reopens() -> Result<()> {
 }
 
 #[test]
+fn cache_maintenance_excludes_launching_and_live_sessions() -> Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.clone(), root.clone())?;
+    let id = state
+        .library
+        .read()
+        .or_recover()
+        .profiles
+        .first()
+        .ok_or("seed profile")?
+        .id;
+    let dir = root
+        .join("sessions")
+        .join(id.to_string())
+        .join("Default/Code Cache");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("test"), b"test")?;
+    state.opening_profiles.lock().or_recover().insert(id);
+    assert_eq!(state.scan_browser_caches().running_skipped, 1);
+    assert_eq!(state.clean_browser_caches(None)?.files_removed, 0);
+    state
+        .sessions
+        .lock()
+        .or_recover()
+        .insert(id, browser(id, 0));
+    state.opening_profiles.lock().or_recover().remove(&id);
+    assert_eq!(state.clean_browser_caches(Some(id))?.running_skipped, 1);
+    state.sessions.lock().or_recover().remove(&id);
+    assert_eq!(state.clean_browser_caches(Some(id))?.reclaimed_bytes, 4);
+    drop(state);
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
 fn external_takeover_blocks_single_and_multi_profile_mutations_only() -> Result<()> {
     use crate::automation::control_api::ApiAction::*;
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -240,6 +275,18 @@ fn external_takeover_blocks_single_and_multi_profile_mutations_only() -> Result<
     };
     for mutation in [
         click(),
+        FreezeInactiveTabs {
+            id: 1,
+            keep_target_id: None,
+        },
+        OptimizeMemory {
+            profile_id: Some(1),
+            include_manager: false,
+        },
+        OptimizeMemory {
+            profile_id: None,
+            include_manager: false,
+        },
         PageType {
             id: 1,
             args: Default::default(),
