@@ -8,7 +8,9 @@ use std::path::Path;
 use std::process::Child;
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, STILL_ACTIVE, WPARAM},
+        Foundation::{
+            CloseHandle, HANDLE, HWND, LPARAM, RECT, STILL_ACTIVE, WAIT_OBJECT_0, WPARAM,
+        },
         Graphics::{
             Dwm::{
                 DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK,
@@ -20,7 +22,7 @@ use windows::{
         },
         System::Threading::{
             CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-            GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
+            GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_INFORMATION,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
             STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
         },
@@ -686,10 +688,8 @@ impl BrowserProcess {
         match self {
             Self::Std(c) => c.kill(),
             Self::Win32 { handle, .. } => {
-                unsafe {
-                    let _ = TerminateProcess(HANDLE(*handle as _), 1);
-                }
-                Ok(())
+                // SAFETY: the owned process handle is valid until Drop.
+                unsafe { TerminateProcess(HANDLE(*handle as _), 1) }.map_err(std::io::Error::other)
             }
         }
     }
@@ -698,10 +698,12 @@ impl BrowserProcess {
         match self {
             Self::Std(c) => c.wait().map(|_| ()),
             Self::Win32 { handle, .. } => {
-                unsafe {
-                    let _ = WaitForSingleObject(HANDLE(*handle as _), 5000);
+                // SAFETY: the mutable borrow keeps this process handle open until signalled.
+                if unsafe { WaitForSingleObject(HANDLE(*handle as _), INFINITE) } == WAIT_OBJECT_0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
                 }
-                Ok(())
             }
         }
     }

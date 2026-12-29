@@ -18,43 +18,9 @@ import { Guide } from './PhaseFive';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { Button, Badge, toast } from '../components/ui';
-type Account = {
-  providerRetryUntilMs?: number;
-  modelFilter: string;
-  todayRequests: number;
-  todayTokens: number;
-  avgLatencyMs: number;
-  id: string;
-  name: string;
-  provider: string;
-  mode: string;
-  maskedKey: string;
-  profileId: number;
-  status: 'ready' | 'low' | 'cooldown' | 'error' | 'exhausted';
-  remainingPercent: number | null;
-  balanceText: string;
-  cooldownUntilMs: number;
-  resetAtMs: number;
-  priority: number;
-  enabled: boolean;
-  lastCheckedMs: number;
-  lastError: string;
-  group: string;
-  lowThresholdPercent: number;
-  windowSec: number;
-  running: boolean;
-};
-export type RadarView = {
-  todayRequests: number;
-  todayFailovers: number;
-  todayTokens: number;
-  gatewayRunning: boolean;
-  gatewayPort: number;
-  activeAccountId: string;
-  strategy: string;
-  accounts: Account[];
-  recentSwitches: { fromName: string; toName: string; atMs: number; reason: string }[];
-};
+import type { RadarAccount as Account, RadarView } from '../api/types';
+export type { RadarView } from '../api/types';
+
 const platforms: Record<string, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',

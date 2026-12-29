@@ -1,4 +1,10 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+// Linking the real session watcher pulls in comctl32!TaskDialogIndirect via
+// Tauri. The GNU lib test executable needs the same v6 manifest as the app.
+#[cfg(all(test, windows, target_env = "gnu"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+unsafe extern "C" {}
+
 pub mod accounts;
 pub mod automation;
 pub mod browser;
@@ -41,7 +47,7 @@ pub(crate) fn webview_memory(window: &tauri::WebviewWindow, background: bool) {
     // Native iconification is authoritative even if an attached debugger
     // keeps the page lifecycle visible.
     if let Some(state) = window.try_state::<Arc<AppState>>() {
-        state.manager_hidden.store(background, Ordering::Release);
+        state.set_manager_hidden(background);
     }
     let _ = window.emit("manager-background", background);
     let _ = window.with_webview(move |view| {
@@ -303,7 +309,7 @@ pub fn try_run() -> Result<(), StartupError> {
             // Keep Manager WebView2 silky 60/120Hz (full D3D11 hardware compositing on low-power iGPU)
             // while stripping Edge 159's heavy SkiaGraphite / Dawn D3D12 / Vulkan / background bloat.
             // Never pass --disable-gpu here: software rasterizing a HiDPI transparent Mica window causes UI stutter!
-            let lean_webview_args = "--force_low_power_gpu --use-angle=d3d11 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=33554432 --media-cache-size=16777216 --disable-features=SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate";
+            let lean_webview_args = "--force_low_power_gpu --use-angle=d3d11 --renderer-process-limit=1 --disable-background-networking --disable-sync --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=33554432 --media-cache-size=16777216 --disable-features=SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate";
             if bg {
                 let mut extra_args = format!(
                     "{lean_webview_args} --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
@@ -479,6 +485,7 @@ pub fn try_run() -> Result<(), StartupError> {
                     state_for_exit
                         .manager_focused
                         .store(*focused, Ordering::Release);
+                    state_for_exit.wake_browser_workers();
                     let epoch = state_for_exit.focus_epoch.fetch_add(1, Ordering::AcqRel) + 1;
                     if *focused {
                         if let Some(web) = win.get_webview_window("main") {

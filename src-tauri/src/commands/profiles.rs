@@ -101,184 +101,209 @@ pub struct BatchProfileEditPayload {
 }
 
 #[tauri::command]
-pub fn list_profiles(state: State<'_, Arc<AppState>>) -> Vec<ProfileView> {
-    state
-        .library
-        .read()
-        .or_recover()
-        .profiles
-        .iter()
-        .map(|p| p.view())
-        .collect()
+pub async fn list_profiles(state: State<'_, Arc<AppState>>) -> Result<Vec<ProfileView>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .read()
+            .or_recover()
+            .profiles
+            .iter()
+            .map(|p| p.view())
+            .collect()
+    })
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
-pub fn save_profile(
+pub async fn save_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: u32,
     config: ProfileConfig,
     count: usize,
 ) -> Result<Vec<u32>, String> {
-    if id > 0 && state.running_ids().contains(&id) {
-        return Err(
-            "窗口运行中，请关闭后再修改核心指纹或内核配置（备注/标签支持行内实时修改）".into(),
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if id > 0 && state.running_ids().contains(&id) {
+            return Err(
+                "窗口运行中，请关闭后再修改核心指纹或内核配置（备注/标签支持行内实时修改）".into(),
+            );
+        }
+        let ids = state
+            .library
+            .write()
+            .or_recover()
+            .save_profile(id, config, count)
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "save_profile");
+        state.log_activity(
+            Some(&app),
+            "success",
+            if id > 0 {
+                format!("已保存窗口 #{id}")
+            } else {
+                format!("已创建 {} 个浏览器窗口", ids.len())
+            },
+            "",
         );
-    }
-    let ids = state
-        .library
-        .write()
-        .or_recover()
-        .save_profile(id, config, count)
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "save_profile");
-    state.log_activity(
-        Some(&app),
-        "success",
-        if id > 0 {
-            format!("已保存窗口 #{id}")
-        } else {
-            format!("已创建 {} 个浏览器窗口", ids.len())
-        },
-        "",
-    );
-    Ok(ids)
+        Ok(ids)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn inline_update_profile(
+pub async fn inline_update_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     payload: InlineProfileUpdatePayload,
 ) -> Result<ProfileView, String> {
-    let view = {
-        let mut lib = state.library.write().or_recover();
-        let group_to_ensure = payload.group.clone();
-        let p = lib.get_mut(payload.id).map_err(err)?;
-        if let Some(name) = payload.name {
-            p.config.name = label(&name, 40, true).map_err(err)?;
-        }
-        if let Some(note) = payload.note {
-            p.config.note = multiline_note(&note, 400).map_err(err)?;
-        }
-        if let Some(group) = payload.group {
-            let g = label(&group, 30, false).map_err(err)?;
-            p.config.group = if g == "默认项目" {
-                String::new()
-            } else {
-                g
-            };
-        }
-        let mut new_tags_to_register: Vec<String> = Vec::new();
-        if let Some(tags) = payload.tags {
-            let mut clean = Vec::new();
-            for t in tags {
-                let t = label(&t, 16, false).map_err(err)?;
-                if !t.is_empty() && !clean.contains(&t) {
-                    clean.push(t);
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let view = {
+            let mut lib = state.library.write().or_recover();
+            let group_to_ensure = payload.group.clone();
+            let p = lib.get_mut(payload.id).map_err(err)?;
+            if let Some(name) = payload.name {
+                p.config.name = label(&name, 40, true).map_err(err)?;
+            }
+            if let Some(note) = payload.note {
+                p.config.note = multiline_note(&note, 400).map_err(err)?;
+            }
+            if let Some(group) = payload.group {
+                let g = label(&group, 30, false).map_err(err)?;
+                p.config.group = if g == "默认项目" {
+                    String::new()
+                } else {
+                    g
+                };
+            }
+            let mut new_tags_to_register: Vec<String> = Vec::new();
+            if let Some(tags) = payload.tags {
+                let mut clean = Vec::new();
+                for t in tags {
+                    let t = label(&t, 16, false).map_err(err)?;
+                    if !t.is_empty() && !clean.contains(&t) {
+                        clean.push(t);
+                    }
+                }
+                if clean.len() > 8 {
+                    return Err("最多使用 8 个标签".into());
+                }
+                new_tags_to_register = clean.clone();
+                p.config.tags = clean;
+            }
+            if let Some(fav) = payload.favorite {
+                p.favorite = fav;
+            }
+            if let Some(pin) = payload.pinned {
+                p.pinned = pin;
+            }
+            if let Some(c) = payload.color {
+                p.color = c.min(7);
+            }
+            p.bump_sync_revision();
+            let v = p.view();
+            for t in new_tags_to_register {
+                if !lib.prefs.tags.contains_key(&t) {
+                    let color = ((lib.prefs.tags.len() % 6) + 1) as u8;
+                    lib.prefs.tags.insert(t, color);
                 }
             }
-            if clean.len() > 8 {
-                return Err("最多使用 8 个标签".into());
+            if let Some(g) = group_to_ensure {
+                lib.ensure_group(&g);
             }
-            new_tags_to_register = clean.clone();
-            p.config.tags = clean;
-        }
-        if let Some(fav) = payload.favorite {
-            p.favorite = fav;
-        }
-        if let Some(pin) = payload.pinned {
-            p.pinned = pin;
-        }
-        if let Some(c) = payload.color {
-            p.color = c.min(7);
-        }
-        p.bump_sync_revision();
-        let v = p.view();
-        for t in new_tags_to_register {
-            if !lib.prefs.tags.contains_key(&t) {
-                let color = ((lib.prefs.tags.len() % 6) + 1) as u8;
-                lib.prefs.tags.insert(t, color);
-            }
-        }
-        if let Some(g) = group_to_ensure {
-            lib.ensure_group(&g);
-        }
-        v
-    };
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "inline_update");
-    Ok(view)
+            v
+        };
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "inline_update");
+        Ok(view)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn clone_profile(
+pub async fn clone_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: u32,
 ) -> Result<ProfileView, String> {
-    let cloned = state
-        .library
-        .write()
-        .or_recover()
-        .clone_profile(id)
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "clone_profile");
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!("已克隆窗口「{}」", cloned.config.name),
-        "",
-    );
-    Ok(cloned.view())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let cloned = state
+            .library
+            .write()
+            .or_recover()
+            .clone_profile(id)
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "clone_profile");
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("已克隆窗口「{}」", cloned.config.name),
+            "",
+        );
+        Ok(cloned.view())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn batch_clone_profile(
+pub async fn batch_clone_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     payload: BatchCloneProfilePayload,
 ) -> Result<Vec<ProfileView>, String> {
-    let align_major = state
-        .detected_engines()
-        .into_iter()
-        .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
-        .map(|e| e.version);
-    let created = state
-        .library
-        .write()
-        .or_recover()
-        .batch_clone_profile(
-            payload.source_id,
-            payload.count,
-            &payload.name_prefix,
-            payload.start_index,
-            payload.unique_fingerprints,
-            payload.proxy_group.as_deref(),
-            payload.unique_proxy_only,
-            payload.fastest_healthy_only,
-            align_major.as_deref(),
-        )
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "batch_clone_profile");
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!("已批量衍生克隆 {} 个独立隔离窗口", created.len()),
-        format!(
-            "源窗口 #{} · {}",
-            payload.source_id,
-            if payload.unique_fingerprints {
-                "独立 46 项指纹"
-            } else {
-                "保留源指纹"
-            }
-        ),
-    );
-    Ok(created.iter().map(|p| p.view()).collect())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let align_major = state
+            .detected_engines()
+            .into_iter()
+            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+            .map(|e| e.version);
+        let created = state
+            .library
+            .write()
+            .or_recover()
+            .batch_clone_profile(
+                payload.source_id,
+                payload.count,
+                &payload.name_prefix,
+                payload.start_index,
+                payload.unique_fingerprints,
+                payload.proxy_group.as_deref(),
+                payload.unique_proxy_only,
+                payload.fastest_healthy_only,
+                align_major.as_deref(),
+            )
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "batch_clone_profile");
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("已批量衍生克隆 {} 个独立隔离窗口", created.len()),
+            format!(
+                "源窗口 #{} · {}",
+                payload.source_id,
+                if payload.unique_fingerprints {
+                    "独立 46 项指纹"
+                } else {
+                    "保留源指纹"
+                }
+            ),
+        );
+        Ok(created.iter().map(|p| p.view()).collect())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -292,311 +317,356 @@ pub fn list_profile_bookmarks(
 }
 
 #[tauri::command]
-pub fn save_profile_bookmarks(
+pub async fn save_profile_bookmarks(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     items: Vec<BookmarkItem>,
 ) -> Result<Vec<BookmarkItem>, String> {
-    let updated = {
-        let mut lib = state.library.write().or_recover();
-        let p = lib.get_mut(profile_id).map_err(err)?;
-        p.set_bookmarks(items).map_err(err)?;
-        p.bookmarks_list()
-    };
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "save_profile_bookmarks");
-    Ok(updated)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let updated = {
+            let mut lib = state.library.write().or_recover();
+            let p = lib.get_mut(profile_id).map_err(err)?;
+            p.set_bookmarks(items).map_err(err)?;
+            p.bookmarks_list()
+        };
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "save_profile_bookmarks");
+        Ok(updated)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn batch_apply_bookmarks(
+pub async fn batch_apply_bookmarks(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_ids: Vec<u32>,
     items: Vec<BookmarkItem>,
 ) -> Result<usize, String> {
-    if profile_ids.is_empty() || items.is_empty() {
-        return Err("请选择至少一个目标窗口并填写至少一条有效书签".into());
-    }
-    let mut updated_profiles = 0usize;
-    {
-        let mut lib = state.library.write().or_recover();
-        let ids: std::collections::HashSet<_> = profile_ids.iter().copied().collect();
-        for p in &mut lib.profiles {
-            if ids.contains(&p.id) {
-                p.merge_bookmarks(&items).map_err(err)?;
-                updated_profiles += 1;
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if profile_ids.is_empty() || items.is_empty() {
+            return Err("请选择至少一个目标窗口并填写至少一条有效书签".into());
+        }
+        let mut updated_profiles = 0usize;
+        {
+            let mut lib = state.library.write().or_recover();
+            let ids: std::collections::HashSet<_> = profile_ids.iter().copied().collect();
+            for p in &mut lib.profiles {
+                if ids.contains(&p.id) {
+                    p.merge_bookmarks(&items).map_err(err)?;
+                    updated_profiles += 1;
+                }
             }
         }
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "batch_apply_bookmarks");
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!(
-            "已向 {updated_profiles} 个窗口批量下发 {} 条书签",
-            items.len()
-        ),
-        "下次启动 Chromium 自动无损合并至原生书签栏",
-    );
-    Ok(updated_profiles)
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "batch_apply_bookmarks");
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!(
+                "已向 {updated_profiles} 个窗口批量下发 {} 条书签",
+                items.len()
+            ),
+            "下次启动 Chromium 自动无损合并至原生书签栏",
+        );
+        Ok(updated_profiles)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn purge_trashed_profiles(
+pub async fn purge_trashed_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     ids: Option<Vec<u32>>,
 ) -> Result<PurgeTrashReport, String> {
-    let running = state.running_ids();
-    let targets: Vec<u32> = {
-        let lib = state.library.read().or_recover();
-        match ids.filter(|v| !v.is_empty()) {
-            Some(requested) => {
-                for &id in &requested {
-                    if running.contains(&id) {
-                        return Err("请先关闭正在运行的窗口再彻底清理".into());
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let running = state.running_ids();
+        let targets: Vec<u32> = {
+            let lib = state.library.read().or_recover();
+            match ids.filter(|v| !v.is_empty()) {
+                Some(requested) => {
+                    for &id in &requested {
+                        if running.contains(&id) {
+                            return Err("请先关闭正在运行的窗口再彻底清理".into());
+                        }
+                        let p = lib.get(id).map_err(err)?;
+                        if p.trashed == 0 && !p.archived {
+                            return Err("只能彻底清理已移入回收站的窗口".into());
+                        }
                     }
-                    let p = lib.get(id).map_err(err)?;
-                    if p.trashed == 0 && !p.archived {
-                        return Err("只能彻底清理已移入回收站的窗口".into());
-                    }
+                    requested
                 }
-                requested
+                None => lib
+                    .profiles
+                    .iter()
+                    .filter(|p| (p.trashed > 0 || p.archived) && !running.contains(&p.id))
+                    .map(|p| p.id)
+                    .collect(),
             }
-            None => lib
-                .profiles
-                .iter()
-                .filter(|p| (p.trashed > 0 || p.archived) && !running.contains(&p.id))
-                .map(|p| p.id)
-                .collect(),
+        };
+        if targets.is_empty() {
+            return Ok(PurgeTrashReport {
+                purged_count: 0,
+                freed_bytes: 0,
+            });
         }
-    };
-    if targets.is_empty() {
-        return Ok(PurgeTrashReport {
-            purged_count: 0,
-            freed_bytes: 0,
-        });
-    }
 
-    let mut freed_bytes = 0u64;
-    for &id in &targets {
-        let session_dir = state.data_dir.join("sessions").join(id.to_string());
-        freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&session_dir));
-        let _ = std::fs::remove_dir_all(&session_dir);
-        let cookie_file = state.data_dir.join("cookies").join(format!("{id}.json"));
-        freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&cookie_file));
-        let _ = std::fs::remove_file(&cookie_file);
-    }
+        let mut freed_bytes = 0u64;
+        for &id in &targets {
+            let session_dir = state.data_dir.join("sessions").join(id.to_string());
+            freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&session_dir));
+            let _ = std::fs::remove_dir_all(&session_dir);
+            let cookie_file = state.data_dir.join("cookies").join(format!("{id}.json"));
+            freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&cookie_file));
+            let _ = std::fs::remove_file(&cookie_file);
+        }
 
-    state
-        .library
-        .write()
-        .or_recover()
-        .delete_profiles(&targets, true);
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "purge_trashed_profiles");
-    let mb = (freed_bytes as f64) / (1024.0 * 1024.0);
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!("已彻底清理 {} 个回收站窗口", targets.len()),
-        format!("物理释放本地缓存 {:.2} MB", mb),
-    );
-    Ok(PurgeTrashReport {
-        purged_count: targets.len(),
-        freed_bytes,
+        state
+            .library
+            .write()
+            .or_recover()
+            .delete_profiles(&targets, true);
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "purge_trashed_profiles");
+        let mb = (freed_bytes as f64) / (1024.0 * 1024.0);
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("已彻底清理 {} 个回收站窗口", targets.len()),
+            format!("物理释放本地缓存 {:.2} MB", mb),
+        );
+        Ok(PurgeTrashReport {
+            purged_count: targets.len(),
+            freed_bytes,
+        })
     })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn delete_profiles(
+pub async fn delete_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     ids: Vec<u32>,
     permanent: bool,
 ) -> Result<(), String> {
-    let running = state.running_ids();
-    if ids.iter().any(|id| running.contains(id)) {
-        return Err("请先关闭正在运行的窗口再删除".into());
-    }
-    state
-        .library
-        .write()
-        .or_recover()
-        .delete_profiles(&ids, permanent);
-    if permanent {
-        for id in &ids {
-            let dir = state.data_dir.join("sessions").join(id.to_string());
-            let _ = std::fs::remove_dir_all(dir);
-            let cookie_file = state.data_dir.join("cookies").join(format!("{id}.json"));
-            let _ = std::fs::remove_file(cookie_file);
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let running = state.running_ids();
+        if ids.iter().any(|id| running.contains(id)) {
+            return Err("请先关闭正在运行的窗口再删除".into());
         }
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "delete_profiles");
-    Ok(())
+        state
+            .library
+            .write()
+            .or_recover()
+            .delete_profiles(&ids, permanent);
+        if permanent {
+            for id in &ids {
+                let dir = state.data_dir.join("sessions").join(id.to_string());
+                let _ = std::fs::remove_dir_all(dir);
+                let cookie_file = state.data_dir.join("cookies").join(format!("{id}.json"));
+                let _ = std::fs::remove_file(cookie_file);
+            }
+        }
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "delete_profiles");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn restore_profiles(
+pub async fn restore_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     ids: Vec<u32>,
 ) -> Result<(), String> {
-    state.library.write().or_recover().restore_profiles(&ids);
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "restore_profiles");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.library.write().or_recover().restore_profiles(&ids);
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "restore_profiles");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn reorder_profiles(
+pub async fn reorder_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     ordered_ids: Vec<u32>,
 ) -> Result<(), String> {
-    state
-        .library
-        .write()
-        .or_recover()
-        .reorder_profiles(&ordered_ids);
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "reorder_profiles");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .write()
+            .or_recover()
+            .reorder_profiles(&ordered_ids);
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "reorder_profiles");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn batch_edit_profiles(
+pub async fn batch_edit_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     payload: BatchProfileEditPayload,
 ) -> Result<usize, String> {
-    let running = state.running_ids();
-    let fallback_major = state
-        .detected_engines()
-        .into_iter()
-        .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
-        .map(|e| e.version);
-    let mut updated = 0usize;
-    {
-        let mut lib = state.library.write().or_recover();
-        let group_to_ensure = payload.group.clone();
-        let ids: std::collections::HashSet<_> = payload.ids.iter().copied().collect();
-        for p in &mut lib.profiles {
-            let id = p.id;
-            if !ids.contains(&id) {
-                continue;
-            }
-            if p.archived {
-                continue;
-            }
-            if let Some(ref g) = payload.group {
-                let g = label(g, 30, false).map_err(err)?;
-                p.config.group = if g == "默认项目" {
-                    String::new()
-                } else {
-                    g
-                };
-            }
-            if let Some(ref tags) = payload.tags {
-                let mode = payload.tag_mode.as_deref().unwrap_or("append");
-                match mode {
-                    "replace" => p.config.tags = tags.clone(),
-                    "remove" => p.config.tags.retain(|t| !tags.contains(t)),
-                    _ => {
-                        for t in tags {
-                            if !p.config.tags.contains(t) && p.config.tags.len() < 8 {
-                                p.config.tags.push(t.clone());
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let running = state.running_ids();
+        let fallback_major = state
+            .detected_engines()
+            .into_iter()
+            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+            .map(|e| e.version);
+        let mut updated = 0usize;
+        {
+            let mut lib = state.library.write().or_recover();
+            let group_to_ensure = payload.group.clone();
+            let ids: std::collections::HashSet<_> = payload.ids.iter().copied().collect();
+            for p in &mut lib.profiles {
+                let id = p.id;
+                if !ids.contains(&id) {
+                    continue;
+                }
+                if p.archived {
+                    continue;
+                }
+                if let Some(ref g) = payload.group {
+                    let g = label(g, 30, false).map_err(err)?;
+                    p.config.group = if g == "默认项目" {
+                        String::new()
+                    } else {
+                        g
+                    };
+                }
+                if let Some(ref tags) = payload.tags {
+                    let mode = payload.tag_mode.as_deref().unwrap_or("append");
+                    match mode {
+                        "replace" => p.config.tags = tags.clone(),
+                        "remove" => p.config.tags.retain(|t| !tags.contains(t)),
+                        _ => {
+                            for t in tags {
+                                if !p.config.tags.contains(t) && p.config.tags.len() < 8 {
+                                    p.config.tags.push(t.clone());
+                                }
                             }
                         }
                     }
                 }
-            }
-            // Only modify runtime/proxy/fingerprint on closed profiles
-            if !running.contains(&id) {
-                if let Some(ref proxy) = payload.proxy {
-                    p.config.proxy = proxy.clone();
-                }
-                if let Some(ref rt) = payload.runtime {
-                    p.config.runtime = normalize_runtime(rt);
-                }
-                if let Some(ref rv) = payload.runtime_version {
-                    p.config.runtime_version = label(rv, 128, false).map_err(err)?;
-                }
-                if payload.reroll_fingerprint == Some(true) || payload.os.is_some() {
-                    let target_os = payload
-                        .os
-                        .as_deref()
-                        .or(Some(p.config.fingerprint.os.as_str()));
-                    p.config.fingerprint = FingerprintConfig::generate(
-                        target_os,
-                        Some(&p.config.fingerprint),
-                        "all",
-                        payload
-                            .browser_version
+                // Only modify runtime/proxy/fingerprint on closed profiles
+                if !running.contains(&id) {
+                    if let Some(ref proxy) = payload.proxy {
+                        p.config.proxy = proxy.clone();
+                    }
+                    if let Some(ref rt) = payload.runtime {
+                        p.config.runtime = normalize_runtime(rt);
+                    }
+                    if let Some(ref rv) = payload.runtime_version {
+                        p.config.runtime_version = label(rv, 128, false).map_err(err)?;
+                    }
+                    if payload.reroll_fingerprint == Some(true) || payload.os.is_some() {
+                        let target_os = payload
+                            .os
                             .as_deref()
-                            .or(fallback_major.as_deref()),
-                    );
-                } else if let Some(ref bv) = payload.browser_version {
-                    p.config.fingerprint.align_to_kernel_major(bv);
+                            .or(Some(p.config.fingerprint.os.as_str()));
+                        p.config.fingerprint = FingerprintConfig::generate(
+                            target_os,
+                            Some(&p.config.fingerprint),
+                            "all",
+                            payload
+                                .browser_version
+                                .as_deref()
+                                .or(fallback_major.as_deref()),
+                        );
+                    } else if let Some(ref bv) = payload.browser_version {
+                        p.config.fingerprint.align_to_kernel_major(bv);
+                    }
+                    p.config.normalize().map_err(err)?;
                 }
-                p.config.normalize().map_err(err)?;
+                p.modified = now();
+                updated += 1;
             }
-            p.modified = now();
-            updated += 1;
+            if let Some(g) = group_to_ensure {
+                lib.ensure_group(&g);
+            }
         }
-        if let Some(g) = group_to_ensure {
-            lib.ensure_group(&g);
-        }
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "batch_edit");
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!("已批量更新 {updated} 个窗口"),
-        "",
-    );
-    Ok(updated)
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "batch_edit");
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("已批量更新 {updated} 个窗口"),
+            "",
+        );
+        Ok(updated)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn generate_fingerprint(
+pub async fn generate_fingerprint(
     state: State<'_, Arc<AppState>>,
     os: Option<String>,
     current: Option<FingerprintConfig>,
     scope: Option<String>,
     align_kernel_major: Option<String>,
-) -> FingerprintConfig {
-    let detected_major = align_kernel_major.or_else(|| {
-        state
-            .detected_engines()
-            .into_iter()
-            .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
-            .map(|e| e.version)
-    });
-    FingerprintConfig::generate(
-        os.as_deref(),
-        current.as_ref(),
-        scope.as_deref().unwrap_or("all"),
-        detected_major.as_deref(),
-    )
+) -> Result<FingerprintConfig, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let detected_major = align_kernel_major.or_else(|| {
+            state
+                .detected_engines()
+                .into_iter()
+                .find(|e| e.family == "chromium" && e.available && !e.version.is_empty())
+                .map(|e| e.version)
+        });
+        FingerprintConfig::generate(
+            os.as_deref(),
+            current.as_ref(),
+            scope.as_deref().unwrap_or("all"),
+            detected_major.as_deref(),
+        )
+    })
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
-pub fn open_profile(
+pub async fn open_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: u32,
     mode: Option<LaunchMode>,
     urls: Option<Vec<String>>,
 ) -> Result<crate::core::state::RunningSessionView, String> {
-    state
-        .open_profile_with_mode(Some(&app), id, mode.unwrap_or(LaunchMode::Visible), urls)
-        .map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .open_profile_with_mode(Some(&app), id, mode.unwrap_or(LaunchMode::Visible), urls)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -666,12 +736,17 @@ pub fn stop_profile_screencast(state: State<'_, Arc<AppState>>, profile_id: u32)
 }
 
 #[tauri::command]
-pub fn send_screencast_input(
+pub async fn send_screencast_input(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     input: ScreencastInput,
 ) -> Result<(), String> {
-    state.screencasts.send_input(profile_id, input).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.screencasts.send_input(profile_id, input).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -717,26 +792,36 @@ pub async fn audit_profile_environment(
 }
 
 #[tauri::command]
-pub fn fix_profile_environment(
+pub async fn fix_profile_environment(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<EnvironmentAuditReport, String> {
-    state
-        .fix_profile_environment(Some(&app), profile_id)
-        .map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .fix_profile_environment(Some(&app), profile_id)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn update_profile_network_rules(
+pub async fn update_profile_network_rules(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     rules: NetworkRulesConfig,
 ) -> Result<NetworkRulesConfig, String> {
-    state
-        .update_profile_network_rules(Some(&app), profile_id, rules)
-        .map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .update_profile_network_rules(Some(&app), profile_id, rules)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -850,59 +935,81 @@ pub async fn page_eval_js(
 }
 
 #[tauri::command]
-pub fn close_profile(
+pub async fn close_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: u32,
 ) -> Result<(), String> {
-    state.close_profile(Some(&app), id).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.close_profile(Some(&app), id).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
-pub fn close_all_profiles(app: AppHandle, state: State<'_, Arc<AppState>>) -> usize {
-    state.close_all_profiles(Some(&app))
+pub async fn close_all_profiles(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<usize, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.close_all_profiles(Some(&app)))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub fn focus_profile(state: State<'_, Arc<AppState>>, id: u32) -> bool {
-    let pid = state.sessions.lock().or_recover().get(&id).map(|s| s.pid);
-    pid.is_some_and(win32_layout::focus_process_window)
+pub async fn focus_profile(state: State<'_, Arc<AppState>>, id: u32) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let pid = state.sessions.lock().or_recover().get(&id).map(|s| s.pid);
+        pid.is_some_and(win32_layout::focus_process_window)
+    })
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
-pub fn list_running_window_rects(
+pub async fn list_running_window_rects(
     state: State<'_, Arc<AppState>>,
     ids: Option<Vec<u32>>,
-) -> Vec<WindowRectView> {
-    state.running_window_rects(ids.as_deref())
+) -> Result<Vec<WindowRectView>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.running_window_rects(ids.as_deref()))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub fn arrange_windows(
+pub async fn arrange_windows(
     state: State<'_, Arc<AppState>>,
     mode: String,
     ids: Option<Vec<u32>>,
     project: Option<String>,
-) -> usize {
-    let target_ids: Vec<u32> = if let Some(list) = ids {
-        list
-    } else if let Some(proj) = project {
-        let lib = state.library.read().or_recover();
-        lib.profiles
-            .iter()
-            .filter(|p| !p.archived && p.config.group == proj)
-            .map(|p| p.id)
-            .collect()
-    } else {
-        state.running_ids().into_iter().collect()
-    };
-    let sessions = state.sessions.lock().or_recover();
-    let pids: Vec<u32> = target_ids
-        .into_iter()
-        .filter_map(|id| sessions.get(&id).map(|s| s.pid))
-        .collect();
-    drop(sessions);
-    win32_layout::arrange_process_windows(&pids, &mode)
+) -> Result<usize, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let target_ids: Vec<u32> = if let Some(list) = ids {
+            list
+        } else if let Some(proj) = project {
+            let lib = state.library.read().or_recover();
+            lib.profiles
+                .iter()
+                .filter(|p| !p.archived && p.config.group == proj)
+                .map(|p| p.id)
+                .collect()
+        } else {
+            state.running_ids().into_iter().collect()
+        };
+        let sessions = state.sessions.lock().or_recover();
+        let pids: Vec<u32> = target_ids
+            .into_iter()
+            .filter_map(|id| sessions.get(&id).map(|s| s.pid))
+            .collect();
+        drop(sessions);
+        win32_layout::arrange_process_windows(&pids, &mode)
+    })
+    .await
+    .map_err(err)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -970,192 +1077,248 @@ pub async fn list_all_running_tabs(
 }
 
 #[tauri::command]
-pub fn list_profile_tabs(
+pub async fn list_profile_tabs(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<Vec<CdpTarget>, String> {
-    match state.resolve_page_backend(profile_id).map_err(err)? {
-        PageBackend::Cdp(port) => cdp::list_page_targets(port).map_err(err),
-        PageBackend::WebDriver { port, session_id } => {
-            webdriver::list_tabs(port, &session_id, std::time::Duration::from_secs(3)).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        match state.resolve_page_backend(profile_id).map_err(err)? {
+            PageBackend::Cdp(port) => cdp::list_page_targets(port).map_err(err),
+            PageBackend::WebDriver { port, session_id } => {
+                webdriver::list_tabs(port, &session_id, std::time::Duration::from_secs(3))
+                    .map_err(err)
+            }
         }
-    }
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn create_profile_tab(
+pub async fn create_profile_tab(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     url: String,
 ) -> Result<CdpTarget, String> {
-    if url != "about:blank" && !valid(&url) {
-        return Err("网址需以 http:// 或 https:// 开头".into());
-    }
-    match state.resolve_page_backend(profile_id).map_err(err)? {
-        PageBackend::Cdp(port) => cdp::create_tab(port, &url).map_err(err),
-        PageBackend::WebDriver { port, session_id } => {
-            webdriver::new_tab(port, &session_id, &url).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if url != "about:blank" && !valid(&url) {
+            return Err("网址需以 http:// 或 https:// 开头".into());
         }
-    }
+        match state.resolve_page_backend(profile_id).map_err(err)? {
+            PageBackend::Cdp(port) => cdp::create_tab(port, &url).map_err(err),
+            PageBackend::WebDriver { port, session_id } => {
+                webdriver::new_tab(port, &session_id, &url).map_err(err)
+            }
+        }
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn activate_profile_tab(
+pub async fn activate_profile_tab(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     target_id: String,
 ) -> Result<(), String> {
-    let pid = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .map(|s| s.pid)
-        .ok_or("窗口未运行")?;
-    match state.resolve_page_backend(profile_id).map_err(err)? {
-        PageBackend::Cdp(port) => cdp::activate_tab(port, &target_id).map_err(err)?,
-        PageBackend::WebDriver { port, session_id } => {
-            webdriver::switch_window(port, &session_id, &target_id).map_err(err)?
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let pid = state
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .map(|s| s.pid)
+            .ok_or("窗口未运行")?;
+        match state.resolve_page_backend(profile_id).map_err(err)? {
+            PageBackend::Cdp(port) => cdp::activate_tab(port, &target_id).map_err(err)?,
+            PageBackend::WebDriver { port, session_id } => {
+                webdriver::switch_window(port, &session_id, &target_id).map_err(err)?
+            }
         }
-    }
-    if !win32_layout::background_test_mode() {
-        let _ = win32_layout::focus_process_window(pid);
-    }
-    Ok(())
+        if !win32_layout::background_test_mode() {
+            let _ = win32_layout::focus_process_window(pid);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn close_profile_tab(
+pub async fn close_profile_tab(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     target_id: String,
 ) -> Result<(), String> {
-    match state.resolve_page_backend(profile_id).map_err(err)? {
-        PageBackend::Cdp(port) => cdp::close_tab(port, &target_id).map_err(err),
-        PageBackend::WebDriver { port, session_id } => {
-            webdriver::close_tab(port, &session_id, &target_id).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        match state.resolve_page_backend(profile_id).map_err(err)? {
+            PageBackend::Cdp(port) => cdp::close_tab(port, &target_id).map_err(err),
+            PageBackend::WebDriver { port, session_id } => {
+                webdriver::close_tab(port, &session_id, &target_id).map_err(err)
+            }
         }
-    }
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn save_template(
+pub async fn save_template(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
     config: ProfileConfig,
 ) -> Result<Vec<ProfileConfig>, String> {
-    let tpl = config.template(&name).map_err(err)?;
-    let list = {
-        let mut lib = state.library.write().or_recover();
-        lib.templates.retain(|t| t.name != tpl.name);
-        lib.templates.push(tpl);
-        lib.templates.iter().map(|t| t.masked()).collect()
-    };
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "save_template");
-    Ok(list)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let tpl = config.template(&name).map_err(err)?;
+        let list = {
+            let mut lib = state.library.write().or_recover();
+            lib.templates.retain(|t| t.name != tpl.name);
+            lib.templates.push(tpl);
+            lib.templates.iter().map(|t| t.masked()).collect()
+        };
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "save_template");
+        Ok(list)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn delete_template(
+pub async fn delete_template(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<Vec<ProfileConfig>, String> {
-    let list = {
-        let mut lib = state.library.write().or_recover();
-        lib.templates.retain(|t| t.name != name);
-        lib.templates.iter().map(|t| t.masked()).collect()
-    };
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "delete_template");
-    Ok(list)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let list = {
+            let mut lib = state.library.write().or_recover();
+            lib.templates.retain(|t| t.name != name);
+            lib.templates.iter().map(|t| t.masked()).collect()
+        };
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "delete_template");
+        Ok(list)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn save_project(
+pub async fn save_project(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<(), String> {
-    state
-        .library
-        .write()
-        .or_recover()
-        .save_project(&name)
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "save_project");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .write()
+            .or_recover()
+            .save_project(&name)
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "save_project");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn rename_project(
+pub async fn rename_project(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     old_name: String,
     new_name: String,
 ) -> Result<(), String> {
-    state
-        .library
-        .write()
-        .or_recover()
-        .rename_project(&old_name, &new_name)
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "rename_project");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .write()
+            .or_recover()
+            .rename_project(&old_name, &new_name)
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "rename_project");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn delete_project(
+pub async fn delete_project(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<(), String> {
-    state.library.write().or_recover().delete_project(&name);
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "delete_project");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.library.write().or_recover().delete_project(&name);
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "delete_project");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn toggle_favorite_project(
+pub async fn toggle_favorite_project(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<(), String> {
-    {
-        let mut lib = state.library.write().or_recover();
-        if lib.prefs.favorite_projects.iter().any(|g| g == &name) {
-            lib.prefs.favorite_projects.retain(|g| g != &name);
-        } else {
-            lib.prefs.favorite_projects.push(name);
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        {
+            let mut lib = state.library.write().or_recover();
+            if lib.prefs.favorite_projects.iter().any(|g| g == &name) {
+                lib.prefs.favorite_projects.retain(|g| g != &name);
+            } else {
+                lib.prefs.favorite_projects.push(name);
+            }
         }
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "favorite_project");
-    Ok(())
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "favorite_project");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn set_project_layout(
+pub async fn set_project_layout(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
     layout: String,
 ) -> Result<(), String> {
-    if !matches!(layout.as_str(), "grid" | "cascade" | "split" | "free") {
-        return Err("无效的排列方式".into());
-    }
-    {
-        let mut lib = state.library.write().or_recover();
-        lib.prefs.project_layouts.insert(name, layout);
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "project_layout");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if !matches!(layout.as_str(), "grid" | "cascade" | "split" | "free") {
+            return Err("无效的排列方式".into());
+        }
+        {
+            let mut lib = state.library.write().or_recover();
+            lib.prefs.project_layouts.insert(name, layout);
+        }
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "project_layout");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -1164,142 +1327,166 @@ pub async fn open_project_profiles(
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<Vec<u32>, String> {
-    let (ids, layout) = {
-        let lib = state.library.read().or_recover();
-        let ids: Vec<u32> = lib
-            .profiles
-            .iter()
-            .filter(|p| !p.archived && p.config.group == name)
-            .map(|p| p.id)
-            .collect();
-        let layout = lib
-            .prefs
-            .project_layouts
-            .get(&name)
-            .cloned()
-            .unwrap_or_else(|| "grid".into());
-        (ids, layout)
-    };
-    let mut opened = Vec::new();
-    for id in ids {
-        if state.open_profile(Some(&app), id).is_ok() {
-            opened.push(id);
-        }
-    }
-    if layout != "free" && !opened.is_empty() {
-        let pids: Vec<u32> = {
-            let sessions = state.sessions.lock().or_recover();
-            opened
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let (ids, layout) = {
+            let lib = state.library.read().or_recover();
+            let ids: Vec<u32> = lib
+                .profiles
                 .iter()
-                .filter_map(|id| sessions.get(id).map(|s| s.pid))
-                .collect()
+                .filter(|p| !p.archived && p.config.group == name)
+                .map(|p| p.id)
+                .collect();
+            let layout = lib
+                .prefs
+                .project_layouts
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| "grid".into());
+            (ids, layout)
         };
-        let layout_owned = layout.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let mut opened = Vec::new();
+        for id in ids {
+            if state.open_profile(Some(&app), id).is_ok() {
+                opened.push(id);
+            }
+        }
+        if layout != "free" && !opened.is_empty() {
+            let pids: Vec<u32> = {
+                let sessions = state.sessions.lock().or_recover();
+                opened
+                    .iter()
+                    .filter_map(|id| sessions.get(id).map(|s| s.pid))
+                    .collect()
+            };
             win32_layout::wait_for_process_windows(&pids, 5000);
-            win32_layout::arrange_process_windows(&pids, &layout_owned)
-        })
-        .await;
-    }
-    Ok(opened)
+            win32_layout::arrange_process_windows(&pids, &layout);
+        }
+        Ok(opened)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn close_project_profiles(
+pub async fn close_project_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<usize, String> {
-    let running = state.running_ids();
-    let ids: Vec<u32> = {
-        let lib = state.library.read().or_recover();
-        lib.profiles
-            .iter()
-            .filter(|p| !p.archived && p.config.group == name && running.contains(&p.id))
-            .map(|p| p.id)
-            .collect()
-    };
-    let mut closed = 0usize;
-    for id in ids {
-        if state.close_profile(Some(&app), id).is_ok() {
-            closed += 1;
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let running = state.running_ids();
+        let ids: Vec<u32> = {
+            let lib = state.library.read().or_recover();
+            lib.profiles
+                .iter()
+                .filter(|p| !p.archived && p.config.group == name && running.contains(&p.id))
+                .map(|p| p.id)
+                .collect()
+        };
+        let mut closed = 0usize;
+        for id in ids {
+            if state.close_profile(Some(&app), id).is_ok() {
+                closed += 1;
+            }
         }
-    }
-    Ok(closed)
+        Ok(closed)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn save_tag(
+pub async fn save_tag(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     old_name: String,
     new_name: String,
     color: u8,
 ) -> Result<(), String> {
-    state
-        .library
-        .write()
-        .or_recover()
-        .update_tag(&old_name, &new_name, color)
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "save_tag");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .write()
+            .or_recover()
+            .update_tag(&old_name, &new_name, color)
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "save_tag");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn delete_tag(
+pub async fn delete_tag(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<(), String> {
-    state
-        .library
-        .write()
-        .or_recover()
-        .update_tag(&name, "", 0)
-        .map_err(err)?;
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "delete_tag");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .library
+            .write()
+            .or_recover()
+            .update_tag(&name, "", 0)
+            .map_err(err)?;
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "delete_tag");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn dismiss_recovery(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    *state.recovery.lock().or_recover() = None;
-    state
-        .storage
-        .lock()
-        .or_recover()
-        .clear_live_session()
-        .map_err(err)?;
-    state.emit_state_changed(Some(&app), "dismiss_recovery");
-    Ok(())
+pub async fn dismiss_recovery(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        *state.recovery.lock().or_recover() = None;
+        state.replace_live_recovery_snapshot().map_err(err)?;
+        state.emit_state_changed(Some(&app), "dismiss_recovery");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn restore_recovery_session(
+pub async fn restore_recovery_session(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<u32>, String> {
-    let rec = state.recovery.lock().or_recover().take();
-    let _ = state.storage.lock().or_recover().clear_live_session();
-    let mut opened = Vec::new();
-    if let Some(session) = rec {
-        for win in session.windows {
-            let urls = if win.tabs.is_empty() {
-                None
-            } else {
-                Some(win.tabs)
-            };
-            if state
-                .open_profile_with_urls(Some(&app), win.id, urls)
-                .is_ok()
-            {
-                opened.push(win.id);
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let rec = state.recovery.lock().or_recover().take();
+        state.replace_live_recovery_snapshot().map_err(err)?;
+        let mut opened = Vec::new();
+        if let Some(session) = rec {
+            for win in session.windows {
+                let urls = if win.tabs.is_empty() {
+                    None
+                } else {
+                    Some(win.tabs)
+                };
+                if state
+                    .open_profile_with_urls(Some(&app), win.id, urls)
+                    .is_ok()
+                {
+                    opened.push(win.id);
+                }
             }
         }
-    }
-    state.emit_state_changed(Some(&app), "restore_recovery");
-    Ok(opened)
+        state.emit_state_changed(Some(&app), "restore_recovery");
+        Ok(opened)
+    })
+    .await
+    .map_err(err)?
 }

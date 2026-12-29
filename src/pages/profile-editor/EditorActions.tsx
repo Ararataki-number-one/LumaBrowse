@@ -161,7 +161,7 @@ export function EditorActions({ model }: { model: ProfileEditorPageModel }) {
           <div className="text-[12px] text-ink-muted">
             {presetModalMode === 'export'
               ? '仅包含 46 项指纹参数，严格不含窗口名称、代理地址账密、Cookie 或任何敏感凭据。'
-              : '粘贴通过 LumaBrowse 导出的脱敏指纹预设 JSON，即可一键套用底层 46 项指纹参数。'}
+              : '粘贴通过 lulu浏览器 导出的脱敏指纹预设 JSON，即可一键套用底层 46 项指纹参数。'}
           </div>
           <Textarea
             rows={12}

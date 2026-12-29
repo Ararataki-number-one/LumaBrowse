@@ -913,7 +913,7 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         "ultra" => {
             args.push("--renderer-process-limit=3".into());
             args.push("--process-per-site".into());
-            args.push("--disk-cache-size=67108864".into());
+            args.push("--disk-cache-size=33554432".into());
             args.push("--media-cache-size=33554432".into());
         }
         "eco" => {
@@ -1402,8 +1402,9 @@ fn chrome_with_pipe(
     match rx.recv_timeout(std::time::Duration::from_secs(12)) {
         Ok(Ok(control)) => Ok((child, Some(control))),
         result => {
-            let _ = child.kill();
-            let _ = child.wait();
+            if child.kill().is_ok() {
+                let _ = child.wait();
+            }
             Err(match result {
                 Ok(Err(msg)) => msg,
                 _ => "内核启动超时".to_owned(),
@@ -1688,8 +1689,30 @@ mod tests {
         assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
         assert!(flags.contains(&"--force_low_power_gpu".into()));
         assert!(flags.contains(&"--use-angle=d3d11".into()));
-        assert!(!flags.iter().any(|a| a.contains("--optimize-for-size")));
-        assert!(!flags.contains(&"--disable-gpu-shader-disk-cache".into()));
+        assert!(flags.contains(&"--disk-cache-size=134217728".into()));
+        let balanced = build_chromium_flags(
+            &profile,
+            &LaunchSpec {
+                performance_mode: "balanced".into(),
+                ..spec.clone()
+            },
+        )
+        .unwrap();
+        assert!(
+            !balanced
+                .iter()
+                .any(|arg| arg.starts_with("--disk-cache-size="))
+        );
+        for arg in flags.iter().chain(&balanced) {
+            for forbidden in [
+                "--optimize-for-size",
+                "max-old-space-size=512",
+                "--disable-gpu-shader-disk-cache",
+                "--enable-zero-copy",
+            ] {
+                assert!(!arg.contains(forbidden), "unexpected Chromium flag: {arg}");
+            }
+        }
         assert!(
             flags
                 .iter()
@@ -1716,6 +1739,7 @@ mod tests {
         let ultra_flags = build_chromium_flags(&profile, &ultra_spec).unwrap();
         assert!(ultra_flags.contains(&"--renderer-process-limit=3".into()));
         assert!(ultra_flags.contains(&"--process-per-site".into()));
+        assert!(ultra_flags.contains(&"--disk-cache-size=33554432".into()));
         assert!(flags.contains(&"--fingerprint-platform=macos".into()));
         assert!(flags.contains(&"--fingerprint-brand=Chrome".into()));
         assert!(flags.contains(&"--fingerprint-brand-version=148.0.7778.215".into()));

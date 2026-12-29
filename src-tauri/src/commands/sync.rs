@@ -177,52 +177,62 @@ pub async fn sync_remove_trusted_peer(
 }
 
 #[tauri::command]
-pub fn sync_set_profile_enabled(
+pub async fn sync_set_profile_enabled(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     enabled: bool,
 ) -> Result<ProfileView, String> {
-    let view = {
-        let mut lib = state.library.write().or_recover();
-        let p = lib.get_mut(profile_id).map_err(err)?;
-        p.ensure_sync_uuid();
-        p.sync_to_phone = enabled;
-        p.bump_sync_revision();
-        p.view()
-    };
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "sync_set_profile_enabled");
-    emit_sync_changed(&app, "profile_sync_toggled");
-    state.log_activity(
-        Some(&app),
-        "info",
-        if enabled {
-            format!("窗口「{}」已开启手机互通同步", view.config.name)
-        } else {
-            format!("窗口「{}」已关闭手机互通同步", view.config.name)
-        },
-        "",
-    );
-    Ok(view)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let view = {
+            let mut lib = state.library.write().or_recover();
+            let p = lib.get_mut(profile_id).map_err(err)?;
+            p.ensure_sync_uuid();
+            p.sync_to_phone = enabled;
+            p.bump_sync_revision();
+            p.view()
+        };
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "sync_set_profile_enabled");
+        emit_sync_changed(&app, "profile_sync_toggled");
+        state.log_activity(
+            Some(&app),
+            "info",
+            if enabled {
+                format!("窗口「{}」已开启手机互通同步", view.config.name)
+            } else {
+                format!("窗口「{}」已关闭手机互通同步", view.config.name)
+            },
+            "",
+        );
+        Ok(view)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn sync_dismiss_handoff_notice(
+pub async fn sync_dismiss_handoff_notice(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<ProfileView, String> {
-    let view = {
-        let mut lib = state.library.write().or_recover();
-        let p = lib.get_mut(profile_id).map_err(err)?;
-        p.phone_handoff_pending = false;
-        p.view()
-    };
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "sync_dismiss_handoff_notice");
-    emit_sync_changed(&app, "handoff_dismissed");
-    Ok(view)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let view = {
+            let mut lib = state.library.write().or_recover();
+            let p = lib.get_mut(profile_id).map_err(err)?;
+            p.phone_handoff_pending = false;
+            p.view()
+        };
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "sync_dismiss_handoff_notice");
+        emit_sync_changed(&app, "handoff_dismissed");
+        Ok(view)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -299,7 +309,11 @@ pub async fn sync_pull_profile_from_peer(
     };
 
     summary.total_cookies = apply_cookies_to_profile(&state, profile_id, &cookie_items)?;
-    state.persist().map_err(err)?;
+    let writer = state.inner().clone();
+    tokio::task::spawn_blocking(move || writer.persist())
+        .await
+        .map_err(err)?
+        .map_err(err)?;
     state.emit_state_changed(Some(&app), "sync_pull_from_peer");
     emit_sync_changed(&app, "profile_pulled");
     state.log_activity(
@@ -382,16 +396,20 @@ pub async fn sync_push_profile_to_peer(
         return Err(msg);
     }
 
-    if handoff && was_running {
-        let _ = state.close_profile(Some(&app), profile_id);
-    }
     if handoff {
-        if let Ok(mut lib) = state.library.write()
-            && let Ok(p) = lib.get_mut(profile_id)
-        {
-            p.phone_handoff_pending = true;
-        }
-        let _ = state.persist();
+        let state = state.inner().clone();
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            if was_running {
+                let _ = state.close_profile(Some(&app), profile_id);
+            }
+            if let Ok(p) = state.library.write().or_recover().get_mut(profile_id) {
+                p.phone_handoff_pending = true;
+            }
+            state.persist().map_err(err)
+        })
+        .await
+        .map_err(err)??;
     }
 
     state.emit_state_changed(Some(&app), "sync_push_to_peer");
@@ -961,12 +979,21 @@ pub async fn sync_launch_scrcpy(
     state: State<'_, Arc<AppState>>,
     input: LaunchInput,
 ) -> Result<(), String> {
-    companions::launch(&state.data_dir, input)
-        .map_err(|_| "未启动投屏，请检查设备、工具与运行模式".into())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        companions::launch(&state.data_dir, input)
+            .map_err(|_| "未启动投屏，请检查设备、工具与运行模式".into())
+    })
+    .await
+    .map_err(err)?
 }
 #[tauri::command]
-pub fn sync_open_external_url(url: String) -> Result<(), String> {
-    companions::open_url(&url).map_err(|_| "未打开外部地址".into())
+pub async fn sync_open_external_url(url: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        companions::open_url(&url).map_err(|_| "未打开外部地址".into())
+    })
+    .await
+    .map_err(err)?
 }
 #[tauri::command]
 pub async fn sync_run_diagnostics(
@@ -979,8 +1006,13 @@ pub async fn sync_run_diagnostics(
         .map_err(|_| "诊断失败，请先启动并配对互联节点".to_owned())
 }
 #[tauri::command]
-pub fn ai_copy_guide(state: State<'_, Arc<AppState>>, kind: String) -> Result<(), String> {
-    crate::sync::ai_quota::copy_guide(&state, &kind).map_err(str::to_owned)
+pub async fn ai_copy_guide(state: State<'_, Arc<AppState>>, kind: String) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        crate::sync::ai_quota::copy_guide(&state, &kind).map_err(str::to_owned)
+    })
+    .await
+    .map_err(err)?
 }
 #[tauri::command]
 pub async fn ai_quota_command(
@@ -992,8 +1024,11 @@ pub async fn ai_quota_command(
         .map_err(str::to_owned)
 }
 #[tauri::command]
-pub fn cloud_sync_get_config(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
-    cloud_sync::get(&state).map_err(err)
+pub async fn cloud_sync_get_config(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || cloud_sync::get(&state).map_err(err))
+        .await
+        .map_err(err)?
 }
 #[tauri::command]
 pub async fn cloud_sync_save_config(

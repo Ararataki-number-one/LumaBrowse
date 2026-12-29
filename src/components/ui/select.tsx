@@ -4,28 +4,9 @@ import { ChevronDown, X } from 'lucide-react';
 import { cn } from '../../lib/cn';
 
 import Popup from './select-popup';
+import type { SelectProps } from './overlayTypes';
 
-export interface SelectOption {
-  value: string;
-  label: React.ReactNode;
-  textLabel?: string;
-  disabled?: boolean;
-}
-
-export interface SelectProps {
-  defaultOpen?: boolean;
-  value?: string | null;
-  onValueChange: (value: string | null) => void;
-  options: SelectOption[];
-  placeholder?: string;
-  size?: 'sm' | 'md';
-  allowClear?: boolean;
-  disabled?: boolean;
-  className?: string;
-  popupClassName?: string;
-  'aria-label'?: string;
-  'data-testid'?: string;
-}
+export type { SelectOption, SelectProps } from './overlayTypes';
 
 export const Select: React.FC<SelectProps> = ({
   value,

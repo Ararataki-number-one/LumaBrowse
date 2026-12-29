@@ -1364,3 +1364,64 @@ export interface CloudDiff {
   workbench: { memos: number; cloudBookmarks: number; webTools: number };
   snapshotSha256: string;
 }
+
+export type DiagnosticChannel = {
+  alpn: string;
+  ok: boolean;
+  path: string;
+  rttMs: number | null;
+  durationMs: number;
+  error: string;
+};
+export type LinkReport = {
+  nodeRunning: boolean;
+  nodeSummary: string;
+  localOnly: boolean;
+  relayStatus: 'disabled' | 'connected' | 'unavailable';
+  relayRttMs: number | null;
+  paired: boolean;
+  path: string;
+  rttMs: number | null;
+  channels: DiagnosticChannel[];
+  systemProxy: boolean;
+  tunDetected: boolean;
+  reset: boolean;
+};
+
+export type RadarAccount = {
+  providerRetryUntilMs?: number;
+  modelFilter: string;
+  todayRequests: number;
+  todayTokens: number;
+  avgLatencyMs: number;
+  id: string;
+  name: string;
+  provider: string;
+  mode: string;
+  maskedKey: string;
+  profileId: number;
+  status: 'ready' | 'low' | 'cooldown' | 'error' | 'exhausted';
+  remainingPercent: number | null;
+  balanceText: string;
+  cooldownUntilMs: number;
+  resetAtMs: number;
+  priority: number;
+  enabled: boolean;
+  lastCheckedMs: number;
+  lastError: string;
+  group: string;
+  lowThresholdPercent: number;
+  windowSec: number;
+  running: boolean;
+};
+export type RadarView = {
+  todayRequests: number;
+  todayFailovers: number;
+  todayTokens: number;
+  gatewayRunning: boolean;
+  gatewayPort: number;
+  activeAccountId: string;
+  strategy: string;
+  accounts: RadarAccount[];
+  recentSwitches: { fromName: string; toName: string; atMs: number; reason: string }[];
+};

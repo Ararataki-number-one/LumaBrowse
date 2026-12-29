@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { cn } from '../../lib/cn';
 
-import type { DropdownMenuProps } from './menu';
+import type { DropdownMenuProps } from './overlayTypes';
 
 export default function Popup({
   align,

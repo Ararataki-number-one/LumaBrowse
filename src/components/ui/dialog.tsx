@@ -1,4 +1,7 @@
 import * as React from 'react';
+import type { DialogProps } from './overlayTypes';
+
+export type { DialogProps } from './overlayTypes';
 // Global reactive counter so bottom Floating Docks auto-hide whenever ANY modal Dialog is open
 let activeDialogCount = 0;
 const dialogListeners = new Set<() => void>();
@@ -20,23 +23,6 @@ function getActiveDialogCount() {
 
 export function useAnyDialogOpen(): boolean {
   return React.useSyncExternalStore(subscribeDialogCount, getActiveDialogCount, () => 0) > 0;
-}
-
-export interface DialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  title?: React.ReactNode;
-  description?: React.ReactNode;
-  footer?: React.ReactNode;
-  children?: React.ReactNode;
-  width?: number | string;
-  className?: string;
-  bodyClassName?: string;
-  hideCloseButton?: boolean;
-  hideHeader?: boolean;
-  'data-testid'?: string;
-  closeTestId?: string;
-  alignTop?: boolean;
 }
 
 const Body = React.lazy(() => import('./dialog-body'));

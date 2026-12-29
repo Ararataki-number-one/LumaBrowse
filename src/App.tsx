@@ -132,7 +132,7 @@ const PageRouter: React.FC = () => {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-ink-secondary">
         <Loader2 className="h-6 w-6 animate-spin text-accent" />
-        <span className="text-[13px] font-medium">正在初始化 LumaBrowse v3 隔离工作台...</span>
+        <span className="text-[13px] font-medium">正在初始化 lulu浏览器 隔离工作台...</span>
       </div>
     );
   }

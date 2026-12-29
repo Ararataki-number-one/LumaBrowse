@@ -1,12 +1,12 @@
 {
-    "version":  "4.1.3",
-    "tag":  "v4.1.3",
-    "publishedAt":  "2026-12-28T15:37:48Z",
-    "notes":  "# lulu浏览器 v4.1.3 · 既要 120Hz 丝滑流畅、又要低内存占用（根治 4 大卡顿元凶）\n2026-12-28 · Windows 10 / 11 x64\n`lulu浏览器 v4.1.3` 根据真实性能剖析，彻底根治导致界面与网页「卡卡的」4 大底层瓶颈，实现 **真正的丝滑零掉帧 + 低内存占用兼得**：\n## 1. 恢复主控台硬件加速（D3D11 低功耗集显），彻底告别 UI 掉帧\n- 移除主控台 WebView2 的 `--disable-gpu --disable-gpu-compositing` 软件光栅化（高分屏半透明 Mica 窗口下软件合成会导致鼠标悬停与滚动掉帧）；\n- 改用 **`--force_low_power_gpu --use-angle=d3d11`** 并仅关闭 Edge 159 高占用的 `SkiaGraphite / Vulkan / WebGPUService`，既恢复 **60/120Hz 丝滑流畅交互**，又避开 D3D12/独显驱动的 400 MB 虚胖提交。\n## 2. 解除 V8 GC 窒息与 Shader 重编译卡顿（网页恢复满血流畅）\n- 移除 `eco` 与 `ultra` 模式下导致重型网页（如 ChatGPT / Claude / 后台管理系统）频繁 GC 卡死与掉帧的 **`--js-flags=--max-old-space-size=512 --optimize-for-size`**、**`--disable-gpu-shader-disk-cache`** 及 Windows 非原生 `--enable-zero-copy`；\n- 保留**零卡顿、只提速又省内存**的底层精简项：彻底关闭空转寄生服务（`SpareRenderer` / ML 优化模型 / `MediaRouter` / `Translate` / `component-update`）+ 开启 Chrome 官方 `HighEfficiencyMode`（原生内存节省器）+ 保留磁盘 Shader 缓存秒开渲染。\n## 3. 停止后台定时 `K32EmptyWorkingSet` 引起的切窗缺页卡顿风暴\n- **根因消除**：后台每 60 秒执行 `K32EmptyWorkingSet` 会把运行中浏览器的活跃代码/堆页强行踢出物理工作集，导致你切回浏览器看进度时瞬间触发数万次缺页中断（1–3 秒明显卡顿）；\n- **新策略**：\n  - 后台改为每 **3 分钟** 仅对非前台窗口执行轻量无感 **CDP `Memory.forciblyPurgeJavaScriptMemory`**（真正释放死对象和废弃图片解码，不踢出活跃代码页，**切回窗口 0 延迟**）；\n  - 主控台失焦 15 秒后仅调用微软原...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.3/LumaBrowse-v4.1.3-Windows-x64.zip",
-    "sha256":  "e68183a087452810000e8e8772c91e9114b43b29bebb71401c8e053ebe2a5fe2",
-    "sizeBytes":  12623415,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.1.3/LumaBrowse-v4.1.3-Windows-x64-Setup.exe",
-    "installerSha256":  "2c67797b609795ceb604f37e3edbf8db55c6115b70176e1b9de004374f169e68",
-    "installerSizeBytes":  10542194
+  "version": "4.2.0",
+  "tag": "v4.2.0",
+  "publishedAt": "2026-12-29T03:32:49Z",
+  "notes": "# lulu浏览器 v4.2.0 · 多窗口响应与后台资源优化\nWindows 10 / 11 x64\n- 打开与关闭窗口、批量编辑、Cookie 迁移、备份恢复、内核维护等操作移至后台执行，减少主控台拖动和点击时的等待。\n- 浏览器退出时由系统通知主控台。WebDriver 在主控台失焦或隐藏后降低刷新频率，自动化网格暂停抓图，避免慢帧堆积。\n- 合并连续导航产生的会话快照，正常退出时同步写入。流量和内存指标没有变化时跳过重复推送。\n- 保留 D3D11 硬件加速、V8 默认优化和着色器缓存。Chromium 磁盘缓存上限在「省内存流畅」模式下为 128 MiB，在「极致低内存」模式下为 32 MiB。「原版满血」模式沿用浏览器默认设置。\n本次升级沿用原有数据目录、账号加密方式和配置格式。安装版和便携版均保留原有可执行文件名。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.2.0/LumaBrowse-v4.2.0-Windows-x64.zip",
+  "sha256": "298a774f8b042797fa418af6177bfa79e60a66c20bc88542e0a1ee7336027d3e",
+  "sizeBytes": 13091745,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.2.0/LumaBrowse-v4.2.0-Windows-x64-Setup.exe",
+  "installerSha256": "a336eecf2b9c86f7bc56505bee6236583e9e28cbc93984d658955c5dcd3add36",
+  "installerSizeBytes": 10874218
 }

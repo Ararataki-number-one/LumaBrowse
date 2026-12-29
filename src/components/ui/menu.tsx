@@ -2,30 +2,9 @@ import * as React from 'react';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 
 import Popup from './menu-popup';
+import type { DropdownMenuProps } from './overlayTypes';
 
-export interface DropdownMenuItem {
-  key: string;
-  type?: 'item' | 'divider' | 'label';
-  label?: React.ReactNode;
-  icon?: React.ReactNode;
-  danger?: boolean;
-  disabled?: boolean;
-  shortcut?: string;
-  onClick?: () => void;
-  'data-testid'?: string;
-}
-
-export interface DropdownMenuProps {
-  defaultOpen?: boolean;
-  trigger: React.ReactElement;
-  items: DropdownMenuItem[];
-  align?: 'start' | 'center' | 'end';
-  side?: 'top' | 'bottom' | 'left' | 'right';
-  sideOffset?: number;
-  className?: string;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-}
+export type { DropdownMenuItem, DropdownMenuProps } from './overlayTypes';
 
 export const DropdownMenu: React.FC<DropdownMenuProps> = ({
   trigger,

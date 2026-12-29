@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::size_of;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::{
-    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, HANDLE},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -40,7 +40,7 @@ pub struct MemoryTrimReport {
     pub reclaimed_private_bytes: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileMemoryStats {
     pub profile_id: u32,
@@ -51,7 +51,7 @@ pub struct ProfileMemoryStats {
     pub process_count: u32,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryTelemetrySnapshot {
     pub sampled_at: u64,
@@ -110,6 +110,18 @@ fn query_system_memory() -> (u64, u64, u8) {
     (status.ullTotalPhys, status.ullAvailPhys, pct)
 }
 
+// Only constructed from successful, owning Win32 calls. Never wrap a pseudo-handle.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: this is the sole owner of a valid process or snapshot handle.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
     if pid == 0 {
         return None;
@@ -120,18 +132,18 @@ fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return None;
         };
+        let handle = OwnedHandle(handle);
         let mut ex2 = ProcessMemoryCountersEx2 {
             cb: size_of::<ProcessMemoryCountersEx2>() as u32,
             ..Default::default()
         };
         if K32GetProcessMemoryInfo(
-            handle,
+            handle.0,
             (&mut ex2 as *mut ProcessMemoryCountersEx2).cast(),
             size_of::<ProcessMemoryCountersEx2>() as u32,
         )
         .as_bool()
         {
-            let _ = CloseHandle(handle);
             return Some((
                 ex2.private_usage as u64,
                 ex2.working_set_size as u64,
@@ -144,12 +156,11 @@ fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
             ..Default::default()
         };
         let ok = K32GetProcessMemoryInfo(
-            handle,
+            handle.0,
             (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
             size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         )
         .as_bool();
-        let _ = CloseHandle(handle);
         if !ok {
             return None;
         }
@@ -161,21 +172,19 @@ fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
 }
 
 fn snapshot_process_children() -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
-    let mut existing = HashSet::new();
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    // SAFETY: Toolhelp snapshot handle is validated against `INVALID_HANDLE_VALUE` and closed before return.
+    let mut existing = HashSet::with_capacity(256);
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::with_capacity(128);
+    // SAFETY: The bindings reject INVALID_HANDLE_VALUE. OwnedHandle closes the snapshot on every path.
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
             return (existing, children);
         };
-        if snap == INVALID_HANDLE_VALUE || snap.0.is_null() {
-            return (existing, children);
-        }
+        let snap = OwnedHandle(snap);
         let mut entry = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        if Process32FirstW(snap, &mut entry).is_ok() {
+        if Process32FirstW(snap.0, &mut entry).is_ok() {
             loop {
                 let pid = entry.th32ProcessID;
                 let ppid = entry.th32ParentProcessID;
@@ -186,12 +195,11 @@ fn snapshot_process_children() -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
                     }
                 }
                 entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-                if Process32NextW(snap, &mut entry).is_err() {
+                if Process32NextW(snap.0, &mut entry).is_err() {
                     break;
                 }
             }
         }
-        let _ = CloseHandle(snap);
     }
     (existing, children)
 }
@@ -205,9 +213,9 @@ fn collect_tree_pids(
     if root_pid == 0 || !existing.contains(&root_pid) {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
+    let mut out = Vec::with_capacity(16);
+    let mut visited = HashSet::with_capacity(16);
+    let mut queue = VecDeque::with_capacity(16);
     visited.insert(root_pid);
     queue.push_back(root_pid);
     while let Some(pid) = queue.pop_front() {
@@ -257,7 +265,7 @@ fn sum_tree_memory(
 pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetrySnapshot {
     let (system_total_bytes, system_avail_bytes, system_used_percent) = query_system_memory();
     let (existing, children) = snapshot_process_children();
-    let mut mem_cache: HashMap<u32, Option<(u64, u64, u64)>> = HashMap::new();
+    let mut mem_cache = HashMap::with_capacity(existing.len().min(16 + profile_roots.len() * 8));
 
     // Exclude spawned browser roots from the manager tree so Chromium/Camoucat children
     // spawned directly by lumabrowse.exe are never double-counted as manager RAM.
@@ -338,9 +346,8 @@ fn empty_pid_working_set(pid: u32) -> bool {
         ) else {
             return false;
         };
-        let ok = K32EmptyWorkingSet(handle).as_bool();
-        let _ = CloseHandle(handle);
-        ok
+        let handle = OwnedHandle(handle);
+        K32EmptyWorkingSet(handle.0).as_bool()
     }
 }
 
@@ -354,6 +361,7 @@ fn apply_pid_eco_qos(pid: u32, enable_eco: bool) -> bool {
         let Ok(handle) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) else {
             return false;
         };
+        let handle = OwnedHandle(handle);
         let state = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
@@ -363,15 +371,13 @@ fn apply_pid_eco_qos(pid: u32, enable_eco: bool) -> bool {
                 0
             },
         };
-        let ok = SetProcessInformation(
-            handle,
+        SetProcessInformation(
+            handle.0,
             ProcessPowerThrottling,
             (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
             size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
         )
-        .is_ok();
-        let _ = CloseHandle(handle);
-        ok
+        .is_ok()
     }
 }
 
@@ -415,7 +421,7 @@ pub fn trim_process_trees(profile_roots: &[(u32, u32)], include_manager: bool) -
         .map(|&(_, pid)| pid)
         .filter(|&p| p != 0)
         .collect();
-    let mut target_pids = HashSet::new();
+    let mut target_pids = HashSet::with_capacity(existing.len().min(16 + profile_roots.len() * 8));
     if include_manager {
         for pid in collect_tree_pids(std::process::id(), &existing, &children, &browser_roots) {
             target_pids.insert(pid);
@@ -457,6 +463,31 @@ mod tests {
 
         let missing = collect_tree_pids(999_999, &existing, &children, &HashSet::new());
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn owned_handle_releases_exclusive_access_on_early_return() -> std::io::Result<()> {
+        use std::fs::OpenOptions;
+        use std::os::windows::{fs::OpenOptionsExt, io::IntoRawHandle};
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&path)?;
+        let fail = move || -> std::io::Result<()> {
+            let _handle = OwnedHandle(HANDLE(file.into_raw_handle()));
+            Err(std::io::Error::other("test early return"))
+        };
+        assert!(fail().is_err());
+        std::fs::remove_file(path)?;
+        let sample = sample_memory_telemetry(&[(12, std::process::id())]);
+        assert!(sample.profiles[0].process_count >= 1);
+        assert_eq!(
+            sample.profiles[0].private_bytes,
+            sample.manager_private_bytes
+        );
+        Ok(())
     }
 
     #[test]

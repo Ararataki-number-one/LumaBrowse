@@ -100,6 +100,17 @@ impl ProxyBridge {
         format!("http://127.0.0.1:{}/dashboard.html?t={token}", self.port())
     }
 
+    /// Check the hot counters without locking the route or copying any strings.
+    pub(crate) fn traffic_counters(&self) -> (u64, u64, u64, u64) {
+        let t = &self.state.traffic;
+        (
+            t.up.load(Relaxed),
+            t.down.load(Relaxed),
+            t.active.load(Relaxed),
+            t.connections.load(Relaxed),
+        )
+    }
+
     pub fn snapshot(&self) -> BridgeSnapshot {
         let route = self.state.route.lock().or_recover();
         let t = &self.state.traffic;

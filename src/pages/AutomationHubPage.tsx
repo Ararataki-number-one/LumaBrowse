@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -26,6 +26,7 @@ import {
   type SyncBroadcastReport,
 } from '../api/flagshipClient';
 import { cn } from '../lib/cn';
+import { visibleInterval } from '../runtime/visibleInterval';
 import { useAppStore } from '../store/useAppStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
 import {
@@ -53,6 +54,7 @@ export const AutomationHubPage: React.FC = () => {
   // Tab 1: AI Grid Wall
   const [tiles, setTiles] = useState<GridWallTile[]>([]);
   const [gridBusy, setGridBusy] = useState(false);
+  const refreshingRef = useRef(false);
   const [autoRefreshGrid, setAutoRefreshGrid] = useState(false);
 
   // Tab 2: Multi-Window Synchronizer
@@ -131,6 +133,8 @@ export const AutomationHubPage: React.FC = () => {
       setTiles([]);
       return;
     }
+    if (refreshingRef.current || document.hidden || !document.hasFocus()) return;
+    refreshingRef.current = true;
     setGridBusy(true);
     try {
       const list = await flagshipApi.captureGridWall();
@@ -138,6 +142,7 @@ export const AutomationHubPage: React.FC = () => {
     } catch (e) {
       toast.error(String(e));
     } finally {
+      refreshingRef.current = false;
       setGridBusy(false);
     }
   }, [running.length]);
@@ -164,10 +169,7 @@ export const AutomationHubPage: React.FC = () => {
 
   useEffect(() => {
     if (!autoRefreshGrid || tab !== 'grid-wall') return;
-    const timer = window.setInterval(() => {
-      void refreshGrid();
-    }, 3500);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => void refreshGrid(), 3500);
   }, [autoRefreshGrid, tab, refreshGrid]);
 
   useEffect(() => {

@@ -16,13 +16,13 @@ for (const key of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }))
 
 const graph = new Map();
 const norm = (f) => path.resolve(f).replaceAll('\\', '/');
-const pages = norm('src/pages') + '/';
+const sourceRoot = norm('src') + '/';
 for (const rel of fs.readdirSync('src', { recursive: true })) {
   if (!/\.(?:tsx?|css)$/.test(rel)) continue;
   const f = norm(path.join('src', rel));
   const source = fs.readFileSync(f, 'utf8');
   assert(!/\.ant-|class(?:Name)?=["']ant-/.test(source), f);
-  if (!f.startsWith(pages) || f.endsWith('.css')) continue;
+  if (f.endsWith('.css')) continue;
   const file = ts.createSourceFile(f, source, ts.ScriptTarget.Latest, true);
   const imports = new Set();
   graph.set(f, imports);
@@ -30,8 +30,11 @@ for (const rel of fs.readdirSync('src', { recursive: true })) {
   function inspect(node) {
     if (split) assert(node.kind !== ts.SyntaxKind.AnyKeyword, 'Explicit any in ' + f);
     const dynamic = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || dynamic) {
-      const ref = dynamic ? node.arguments[0]?.text : node.moduleSpecifier?.text;
+    const typeImport = ts.isImportTypeNode(node);
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || dynamic || typeImport) {
+      const ref = dynamic
+        ? node.arguments[0]?.text
+        : typeImport ? node.argument.literal?.text : node.moduleSpecifier?.text;
       if (ref?.startsWith('.') || ref?.startsWith('@/')) {
         const dest = ref.startsWith('@/')
           ? norm('src/' + ref.slice(2))
@@ -39,7 +42,7 @@ for (const rel of fs.readdirSync('src', { recursive: true })) {
         const full = [dest, dest + '.ts', dest + '.tsx', dest + '/index.ts', dest + '/index.tsx'].find(
           (x) => fs.existsSync(x) && fs.statSync(x).isFile()
         );
-        if (full?.startsWith(pages)) imports.add(full);
+        if (full?.startsWith(sourceRoot)) imports.add(full);
       }
     }
     if (
@@ -58,10 +61,10 @@ function visit(f, stack = []) {
   if (complete.has(f)) return;
   assert(
     !stack.includes(f),
-    'Page cycle ' + [...stack, f].map((p) => path.relative(pages, p)).join(' -> ')
+    'Source cycle ' + [...stack, f].map((p) => path.relative(sourceRoot, p)).join(' -> ')
   );
   for (const to of graph.get(f) ?? []) visit(to, [...stack, f]);
   complete.add(f);
 }
 for (const f of graph.keys()) visit(f);
-console.log('Strict TS, no AntD, acyclic page imports:', graph.size);
+console.log('Strict TS, no AntD, acyclic source imports:', graph.size);

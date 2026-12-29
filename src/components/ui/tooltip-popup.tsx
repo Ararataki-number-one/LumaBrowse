@@ -1,7 +1,7 @@
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
 import { cn } from '../../lib/cn';
 
-import type { TooltipProps } from './tooltip';
+import type { TooltipProps } from './overlayTypes';
 
 export default function Popup({
   side,

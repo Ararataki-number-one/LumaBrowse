@@ -1,7 +1,7 @@
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { cn } from '../../lib/cn';
 
-import type { PopoverProps } from './popover';
+import type { PopoverProps } from './overlayTypes';
 
 export default function Popup({
   'data-testid': testId,

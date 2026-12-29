@@ -45,8 +45,13 @@ pub struct GridWallTile {
 }
 
 #[tauri::command]
-pub fn list_hibernated_profiles(state: State<'_, Arc<AppState>>) -> Vec<HibernatedProfile> {
-    hibernation::load_hibernated(&state.data_dir)
+pub async fn list_hibernated_profiles(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<HibernatedProfile>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || hibernation::load_hibernated(&state.data_dir))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -84,25 +89,33 @@ pub async fn wake_hibernated_profile(
 }
 
 #[tauri::command]
-pub fn discard_hibernated_profile(
+pub async fn discard_hibernated_profile(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<bool, String> {
-    let removed = hibernation::remove_hibernated(&state.data_dir, profile_id).map_err(err)?;
-    let _ = app.emit(
-        "hibernated-updated",
-        hibernation::load_hibernated(&state.data_dir),
-    );
-    Ok(removed)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let removed = hibernation::remove_hibernated(&state.data_dir, profile_id).map_err(err)?;
+        let _ = app.emit(
+            "hibernated-updated",
+            hibernation::load_hibernated(&state.data_dir),
+        );
+        Ok(removed)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn list_profile_snapshots(
+pub async fn list_profile_snapshots(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
-) -> Vec<ProfileSnapshotMeta> {
-    snapshots::list_snapshots(&state.data_dir, profile_id)
+) -> Result<Vec<ProfileSnapshotMeta>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || snapshots::list_snapshots(&state.data_dir, profile_id))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -122,58 +135,68 @@ pub async fn create_profile_snapshot(
 }
 
 #[tauri::command]
-pub fn restore_profile_snapshot(
+pub async fn restore_profile_snapshot(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     snap_id: String,
 ) -> Result<ProfileView, String> {
-    if state.running_ids().contains(&profile_id) {
-        return Err("请先关闭该运行中窗口再执行时间机器快照回滚".into());
-    }
-    let restored =
-        snapshots::load_snapshot_for_restore(&state.data_dir, profile_id, &snap_id).map_err(err)?;
-    let view = {
-        let mut lib = state.library.write().or_recover();
-        let p = lib.get_mut(profile_id).map_err(err)?;
-        // Auto-save pre-rollback safety snapshot so every rollback is itself 100% reversible
-        let _ = snapshots::create_snapshot(
-            &state.data_dir,
-            profile_id,
-            "回滚前自动保护",
-            &p.config,
-            cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default(),
-            p.config.pages.clone(),
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if state.running_ids().contains(&profile_id) {
+            return Err("请先关闭该运行中窗口再执行时间机器快照回滚".into());
+        }
+        let restored = snapshots::load_snapshot_for_restore(&state.data_dir, profile_id, &snap_id)
+            .map_err(err)?;
+        let view = {
+            let mut lib = state.library.write().or_recover();
+            let p = lib.get_mut(profile_id).map_err(err)?;
+            // Auto-save pre-rollback safety snapshot so every rollback is itself 100% reversible
+            let _ = snapshots::create_snapshot(
+                &state.data_dir,
+                profile_id,
+                "回滚前自动保护",
+                &p.config,
+                cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default(),
+                p.config.pages.clone(),
+            );
+            p.config = restored.config;
+            p.modified = now();
+            p.bump_sync_revision();
+            p.view()
+        };
+        if !restored.cookies.is_empty() {
+            let _ = cookies::stage_pending(&state.data_dir, profile_id, &restored.cookies);
+        }
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "restore_profile_snapshot");
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!(
+                "已将窗口 #{profile_id} 回滚至快照「{}」",
+                restored.meta.label
+            ),
+            format!("Seed {} · 已恢复配置与 Cookie 队列", restored.meta.seed),
         );
-        p.config = restored.config;
-        p.modified = now();
-        p.bump_sync_revision();
-        p.view()
-    };
-    if !restored.cookies.is_empty() {
-        let _ = cookies::stage_pending(&state.data_dir, profile_id, &restored.cookies);
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "restore_profile_snapshot");
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!(
-            "已将窗口 #{profile_id} 回滚至快照「{}」",
-            restored.meta.label
-        ),
-        format!("Seed {} · 已恢复配置与 Cookie 队列", restored.meta.seed),
-    );
-    Ok(view)
+        Ok(view)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn delete_profile_snapshot(
+pub async fn delete_profile_snapshot(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     snap_id: String,
 ) -> Result<bool, String> {
-    snapshots::delete_snapshot(&state.data_dir, profile_id, &snap_id).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        snapshots::delete_snapshot(&state.data_dir, profile_id, &snap_id).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -357,21 +380,33 @@ pub async fn sync_broadcast_action(
 }
 
 #[tauri::command]
-pub fn list_rpa_macros(state: State<'_, Arc<AppState>>) -> Vec<RpaMacro> {
-    rpa::load_macros(&state.data_dir)
+pub async fn list_rpa_macros(state: State<'_, Arc<AppState>>) -> Result<Vec<RpaMacro>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || rpa::load_macros(&state.data_dir))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub fn save_rpa_macro(
+pub async fn save_rpa_macro(
     state: State<'_, Arc<AppState>>,
     macro_item: RpaMacro,
 ) -> Result<RpaMacro, String> {
-    rpa::save_macro(&state.data_dir, macro_item).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || rpa::save_macro(&state.data_dir, macro_item).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
-pub fn delete_rpa_macro(state: State<'_, Arc<AppState>>, macro_id: String) -> Result<bool, String> {
-    rpa::delete_macro(&state.data_dir, &macro_id).map_err(err)
+pub async fn delete_rpa_macro(
+    state: State<'_, Arc<AppState>>,
+    macro_id: String,
+) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || rpa::delete_macro(&state.data_dir, &macro_id).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
@@ -385,12 +420,12 @@ pub async fn run_rpa_macro(
     if profile_ids.is_empty() {
         return Err("请选择至少 1 个运行中窗口执行宏脚本".into());
     }
-    let found = rpa::load_macros(&state.data_dir)
-        .into_iter()
-        .find(|m| m.id == macro_id)
-        .ok_or("找不到指定的 RPA 宏脚本")?;
     let st = state.inner().clone();
     let report = tokio::task::spawn_blocking(move || {
+        let found = rpa::load_macros(&st.data_dir)
+            .into_iter()
+            .find(|m| m.id == macro_id)
+            .ok_or("找不到指定的 RPA 宏脚本")?;
         let mut targets = Vec::new();
         for pid in profile_ids {
             if let Ok(backend) = st.resolve_page_backend(pid) {
@@ -425,18 +460,24 @@ pub async fn run_rpa_macro(
 }
 
 #[tauri::command]
-pub fn audit_all_profiles_summary(
+pub async fn audit_all_profiles_summary(
     state: State<'_, Arc<AppState>>,
-) -> crate::browser::env_audit::FleetAuditSummary {
-    state.audit_all_profiles_summary()
+) -> Result<crate::browser::env_audit::FleetAuditSummary, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.audit_all_profiles_summary())
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub fn fix_all_profiles_environment(
+pub async fn fix_all_profiles_environment(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<crate::browser::env_audit::FleetAutoFixReport, String> {
-    state.fix_all_profiles_environment(Some(&app)).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.fix_all_profiles_environment(Some(&app)).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]

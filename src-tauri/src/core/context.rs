@@ -46,6 +46,13 @@ pub struct LiveBrowser {
 pub struct AppState {
     pub(crate) first_paint: tokio::sync::Notify,
     pub(super) telemetry_wake: Arc<tokio::sync::Notify>,
+    pub(super) visibility_epoch: AtomicU64,
+    pub(super) webdriver_wait: (Mutex<()>, std::sync::Condvar),
+    pub(super) recovery_dirty: AtomicBool,
+    pub(super) recovery_wake: tokio::sync::mpsc::Sender<()>,
+    pub(super) recovery_writer: Mutex<()>,
+    #[cfg(test)]
+    pub(super) recovery_commits: AtomicU64,
     #[cfg(test)]
     pub(super) commits: AtomicU64,
     pub(super) writer: Mutex<()>,

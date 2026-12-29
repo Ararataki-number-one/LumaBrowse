@@ -413,7 +413,7 @@ export function useDataPageModel() {
       }
       const { save } = await import('@tauri-apps/plugin-dialog');
       const dest = await save({
-        title: '导出 LumaBrowse v3 配置（不含敏感凭据明文）',
+        title: '导出 lulu浏览器 配置（不含敏感凭据明文）',
         defaultPath: 'lumabrowse-settings.json',
       });
       if (!dest) return;

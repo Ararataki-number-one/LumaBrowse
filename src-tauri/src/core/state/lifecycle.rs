@@ -1,0 +1,272 @@
+use super::{AppState, RunningSessionView, WindowRectView};
+use crate::automation::control_api::remove_runtime_file;
+use crate::browser::engines::LaunchMode;
+use crate::browser::{cdp, dashboard, webdriver, win32_layout};
+use crate::core::RecoverLock;
+use crate::core::vault::Result;
+use serde_json::json;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+impl AppState {
+    pub fn running_ids(&self) -> HashSet<u32> {
+        self.sessions.lock().or_recover().keys().copied().collect()
+    }
+
+    pub fn running_views(&self) -> Vec<RunningSessionView> {
+        self.sessions
+            .lock()
+            .or_recover()
+            .values()
+            .map(|s| s.view())
+            .collect()
+    }
+
+    pub fn running_window_rects(&self, ids: Option<&[u32]>) -> Vec<WindowRectView> {
+        let targets: Vec<(u32, u32)> = {
+            let sessions = self.sessions.lock().or_recover();
+            if let Some(list) = ids {
+                list.iter()
+                    .filter_map(|id| sessions.get(id).map(|s| (*id, s.pid)))
+                    .collect()
+            } else {
+                sessions.iter().map(|(&id, s)| (id, s.pid)).collect()
+            }
+        };
+        targets
+            .into_iter()
+            .filter_map(|(profile_id, pid)| {
+                let hwnd = win32_layout::find_process_windows(pid).into_iter().next()?;
+                let (left, top, right, bottom) = win32_layout::get_window_rect(hwnd)?;
+                Some(WindowRectView {
+                    profile_id,
+                    pid,
+                    hwnd,
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    width: right - left,
+                    height: bottom - top,
+                })
+            })
+            .collect()
+    }
+
+    pub fn switch_profile_mode(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        target_mode: LaunchMode,
+    ) -> Result<RunningSessionView> {
+        let session = self
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .cloned()
+            .ok_or("窗口当前未运行，无法切换显示模式")?;
+        let current_mode = *session.launch_mode.lock().or_recover();
+        if current_mode == target_mode {
+            if target_mode == LaunchMode::Visible {
+                win32_layout::focus_process_window(session.pid);
+            }
+            return Ok(session.view());
+        }
+
+        // Fast zero-restart path: Stealth ⇄ Visible toggles HWND cloak/taskbar in 0ms with 0 JS interruption!
+        if matches!(
+            (current_mode, target_mode),
+            (LaunchMode::Stealth, LaunchMode::Visible) | (LaunchMode::Visible, LaunchMode::Stealth)
+        ) {
+            let switched = match target_mode {
+                LaunchMode::Visible => {
+                    let mut ok = win32_layout::show_process_windows_visible(session.pid);
+                    if !ok {
+                        win32_layout::wait_for_process_windows(&[session.pid], 1200);
+                        ok = win32_layout::show_process_windows_visible(session.pid);
+                    }
+                    ok
+                }
+                LaunchMode::Stealth => win32_layout::hide_process_windows_stealth(session.pid),
+                LaunchMode::Headless => false,
+            };
+            if switched || win32_layout::background_test_mode() {
+                *session.launch_mode.lock().or_recover() = target_mode;
+                let view = session.view();
+                if let Some(handle) = app {
+                    let _ = handle.emit(
+                        "profile-status-changed",
+                        json!({
+                            "profileId": profile_id,
+                            "running": true,
+                            "cdpPort": view.cdp_port,
+                            "bridgePort": view.bridge_port,
+                            "pid": view.pid,
+                            "tabsCount": view.tabs_count,
+                            "engineLabel": view.engine_label,
+                            "launchMs": view.launch_ms,
+                            "launchMode": target_mode,
+                        }),
+                    );
+                }
+                self.log_activity(
+                    app,
+                    "success",
+                    format!(
+                        "窗口 #{profile_id} 已零重启切换为{}",
+                        if target_mode == LaunchMode::Visible {
+                            "可见窗口"
+                        } else {
+                            "隐形后台"
+                        }
+                    ),
+                    "进程、网页状态与 AI CDP 连接保持不断开",
+                );
+                return Ok(view);
+            }
+        }
+
+        // Seamless relaunch path (Headless ⇄ Visible / Headless ⇄ Stealth):
+        // Preserve live tabs via CDP + flush cookies/storage cleanly into the same user-data-dir.
+        self.screencasts.stop(profile_id);
+        let mut preserved_urls: Vec<String> = Vec::new();
+        if let Some(port) = session.cdp_port {
+            let live_tabs = cdp::list_page_targets_with_timeout(port, Duration::from_millis(800))
+                .unwrap_or_else(|_| session.tabs.lock().or_recover().clone());
+            for t in live_tabs {
+                let u = t.url.trim();
+                if !u.is_empty()
+                    && u != "about:blank"
+                    && cdp::is_user_visible_tab_url(u)
+                    && !dashboard::is_dashboard_url(u)
+                    && !preserved_urls.iter().any(|x| x == u)
+                {
+                    preserved_urls.push(u.to_owned());
+                }
+            }
+        }
+        let preserved_count = preserved_urls.len();
+        self.close_profile(app, profile_id)?;
+        // Brief pause to allow Windows filesystem to release Chromium SingletonLock & SQLite WAL
+        thread::sleep(Duration::from_millis(160));
+        let view = self.open_profile_with_mode(
+            app,
+            profile_id,
+            target_mode,
+            if preserved_urls.is_empty() {
+                None
+            } else {
+                Some(preserved_urls)
+            },
+        )?;
+        self.log_activity(
+            app,
+            "success",
+            format!(
+                "窗口 #{profile_id} 已无缝切换模式（{} → {}）",
+                current_mode.as_str(),
+                target_mode.as_str()
+            ),
+            format!("已保留会话目录与 Cookie，恢复 {preserved_count} 个网页标签"),
+        );
+        Ok(view)
+    }
+
+    pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
+        self.screencasts.stop(profile_id);
+        let session = self.sessions.lock().or_recover().remove(&profile_id);
+        let Some(session) = session else {
+            return Ok(());
+        };
+        session.alive.store(false, Ordering::Release);
+        self.wake_browser_workers();
+        if let Some(ref mut ctrl) = *session.control.lock().or_recover() {
+            ctrl.close();
+        }
+        if let Some(port) = session.cdp_port {
+            let _ = cdp::close_browser(port);
+        }
+        if let Some(wd_port) = session.webdriver_port
+            && let Some(sid) = session.webdriver_session.lock().or_recover().take()
+        {
+            let _ = webdriver::delete_session(wd_port, &sid);
+        }
+        win32_layout::close_process_windows(session.pid);
+        win32_layout::wait_or_terminate_pid(session.pid, 2500);
+        if let Some(ref b) = session.bridge {
+            b.shutdown();
+        }
+        self.save_live_recovery_snapshot();
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "profile-status-changed",
+                json!({
+                    "profileId": profile_id,
+                    "running": false,
+                }),
+            );
+        }
+        self.sync.events.publish(
+            None,
+            "pc_control",
+            "window_changed",
+            json!({"profileId":profile_id,"running":false}),
+        );
+        self.log_activity(app, "info", format!("已关闭窗口 #{profile_id}"), "");
+        Ok(())
+    }
+
+    pub fn close_all_profiles(&self, app: Option<&AppHandle>) -> usize {
+        let ids: Vec<u32> = self.sessions.lock().or_recover().keys().copied().collect();
+        let count = ids.len();
+        for id in ids {
+            let _ = self.close_profile(app, id);
+        }
+        let _ = self.replace_live_recovery_snapshot();
+        count
+    }
+
+    pub fn shutdown_manager_keep_profiles(&self) {
+        self.screencasts.stop_all();
+        self.updater.cancel_active_download();
+        self.stop_and_flush();
+        self.sync.auto_cloud.on_exit();
+        self.sync.shutdown_sync();
+        self.transfers.cancel_all();
+        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
+            flag.store(true, Ordering::Release);
+        }
+        if let Some(srv) = self.control_server.lock().or_recover().take() {
+            srv.shutdown();
+            remove_runtime_file(&self.data_dir);
+        }
+        if let Some(ipc) = self.instance_ipc.lock().or_recover().take() {
+            ipc.shutdown();
+        }
+    }
+
+    pub fn shutdown_all(&self) {
+        self.screencasts.stop_all();
+        self.updater.cancel_active_download();
+        self.stop_and_flush();
+        self.sync.auto_cloud.on_exit();
+        self.sync.shutdown_sync();
+        self.transfers.cancel_all();
+        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
+            flag.store(true, Ordering::Release);
+        }
+        self.close_all_profiles(None);
+        if let Some(srv) = self.control_server.lock().or_recover().take() {
+            srv.shutdown();
+            remove_runtime_file(&self.data_dir);
+        }
+        if let Some(ipc) = self.instance_ipc.lock().or_recover().take() {
+            ipc.shutdown();
+        }
+    }
+}

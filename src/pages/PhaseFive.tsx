@@ -12,29 +12,9 @@ import {
 import { api } from '../api/client';
 import { Button, toast } from '../components/ui';
 import './PhaseFive.css';
+import type { LinkReport } from '../api/types';
+export type { LinkReport } from '../api/types';
 
-type Channel = {
-  alpn: string;
-  ok: boolean;
-  path: string;
-  rttMs: number | null;
-  durationMs: number;
-  error: string;
-};
-export type LinkReport = {
-  nodeRunning: boolean;
-  nodeSummary: string;
-  localOnly: boolean;
-  relayStatus: 'disabled' | 'connected' | 'unavailable';
-  relayRttMs: number | null;
-  paired: boolean;
-  path: string;
-  rttMs: number | null;
-  channels: Channel[];
-  systemProxy: boolean;
-  tunDetected: boolean;
-  reset: boolean;
-};
 function Dialog({
   title,
   id,

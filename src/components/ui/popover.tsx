@@ -1,19 +1,10 @@
 import * as React from 'react';
 import { Popover as BasePopover } from '@base-ui/react/popover';
+import type { PopoverProps } from './overlayTypes';
+
+export type { PopoverProps } from './overlayTypes';
 
 const Popup = React.lazy(() => import('./popover-popup'));
-
-export interface PopoverProps {
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  trigger: React.ReactElement;
-  content: React.ReactNode;
-  side?: 'top' | 'bottom' | 'left' | 'right';
-  align?: 'start' | 'center' | 'end';
-  sideOffset?: number;
-  className?: string;
-  'data-testid'?: string;
-}
 
 export const Popover: React.FC<PopoverProps> = ({
   open,

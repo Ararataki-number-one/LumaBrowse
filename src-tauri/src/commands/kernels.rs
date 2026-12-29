@@ -19,13 +19,23 @@ use std::sync::{
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
-pub fn list_detected_engines(state: State<'_, Arc<AppState>>) -> Vec<DetectedEngine> {
-    state.detected_engines()
+pub async fn list_detected_engines(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<DetectedEngine>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.detected_engines())
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub fn list_installed_kernels(state: State<'_, Arc<AppState>>) -> Vec<InstalledKernel> {
-    state.installed_kernels()
+pub async fn list_installed_kernels(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<InstalledKernel>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.installed_kernels())
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -128,7 +138,8 @@ pub async fn install_kernel_from_catalog(
                 .insert(installed.family.clone(), installed.id.clone());
         }
     }
-    let _ = state.persist();
+    let writer = state.inner().clone();
+    let _ = tokio::task::spawn_blocking(move || writer.persist()).await;
     state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "install_kernel");
     state.log_activity(
@@ -210,68 +221,83 @@ pub async fn install_kernel_from_zip(
 }
 
 #[tauri::command]
-pub fn remove_installed_kernel(
+pub async fn remove_installed_kernel(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     kernel_id: String,
 ) -> Result<(), String> {
-    engine_manager::remove_installed(&state.data_dir, &kernel_id).map_err(err)?;
-    {
-        let mut lib = state.library.write().or_recover();
-        lib.prefs.active_kernels.retain(|_, v| v != &kernel_id);
-    }
-    state.persist().map_err(err)?;
-    state.invalidate_engine_cache();
-    state.emit_state_changed(Some(&app), "remove_kernel");
-    Ok(())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        engine_manager::remove_installed(&state.data_dir, &kernel_id).map_err(err)?;
+        {
+            let mut lib = state.library.write().or_recover();
+            lib.prefs.active_kernels.retain(|_, v| v != &kernel_id);
+        }
+        state.persist().map_err(err)?;
+        state.invalidate_engine_cache();
+        state.emit_state_changed(Some(&app), "remove_kernel");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn set_active_kernel(
+pub async fn set_active_kernel(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     family: String,
     kernel_id: String,
 ) -> Result<(), String> {
-    let fam = normalize_runtime(&family);
-    {
-        let mut lib = state.library.write().or_recover();
-        if kernel_id.trim().is_empty() {
-            lib.prefs.active_kernels.remove(&fam);
-        } else {
-            lib.prefs.active_kernels.insert(fam, kernel_id);
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let fam = normalize_runtime(&family);
+        {
+            let mut lib = state.library.write().or_recover();
+            if kernel_id.trim().is_empty() {
+                lib.prefs.active_kernels.remove(&fam);
+            } else {
+                lib.prefs.active_kernels.insert(fam, kernel_id);
+            }
         }
-    }
-    state.persist().map_err(err)?;
-    state.invalidate_engine_cache();
-    state.emit_state_changed(Some(&app), "set_active_kernel");
-    Ok(())
+        state.persist().map_err(err)?;
+        state.invalidate_engine_cache();
+        state.emit_state_changed(Some(&app), "set_active_kernel");
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn set_custom_engine_path(
+pub async fn set_custom_engine_path(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     family: String,
     path: String,
 ) -> Result<Vec<DetectedEngine>, String> {
-    let fam = normalize_runtime(&family);
-    let clean = local_path(&path).map_err(err)?;
-    if !clean.is_empty() && !std::path::Path::new(&clean).is_file() {
-        return Err("指定的浏览器程序文件不存在".into());
-    }
-    {
-        let mut lib = state.library.write().or_recover();
-        if clean.is_empty() {
-            lib.prefs.engine_paths.remove(&fam);
-        } else {
-            lib.prefs.engine_paths.insert(fam, clean);
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let fam = normalize_runtime(&family);
+        let clean = local_path(&path).map_err(err)?;
+        if !clean.is_empty() && !std::path::Path::new(&clean).is_file() {
+            return Err("指定的浏览器程序文件不存在".into());
         }
-    }
-    state.persist().map_err(err)?;
-    state.invalidate_engine_cache();
-    state.emit_state_changed(Some(&app), "set_engine_path");
-    Ok(state.detected_engines())
+        {
+            let mut lib = state.library.write().or_recover();
+            if clean.is_empty() {
+                lib.prefs.engine_paths.remove(&fam);
+            } else {
+                lib.prefs.engine_paths.insert(fam, clean);
+            }
+        }
+        state.persist().map_err(err)?;
+        state.invalidate_engine_cache();
+        state.emit_state_changed(Some(&app), "set_engine_path");
+        Ok(state.detected_engines())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -290,15 +316,21 @@ pub async fn inspect_kernels_health(
     } else {
         engine_manager::builtin_catalog()
     };
-    Ok(state.inspect_kernels_health(&catalog))
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.inspect_kernels_health(&catalog))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub fn repair_kernel_storage(
+pub async fn repair_kernel_storage(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<KernelStorageRepairReport, String> {
-    state.repair_kernel_storage(Some(&app)).map_err(err)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.repair_kernel_storage(Some(&app)).map_err(err))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
@@ -378,7 +410,8 @@ pub async fn repair_or_update_kernel(
             .active_kernels
             .insert(installed.family.clone(), installed.id.clone());
     }
-    let _ = state.persist();
+    let writer = state.inner().clone();
+    let _ = tokio::task::spawn_blocking(move || writer.persist()).await;
     state.invalidate_engine_cache();
     state.emit_state_changed(Some(&app), "repair_or_update_kernel");
     let catalog = state

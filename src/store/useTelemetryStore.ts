@@ -28,7 +28,16 @@ export interface TelemetryState {
   clearProfile: (profileId: number) => void;
 }
 
-export const useTelemetryStore = create<TelemetryState>((set) => ({
+// IPC deserializes fresh objects even when every counter is unchanged.
+function sameFields<T extends object>(a: T | null | undefined, b: T, skip?: keyof T) {
+  if (a === b) return true;
+  if (!a) return false;
+  for (const key in b) if (key !== skip && a[key] !== b[key]) return false;
+  for (const key in a) if (!(key in b)) return false;
+  return true;
+}
+
+export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   trafficByProfileId: {},
   tabsByProfileId: {},
   tabsCountByProfileId: {},
@@ -79,31 +88,35 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
 
   setTrafficBatch: (batch) =>
     set((state) => {
-      const trafficByProfileId = { ...state.trafficByProfileId },
-        trafficTicksByProfileId = { ...state.trafficTicksByProfileId };
+      let { trafficByProfileId, trafficTicksByProfileId } = state;
       for (const { profileId, snapshot } of batch) {
+        if (sameFields(trafficByProfileId[profileId], snapshot)) continue;
+        if (trafficByProfileId === state.trafficByProfileId) {
+          trafficByProfileId = { ...trafficByProfileId };
+          trafficTicksByProfileId = { ...trafficTicksByProfileId };
+        }
         trafficByProfileId[profileId] = snapshot;
         trafficTicksByProfileId[profileId] = (trafficTicksByProfileId[profileId] ?? 0) + 1;
       }
-      return { trafficByProfileId, trafficTicksByProfileId };
+      return trafficByProfileId === state.trafficByProfileId
+        ? state
+        : { trafficByProfileId, trafficTicksByProfileId };
     }),
-  setTraffic: (profileId, snapshot) =>
-    set((state) => ({
-      trafficByProfileId: {
-        ...state.trafficByProfileId,
-        [profileId]: snapshot,
-      },
-      trafficTicksByProfileId: {
-        ...state.trafficTicksByProfileId,
-        [profileId]: (state.trafficTicksByProfileId[profileId] ?? 0) + 1,
-      },
-    })),
+  setTraffic: (profileId, snapshot) => get().setTrafficBatch([{ profileId, snapshot }]),
 
   setMemorySnapshot: (snap) =>
-    set(() => {
+    set((state) => {
+      const previous = state.memoryByProfileId;
+      if (
+        state.memorySnapshot?.profiles.length === snap.profiles.length &&
+        snap.profiles.every((item) => sameFields(previous[item.profileId], item))
+      ) {
+        return sameFields(state.memorySnapshot, snap, 'profiles') ? state : { memorySnapshot: snap };
+      }
       const memoryByProfileId: Record<number, ProfileMemoryStats> = {};
       for (const item of snap.profiles) {
-        memoryByProfileId[item.profileId] = item;
+        const old = previous[item.profileId];
+        memoryByProfileId[item.profileId] = sameFields(old, item) ? old : item;
       }
       return { memorySnapshot: snap, memoryByProfileId };
     }),

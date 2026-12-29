@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
+import type { TooltipProps } from './overlayTypes';
+
+export type { TooltipProps } from './overlayTypes';
 
 const Popup = React.lazy(() => import('./tooltip-popup'));
 
@@ -7,16 +10,6 @@ export const TooltipProvider: React.FC<{ children: React.ReactNode; delay?: numb
   children,
   delay = 280,
 }) => <BaseTooltip.Provider delay={delay}>{children}</BaseTooltip.Provider>;
-
-export interface TooltipProps {
-  content?: React.ReactNode;
-  side?: 'top' | 'bottom' | 'left' | 'right';
-  align?: 'start' | 'center' | 'end';
-  sideOffset?: number;
-  disabled?: boolean;
-  children: React.ReactElement;
-  className?: string;
-}
 
 export const Tooltip: React.FC<TooltipProps> = ({
   content,

@@ -4,6 +4,7 @@ import './theme/global.css';
 import './theme/tokens-v3.css';
 import { App } from './App';
 import { prepareInitialState } from './store/useAppStore';
+import { loadInitialTable } from './runtime/tableViews';
 
 performance.mark('main');
 // Rendering the loading shell while WebView2 is still evaluating the table
@@ -21,7 +22,7 @@ function mount() {
   );
 }
 const loadingTimer = window.setTimeout(mount, 120);
-void prepareInitialState().then(() => {
+void prepareInitialState(loadInitialTable).then(() => {
   window.clearTimeout(loadingTimer);
   mount();
 });

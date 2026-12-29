@@ -3,7 +3,7 @@ import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/cn';
 
-import type { DialogProps } from './dialog';
+import type { DialogProps } from './overlayTypes';
 const Dialog: React.FC<DialogProps> = ({
   open,
   onOpenChange,

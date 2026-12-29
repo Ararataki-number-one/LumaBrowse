@@ -2,7 +2,7 @@ import { Select as BaseSelect } from '@base-ui/react/select';
 import { Check } from 'lucide-react';
 import { cn } from '../../lib/cn';
 
-import type { SelectProps } from './select';
+import type { SelectProps } from './overlayTypes';
 
 export default function Popup({
   popupClassName,

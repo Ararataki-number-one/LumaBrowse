@@ -38,8 +38,13 @@ fn current_status(state: &AppState) -> AppUpdateStatus {
 }
 
 #[tauri::command]
-pub fn updater_get_status(state: State<'_, Arc<AppState>>) -> AppUpdateStatus {
-    current_status(&state)
+pub async fn updater_get_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AppUpdateStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || current_status(&state))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -53,7 +58,8 @@ pub async fn updater_check_now(
         let mut lib = state.library.write().or_recover();
         lib.prefs.last_update_check_at = checked_at;
     }
-    let _ = state.persist();
+    let writer = state.inner().clone();
+    let _ = tokio::task::spawn_blocking(move || writer.persist()).await;
     state.emit_state_changed(Some(&app), "updater_checked");
 
     match check_res {
@@ -74,12 +80,17 @@ pub async fn updater_check_now(
 }
 
 #[tauri::command]
-pub fn updater_set_install_on_exit(
+pub async fn updater_set_install_on_exit(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
-) -> AppUpdateStatus {
-    state.updater.set_install_on_exit(enabled);
-    current_status(&state)
+) -> Result<AppUpdateStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.updater.set_install_on_exit(enabled);
+        current_status(&state)
+    })
+    .await
+    .map_err(err)
 }
 #[tauri::command]
 pub async fn updater_download_update(
@@ -141,105 +152,125 @@ pub async fn updater_download_update(
 }
 
 #[tauri::command]
-pub fn updater_cancel_download(
+pub async fn updater_cancel_download(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bool, String> {
-    let cancelled = state.updater.cancel_active_download();
-    if cancelled {
-        state.log_activity(
-            Some(&app),
-            "info",
-            "已请求取消更新下载",
-            "正在清理临时分片文件",
-        );
-    }
-    Ok(cancelled)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let cancelled = state.updater.cancel_active_download();
+        if cancelled {
+            state.log_activity(
+                Some(&app),
+                "info",
+                "已请求取消更新下载",
+                "正在清理临时分片文件",
+            );
+        }
+        Ok(cancelled)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn updater_skip_version(
+pub async fn updater_skip_version(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     version: String,
 ) -> Result<AppUpdateStatus, String> {
-    let clean = version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .chars()
-        .take(64)
-        .collect::<String>();
-    {
-        let mut lib = state.library.write().or_recover();
-        lib.prefs.skipped_update_version = clean.clone();
-    }
-    state.persist().map_err(err)?;
-    state.emit_state_changed(Some(&app), "updater_skip_version");
-    if !clean.is_empty() {
-        state.log_activity(Some(&app), "info", format!("已跳过更新版本 v{clean}"), "");
-    }
-    Ok(current_status(&state))
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let clean = version
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .chars()
+            .take(64)
+            .collect::<String>();
+        {
+            let mut lib = state.library.write().or_recover();
+            lib.prefs.skipped_update_version = clean.clone();
+        }
+        state.persist().map_err(err)?;
+        state.emit_state_changed(Some(&app), "updater_skip_version");
+        if !clean.is_empty() {
+            state.log_activity(Some(&app), "info", format!("已跳过更新版本 v{clean}"), "");
+        }
+        Ok(current_status(&state))
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn updater_install_and_restart(
+pub async fn updater_install_and_restart(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     close_running_profiles: bool,
 ) -> Result<(), String> {
-    let (_staged_root, staged_ver) = state
-        .updater
-        .get_staged_info()
-        .ok_or("未检测到已校验就绪的更新包，请先完成下载")?;
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let (_staged_root, staged_ver) = state
+            .updater
+            .get_staged_info()
+            .ok_or("未检测到已校验就绪的更新包，请先完成下载")?;
 
-    let old_version = env!("CARGO_PKG_VERSION");
+        let old_version = env!("CARGO_PKG_VERSION");
 
-    if close_running_profiles {
-        let _ = state.close_all_profiles(Some(&app));
-    }
+        if close_running_profiles {
+            let _ = state.close_all_profiles(Some(&app));
+        }
 
-    state
-        .updater
-        .install_pending(&state.data_dir, &state.exe_dir, true)
-        .map_err(err)?;
+        state
+            .updater
+            .install_pending(&state.data_dir, &state.exe_dir, true)
+            .map_err(err)?;
 
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!("正在应用便携热替换更新 v{old_version} → v{staged_ver}"),
-        "支持异常自动回滚至原版本",
-    );
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!("正在应用便携热替换更新 v{old_version} → v{staged_ver}"),
+            "支持异常自动回滚至原版本",
+        );
 
-    state.force_quit.store(true, Ordering::SeqCst);
-    state
-        .keep_profiles_on_exit
-        .store(!close_running_profiles, Ordering::SeqCst);
-    if close_running_profiles {
-        state.shutdown_all();
-    } else {
-        state.shutdown_manager_keep_profiles();
-    }
+        state.force_quit.store(true, Ordering::SeqCst);
+        state
+            .keep_profiles_on_exit
+            .store(!close_running_profiles, Ordering::SeqCst);
+        if close_running_profiles {
+            state.shutdown_all();
+        } else {
+            state.shutdown_manager_keep_profiles();
+        }
 
-    if !win32_layout::background_test_mode() {
-        app.exit(0);
-    }
-    Ok(())
+        if !win32_layout::background_test_mode() {
+            app.exit(0);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn updater_open_staged_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let target = state
-        .updater
-        .get_staged_info()
-        .map(|(p, _)| p)
-        .unwrap_or_else(|| state.data_dir.join("updates"));
-    let _ = std::fs::create_dir_all(&target);
-    if win32_layout::background_test_mode() {
-        return Ok(());
-    }
-    std::process::Command::new("explorer.exe")
-        .arg(&target)
-        .spawn()
-        .map_err(err)?;
-    Ok(())
+pub async fn updater_open_staged_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let target = state
+            .updater
+            .get_staged_info()
+            .map(|(p, _)| p)
+            .unwrap_or_else(|| state.data_dir.join("updates"));
+        let _ = std::fs::create_dir_all(&target);
+        if win32_layout::background_test_mode() {
+            return Ok(());
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(&target)
+            .spawn()
+            .map_err(err)?;
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }

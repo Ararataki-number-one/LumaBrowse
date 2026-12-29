@@ -2,7 +2,7 @@ import { coordinator } from './bootstrap/coordinator';
 import { share, reconcile } from './bootstrap/reconcile';
 import { revisions } from './bootstrap/revisions';
 import { prewarmTotpCache } from '../runtime/totp';
-import { loadInitialTable, warmTable, rememberTable } from '../runtime/tableViews';
+import { warmTable, rememberTable, type TableLoader } from '../runtime/tablePreference';
 import { create } from 'zustand';
 import { api, type UnlistenFn } from '../api/client';
 import type {
@@ -129,19 +129,19 @@ export function saveDefaultStartPage(page: StartPageChoice) {
 // Share preparation across the entry point and StrictMode subscriptions.
 // The promise resolves to void so it does not pin the original library.
 let prepared: Promise<void> | undefined;
-export function prepareInitialState() {
-  return (prepared ??= hydrate());
+export function prepareInitialState(loadTable?: TableLoader) {
+  return (prepared ??= hydrate(loadTable));
 }
-async function hydrate() {
+async function hydrate(loadTable?: TableLoader) {
   try {
     const boot = api.getBootstrapState();
-    const prediction = loadDefaultStartChoice() === 'windows' ? warmTable() : null;
+    const prediction = loadTable && loadDefaultStartChoice() === 'windows' ? warmTable(loadTable) : null;
     const data = await boot;
-    if (useAppStore.getState().page === 'windows' && useAppStore.getState().space === 'browser') {
+    if (loadTable && useAppStore.getState().page === 'windows' && useAppStore.getState().space === 'browser') {
       const mode = data.prefs.perPage;
       if (prediction && (prediction.mode === 0) === (mode === 0))
-        await prediction.ready.catch(() => loadInitialTable(mode));
-      else await loadInitialTable(mode);
+        await prediction.ready.catch(() => loadTable(mode));
+      else await loadTable(mode);
       rememberTable(mode);
     }
     performance.mark('boot-set');

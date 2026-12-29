@@ -49,7 +49,7 @@ export function ImportDialogs({ model }: { model: DataPageModel }) {
         <div className="flex flex-col gap-3">
           <Textarea
             rows={7}
-            placeholder="粘贴 LumaBrowse JSON 配置，或带表头的 CSV/TSV（如 name,group,proxy,note,tags）"
+            placeholder="粘贴 lulu浏览器 JSON 配置，或带表头的 CSV/TSV（如 name,group,proxy,note,tags）"
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
           />

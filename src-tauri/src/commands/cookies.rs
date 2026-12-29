@@ -92,170 +92,196 @@ pub struct CookieParsePreview {
 }
 
 #[tauri::command]
-pub fn preview_import_cookies(
+pub async fn preview_import_cookies(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     raw_text: String,
     default_domain: String,
 ) -> Result<CookieParsePreview, String> {
-    let fallback_domain = if default_domain.trim().is_empty() {
-        state
-            .library
-            .read()
-            .or_recover()
-            .get(profile_id)
-            .map(|p| p.config.home.clone())
-            .unwrap_or_default()
-    } else {
-        default_domain
-    };
-    let (format, items) = cookies::parse(&raw_text, &fallback_domain).map_err(err)?;
-    Ok(CookieParsePreview {
-        format,
-        count: items.len(),
-        domains: cookies::domain_summary(&items),
-        sample_names: items.iter().take(6).map(|c| c.name.clone()).collect(),
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let fallback_domain = if default_domain.trim().is_empty() {
+            state
+                .library
+                .read()
+                .or_recover()
+                .get(profile_id)
+                .map(|p| p.config.home.clone())
+                .unwrap_or_default()
+        } else {
+            default_domain
+        };
+        let (format, items) = cookies::parse(&raw_text, &fallback_domain).map_err(err)?;
+        Ok(CookieParsePreview {
+            format,
+            count: items.len(),
+            domains: cookies::domain_summary(&items),
+            sample_names: items.iter().take(6).map(|c| c.name.clone()).collect(),
+        })
     })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn list_profile_cookies(
+pub async fn list_profile_cookies(
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
 ) -> Result<ProfileCookiesView, String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port);
-    if let Some(p) = port {
-        let items = cdp::get_cookies(p).map_err(err)?;
-        Ok(cookies::view_from_items(profile_id, true, &items))
-    } else {
-        let items = cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default();
-        Ok(cookies::view_from_items(profile_id, false, &items))
-    }
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let port = state
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .and_then(|s| s.cdp_port);
+        if let Some(p) = port {
+            let items = cdp::get_cookies(p).map_err(err)?;
+            Ok(cookies::view_from_items(profile_id, true, &items))
+        } else {
+            let items = cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default();
+            Ok(cookies::view_from_items(profile_id, false, &items))
+        }
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn import_profile_cookies(
+pub async fn import_profile_cookies(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: u32,
     raw_text: String,
     default_domain: String,
 ) -> Result<usize, String> {
-    let fallback_domain = if default_domain.trim().is_empty() {
-        state
-            .library
-            .read()
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let fallback_domain = if default_domain.trim().is_empty() {
+            state
+                .library
+                .read()
+                .or_recover()
+                .get(profile_id)
+                .map(|p| p.config.home.clone())
+                .unwrap_or_default()
+        } else {
+            default_domain
+        };
+        let (_, items) = cookies::parse(&raw_text, &fallback_domain).map_err(err)?;
+        let port = state
+            .sessions
+            .lock()
             .or_recover()
-            .get(profile_id)
-            .map(|p| p.config.home.clone())
-            .unwrap_or_default()
-    } else {
-        default_domain
-    };
-    let (_, items) = cookies::parse(&raw_text, &fallback_domain).map_err(err)?;
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port);
-    let count = if let Some(p) = port {
-        let _guard = cookies::lock_queues(std::iter::once(profile_id));
-        cdp::set_cookies(p, &items).map_err(err)?
-    } else {
-        let received = cookies::stage_pending(&state.data_dir, profile_id, &items).map_err(err)?;
+            .get(&profile_id)
+            .and_then(|s| s.cdp_port);
+        let count = if let Some(p) = port {
+            let _guard = cookies::lock_queues(std::iter::once(profile_id));
+            cdp::set_cookies(p, &items).map_err(err)?
+        } else {
+            let received =
+                cookies::stage_pending(&state.data_dir, profile_id, &items).map_err(err)?;
+            state.log_activity(
+                Some(&app),
+                "info",
+                "Cookie 暂存",
+                format!(
+                    "新增 {} · 替换 {} · 跳过 {} · 失败 {}",
+                    received.accepted, received.replaced, received.skipped, received.failed
+                ),
+            );
+            received.count()
+        };
+        if count > 0 {
+            if let Ok(mut lib) = state.library.write()
+                && let Ok(prof) = lib.get_mut(profile_id)
+            {
+                prof.bump_sync_revision();
+            }
+            let _ = state.persist();
+        }
         state.log_activity(
             Some(&app),
-            "info",
-            "Cookie 暂存",
-            format!(
-                "新增 {} · 替换 {} · 跳过 {} · 失败 {}",
-                received.accepted, received.replaced, received.skipped, received.failed
-            ),
+            "success",
+            format!("已为窗口 #{profile_id} 导入 {count} 条 Cookie"),
+            if port.is_some() {
+                "实时 CDP 注入"
+            } else {
+                "DPAPI 暂存，下次打开自动写入"
+            },
         );
-        received.count()
-    };
-    if count > 0 {
+        Ok(count)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn export_profile_cookies(
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    format: String,
+    dest_path: String,
+) -> Result<usize, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let port = state
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .and_then(|s| s.cdp_port);
+        let items = if let Some(p) = port {
+            cdp::get_cookies(p).map_err(err)?
+        } else {
+            cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default()
+        };
+        let output = match format.as_str() {
+            "netscape" => cookies::to_netscape(&items),
+            _ => cookies::to_json(&items),
+        };
+        fs::write(&dest_path, output).map_err(err)?;
+        Ok(items.len())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn clear_profile_cookies(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let port = state
+            .sessions
+            .lock()
+            .or_recover()
+            .get(&profile_id)
+            .and_then(|s| s.cdp_port);
+        if let Some(p) = port {
+            cdp::clear_cookies(p).map_err(err)?;
+        }
+        cookies::clear_pending(&state.data_dir, profile_id);
         if let Ok(mut lib) = state.library.write()
             && let Ok(prof) = lib.get_mut(profile_id)
         {
             prof.bump_sync_revision();
         }
         let _ = state.persist();
-    }
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!("已为窗口 #{profile_id} 导入 {count} 条 Cookie"),
-        if port.is_some() {
-            "实时 CDP 注入"
-        } else {
-            "DPAPI 暂存，下次打开自动写入"
-        },
-    );
-    Ok(count)
-}
-
-#[tauri::command]
-pub fn export_profile_cookies(
-    state: State<'_, Arc<AppState>>,
-    profile_id: u32,
-    format: String,
-    dest_path: String,
-) -> Result<usize, String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port);
-    let items = if let Some(p) = port {
-        cdp::get_cookies(p).map_err(err)?
-    } else {
-        cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default()
-    };
-    let output = match format.as_str() {
-        "netscape" => cookies::to_netscape(&items),
-        _ => cookies::to_json(&items),
-    };
-    fs::write(&dest_path, output).map_err(err)?;
-    Ok(items.len())
-}
-
-#[tauri::command]
-pub fn clear_profile_cookies(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    profile_id: u32,
-) -> Result<(), String> {
-    let port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&profile_id)
-        .and_then(|s| s.cdp_port);
-    if let Some(p) = port {
-        cdp::clear_cookies(p).map_err(err)?;
-    }
-    cookies::clear_pending(&state.data_dir, profile_id);
-    if let Ok(mut lib) = state.library.write()
-        && let Ok(prof) = lib.get_mut(profile_id)
-    {
-        prof.bump_sync_revision();
-    }
-    let _ = state.persist();
-    state.log_activity(
-        Some(&app),
-        "info",
-        format!("已清空窗口 #{profile_id} Cookie"),
-        "",
-    );
-    Ok(())
+        state.log_activity(
+            Some(&app),
+            "info",
+            format!("已清空窗口 #{profile_id} Cookie"),
+            "",
+        );
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Transfers cookies from `source_id` (live CDP or offline DPAPI staged queue) to one or more
@@ -263,128 +289,133 @@ pub fn clear_profile_cookies(
 /// optional comma-separated domain/path filtering. Cookie plaintext values NEVER leave Rust
 /// memory/loopback CDP and are NEVER written to logs or returned to the frontend.
 #[tauri::command]
-pub fn copy_cookies_between_profiles(
+pub async fn copy_cookies_between_profiles(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     source_id: u32,
     target_ids: Vec<u32>,
     domain_filter: Option<String>,
 ) -> Result<CookieTransferReport, String> {
-    let mut clean_targets = Vec::new();
-    let mut seen_targets = HashSet::new();
-    {
-        let lib = state.library.read().or_recover();
-        lib.get(source_id).map_err(err)?;
-        for tid in target_ids {
-            if tid == source_id || !seen_targets.insert(tid) {
-                continue;
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut clean_targets = Vec::new();
+        let mut seen_targets = HashSet::new();
+        {
+            let lib = state.library.read().or_recover();
+            lib.get(source_id).map_err(err)?;
+            for tid in target_ids {
+                if tid == source_id || !seen_targets.insert(tid) {
+                    continue;
+                }
+                let target = lib.get(tid).map_err(err)?;
+                if target.trashed > 0 || target.archived {
+                    continue;
+                }
+                clean_targets.push(tid);
             }
-            let target = lib.get(tid).map_err(err)?;
-            if target.trashed > 0 || target.archived {
-                continue;
-            }
-            clean_targets.push(tid);
         }
-    }
-    if clean_targets.is_empty() {
-        return Err("请至少选择一个有效的目标窗口（不能仅包含源窗口本身）".into());
-    }
-
-    let source_port = state
-        .sessions
-        .lock()
-        .or_recover()
-        .get(&source_id)
-        .and_then(|s| s.cdp_port);
-    let (source_live, all_items) = if let Some(port) = source_port {
-        (true, cdp::get_cookies(port).map_err(err)?)
-    } else {
-        let pending = cookies::read_pending(&state.data_dir, source_id).unwrap_or_default();
-        if pending.is_empty() {
-            return Err(
-                "源窗口当前未运行且无离线暂存 Cookie；请先打开源窗口（实时读取 CDP）或先导入 Cookie 后再跨窗同步"
-                    .into(),
-            );
+        if clean_targets.is_empty() {
+            return Err("请至少选择一个有效的目标窗口（不能仅包含源窗口本身）".into());
         }
-        (false, pending)
-    };
 
-    if all_items.is_empty() {
-        return Err("源窗口当前没有任何可同步的 Cookie".into());
-    }
-
-    let filters = parse_domain_filters(domain_filter.as_deref());
-    let matched: Vec<CookieItem> = all_items
-        .iter()
-        .filter(|c| cookie_matches_filters(c, &filters))
-        .cloned()
-        .collect();
-    if matched.is_empty() {
-        return Err(format!(
-            "未匹配到符合域名筛选条件的 Cookie（源窗口共 {} 条）",
-            all_items.len()
-        ));
-    }
-
-    let mut live_synced_targets = 0usize;
-    let mut queued_offline_targets = 0usize;
-    for &tid in &clean_targets {
-        let tport = state
+        let source_port = state
             .sessions
             .lock()
             .or_recover()
-            .get(&tid)
+            .get(&source_id)
             .and_then(|s| s.cdp_port);
-        if let Some(port) = tport {
-            let _guard = cookies::lock_queues(std::iter::once(tid));
-            cdp::set_cookies(port, &matched).map_err(err)?;
-            live_synced_targets += 1;
+        let (source_live, all_items) = if let Some(port) = source_port {
+            (true, cdp::get_cookies(port).map_err(err)?)
         } else {
-            let r = cookies::stage_pending(&state.data_dir, tid, &matched).map_err(err)?;
-            if r.count() != matched.len() {
-                return Err(format!(
-                    "窗口 #{tid} 新增 {}，替换 {}，跳过 {}，失败 {}",
-                    r.accepted, r.replaced, r.skipped, r.failed
-                ));
+            let pending = cookies::read_pending(&state.data_dir, source_id).unwrap_or_default();
+            if pending.is_empty() {
+                return Err(
+                    "源窗口当前未运行且无离线暂存 Cookie；请先打开源窗口（实时读取 CDP）或先导入 Cookie 后再跨窗同步"
+                        .into(),
+                );
             }
-            queued_offline_targets += 1;
-        }
-        if let Ok(mut lib) = state.library.write()
-            && let Ok(prof) = lib.get_mut(tid)
-        {
-            prof.bump_sync_revision();
-        }
-    }
-    let _ = state.persist();
+            (false, pending)
+        };
 
-    let filter_note = if filters.is_empty() {
-        "全域名".to_owned()
-    } else {
-        format!("筛选：{}", filters.join(", "))
-    };
-    state.log_activity(
-        Some(&app),
-        "success",
-        format!(
-            "已从窗口 #{source_id} 跨窗同步 {} 条 Cookie 至 {} 个窗口",
-            matched.len(),
-            clean_targets.len()
-        ),
-        format!(
-            "{filter_note} · 实时 CDP 注入 {live_synced_targets} 个 / 离线 DPAPI 暂存 {queued_offline_targets} 个"
-        ),
-    );
+        if all_items.is_empty() {
+            return Err("源窗口当前没有任何可同步的 Cookie".into());
+        }
 
-    Ok(CookieTransferReport {
-        source_id,
-        source_live,
-        total_source_cookies: all_items.len(),
-        matched_count: matched.len(),
-        live_synced_targets,
-        queued_offline_targets,
-        target_ids: clean_targets,
-        domain_filters: filters,
+        let filters = parse_domain_filters(domain_filter.as_deref());
+        let matched: Vec<CookieItem> = all_items
+            .iter()
+            .filter(|c| cookie_matches_filters(c, &filters))
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            return Err(format!(
+                "未匹配到符合域名筛选条件的 Cookie（源窗口共 {} 条）",
+                all_items.len()
+            ));
+        }
+
+        let mut live_synced_targets = 0usize;
+        let mut queued_offline_targets = 0usize;
+        for &tid in &clean_targets {
+            let tport = state
+                .sessions
+                .lock()
+                .or_recover()
+                .get(&tid)
+                .and_then(|s| s.cdp_port);
+            if let Some(port) = tport {
+                let _guard = cookies::lock_queues(std::iter::once(tid));
+                cdp::set_cookies(port, &matched).map_err(err)?;
+                live_synced_targets += 1;
+            } else {
+                let r = cookies::stage_pending(&state.data_dir, tid, &matched).map_err(err)?;
+                if r.count() != matched.len() {
+                    return Err(format!(
+                        "窗口 #{tid} 新增 {}，替换 {}，跳过 {}，失败 {}",
+                        r.accepted, r.replaced, r.skipped, r.failed
+                    ));
+                }
+                queued_offline_targets += 1;
+            }
+            if let Ok(mut lib) = state.library.write()
+                && let Ok(prof) = lib.get_mut(tid)
+            {
+                prof.bump_sync_revision();
+            }
+        }
+        let _ = state.persist();
+
+        let filter_note = if filters.is_empty() {
+            "全域名".to_owned()
+        } else {
+            format!("筛选：{}", filters.join(", "))
+        };
+        state.log_activity(
+            Some(&app),
+            "success",
+            format!(
+                "已从窗口 #{source_id} 跨窗同步 {} 条 Cookie 至 {} 个窗口",
+                matched.len(),
+                clean_targets.len()
+            ),
+            format!(
+                "{filter_note} · 实时 CDP 注入 {live_synced_targets} 个 / 离线 DPAPI 暂存 {queued_offline_targets} 个"
+            ),
+        );
+
+        Ok(CookieTransferReport {
+            source_id,
+            source_live,
+            total_source_cookies: all_items.len(),
+            matched_count: matched.len(),
+            live_synced_targets,
+            queued_offline_targets,
+            target_ids: clean_targets,
+            domain_filters: filters,
+        })
     })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]
