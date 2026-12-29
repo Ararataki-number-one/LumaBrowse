@@ -221,7 +221,8 @@ impl AppState {
             | ProfileNetworkLogs { .. }
             | ScanCaches
             | CleanCaches { .. }
-            | MemoryTelemetry => return self.execute_action(app, action),
+            | MemoryTelemetry
+            | MemoryBreakdown => return self.execute_action(app, action),
         };
         if writes {
             for &id in &ids {
@@ -436,6 +437,17 @@ impl AppState {
                 let snap = self.sample_memory();
                 serde_json::to_value(snap).map_err(|e| (500, e.to_string()))
             }
+            ApiAction::MemoryBreakdown => {
+                let roots: Vec<_> = self
+                    .sessions
+                    .lock()
+                    .or_recover()
+                    .values()
+                    .map(|s| (s.profile_id, s.pid))
+                    .collect();
+                let report = crate::browser::memory::sample_process_breakdown(&roots);
+                serde_json::to_value(report).map_err(|e| (500, e.to_string()))
+            }
             ApiAction::CloseProfile { id } => match self.close_profile(app, id) {
                 Ok(()) => Ok(json!({ "closed": true, "profileId": id })),
                 Err(e) => Err((400, e.to_string())),
@@ -518,9 +530,8 @@ impl AppState {
             ApiAction::SystemIntegrity => {
                 let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
                     self.storage.with(|db| db.verify_redb_dpapi_health());
-                let lib = self.library.read().or_recover().clone();
                 let report = crate::core::integrity::inspect_library_integrity(
-                    &lib,
+                    &self.library,
                     &self.data_dir,
                     redb_ok,
                     dpapi_checked,

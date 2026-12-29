@@ -125,12 +125,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   loadOverview: (silent = false, forceCanvasSync = false) =>
     overviewSlot(async (valid) => {
-      const initial = get().overview;
+      const initialTransfers = get().overview?.transfers;
       if (!silent) set({ loading: true, error: null });
       try {
         const data = await api.getWorkbenchState();
         if (!valid()) return get().overview;
-        if (data && initial?.transfers !== get().overview?.transfers)
+        if (data && initialTransfers !== get().overview?.transfers)
           data.transfers = get().overview?.transfers ?? data.transfers;
         if (data) {
           syncBootstrapPlugins(data.plugins);

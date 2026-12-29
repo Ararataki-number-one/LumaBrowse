@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,41 +13,28 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAiActivity } from './useAiActivity';
-import type { CdpTarget, LaunchMode } from '../api/types';
+import { useViewerStream } from './useViewerStream';
+import type { LaunchMode } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
 import { Badge, Button, Input, Switch, Tooltip, toast } from './ui';
 
-export const LiveAiViewerModal: React.FC = () => {
-  const observerProfileId = useAppStore((s) => s.observerProfileId);
-  const setObserverProfileId = useAppStore((s) => s.setObserverProfileId);
+export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId: number }) {
   const profile = useAppStore((s) =>
     s.bootstrap?.profiles.find((p) => p.id === observerProfileId) ?? null
   );
   const session = useAppStore((s) =>
     s.bootstrap?.running.find((r) => r.profileId === observerProfileId) ?? null
   );
-  const liveTabs = useTelemetryStore((s) =>
-    observerProfileId ? s.tabsByProfileId[observerProfileId] : undefined
-  );
-  const liveMem = useTelemetryStore((s) =>
-    observerProfileId ? s.memoryByProfileId[observerProfileId] : undefined
-  );
-
-  const [frameSrc, setFrameSrc] = useState<string>('');
-  const [deviceSize, setDeviceSize] = useState<{ w: number; h: number }>({ w: 1280, h: 800 });
-  const [activeTargetId, setActiveTargetId] = useState<string>('');
-  const [urlInput, setUrlInput] = useState<string>('');
-  const [pageTitle, setPageTitle] = useState<string>('');
-  const [interactive, setInteractive] = useState<boolean>(true);
-  const [frameCount, setFrameCount] = useState<number>(0);
-  const [connecting, setConnecting] = useState<boolean>(false);
-  const [switchingMode, setSwitchingMode] = useState<LaunchMode | null>(null);
-  const [error, setError] = useState<string>('');
-  const [tabs, setTabs] = useState<CdpTarget[]>([]);
-  const [pasteText, setPasteText] = useState<string>('');
+  const liveMem = useTelemetryStore((s) => s.memoryByProfileId[observerProfileId]);
+  const {
+    imgRef, frameSrc, frameCount, deviceSize, activeTargetId, urlInput, setUrlInput,
+    pageTitle, error, connecting, switchingMode, tabs, current, closeViewer, startStream, handleSwitchMode,
+  } = useViewerStream(observerProfileId);
+  const [interactive, setInteractive] = useState(true);
+  const [pasteText, setPasteText] = useState('');
 
   const { profiles, replace, hidden } = useAiActivity(observerProfileId);
   const activity = observerProfileId ? profiles.get(observerProfileId) : undefined;
@@ -63,95 +50,7 @@ export const LiveAiViewerModal: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [until, hidden]);
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const lastMoveAt = useRef<number>(0);
-
-  const closeViewer = useCallback(() => {
-    if (observerProfileId) {
-      void api.stopProfileScreencast(observerProfileId).catch(() => {});
-    }
-    setObserverProfileId(null);
-  }, [observerProfileId, setObserverProfileId]);
-
-  const startStream = useCallback(
-    async (profileId: number, targetId?: string | null) => {
-      setConnecting(true);
-      setError('');
-      try {
-        const [info, tabList] = await Promise.all([
-          api.startProfileScreencast(profileId, targetId ?? null, 1280, 800, 72),
-          api.listProfileTabs(profileId).catch(() => []),
-        ]);
-        setActiveTargetId(info.targetId);
-        setUrlInput(info.url);
-        setPageTitle(info.title || info.url);
-        if (info.initialFrame) {
-          const mime = info.format === 'png' ? 'image/png' : 'image/jpeg';
-          setFrameSrc(`data:${mime};base64,${info.initialFrame}`);
-        }
-        if (tabList && tabList.length > 0) {
-          setTabs(tabList);
-        }
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setConnecting(false);
-      }
-    },
-    []
-  );
-
-  useEffect(() => {
-    if (!observerProfileId) return;
-    let alive = true;
-    setFrameSrc('');
-    setFrameCount(0);
-
-    let offFrame: (() => void) | undefined;
-    let offEnded: (() => void) | undefined;
-
-    void api
-      .onScreencastFrame((ev) => {
-        if (!alive || ev.profileId !== observerProfileId) return;
-        const mime = ev.format === 'png' ? 'image/png' : 'image/jpeg';
-        setFrameSrc(`data:${mime};base64,${ev.dataBase64}`);
-        if (ev.deviceWidth > 0 && ev.deviceHeight > 0) {
-          setDeviceSize({ w: ev.deviceWidth, h: ev.deviceHeight });
-        }
-        if (ev.url) setUrlInput(ev.url);
-        if (ev.title) setPageTitle(ev.title);
-        setFrameCount((c) => c + 1);
-      })
-      .then((fn) => {
-        if (!alive) fn();
-        else offFrame = fn;
-      });
-
-    void api
-      .onScreencastEnded((ev) => {
-        if (!alive || ev.profileId !== observerProfileId) return;
-        setConnecting(false);
-      })
-      .then((fn) => {
-        if (!alive) fn();
-        else offEnded = fn;
-      });
-
-    void startStream(observerProfileId, null);
-
-    return () => {
-      alive = false;
-      offFrame?.();
-      offEnded?.();
-      void api.stopProfileScreencast(observerProfileId).catch(() => {});
-    };
-  }, [observerProfileId, startStream]);
-
-  useEffect(() => {
-    if (liveTabs && liveTabs.length > 0) {
-      setTabs(liveTabs);
-    }
-  }, [liveTabs]);
+  const lastMoveAt = useRef(0);
 
   useEffect(() => {
     if (!observerProfileId) return;
@@ -283,52 +182,24 @@ export const LiveAiViewerModal: React.FC = () => {
       .catch((err) => toast.error(String(err)));
   };
 
-  const handleSwitchMode = async (targetMode: LaunchMode) => {
-    if (!observerProfileId) return;
-    setSwitchingMode(targetMode);
-    try {
-      await api.stopProfileScreencast(observerProfileId).catch(() => {});
-      await api.switchProfileMode(observerProfileId, targetMode);
-      const label =
-        targetMode === 'visible'
-          ? '可见桌面窗口'
-          : targetMode === 'headless'
-            ? 'AI 无头后台'
-            : '隐形后台';
-      toast.success(`已切换为「${label}」`);
-      if (targetMode === 'visible') {
-        setObserverProfileId(null);
-      } else {
-        window.setTimeout(() => {
-          void startStream(observerProfileId, null);
-        }, 450);
-      }
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setSwitchingMode(null);
-    }
-  };
-
   const control = async (action: 'recover' | 'lock' | 'release') => {
     if (!observerProfileId || pending) return;
     setPending(true);
     try {
       if (action === 'recover') {
         const result = await api.recoverProfilePage(observerProfileId, undefined, activeTargetId || undefined);
-        if (useAppStore.getState().observerProfileId === observerProfileId) {
-          await startStream(observerProfileId, result.targetId);
-        }
+        if (current()) await startStream(result.targetId);
       } else {
         const next = await api.setProfileHumanTakeover(observerProfileId, action === 'lock');
+        if (!current()) return;
         replace(next);
         setSeconds(next.takeoverRemainingSecs);
         if (next.humanTakeover) setInteractive(true);
       }
     } catch (e) {
-      toast.error(String(e));
+      if (current()) toast.error(String(e));
     } finally {
-      setPending(false);
+      if (current()) setPending(false);
     }
   };
 
@@ -389,6 +260,7 @@ export const LiveAiViewerModal: React.FC = () => {
                 size="xs"
                 variant="primary"
                 data-testid="viewer-switch-visible-btn"
+                disabled={pending || switchingMode !== null}
                 loading={switchingMode === 'visible'}
                 onClick={() => void handleSwitchMode('visible')}
               >
@@ -401,6 +273,7 @@ export const LiveAiViewerModal: React.FC = () => {
                 size="xs"
                 variant="outline"
                 data-testid="viewer-switch-headless-btn"
+                disabled={pending || switchingMode !== null}
                 loading={switchingMode === 'headless'}
                 onClick={() => void handleSwitchMode('headless')}
               >
@@ -413,6 +286,7 @@ export const LiveAiViewerModal: React.FC = () => {
                 size="xs"
                 variant="outline"
                 data-testid="viewer-switch-stealth-btn"
+                disabled={pending || switchingMode !== null}
                 loading={switchingMode === 'stealth'}
                 onClick={() => void handleSwitchMode('stealth')}
               >
@@ -556,7 +430,8 @@ export const LiveAiViewerModal: React.FC = () => {
                   key={t.id}
                   type="button"
                   style={{ maxWidth: 210 }}
-                  onClick={() => void startStream(observerProfileId, t.id)}
+                  disabled={pending || switchingMode !== null}
+                  onClick={() => void startStream(t.id)}
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors cursor-pointer shrink-0',
                     active
@@ -587,7 +462,7 @@ export const LiveAiViewerModal: React.FC = () => {
                 size="xs"
                 variant="outline"
                 className="mt-3"
-                onClick={() => void startStream(observerProfileId, null)}
+                onClick={() => void startStream()}
               >
                 重试连接
               </Button>
@@ -636,4 +511,4 @@ export const LiveAiViewerModal: React.FC = () => {
       </div>
     </div>
   );
-};
+}

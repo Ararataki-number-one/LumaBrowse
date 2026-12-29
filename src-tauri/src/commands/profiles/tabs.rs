@@ -121,21 +121,24 @@ pub async fn activate_profile_tab(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let pid = state
+        let session = state
             .sessions
             .lock()
             .or_recover()
             .get(&profile_id)
-            .map(|s| s.pid)
+            .cloned()
             .ok_or("窗口未运行")?;
         match state.resolve_page_backend(profile_id).map_err(err)? {
-            PageBackend::Cdp(port) => cdp::activate_tab(port, &target_id).map_err(err)?,
+            PageBackend::Cdp(port) => {
+                cdp::activate_tab(port, &target_id).map_err(err)?;
+                state.tab_activated(&session, &target_id);
+            }
             PageBackend::WebDriver { port, session_id } => {
                 webdriver::switch_window(port, &session_id, &target_id).map_err(err)?
             }
         }
         if !win32_layout::background_test_mode() {
-            let _ = win32_layout::focus_process_window(pid);
+            let _ = win32_layout::focus_process_window(session.pid);
         }
         Ok(())
     })

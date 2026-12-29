@@ -1,0 +1,748 @@
+{
+  "version": "5.2.0",
+  "exeSha256": "15d42022dd0d28dd8d88c4869d808f951acefec304f658683a510322d98f82cc",
+  "memoryUnit": "MiB",
+  "testMode": "eco",
+  "timingUnit": "ms",
+  "scope": "Fresh, isolated Windows desktop with a loopback inventory fixture. Memory readings are medians of 3 samples, 500 ms apart. CPU is per logical core.",
+  "comparisons": [
+    {
+      "version": "4.4.0",
+      "exeSha256": "bd11acdfa9dc584c687355794ff53fa0254a6276ffbd4c4213fc5274e7e1e8f0",
+      "coldStartMs": 1889,
+      "managerPrivateWorkingSetMB": 203.74,
+      "managerPrivateMB": 350.3,
+      "headless": {
+        "launchMs": 1289,
+        "privateWorkingSetMB": 253.3
+      },
+      "visible": {
+        "launchMs": 1031,
+        "privateWorkingSetMB": 232.26
+      },
+      "multiTab": {
+        "totalTabs": 3,
+        "frozenCount": 2,
+        "freezeEvents": 2,
+        "purgedTargets": 2,
+        "trimmedProcesses": 0,
+        "beforePrivateWorkingSetMB": 354.33,
+        "afterPrivateWorkingSetMB": 359.14,
+        "reclaimedMB": -4.81,
+        "after30sPrivateWorkingSetMB": 286.74,
+        "reclaimedAfter30sMB": 67.59,
+        "timersFired": 1
+      },
+      "concurrentHeadless": {
+        "windows": 3,
+        "totalPrivateWorkingSetMB": 682.75,
+        "averagePrivateWorkingSetMB": 227.58,
+        "privateWorkingSetMB": [
+          200.06,
+          245.3,
+          237.38
+        ]
+      },
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.0.0",
+      "exeSha256": "53ec916f11528d0ed79c10540efdcd96374b8dce31c3f4334e3f70cfe70be359",
+      "coldStartMs": 2207,
+      "managerPrivateWorkingSetMB": 215.5,
+      "managerPrivateMB": 348.14,
+      "headless": {
+        "launchMs": 1387,
+        "privateWorkingSetMB": 242.93
+      },
+      "visible": {
+        "launchMs": 1217,
+        "privateWorkingSetMB": 232.01
+      },
+      "multiTab": {
+        "totalTabs": 3,
+        "frozenCount": 2,
+        "freezeEvents": 2,
+        "purgedTargets": 2,
+        "trimmedProcesses": 0,
+        "beforePrivateWorkingSetMB": 354.77,
+        "afterPrivateWorkingSetMB": 357.28,
+        "reclaimedMB": -2.51,
+        "after30sPrivateWorkingSetMB": 285.08,
+        "reclaimedAfter30sMB": 69.7,
+        "timersFired": 1
+      },
+      "concurrentHeadless": {
+        "windows": 3,
+        "totalPrivateWorkingSetMB": 698.44,
+        "averagePrivateWorkingSetMB": 232.81,
+        "privateWorkingSetMB": [
+          205.48,
+          244.66,
+          248.29
+        ]
+      },
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.1.0",
+      "exeSha256": "627c3577ab77567fdddb354efff8e03713bdc026546e42c0a5d041368af46cf1",
+      "coldStartMs": 2071,
+      "managerPrivateWorkingSetMB": 150.29,
+      "managerPrivateMB": 323.7,
+      "headless": {
+        "launchMs": 1330,
+        "privateWorkingSetMB": 190.69
+      },
+      "visible": {
+        "launchMs": 1163,
+        "privateWorkingSetMB": 156.79
+      },
+      "multiTab": {
+        "totalTabs": 3,
+        "frozenCount": 2,
+        "freezeEvents": 2,
+        "purgedTargets": 2,
+        "trimmedProcesses": 0,
+        "beforePrivateWorkingSetMB": 227.14,
+        "afterPrivateWorkingSetMB": 223.1,
+        "reclaimedMB": 4.04,
+        "after30sPrivateWorkingSetMB": 217.11,
+        "reclaimedAfter30sMB": 10.03,
+        "timersFired": 1
+      },
+      "concurrentHeadless": {
+        "windows": 3,
+        "totalPrivateWorkingSetMB": 557.69,
+        "averagePrivateWorkingSetMB": 185.9,
+        "privateWorkingSetMB": [
+          161.07,
+          199.96,
+          196.67
+        ]
+      },
+      "foregroundActivations": 0
+    }
+  ],
+  "runs": [
+    {
+      "version": "5.2.0",
+      "exeSha256": "15d42022dd0d28dd8d88c4869d808f951acefec304f658683a510322d98f82cc",
+      "coldStartMs": 2268,
+      "managerPrivateWorkingSetMB": 148.52,
+      "managerPrivateMB": 321.41,
+      "headless": {
+        "launchMs": 1530,
+        "privateWorkingSetMB": 190.84
+      },
+      "visible": {
+        "launchMs": 1213,
+        "privateWorkingSetMB": 152.29
+      },
+      "multiTab": {
+        "totalTabs": 3,
+        "frozenCount": 2,
+        "freezeEvents": 2,
+        "purgedTargets": 2,
+        "trimmedProcesses": 0,
+        "beforePrivateWorkingSetMB": 224.78,
+        "afterPrivateWorkingSetMB": 223.57,
+        "reclaimedMB": 1.21,
+        "after30sPrivateWorkingSetMB": 210.73,
+        "reclaimedAfter30sMB": 14.05,
+        "timersFired": 1
+      },
+      "concurrentHeadless": {
+        "windows": 3,
+        "totalPrivateWorkingSetMB": 544.61,
+        "averagePrivateWorkingSetMB": 181.54,
+        "privateWorkingSetMB": [
+          156.94,
+          196.41,
+          191.26
+        ]
+      },
+      "foregroundActivations": 0,
+      "idleManager": {
+        "cpuPct": 2.7032,
+        "cpuMs": 109.375,
+        "elapsedMs": 4046.17,
+        "animations": 0,
+        "gpu": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "spanMs": 4152.9,
+            "counters": 1,
+            "engine": "3D",
+            "percent": 0.015
+          },
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "spanMs": 4152.9,
+            "counters": 6,
+            "engine": "Copy",
+            "percent": 0
+          }
+        ],
+        "profileMode": "visible"
+      },
+      "processSource": "basic",
+      "oneVisibleIdleByRole": [
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "gpu",
+          "count": 1,
+          "privateBytes": 122204160,
+          "privateWorkingSetBytes": 27721728
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 87416832,
+          "privateWorkingSetBytes": 70180864
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "network",
+          "count": 1,
+          "privateBytes": 11735040,
+          "privateWorkingSetBytes": 5763072
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "other",
+          "count": 1,
+          "privateBytes": 2912256,
+          "privateWorkingSetBytes": 1789952
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "renderer",
+          "count": 2,
+          "privateBytes": 76955648,
+          "privateWorkingSetBytes": 57389056
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "utility",
+          "count": 1,
+          "privateBytes": 8470528,
+          "privateWorkingSetBytes": 3039232
+        },
+        {
+          "scope": "browser",
+          "image": "other",
+          "role": "other",
+          "count": 4,
+          "privateBytes": 13869056,
+          "privateWorkingSetBytes": 9334784
+        },
+        {
+          "scope": "manager",
+          "image": "LumaBrowse.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 26890240,
+          "privateWorkingSetBytes": 24031232
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "gpu",
+          "count": 1,
+          "privateBytes": 222236672,
+          "privateWorkingSetBytes": 40075264
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 67112960,
+          "privateWorkingSetBytes": 49553408
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "network",
+          "count": 1,
+          "privateBytes": 10170368,
+          "privateWorkingSetBytes": 5128192
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "other",
+          "count": 1,
+          "privateBytes": 3457024,
+          "privateWorkingSetBytes": 2031616
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "renderer",
+          "count": 1,
+          "privateBytes": 66473984,
+          "privateWorkingSetBytes": 51806208
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "utility",
+          "count": 1,
+          "privateBytes": 7458816,
+          "privateWorkingSetBytes": 2899968
+        }
+      ]
+    },
+    {
+      "version": "5.2.0",
+      "exeSha256": "15d42022dd0d28dd8d88c4869d808f951acefec304f658683a510322d98f82cc",
+      "coldStartMs": 2355,
+      "managerPrivateWorkingSetMB": 146.14,
+      "managerPrivateMB": 320.68,
+      "headless": {
+        "launchMs": 1317,
+        "privateWorkingSetMB": 197.36
+      },
+      "visible": {
+        "launchMs": 1053,
+        "privateWorkingSetMB": 156.75
+      },
+      "multiTab": {
+        "totalTabs": 3,
+        "frozenCount": 2,
+        "freezeEvents": 2,
+        "purgedTargets": 2,
+        "trimmedProcesses": 0,
+        "beforePrivateWorkingSetMB": 231.59,
+        "afterPrivateWorkingSetMB": 227.5,
+        "reclaimedMB": 4.09,
+        "after30sPrivateWorkingSetMB": 217.87,
+        "reclaimedAfter30sMB": 13.72,
+        "timersFired": 1
+      },
+      "concurrentHeadless": {
+        "windows": 3,
+        "totalPrivateWorkingSetMB": 550.08,
+        "averagePrivateWorkingSetMB": 183.36,
+        "privateWorkingSetMB": [
+          160.08,
+          195.9,
+          194.09
+        ]
+      },
+      "foregroundActivations": 0,
+      "idleManager": {
+        "cpuPct": 1.5475,
+        "cpuMs": 62.5,
+        "elapsedMs": 4038.79,
+        "animations": 0,
+        "gpu": [
+          {
+            "spanMs": 4109,
+            "counters": 1,
+            "engine": "3D",
+            "percent": 0.021,
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU"
+          },
+          {
+            "spanMs": 4109,
+            "counters": 6,
+            "engine": "Copy",
+            "percent": 0.018,
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU"
+          }
+        ],
+        "profileMode": "visible"
+      },
+      "processSource": "basic",
+      "oneVisibleIdleByRole": [
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "gpu",
+          "count": 1,
+          "privateBytes": 118665216,
+          "privateWorkingSetBytes": 27385856
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 87904256,
+          "privateWorkingSetBytes": 70574080
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "network",
+          "count": 1,
+          "privateBytes": 11456512,
+          "privateWorkingSetBytes": 5586944
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "other",
+          "count": 1,
+          "privateBytes": 2940928,
+          "privateWorkingSetBytes": 1794048
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "renderer",
+          "count": 2,
+          "privateBytes": 75177984,
+          "privateWorkingSetBytes": 57069568
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "utility",
+          "count": 1,
+          "privateBytes": 8052736,
+          "privateWorkingSetBytes": 2768896
+        },
+        {
+          "scope": "manager",
+          "image": "LumaBrowse.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 26329088,
+          "privateWorkingSetBytes": 23478272
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "gpu",
+          "count": 1,
+          "privateBytes": 200478720,
+          "privateWorkingSetBytes": 39886848
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 67198976,
+          "privateWorkingSetBytes": 49590272
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "network",
+          "count": 1,
+          "privateBytes": 10366976,
+          "privateWorkingSetBytes": 5320704
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "other",
+          "count": 1,
+          "privateBytes": 3457024,
+          "privateWorkingSetBytes": 2027520
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "renderer",
+          "count": 1,
+          "privateBytes": 61976576,
+          "privateWorkingSetBytes": 48979968
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "utility",
+          "count": 1,
+          "privateBytes": 7475200,
+          "privateWorkingSetBytes": 2904064
+        }
+      ]
+    },
+    {
+      "version": "5.2.0",
+      "exeSha256": "15d42022dd0d28dd8d88c4869d808f951acefec304f658683a510322d98f82cc",
+      "coldStartMs": 2022,
+      "managerPrivateWorkingSetMB": 148.5,
+      "managerPrivateMB": 319.02,
+      "headless": {
+        "launchMs": 1298,
+        "privateWorkingSetMB": 192.82
+      },
+      "visible": {
+        "launchMs": 1141,
+        "privateWorkingSetMB": 154.17
+      },
+      "multiTab": {
+        "totalTabs": 3,
+        "frozenCount": 2,
+        "freezeEvents": 2,
+        "purgedTargets": 2,
+        "trimmedProcesses": 0,
+        "beforePrivateWorkingSetMB": 221.4,
+        "afterPrivateWorkingSetMB": 223.14,
+        "reclaimedMB": -1.75,
+        "after30sPrivateWorkingSetMB": 214.19,
+        "reclaimedAfter30sMB": 7.21,
+        "timersFired": 1
+      },
+      "concurrentHeadless": {
+        "windows": 3,
+        "totalPrivateWorkingSetMB": 544.91,
+        "averagePrivateWorkingSetMB": 181.64,
+        "privateWorkingSetMB": [
+          156.1,
+          195.32,
+          193.49
+        ]
+      },
+      "foregroundActivations": 0,
+      "idleManager": {
+        "cpuPct": 1.5465,
+        "cpuMs": 62.5,
+        "elapsedMs": 4041.32,
+        "animations": 0,
+        "gpu": [
+          {
+            "percent": 0.021,
+            "engine": "3D",
+            "counters": 1,
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "spanMs": 4109.3
+          },
+          {
+            "percent": 0.007,
+            "engine": "Copy",
+            "counters": 6,
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "spanMs": 4109.3
+          }
+        ],
+        "profileMode": "visible"
+      },
+      "processSource": "basic",
+      "oneVisibleIdleByRole": [
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "gpu",
+          "count": 1,
+          "privateBytes": 123658240,
+          "privateWorkingSetBytes": 27717632
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 87949312,
+          "privateWorkingSetBytes": 70791168
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "network",
+          "count": 1,
+          "privateBytes": 11517952,
+          "privateWorkingSetBytes": 5632000
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "other",
+          "count": 1,
+          "privateBytes": 2936832,
+          "privateWorkingSetBytes": 1789952
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "renderer",
+          "count": 2,
+          "privateBytes": 78811136,
+          "privateWorkingSetBytes": 59527168
+        },
+        {
+          "scope": "browser",
+          "image": "chrome.exe",
+          "role": "utility",
+          "count": 1,
+          "privateBytes": 8069120,
+          "privateWorkingSetBytes": 2785280
+        },
+        {
+          "scope": "manager",
+          "image": "LumaBrowse.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 26439680,
+          "privateWorkingSetBytes": 23597056
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "gpu",
+          "count": 1,
+          "privateBytes": 214925312,
+          "privateWorkingSetBytes": 38244352
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "main",
+          "count": 1,
+          "privateBytes": 67158016,
+          "privateWorkingSetBytes": 49639424
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "network",
+          "count": 1,
+          "privateBytes": 10256384,
+          "privateWorkingSetBytes": 5214208
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "other",
+          "count": 1,
+          "privateBytes": 3526656,
+          "privateWorkingSetBytes": 2076672
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "renderer",
+          "count": 1,
+          "privateBytes": 65708032,
+          "privateWorkingSetBytes": 52842496
+        },
+        {
+          "scope": "manager",
+          "image": "msedgewebview2.exe",
+          "role": "utility",
+          "count": 1,
+          "privateBytes": 7479296,
+          "privateWorkingSetBytes": 2912256
+        }
+      ]
+    }
+  ],
+  "fiveWindows": {
+    "before": {
+      "version": "5.1.0",
+      "exeSha256": "627c3577ab77567fdddb354efff8e03713bdc026546e42c0a5d041368af46cf1",
+      "concurrentWindows": 5,
+      "manager": {
+        "privateWSMiB": 149.15,
+        "heapUsedMiB": 7.88,
+        "nodes": 594,
+        "scripts": 23,
+        "secondary": [
+          "ProfileEditorPage",
+          "ProfileDetailDrawer",
+          "AccountsPage",
+          "ProxiesPage"
+        ]
+      },
+      "allReadyMs": 2385,
+      "totalPrivateWSMiB": 955.9,
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 56.7,
+        "p95Ms": 69.4,
+        "maxMs": 72.4
+      }
+    },
+    "after": {
+      "version": "5.2.0",
+      "exeSha256": "15d42022dd0d28dd8d88c4869d808f951acefec304f658683a510322d98f82cc",
+      "concurrentWindows": 5,
+      "manager": {
+        "privateWSMiB": 149.63,
+        "heapUsedMiB": 7.47,
+        "nodes": 577,
+        "scripts": 6,
+        "secondary": []
+      },
+      "allReadyMs": 2255,
+      "totalPrivateWSMiB": 958.11,
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 11.3,
+        "p95Ms": 13.4,
+        "maxMs": 15.8
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 15.92,
+        "p95Ms": 18.39,
+        "maxMs": 19.78
+      },
+      "handles": {
+        "before": 609,
+        "after": 609,
+        "delta": 0
+      }
+    },
+    "foregroundActivations": 0
+  },
+  "optionProbe": {
+    "version": "5.1.0",
+    "parameterPair": [
+      "disable-print-preview",
+      "disable-speech-api"
+    ],
+    "samples": [
+      {
+        "variant": false,
+        "managerAloneBytes": 174649344,
+        "managerWithBrowserBytes": 171913216,
+        "foregroundActivations": 0
+      },
+      {
+        "variant": true,
+        "managerAloneBytes": 151789568,
+        "managerWithBrowserBytes": 161693696,
+        "foregroundActivations": 0
+      },
+      {
+        "variant": true,
+        "managerAloneBytes": 152018944,
+        "managerWithBrowserBytes": 163057664,
+        "foregroundActivations": 0
+      },
+      {
+        "variant": false,
+        "managerAloneBytes": 152571904,
+        "managerWithBrowserBytes": 161218560,
+        "foregroundActivations": 0
+      },
+      {
+        "variant": false,
+        "managerAloneBytes": 151785472,
+        "managerWithBrowserBytes": 161271808,
+        "foregroundActivations": 0
+      },
+      {
+        "variant": true,
+        "managerAloneBytes": 153292800,
+        "managerWithBrowserBytes": 163233792,
+        "foregroundActivations": 0
+      }
+    ]
+  }
+}

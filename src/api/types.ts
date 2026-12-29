@@ -641,6 +641,8 @@ export interface Preferences {
   autoHibernateEnabled?: boolean;
   autoHibernateRamPercent?: number;
   autoHibernateIdleMins?: number;
+  autoFreezeIdleTabs?: boolean;
+  autoFreezeIdleMins?: number;
   browserPerformanceMode?: 'balanced' | 'eco' | 'ultra';
 }
 

@@ -1,4 +1,4 @@
-# LumaBrowse
+# lulu浏览器
 
 <p align="center">
   <strong>开源、本地优先的 Windows 独立指纹多开浏览器 &amp; 模块化桌面小组件工作台 · 支持手机互联与一键更新</strong><br />
@@ -8,10 +8,10 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg" />
-  <img alt="Version: v3.6.4" src="https://img.shields.io/badge/Release-v3.6.4-16a34a.svg" />
+  <a href="https://github.com/Ararataki-number-one/LumaBrowse/releases/latest"><img alt="最新正式版" src="https://img.shields.io/github/v/release/Ararataki-number-one/LumaBrowse?color=16a34a" /></a>
 </p>
 
-**LumaBrowse** 将两个彼此干净隔离的生产力空间融于同一款极致轻量、零云端绑定的原生桌面应用之中：
+**lulu浏览器**（LumaBrowse）为 Windows 提供两个独立的工作空间。
 1. **独立指纹多开浏览器空间（「浏览器」）**：拉起真实独立的 C++ 底层指纹浏览器内核（`Fingerprint-Chromium 148` / `Camoucat` Gecko / 本机 Chromium），内置 46 项指纹隔离、独立热切 `ProxyBridge`、**隔离窗口启动体检首页（`工作台`）**、DPAPI 硬件加密账密与 2FA、**LumaPocket Sync v2.0 手机端到端加密互联与同 IP 代理隧道**、便携版**应用内自动更新**以及本地自动化 API/MCP。
 2. **高度自定义、模块化桌面小组件空间（「工作台」）**：与浏览器彻底隔离的个人效率桌面，支持多画布、拖拽排序与 `S/M/L/XL` 自由缩放、8 类桌面小组件、开放 `luma-plugin.json` 本地插件导入，并开箱内置 **「视频下载」** 与 **「网盘下载」** 两大旗舰模块及统一高速传输队列。
 
@@ -73,19 +73,19 @@
 
 ## 快速开始（直接安装包 / 便携版）
 
-**v3.6.4 · Wave 4 高内聚模块化重构 & Windows 标准安装包版**（2026-12-27）
-
-新增标准 Windows 安装包 **`LumaBrowse-v3.6.4-Windows-x64-Setup.exe`**（默认免 UAC 安装，自动勾选创建桌面快捷方式与开始菜单快捷方式，支持覆盖升级与无损卸载，应用内自动更新同时兼容安装版与便携版），并完成五大 Rust 核心模块无环高内聚拆分（152 个生产文件 `.unwrap()` / `.expect()` 均为 0，首屏 `662 KB`，三编码零路径泄露）。
+**[下载最新版 lulu浏览器（Windows x64）](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest)**。在页面底部的 Assets 中选择文件。软件升级后仍使用 `LumaBrowse.exe` 和原资料目录。
 
 **跨端用户推荐同步搭配 [PocketChat v4.9.6-chromium](https://github.com/Ararataki-number-one/yuanying-chat/releases/tag/v4.9.6-chromium)。**
 
-- **推荐 · Windows 标准安装包（含桌面快捷方式）**：[LumaBrowse-v3.6.4-Windows-x64-Setup.exe](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64-Setup.exe) · 10041742 字节
-  - SHA-256 `fe9546c5d59c48bd93a4cb83d42a9bc9be43349d305a155ea8053d46634785cd`
-- **免安装 · Windows 便携 ZIP**：[LumaBrowse-v3.6.4-Windows-x64.zip](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/LumaBrowse-v3.6.4-Windows-x64.zip) · 11821535 字节
-  - SHA-256 `d3cfd76940b89928880b2bd211761098de585b756c805390deb6163bddf25a7f`
-- **校验清单**：[SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v3.6.4/SHA256SUMS.txt)
+- **标准安装**选文件名以 `-Windows-x64-Setup.exe` 结尾的安装程序，支持覆盖升级和桌面快捷方式。
+- **便携使用**选文件名以 `-Windows-x64.zip` 结尾的压缩包，解压后运行 `LumaBrowse.exe`。
+- **校验下载**时，在同一版 Release 下载 [SHA256SUMS.txt](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest/download/SHA256SUMS.txt)。在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '下载的文件路径'`，与对应文件名的摘要逐字比对。
 
-双击 `Setup.exe` 即可像常规浏览器一样完成安装并创建桌面快捷方式；或下载便携 ZIP 核对摘要后直接解压运行 `LumaBrowse.exe`。已有 v3.2.0 及以上版本可在应用内直接检查更新。
+### 减少后台内存占用
+
+打开顶部内存面板或软件设置，可选择自动冻结闲置的 Chromium 后台标签，默认关闭。开启后默认等待 10 分钟，可调整为 1–120 分钟。切换回标签会恢复脚本。需要持续执行网页任务时请保留默认设置。整个窗口的休眠开关独立生效。
+
+启用本机控制 API 后，可带现有 Bearer 令牌请求 `GET /api/v1/memory/breakdown`。在同一响应中，`snapshot` 给出主控台和各窗口总量，`processes` 按进程列出角色和内存字节数。`profileId` 为 `null` 的行归属于主控台。比较内存时使用 `privateWorkingSetBytes`，不要把提交量和工作集相加。
 
 > 系统要求：Windows 10 / 11 x64（系统自带 Microsoft Edge WebView2 Runtime）。
 
@@ -95,7 +95,7 @@
 
 ### 环境要求
 - Windows 10 / 11 x64（已安装 WebView2 Runtime）
-- Node.js 20+、`npm`
+- 建议使用 Node.js 24 和 `npm`，打包安装程序还需 Inno Setup 6。
 - Rust stable toolchain（`x86_64-pc-windows-gnu`）及 MinGW `windres` / `dlltool`（位于 `PATH`、`C:\msys64\mingw64\bin`，或通过环境变量 `LUMA_MINGW_BIN` 指定；**无需任何 C/C++ 编译器**）
 
 ### 常用命令
@@ -105,26 +105,28 @@
 npm ci
 npm run build
 
-# Rust 代码格式、Clippy 零警告检查与全量单元/集成测试（113 tests）
-cd src-tauri
+# Rust 代码格式、Clippy 和全量单元及集成测试
+Set-Location src-tauri
 cargo fmt --all -- --check
 cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 
-# 打包 Windows x64 便携版 + ZIP + Inno Setup 6 安装包 Setup.exe + SHA256SUMS.txt + updates/latest.json
-cd ..
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1 -Zip -Installer
+# 在 artifacts 下生成候选包，保留已发布的 updates/latest.json
+Set-Location ..
+$v = (Get-Content -Raw package.json | ConvertFrom-Json).version
+.\scripts\Build-Windows.ps1 -OutputDirectory "artifacts\release-v$v\LumaBrowse-v$v-Windows-x64" -Zip -Installer -NoUpdateManifest
+.\scripts\Test-Release.ps1
 
-# 静默安装/桌面快捷方式/覆盖升级/卸载验证 + 后台冒烟验证（零崩溃、零前台抢焦点）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Installer.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Windows.ps1 -Executable ..\LumaBrowse-v3.6.4-Windows-x64\LumaBrowse.exe
+# 系统 Chrome、Edge 和 WebView2 的实包回归及性能测试
+node tests/run-packaged.mjs
+.\scripts\Bench-Windows.ps1
 ```
 
 ---
 
 ## 文档与开源许可
-- 最新发版说明：[docs/releases/v3.6.4.md](docs/releases/v3.6.4.md)（历史版本：[v3.6.3](docs/releases/v3.6.3.md) · [v3.6.2](docs/releases/v3.6.2.md) · [v3.6.1](docs/releases/v3.6.1.md) · [v3.6.0](docs/releases/v3.6.0.md) · [v3.5.0](docs/releases/v3.5.0.md) · [v3.4.0](docs/releases/v3.4.0.md) · [v3.3.0](docs/releases/v3.3.0.md) · [v3.2.0](docs/releases/v3.2.0.md) · [v3.1.0](docs/releases/v3.1.0.md) · [v3.0.1](docs/releases/v3.0.1.md) · [v3.0.0](docs/releases/v3.0.0.md)）
+- [最新正式版及下载](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) · [历次发布说明](docs/releases/)
 - 双端互联总契约：[docs/SYNC_PROTOCOL_V2.md](docs/SYNC_PROTOCOL_V2.md)
-- 完整变更日志：[CHANGELOG.md](CHANGELOG.md)
+- 历史变更日志 [CHANGELOG.md](CHANGELOG.md)
 - 设计规范与 OKLCH Token 治理：[DESIGN.md](DESIGN.md)
 - 开源许可：[MIT License](LICENSE)（第三方许可声明见 [licenses/](licenses/)；外部工具如 `yt-dlp`、`FFmpeg`、`Fingerprint-Chromium` 仅按独立外部进程调用，不包含于本仓库源码中）

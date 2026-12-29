@@ -48,6 +48,7 @@ fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
     assert!(!flags.contains(&"--force_low_power_gpu".into()));
     assert!(flags.contains(&"--use-angle=d3d11".into()));
     assert!(flags.contains(&"--disk-cache-size=134217728".into()));
+    assert!(flags.contains(&"--media-cache-size=33554432".into()));
     let balanced = build_chromium_flags(
         &profile,
         &LaunchSpec {
@@ -100,6 +101,12 @@ fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
     assert!(ultra_flags.contains(&"--renderer-process-limit=3".into()));
     assert!(ultra_flags.contains(&"--process-per-site".into()));
     assert!(ultra_flags.contains(&"--disk-cache-size=33554432".into()));
+    assert!(ultra_flags.contains(&"--media-cache-size=8388608".into()));
+    for mode in [&flags, &ultra_flags, &balanced] {
+        assert!(!mode.iter().any(|x| x == "--disable-gpu"
+            || x == "--disable-gpu-compositing"
+            || x == "--force_low_power_gpu"));
+    }
     assert!(flags.contains(&"--fingerprint-platform=macos".into()));
     assert!(flags.contains(&"--fingerprint-brand=Chrome".into()));
     assert!(flags.contains(&"--fingerprint-brand-version=148.0.7778.215".into()));

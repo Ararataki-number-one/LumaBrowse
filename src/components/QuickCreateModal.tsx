@@ -231,6 +231,7 @@ export const QuickCreateModal: React.FC = () => {
           <button
             type="button"
             data-testid="quick-create-advanced-link"
+            data-preload="create"
             onClick={() => openCreateProfile()}
             className="inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline cursor-pointer"
           >

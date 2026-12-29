@@ -1,10 +1,12 @@
 import { createPreloader } from './runtime/routePreloader';
+import { watchHiddenCleanup } from './runtime/hiddenCleanup';
 import { api } from './api/client';
 import { watchTotp } from './runtime/totp';
 import React, { Suspense, lazy, useEffect } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useBatchTaskStore } from './store/useBatchTaskStore';
+import { useTelemetryStore } from './store/useTelemetryStore';
 import { useSyncUpdaterStore } from './store/useSyncUpdaterStore';
 import { useWorkbenchStore } from './store/useWorkbenchStore';
 import { AppShell } from './components/AppShell';
@@ -188,7 +190,7 @@ const PageRouter: React.FC = () => {
 const LazyOverlays: React.FC = () => {
   const quickCreateOpen = useAppStore((s) => s.quickCreateOpen);
   const inspectorOpen = useAppStore((s) => s.inspectorProfileId !== null);
-  const observerOpen = useAppStore((s) => s.observerProfileId !== null);
+  const observerId = useAppStore((s) => s.observerProfileId);
   const commandOpen = useAppStore((s) => s.commandPaletteOpen);
   const activityOpen = useAppStore((s) => s.activityDrawerOpen);
   const shortcutsHelpOpen = useAppStore((s) => s.shortcutsHelpOpen);
@@ -200,7 +202,7 @@ const LazyOverlays: React.FC = () => {
     <Suspense fallback={null}>
       {quickCreateOpen && <QuickCreateModal />}
       {inspectorOpen && <ProfileDetailDrawer />}
-      {observerOpen && <LiveAiViewerModal />}
+      {observerId !== null && <LiveAiViewerModal key={observerId} profileId={observerId} />}
       {commandOpen && <CommandPalette />}
       {activityOpen && <ActivityDrawer />}
       {shortcutsHelpOpen && <ShortcutsHelpModal />}
@@ -222,8 +224,13 @@ export const App: React.FC = () => {
     let preloader: ReturnType<typeof createPreloader> | undefined;
     const unwatch = watchTotp();
     let idleTimer: number | undefined;
+    const hiddenCleanup = watchHiddenCleanup(() => {
+      const running = useAppStore.getState().bootstrap?.running;
+      if (running) useTelemetryStore.getState().pruneClosed(running);
+    });
     const visibility = (hidden: boolean) => {
       if (disposed) return;
+      hiddenCleanup.background(hidden);
       window.clearTimeout(idleTimer);
       if (!hidden) return;
       idleTimer = window.setTimeout(() => {
@@ -323,6 +330,7 @@ export const App: React.FC = () => {
       disposed = true;
       preloader?.dispose();
       offVisibility?.();
+      hiddenCleanup.dispose();
       window.clearTimeout(idleTimer);
       unwatch();
       if (silentUpdateTimer !== undefined) window.clearTimeout(silentUpdateTimer);

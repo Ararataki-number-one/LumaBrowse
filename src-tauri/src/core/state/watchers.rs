@@ -110,6 +110,14 @@ impl AppState {
         if !changed {
             return;
         }
+        if let Some(history) = self
+            .idle_tabs
+            .lock()
+            .or_recover()
+            .get_mut(&(session.profile_id, session.pid))
+        {
+            history.on_change(&previous, &targets);
+        }
         let cue = targets
             .iter()
             .filter(|t| cdp::is_user_visible_tab_url(&t.url))
@@ -200,8 +208,13 @@ impl AppState {
             .name(format!("watch-{}", session.profile_id))
             .spawn(move || {
                 let _ = child.wait();
-                drop(child);
                 session.alive.store(false, Ordering::Release);
+                state
+                    .idle_tabs
+                    .lock()
+                    .or_recover()
+                    .remove(&(session.profile_id, session.pid));
+                drop(child);
                 let removed = {
                     let mut sessions = state.sessions.lock().or_recover();
                     // A close/relaunch can reuse this profile ID before the old watcher runs.

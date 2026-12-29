@@ -2,6 +2,7 @@
 mod control_api;
 mod environment;
 mod hibernation;
+mod idle_tabs;
 mod kernels;
 mod launch;
 mod lifecycle;
@@ -176,6 +177,7 @@ impl AppState {
         let state = Arc::new(Self {
             first_paint: Default::default(),
             telemetry_wake: Arc::default(),
+            idle_tabs: Mutex::default(),
             visibility_epoch: AtomicU64::new(0),
             webdriver_wait: Default::default(),
             recovery_dirty: AtomicBool::new(false),

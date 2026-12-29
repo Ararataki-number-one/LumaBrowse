@@ -144,11 +144,11 @@ fn redact_log_field(raw: &str) -> String {
     out
 }
 
-fn csv_escape(field: &str) -> String {
+fn csv_escape(field: &str) -> std::borrow::Cow<'_, str> {
     if field.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
+        std::borrow::Cow::Owned(format!("\"{}\"", field.replace('"', "\"\"")))
     } else {
-        field.to_owned()
+        std::borrow::Cow::Borrowed(field)
     }
 }
 
@@ -250,11 +250,17 @@ pub async fn save_prefs(
             prefs.quick.proxy = lib.prefs.quick.proxy.clone();
         }
         prefs.check().map_err(err)?;
-        let scheduling_changed = lib.prefs.auto_hibernate_enabled != prefs.auto_hibernate_enabled
+        let freeze_changed = lib.prefs.auto_freeze_idle_tabs != prefs.auto_freeze_idle_tabs
+            || lib.prefs.auto_freeze_idle_mins != prefs.auto_freeze_idle_mins;
+        let scheduling_changed = freeze_changed
+            || lib.prefs.auto_hibernate_enabled != prefs.auto_hibernate_enabled
             || lib.prefs.browser_performance_mode != prefs.browser_performance_mode;
         let changed = lib.prefs.engine_paths != prefs.engine_paths
             || lib.prefs.active_kernels != prefs.active_kernels;
         lib.prefs = prefs;
+        if freeze_changed {
+            state.reset_idle_tab_timers();
+        }
         if scheduling_changed {
             state.wake_telemetry();
         }
@@ -1002,9 +1008,8 @@ pub async fn run_integrity_health_check(
     tokio::task::spawn_blocking(move || {
         let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
             state_arc.storage.with(|db| db.verify_redb_dpapi_health());
-        let lib = state_arc.library.read().or_recover().clone();
         inspect_library_integrity(
-            &lib,
+            &state_arc.library,
             &state_arc.data_dir,
             redb_ok,
             dpapi_checked,
@@ -1128,9 +1133,8 @@ pub async fn repair_integrity_issues(
 
         let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
             state_arc.storage.with(|db| db.verify_redb_dpapi_health());
-        let lib = state_arc.library.read().or_recover().clone();
         let report_after = inspect_library_integrity(
-            &lib,
+            &state_arc.library,
             &state_arc.data_dir,
             redb_ok,
             dpapi_checked,
@@ -1166,6 +1170,25 @@ pub async fn repair_integrity_issues(
     })
 }
 
+fn activity_json(entries: &[ActivityEntry], exported_at: u64) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Export<'a> {
+        count: usize,
+        entries: &'a [ActivityEntry],
+        exported_at: u64,
+        format: &'static str,
+        sanitized: bool,
+    }
+    serde_json::to_string_pretty(&Export {
+        count: entries.len(),
+        entries,
+        exported_at,
+        format: "LumaBrowse/activity-log-v1",
+        sanitized: true,
+    })
+}
+
 #[tauri::command]
 pub async fn export_activity_logs(
     state: State<'_, Arc<AppState>>,
@@ -1189,27 +1212,23 @@ pub async fn export_activity_logs(
             .collect();
 
         let output = if format.eq_ignore_ascii_case("csv") {
+            use std::fmt::Write as _;
             let mut csv = String::from("\u{feff}id,timestamp,level,message,detail\n");
             for e in &entries {
-                csv.push_str(&format!(
-                    "{},{},{},{},{}\n",
+                writeln!(
+                    csv,
+                    "{},{},{},{},{}",
                     e.id,
                     e.at,
                     csv_escape(&e.level),
                     csv_escape(&e.message),
                     csv_escape(&e.detail)
-                ));
+                )
+                .map_err(err)?;
             }
             csv
         } else {
-            serde_json::to_string_pretty(&serde_json::json!({
-                "format": "LumaBrowse/activity-log-v1",
-                "sanitized": true,
-                "exportedAt": now(),
-                "count": entries.len(),
-                "entries": entries,
-            }))
-            .map_err(err)?
+            activity_json(&entries, now()).map_err(err)?
         };
 
         if let Some(dest) = dest_path.filter(|s| !s.trim().is_empty()) {
@@ -1224,6 +1243,27 @@ pub async fn export_activity_logs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_activity_export_preserves_the_log_contract() {
+        let entries = [ActivityEntry {
+            id: 9,
+            at: 1200,
+            level: "info".into(),
+            message: "通知".into(),
+            detail: "one,\"two\"".into(),
+        }];
+        let json = activity_json(&entries, 1234).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            serde_json::json!({
+                "format": "LumaBrowse/activity-log-v1", "sanitized": true, "exportedAt": 1234,
+                "count": 1, "entries": entries,
+            })
+        );
+        assert!(matches!(csv_escape("info"), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(csv_escape("one,\"two\""), "\"one,\"\"two\"\"\"");
+    }
 
     #[test]
     fn prune_caches_preserves_cookies_and_local_storage() {
@@ -1367,7 +1407,8 @@ mod tests {
             added: 1,
         });
 
-        let rep = inspect_library_integrity(&lib, &dir, true, 2, 2, 0);
+        let library = crate::core::transaction::Staged::new(lib);
+        let rep = inspect_library_integrity(&library, &dir, true, 2, 2, 0);
         assert!(!rep.healthy);
         assert_eq!(rep.missing_extensions_count, 1);
         assert_eq!(rep.dangling_refs_count, 1);

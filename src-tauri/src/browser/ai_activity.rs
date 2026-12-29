@@ -11,6 +11,8 @@ use std::{
     },
 };
 
+const EVENT_LIMIT: usize = 40;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiActivityEvent {
@@ -150,6 +152,7 @@ struct Profile {
     events: VecDeque<AiActivityEvent>,
     alert: Option<String>,
     until: Option<u64>,
+    takeover_revision: u64,
     reason: Option<String>,
     last_mcp: Option<u64>,
     // Only for session recovery. This value is never serialized in a timeline.
@@ -165,8 +168,13 @@ impl Profile {
         at: u64,
     ) -> Option<&mut AiActivityEvent> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        if self.events.len() >= 40 {
+        if self.events.len() >= EVENT_LIMIT {
             self.events.pop_back();
+        } else if self.events.len() == self.events.capacity() && self.events.len() > EVENT_LIMIT / 2
+        {
+            // Grow lazily, but the last allocation only needs the remaining
+            // slots. Ordinary geometric growth would keep 64 slots per busy profile.
+            self.events.reserve_exact(EVENT_LIMIT - self.events.len());
         }
         let event = AiActivityEvent {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -186,6 +194,9 @@ impl Profile {
             }
             .into(),
         };
+        if kind == "takeover" {
+            self.takeover_revision = event.id;
+        }
         self.events.push_front(event);
         self.events.front_mut()
     }
@@ -276,6 +287,18 @@ impl AiActivityTracker {
         self.access(id, |p, at| p.summary(id, limit, at))
     }
 
+    /// Check and enqueue a nonblocking lifecycle command under the takeover lock.
+    /// Never wait for a browser reply here. The revision also detects a takeover
+    /// that started and ended between two idle checks.
+    pub(crate) fn while_unattended<T>(&self, id: u32, action: impl FnOnce(u64) -> T) -> Option<T> {
+        let profiles = self.profiles.lock().or_recover();
+        let profile = profiles.get(&id)?;
+        if profile.until.is_some_and(|until| until > now()) || profile.alert.is_some() {
+            return None;
+        }
+        Some(action(profile.takeover_revision))
+    }
+
     pub fn set_takeover(
         &self,
         id: u32,
@@ -299,7 +322,7 @@ impl AiActivityTracker {
             if let Some(e) = p.push("takeover", title, true, at) {
                 e.detail = detail;
             }
-            p.summary(id, 40, at)
+            p.summary(id, EVENT_LIMIT, at)
         })
     }
 
@@ -329,18 +352,21 @@ impl AiActivityTracker {
 
     pub fn navigation(&self, id: u32, url: &str, title: &str) {
         self.access(id, |p, at| {
-            if web_url(url).is_ok() && !is_dashboard_url(url) {
+            let display_url = safe_url(url);
+            if display_url.is_some()
+                && !is_dashboard_url(url)
+                && p.recovery_url.as_deref() != Some(url)
+            {
                 p.recovery_url = Some(url.into());
             }
-            let url = safe_url(url);
             let label = if title.trim().is_empty() || title.contains("://") {
-                url.as_deref().unwrap_or("新标签页")
+                display_url.as_deref().unwrap_or("新标签页")
             } else {
                 title.trim()
             };
             let summary = format!("页面 · {}", clipped(label, 150));
             if let Some(e) = p.push("navigation", &summary, true, at) {
-                e.url = url;
+                e.url = display_url;
             }
         });
     }
@@ -385,6 +411,7 @@ mod tests {
         let s = t.summary(1, 40).ok_or("missing")?;
         assert_eq!(s.status, "ai_working");
         assert_eq!(s.recent_events.len(), 40);
+        assert_eq!(t.access(1, |p, _| p.events.capacity()), Some(EVENT_LIMIT));
         assert_eq!(s.recent_events[0].duration_ms, Some(54));
         assert!(s.recent_events.windows(2).all(|e| e[0].id > e[1].id));
         t.navigation(
@@ -404,6 +431,26 @@ mod tests {
         t.action(1, "mcp", "late", 1, true);
         assert!(t.summary(1, 40).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn repeated_title_updates_keep_one_recovery_url_and_redact_display() {
+        let t = AiActivityTracker::default();
+        let raw = "https://example.org/article?token=private#state";
+        t.start_profile(4);
+        t.navigation(4, raw, "Article");
+        let previous = t.access(4, |p, _| p.recovery_url.as_deref().map(str::as_ptr));
+        t.navigation(4, raw, "Article (2)");
+        assert_eq!(
+            previous,
+            t.access(4, |p, _| p.recovery_url.as_deref().map(str::as_ptr))
+        );
+        assert_eq!(t.recovery_url(4).as_deref(), Some(raw));
+        assert!(
+            !serde_json::to_string(&t.summary(4, 40))
+                .unwrap()
+                .contains("private")
+        );
     }
 
     #[test]

@@ -269,6 +269,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             </button>
             <span
               title={p.config.name}
+              data-preload="drawer"
               onClick={() => onInspect(p.id, 'overview')}
               className="truncate text-[13px] font-medium text-ink hover:text-accent cursor-pointer transition-colors"
             >

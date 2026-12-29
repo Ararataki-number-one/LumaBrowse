@@ -26,6 +26,7 @@ export interface TelemetryState {
   setTotpBatch: (map: Record<string, TotpPreview>) => void;
   mergeTotpBatch: (map: Record<string, TotpPreview>) => void;
   clearProfile: (profileId: number) => void;
+  pruneClosed: (running: RunningSessionView[]) => void;
 }
 
 // IPC deserializes fresh objects even when every counter is unchanged.
@@ -35,6 +36,47 @@ function sameFields<T extends object>(a: T | null | undefined, b: T, skip?: keyo
   for (const key in b) if (key !== skip && a[key] !== b[key]) return false;
   for (const key in a) if (!(key in b)) return false;
   return true;
+}
+
+// A late sample can outlive the profile-status event. Retain current values
+// for live profiles, including traffic newer than the last bootstrap.
+function retainProfiles(state: TelemetryState, keep: (id: number) => boolean) {
+  let changed = false;
+  function retain<T>(map: Record<number, T>) {
+    let next = map;
+    for (const key in map) {
+      if (keep(+key)) continue;
+      if (next === map) next = { ...map };
+      delete next[+key];
+      changed = true;
+    }
+    return next;
+  }
+  const snapshot = state.memorySnapshot;
+  let memorySnapshot = snapshot;
+  if (snapshot && snapshot.profiles.some((row) => !keep(row.profileId))) {
+    changed = true;
+    const profiles = snapshot.profiles.filter((row) => keep(row.profileId));
+    const sum = (key: keyof ProfileMemoryStats) =>
+      profiles.reduce((total, row) => total + (row[key] ?? 0), 0);
+    memorySnapshot = {
+      ...snapshot,
+      profiles,
+      totalBrowsersPrivateBytes: sum('privateBytes'),
+      totalBrowsersWorkingSetBytes: sum('workingSetBytes'),
+      totalBrowsersPrivateWorkingSetBytes: sum('privateWorkingSetBytes'),
+      totalBrowserProcesses: sum('processCount'),
+    };
+  }
+  const patch = {
+    memorySnapshot,
+    trafficByProfileId: retain(state.trafficByProfileId),
+    tabsByProfileId: retain(state.tabsByProfileId),
+    tabsCountByProfileId: retain(state.tabsCountByProfileId),
+    trafficTicksByProfileId: retain(state.trafficTicksByProfileId),
+    memoryByProfileId: retain(state.memoryByProfileId),
+  };
+  return changed ? patch : state;
 }
 
 export const useTelemetryStore = create<TelemetryState>((set, get) => ({
@@ -48,34 +90,19 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   syncFromRunning: (running) =>
     set((state) => {
-      const aliveIds = new Set<number>();
       const nextTraffic: Record<number, BridgeSnapshot> = {};
       const nextTabsCount: Record<number, number> = {};
       const nextTabs: Record<number, CdpTarget[]> = {};
       const nextTicks: Record<number, number> = {};
 
-      for (const r of running) {
-        aliveIds.add(r.profileId);
-        if (r.bridge) {
-          nextTraffic[r.profileId] = r.bridge;
-        } else if (state.trafficByProfileId[r.profileId]) {
-          nextTraffic[r.profileId] = state.trafficByProfileId[r.profileId];
-        }
-        nextTabsCount[r.profileId] = state.tabsByProfileId[r.profileId]?.length ?? r.tabsCount;
-        if (state.tabsByProfileId[r.profileId]) {
-          nextTabs[r.profileId] = state.tabsByProfileId[r.profileId];
-        }
-        if (state.trafficTicksByProfileId[r.profileId]) {
-          nextTicks[r.profileId] = state.trafficTicksByProfileId[r.profileId];
-        }
-      }
-
-      // Only preserve tabs for running profiles
-      for (const key of Object.keys(state.tabsByProfileId)) {
-        const id = Number(key);
-        if (aliveIds.has(id) && !nextTabs[id]) {
-          nextTabs[id] = state.tabsByProfileId[id];
-        }
+      for (const { profileId: id, bridge, tabsCount } of running) {
+        const traffic = bridge ?? state.trafficByProfileId[id];
+        const tabs = state.tabsByProfileId[id];
+        const ticks = state.trafficTicksByProfileId[id];
+        if (traffic) nextTraffic[id] = traffic;
+        nextTabsCount[id] = tabs?.length ?? tabsCount;
+        if (tabs) nextTabs[id] = tabs;
+        if (ticks) nextTicks[id] = ticks;
       }
 
       return {
@@ -151,24 +178,9 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       totpByAccountId: { ...state.totpByAccountId, ...map },
     })),
 
-  clearProfile: (profileId) =>
-    set((state) => {
-      const nextTraffic = { ...state.trafficByProfileId };
-      const nextTabs = { ...state.tabsByProfileId };
-      const nextTabsCount = { ...state.tabsCountByProfileId };
-      const nextTicks = { ...state.trafficTicksByProfileId };
-      const nextMem = { ...state.memoryByProfileId };
-      delete nextTraffic[profileId];
-      delete nextTabs[profileId];
-      delete nextTabsCount[profileId];
-      delete nextTicks[profileId];
-      delete nextMem[profileId];
-      return {
-        trafficByProfileId: nextTraffic,
-        tabsByProfileId: nextTabs,
-        tabsCountByProfileId: nextTabsCount,
-        trafficTicksByProfileId: nextTicks,
-        memoryByProfileId: nextMem,
-      };
-    }),
+  clearProfile: (profileId) => set((state) => retainProfiles(state, (id) => id !== profileId)),
+  pruneClosed: (running) => {
+    const active = new Set(running.map((session) => session.profileId));
+    set((state) => retainProfiles(state, (id) => active.has(id)));
+  },
 }));

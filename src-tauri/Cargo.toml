@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "5.1.0"
+version = "5.2.0"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -74,6 +74,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

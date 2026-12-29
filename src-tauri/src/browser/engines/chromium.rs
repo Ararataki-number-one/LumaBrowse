@@ -93,13 +93,13 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
             args.push("--renderer-process-limit=3".into());
             args.push("--process-per-site".into());
             args.push("--disk-cache-size=33554432".into());
-            args.push("--media-cache-size=33554432".into());
+            args.push("--media-cache-size=8388608".into());
         }
         "eco" => {
             // Keep full V8 TurboFan speed & generous renderer isolation so heavy AI/SaaS apps
             // stay 100% silky while Chrome's native Memory Saver reclaims idle background tabs.
             args.push("--disk-cache-size=134217728".into());
-            args.push("--media-cache-size=67108864".into());
+            args.push("--media-cache-size=33554432".into());
         }
         _ => {}
     }

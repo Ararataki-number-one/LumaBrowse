@@ -7,6 +7,7 @@ import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, formatProfileCode } from '../theme/tokens';
+import { IdleTabFreezeControls } from './IdleTabFreezeControls';
 import { Badge, Button, Select, Switch, Tooltip, toast } from './ui';
 
 interface MemoryMonitorPopoverProps {
@@ -81,31 +82,40 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   const [refreshing, setRefreshing] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [hibernated, setHibernated] = useState<HibernatedProfile[]>([]);
+  const refreshId = React.useRef(0);
+  const hibernationVersion = React.useRef(0);
 
   const refreshNow = useCallback(async () => {
+    const id = ++refreshId.current;
+    const version = hibernationVersion.current;
     setRefreshing(true);
     try {
       const [next, hibs] = await Promise.all([
         api.getMemoryTelemetry(),
         flagshipApi.listHibernated().catch(() => []),
       ]);
+      if (id !== refreshId.current) return;
       if (next) setMemorySnapshot(next);
-      setHibernated(hibs || []);
+      if (version === hibernationVersion.current) setHibernated(hibs || []);
     } catch {
       // ignore transient errors
     } finally {
-      setRefreshing(false);
+      if (id === refreshId.current) setRefreshing(false);
     }
   }, [setMemorySnapshot]);
 
   useEffect(() => {
     void refreshNow();
-    let off: (() => void) | undefined;
-    void flagshipApi.onHibernatedUpdated((list) => setHibernated(list || [])).then((fn) => {
-      off = fn;
+    let closed = false;
+    const listener = flagshipApi.onHibernatedUpdated((list) => {
+      if (closed) return;
+      hibernationVersion.current++;
+      setHibernated(list || []);
     });
     return () => {
-      off?.();
+      closed = true;
+      refreshId.current++;
+      void listener.then((off) => off()).catch(() => {});
     };
   }, [refreshNow]);
 
@@ -142,7 +152,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   return (
     <div
       data-testid="memory-monitor-popover"
-      style={{ width: 404, maxWidth: '94vw' }}
+      style={{ width: 404, maxWidth: '94vw', maxHeight: 'calc(100vh - 84px)', overflowY: 'auto' }}
       className="flex flex-col"
     >
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-hairline">
@@ -278,7 +288,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
                     ? '已切至「极致低内存」模式（3 进程同站共享 + 无头禁用 GPU + 后台 EcoQoS，新开窗口生效）'
                     : mode === 'balanced'
                       ? '已切至「原版满血」模式（不限制进程数与缓存，新开窗口生效）'
-                      : '已切至「流畅省内存」模式（满血 V8 JIT + D3D11 集显硬件加速 + 原生内存节省器 + 后台无卡顿 GC）'
+                      : '已切至「流畅省内存」模式（V8 JIT、D3D11 硬件加速与原生内存节省器，新开窗口生效）'
                 );
               }}
               options={[
@@ -344,6 +354,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
             </div>
           )}
         </div>
+        <IdleTabFreezeControls scope="memory" />
         <CacheCleanup />
       </div>
 

@@ -1,6 +1,16 @@
 # Changelog
 
-All notable releases of **LumaBrowse** (Tauri v2 pure Rust + React 19 + `@base-ui/react` + Tailwind CSS v4 + `redb` + Windows DPAPI) are documented here.
+See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
+
+## [v5.2.0](docs/releases/v5.2.0.md)
+
+- Reduced process sampling overhead and added authenticated per-process memory reports.
+- Added optional background tab freezing, delayed cleanup of closed windows and a measured idle CPU gate.
+
+## [v5.1.0](docs/releases/v5.1.0.md)
+
+- Verified profile consistency in Chrome and Edge, preserved site location permissions and fixed legacy snapshot restoration.
+- Removed continuously animated status indicators and stopped forcing the integrated GPU.
 
 ## [v3.6.4] - 2026-12-27 (Wave 4 modularization and Windows Setup installer)
 

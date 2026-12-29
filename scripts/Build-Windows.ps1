@@ -53,6 +53,10 @@ try {
 
     node tests/check-architecture.mjs
     if ($LASTEXITCODE) { throw 'Frontend architecture checks failed' }
+    node tests/check-idle-rendering.mjs
+    if ($LASTEXITCODE) { throw 'Idle rendering policy failed' }
+    node tests/check-v52-ui-lifecycle.mjs
+    if ($LASTEXITCODE) { throw 'UI lifecycle tests failed' }
     node tests/perf-bundle-budget.mjs
     if ($LASTEXITCODE) { throw 'Bundle budget failed' }
 

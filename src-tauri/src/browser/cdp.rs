@@ -2,6 +2,7 @@
 //! - Persistent browser session with document-start profile policy + Emulation overrides
 //! - Live page tab discovery, remote tab create / activate / close
 //! - Live cookie inspection, import, and clearing
+pub(crate) mod idle;
 mod startup;
 use crate::automation::control_api::random_bytes;
 use crate::browser::{cookies::CookieItem, fingerprint_script};
@@ -19,6 +20,7 @@ use std::{
 
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
+const LIFECYCLE_METHOD: &str = "Page.setWebLifecycleState";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -396,21 +398,21 @@ impl Client {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        self.id += 1;
-        self.send(
-            1,
-            &serde_json::to_vec(&json!({"id":self.id,"method":method,"params":params}))?,
-        )?;
+        self.send_command(None, method, params)?;
+        let mut reply = self.receive_reply(timeout)?;
+        if reply.get("error").is_some() || !reply["result"].is_object() {
+            return Err(format!("CDP {method} 执行失败").into());
+        }
+        Ok(reply["result"].take())
+    }
+
+    fn receive_reply(&mut self, timeout: Duration) -> Result<Value> {
         let deadline = Instant::now() + timeout;
         loop {
-            let mut reply = self.message(deadline)?;
-            if reply["id"] != self.id {
-                continue;
+            let reply = self.message(deadline)?;
+            if reply["id"] == self.id {
+                return Ok(reply);
             }
-            if reply.get("error").is_some() || !reply["result"].is_object() {
-                return Err(format!("CDP {method} 执行失败").into());
-            }
-            return Ok(reply["result"].take());
         }
     }
 
@@ -890,11 +892,7 @@ pub fn freeze_inactive_tabs(port: u16, keep_target_id: Option<&str>) -> Result<F
         }
         let mut client = Client::open_with_timeout(&target.ws_url, timeout)?;
         client.call_with_timeout("Page.enable", json!({}), timeout)?;
-        client.call_with_timeout(
-            "Page.setWebLifecycleState",
-            json!({"state":"frozen"}),
-            timeout,
-        )?;
+        client.call_with_timeout(LIFECYCLE_METHOD, json!({"state":"frozen"}), timeout)?;
         Ok(())
     }))
 }

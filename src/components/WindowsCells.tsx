@@ -75,6 +75,7 @@ export const LivePageCountPill: React.FC<{
   return (
     <span
       data-testid={`live-tabs-badge-${profileId}`}
+      data-preload="drawer"
       title={`当前运行中 · 已打开 ${tabsCount} 个网页`}
       onClick={onClick}
       className="inline-flex items-center gap-1 rounded-full bg-success-soft border border-success/25 px-1.5 py-0 text-[10px] font-semibold text-success tabular-nums shrink-0 leading-[16px] cursor-pointer hover:brightness-95"

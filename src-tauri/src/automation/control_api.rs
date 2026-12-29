@@ -112,6 +112,7 @@ pub enum ApiAction {
         id: u32,
     },
     MemoryTelemetry,
+    MemoryBreakdown,
     CloseProfile {
         id: u32,
     },
@@ -659,6 +660,7 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
         ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
             Ok(MemoryTelemetry)
         }
+        ("GET", "/api/v1/memory/breakdown") => Ok(MemoryBreakdown),
         ("GET", "/api/v1/maintenance/cache-scan") => Ok(ScanCaches),
         ("POST", "/api/v1/maintenance/cache-clean") => {
             let args: CleanBody = page_options(body)?;
@@ -955,6 +957,11 @@ mod tests {
     #[test]
     fn maintenance_routes_keep_the_requested_scope() {
         use ApiAction::*;
+        assert!(matches!(
+            route("GET", "/api/v1/memory/breakdown", b""),
+            Ok(MemoryBreakdown)
+        ));
+        assert!(route("POST", "/api/v1/memory/breakdown", b"{}").is_err());
         let cache = "/api/v1/maintenance/cache-clean";
         let freeze = "/api/v1/profiles/42/tabs/freeze-inactive";
         assert!(matches!(

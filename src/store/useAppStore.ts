@@ -186,7 +186,6 @@ export interface AppStoreState {
   activeProjectFilter: string | null;
   kernelDownloads: Record<string, KernelDownloadProgressEvent>;
   probeProgress: ProxyProbeProgressEvent | null;
-  liveTabs: Record<number, CdpTarget[]>;
 
   init: () => Promise<() => void>;
   refreshState: () => Promise<void>;
@@ -266,7 +265,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeProjectFilter: null,
   kernelDownloads: {},
   probeProgress: null,
-  liveTabs: {},
 
   init: async () => {
     const unlisteners: UnlistenFn[] = [];

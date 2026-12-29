@@ -1,7 +1,7 @@
-// Only speculative loads are queued. Navigation can always take over a pending load.
+// Preload on intent only. Even an idle import pins module code for the life of the WebView.
 type Load = () => Promise<unknown>;
 export function createPreloader(routes: Record<string, Load>) {
-  const pending = new Map<Load, number>();
+  const pending = new Set<Load>();
   const running = new Set<Load>();
   const complete = new Set<Load>();
   let stopped = false,
@@ -32,7 +32,7 @@ export function createPreloader(routes: Record<string, Load>) {
       schedule();
       return;
     }
-    const [load] = [...pending].sort((a, b) => a[1] - b[1])[0];
+    const [load] = pending;
     pending.delete(load);
     running.add(load);
     stats.started++;
@@ -52,10 +52,10 @@ export function createPreloader(routes: Record<string, Load>) {
       });
     schedule();
   }
-  function enqueue(key: string, priority: number) {
+  function enqueue(key: string) {
     const load = routes[key];
     if (typeof load !== 'function' || complete.has(load) || running.has(load)) return;
-    pending.set(load, Math.min(priority, pending.get(load) ?? Infinity));
+    pending.add(load);
     schedule();
   }
   const input = () => {
@@ -64,26 +64,22 @@ export function createPreloader(routes: Record<string, Load>) {
   const intent = (event: Event) => {
     const nav =
       event.target instanceof Element
-        ? event.target.closest<HTMLElement>('[data-nav],[data-wb-nav]')
+        ? event.target.closest<HTMLElement>('[data-nav],[data-wb-nav],[data-preload]')
         : null;
-    const key = nav?.dataset.nav ?? nav?.dataset.wbNav;
-    if (key) enqueue(key, 1);
+    const key = nav?.dataset.nav ?? nav?.dataset.wbNav ?? nav?.dataset.preload;
+    if (key) enqueue(key);
   };
   const events = ['wheel', 'scroll', 'keydown', 'pointerdown', 'input'];
   events.forEach((e) => document.addEventListener(e, input, { passive: true, capture: true }));
   document.addEventListener('pointerover', intent);
   document.addEventListener('focusin', intent);
   document.addEventListener('visibilitychange', schedule);
-  const warm = window.setTimeout(() => {
-    ['create', 'drawer', 'accounts', 'proxies'].forEach((name, i) => enqueue(name, i < 2 ? 2 : 3));
-  }, 2100);
   return {
     stats,
     enqueue,
     dispose() {
       stopped = true;
       pending.clear();
-      clearTimeout(warm);
       clearTimeout(timer);
       if (idle) window.cancelIdleCallback(idle);
       document.removeEventListener('pointerover', intent);

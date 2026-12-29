@@ -1,7 +1,7 @@
 //! Single-profile Windows Desktop Shortcut generator (`.lnk` launching `LumaBrowse.exe --open-profile <id>`)
 //! plus authenticated loopback single-instance IPC relay so double-clicking a shortcut while
 //! LumaBrowse is already running seamlessly opens that profile instead of hitting `DatabaseBusy`.
-use crate::core::vault::Result;
+use crate::core::{RecoverLock, vault::Result};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use std::{
@@ -11,12 +11,13 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::oneshot,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -94,8 +95,51 @@ fn constant_time_eq(expected: &str, actual: &str) -> bool {
 pub struct InstanceIpcServer {
     data_dir: PathBuf,
     port: u16,
-    stop: Arc<AtomicBool>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<IpcWorker>>,
+    #[cfg(test)]
+    waits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct IpcWorker {
+    stop: oneshot::Sender<()>,
+    handle: JoinHandle<()>,
+}
+
+impl IpcWorker {
+    fn shutdown(self) {
+        let _ = self.stop.send(());
+        if self.handle.thread().id() != thread::current().id() {
+            let _ = self.handle.join();
+        }
+    }
+}
+
+async fn serve_activation(
+    mut socket: tokio::net::TcpStream,
+    token: &str,
+    on_request: &impl Fn(Option<u32>),
+) -> std::io::Result<()> {
+    let mut data = Zeroizing::new([0u8; 2048]);
+    let mut used = 0;
+    while used < data.len() {
+        let n = socket.read(&mut data[used..]).await?;
+        if n == 0 {
+            break;
+        }
+        used += n;
+        if data[used - n..used].contains(&b'\n') {
+            break;
+        }
+    }
+    if data[..used].ends_with(b"\n")
+        && let Ok(msg) = serde_json::from_slice::<InstanceIpcMessage>(&data[..used])
+        && constant_time_eq(token, &msg.token)
+    {
+        on_request(msg.open_profile.filter(|&id| id > 0));
+        socket.write_all(b"OK\n").await
+    } else {
+        socket.write_all(b"ERR\n").await
+    }
 }
 
 impl InstanceIpcServer {
@@ -115,44 +159,78 @@ impl InstanceIpcServer {
         };
         let path = data_dir.join(IPC_FILE_NAME);
         let bytes = Zeroizing::new(serde_json::to_vec(&ep)?);
-        crate::core::storage::atomic_write(&path, &bytes)?;
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = stop.clone();
-        let cb = Arc::new(on_request);
-        let worker = thread::Builder::new()
+        // Publish only after registration. The stop signal interrupts both an
+        // idle accept and a partial frame without a periodic timer or a fake client.
+        let (stop, mut stopped) = oneshot::channel::<()>();
+        let (ready, started) = mpsc::sync_channel(1);
+        #[cfg(test)]
+        let waits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        #[cfg(test)]
+        let counter = waits.clone();
+        let handle = thread::Builder::new()
             .name("instance-ipc".into())
             .spawn(move || {
-                while !stop_flag.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok((mut sock, _)) => {
-                            let _ = sock.set_nonblocking(false);
-                            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
-                            if let Some(line) = read_frame(&sock, 2048, Duration::from_secs(2))
-                                && let Ok(msg) = serde_json::from_slice::<InstanceIpcMessage>(&line)
-                                && constant_time_eq(&token, &msg.token)
-                            {
-                                (cb)(msg.open_profile.filter(|&id| id > 0));
-                                let _ = sock.write_all(b"OK\n");
-                                let _ = sock.flush();
-                            } else {
-                                let _ = sock.write_all(b"ERR\n");
-                            }
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(25));
-                        }
-                        Err(_) => break,
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                        return;
                     }
-                }
+                };
+                runtime.block_on(async move {
+                    let listener = match tokio::net::TcpListener::from_std(listener) {
+                        Ok(listener) => listener,
+                        Err(e) => {
+                            let _ = ready.send(Err(e));
+                            return;
+                        }
+                    };
+                    let mut ready = Some(ready);
+                    loop {
+                        // Test builds count actual entries into accept and frame
+                        // waits. A retry timer would increase this while idle.
+                        #[cfg(test)]
+                        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if let Some(sender) = ready.take() && sender.send(Ok(())).is_err() {
+                            return;
+                        }
+                        let socket = tokio::select! {
+                            biased;
+                            _ = &mut stopped => break,
+                            accepted = listener.accept() => match accepted {
+                                Ok((socket, _)) => socket,
+                                Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => continue,
+                                Err(_) => break,
+                            }
+                        };
+                        #[cfg(test)]
+                        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        // One absolute deadline for the whole frame, including trickled bytes.
+                        let request = serve_activation(socket, &token, &on_request);
+                        tokio::select! {
+                            biased;
+                            _ = &mut stopped => break,
+                            _ = tokio::time::timeout(Duration::from_secs(2), request) => {}
+                        }
+                    }
+                });
             })?;
+        let worker = IpcWorker { stop, handle };
+        started.recv()??;
+        if let Err(error) = crate::core::storage::atomic_write(&path, &bytes) {
+            worker.shutdown();
+            return Err(error);
+        }
 
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             port,
-            stop,
             worker: Mutex::new(Some(worker)),
+            #[cfg(test)]
+            waits,
         })
     }
 
@@ -161,12 +239,11 @@ impl InstanceIpcServer {
     }
 
     pub fn shutdown(&self) {
-        self.stop.store(true, Ordering::Release);
-        let worker = self.worker.lock().ok().and_then(|mut g| g.take());
-        if let Some(h) = worker {
-            let _ = h.join();
+        let worker = self.worker.lock().or_recover().take();
+        if let Some(worker) = worker {
+            worker.shutdown();
+            let _ = fs::remove_file(self.data_dir.join(IPC_FILE_NAME));
         }
-        let _ = fs::remove_file(self.data_dir.join(IPC_FILE_NAME));
     }
 }
 
@@ -331,6 +408,39 @@ pub fn create_profile_desktop_shortcut(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn ipc_idle_and_partial_frame_shutdown_are_interruptible() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (tx, rx) = mpsc::channel();
+        let watch = tx.clone();
+        let first = InstanceIpcServer::start(&dir, move |id| {
+            let _ = watch.send(id);
+        })?;
+        thread::sleep(Duration::from_millis(130));
+        assert_eq!(first.waits.load(Ordering::Relaxed), 1);
+        first.shutdown();
+        let next = InstanceIpcServer::start(&dir, move |id| {
+            let _ = tx.send(id);
+        })?;
+        drop(first);
+        assert!(dir.join(IPC_FILE_NAME).is_file());
+        let mut incomplete = TcpStream::connect((Ipv4Addr::LOCALHOST, next.port()))?;
+        incomplete.write_all(b"{")?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while next.waits.load(Ordering::Relaxed) == 1 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(next.waits.load(Ordering::Relaxed), 2);
+        let started = Instant::now();
+        next.shutdown();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(rx.try_recv().is_err());
+        assert!(!dir.join(IPC_FILE_NAME).exists());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn ipc_requires_terminator_within_limit() -> Result<()> {
         for frame in [b"abcd".as_slice(), b"1234\n"] {

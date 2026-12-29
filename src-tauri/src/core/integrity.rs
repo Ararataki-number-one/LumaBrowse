@@ -1,4 +1,4 @@
-use crate::core::clock::now;
+use crate::core::{RecoverLock, clock::now, model::Library, transaction::Staged};
 use serde::Serialize;
 use std::{collections::HashSet, fs, path::Path};
 pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
@@ -67,14 +67,99 @@ pub struct IntegrityHealthReport {
     pub issues: Vec<IntegrityIssue>,
 }
 
+struct ExtensionPath {
+    id: String,
+    name: String,
+    path: String,
+}
+
+struct ProfileRefs {
+    id: u32,
+    name: String,
+    extensions: Vec<String>,
+    missing_group: Option<String>,
+    invalid_proxy: bool,
+}
+
+// Snapshot only the references needed for the disk phase. A normal profile
+// with no extensions contributes one integer, regardless of its notes, tabs,
+// bookmarks or fingerprint. Never copy credentials into a health report.
+struct IntegrityInput {
+    profiles_count: usize,
+    routes_count: usize,
+    accounts_count: usize,
+    valid_profile_ids: HashSet<u32>,
+    extensions: Vec<ExtensionPath>,
+    references: Vec<ProfileRefs>,
+    dangling_accounts: Vec<IntegrityIssue>,
+}
+
+impl IntegrityInput {
+    fn capture(lib: &Library) -> Self {
+        let valid_profile_ids: HashSet<u32> = lib.profiles.iter().map(|p| p.id).collect();
+        let groups: HashSet<&str> = lib.groups.iter().map(String::as_str).collect();
+        let mut references = Vec::new();
+        for profile in &lib.profiles {
+            let cfg = &profile.config;
+            let missing_group = !cfg.group.is_empty() && !groups.contains(cfg.group.as_str());
+            let invalid_proxy =
+                !cfg.proxy.is_empty() && crate::network::address::proxy_parts(&cfg.proxy).is_err();
+            if !cfg.extension_ids.is_empty() || missing_group || invalid_proxy {
+                references.push(ProfileRefs {
+                    id: profile.id,
+                    name: cfg.name.clone(),
+                    extensions: cfg.extension_ids.clone(),
+                    missing_group: missing_group.then(|| cfg.group.clone()),
+                    invalid_proxy,
+                });
+            }
+        }
+        let mut dangling_accounts = Vec::new();
+        for acc in &lib.accounts {
+            if acc.profile_id > 0 && !valid_profile_ids.contains(&acc.profile_id) {
+                dangling_accounts.push(IntegrityIssue {
+                    id: format!("dangling-acc-{}", acc.id),
+                    category: "reference".into(),
+                    severity: "warn".into(),
+                    title: format!(
+                        "账号「{} · {}」关联了已删除窗口 #{}",
+                        acc.platform, acc.username, acc.profile_id
+                    ),
+                    detail: "可一键解除失效窗口关联（保留账号与加密密码不变）".into(),
+                    repairable: true,
+                });
+            }
+        }
+        Self {
+            profiles_count: lib.profiles.len(),
+            routes_count: lib.routes.len(),
+            accounts_count: lib.accounts.len(),
+            valid_profile_ids,
+            extensions: lib
+                .extensions
+                .iter()
+                .map(|e| ExtensionPath {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    path: e.path.clone(),
+                })
+                .collect(),
+            references,
+            dangling_accounts,
+        }
+    }
+}
+
 pub(crate) fn inspect_library_integrity(
-    lib: &crate::core::model::Library,
+    library: &Staged<Library>,
     data_dir: &Path,
     redb_ok: bool,
     dpapi_checked: usize,
     dpapi_healthy: usize,
     dpapi_corrupted: usize,
 ) -> IntegrityHealthReport {
+    // Release the reader before any metadata call or recursive directory scan.
+    let input = IntegrityInput::capture(&library.read().or_recover());
     let mut issues = Vec::new();
     if !redb_ok {
         issues.push(IntegrityIssue {
@@ -99,9 +184,9 @@ pub(crate) fn inspect_library_integrity(
 
     // Check physical extension folders
     let mut missing_ext_ids = HashSet::new();
-    for ext in &lib.extensions {
+    for ext in &input.extensions {
         if ext.path.trim().is_empty() || !Path::new(&ext.path).is_dir() {
-            missing_ext_ids.insert(ext.id.clone());
+            missing_ext_ids.insert(ext.id.as_str());
             issues.push(IntegrityIssue {
                 id: format!("missing-ext-{}", ext.id),
                 category: "extension".into(),
@@ -113,41 +198,35 @@ pub(crate) fn inspect_library_integrity(
         }
     }
 
-    let valid_ext_ids: HashSet<&str> = lib
+    let valid_ext_ids: HashSet<&str> = input
         .extensions
         .iter()
-        .filter(|e| !missing_ext_ids.contains(&e.id))
+        .filter(|e| !missing_ext_ids.contains(e.id.as_str()))
         .map(|e| e.id.as_str())
         .collect();
-    let valid_profile_ids: HashSet<u32> = lib.profiles.iter().map(|p| p.id).collect();
-    let valid_groups: HashSet<&str> = lib.groups.iter().map(String::as_str).collect();
-
     // Check dangling references in profiles & accounts
-    let mut dangling_refs_count = 0usize;
-    for p in &lib.profiles {
-        let bad_exts: Vec<&String> = p
-            .config
-            .extension_ids
+    let mut dangling_refs_count = input.dangling_accounts.len();
+    for p in &input.references {
+        let bad_exts = p
+            .extensions
             .iter()
             .filter(|eid| !valid_ext_ids.contains(eid.as_str()))
-            .collect();
-        if !bad_exts.is_empty() {
-            dangling_refs_count += bad_exts.len();
+            .count();
+        if bad_exts > 0 {
+            dangling_refs_count += bad_exts;
             issues.push(IntegrityIssue {
                 id: format!("dangling-ext-profile-{}", p.id),
                 category: "reference".into(),
                 severity: "warn".into(),
                 title: format!(
                     "窗口 #{}「{}」挂载了 {} 个已失效扩展引用",
-                    p.id,
-                    p.config.name,
-                    bad_exts.len()
+                    p.id, p.name, bad_exts
                 ),
                 detail: "对应扩展已删除或磁盘目录缺失，可一键安全清理悬挂引用".into(),
                 repairable: true,
             });
         }
-        if !p.config.group.is_empty() && !valid_groups.contains(p.config.group.as_str()) {
+        if let Some(group) = &p.missing_group {
             dangling_refs_count += 1;
             issues.push(IntegrityIssue {
                 id: format!("dangling-group-profile-{}", p.id),
@@ -155,42 +234,25 @@ pub(crate) fn inspect_library_integrity(
                 severity: "warn".into(),
                 title: format!(
                     "窗口 #{}「{}」引用了未登记的项目「{}」",
-                    p.id, p.config.name, p.config.group
+                    p.id, p.name, group
                 ),
                 detail: "可一键自动补全项目登记确保筛选与统计一致".into(),
                 repairable: true,
             });
         }
-        if !p.config.proxy.is_empty()
-            && crate::network::address::proxy_arg(&p.config.proxy).is_err()
-        {
+        if p.invalid_proxy {
             dangling_refs_count += 1;
             issues.push(IntegrityIssue {
                 id: format!("invalid-proxy-profile-{}", p.id),
                 category: "reference".into(),
                 severity: "warn".into(),
-                title: format!("窗口 #{}「{}」存在格式损坏的代理配置", p.id, p.config.name),
+                title: format!("窗口 #{}「{}」存在格式损坏的代理配置", p.id, p.name),
                 detail: "可一键重置为直连模式避免启动失败".into(),
                 repairable: true,
             });
         }
     }
-    for acc in &lib.accounts {
-        if acc.profile_id > 0 && !valid_profile_ids.contains(&acc.profile_id) {
-            dangling_refs_count += 1;
-            issues.push(IntegrityIssue {
-                id: format!("dangling-acc-{}", acc.id),
-                category: "reference".into(),
-                severity: "warn".into(),
-                title: format!(
-                    "账号「{} · {}」关联了已删除窗口 #{}",
-                    acc.platform, acc.username, acc.profile_id
-                ),
-                detail: "可一键解除失效窗口关联（保留账号与加密密码不变）".into(),
-                repairable: true,
-            });
-        }
-    }
+    issues.extend(input.dangling_accounts);
 
     // Check orphan session dirs on disk with no matching profile in redb
     let mut orphan_dirs = 0usize;
@@ -209,7 +271,7 @@ pub(crate) fn inspect_library_integrity(
             else {
                 continue;
             };
-            if !valid_profile_ids.contains(&pid) {
+            if !input.valid_profile_ids.contains(&pid) {
                 let sz = dir_size_bytes(&path);
                 orphan_dirs += 1;
                 orphan_bytes = orphan_bytes.saturating_add(sz);
@@ -233,10 +295,10 @@ pub(crate) fn inspect_library_integrity(
         checked_at: now(),
         healthy,
         redb_ok,
-        profiles_count: lib.profiles.len(),
-        routes_count: lib.routes.len(),
-        accounts_count: lib.accounts.len(),
-        extensions_count: lib.extensions.len(),
+        profiles_count: input.profiles_count,
+        routes_count: input.routes_count,
+        accounts_count: input.accounts_count,
+        extensions_count: input.extensions.len(),
         dpapi_checked,
         dpapi_healthy,
         dpapi_corrupted,
@@ -245,5 +307,42 @@ pub(crate) fn inspect_library_integrity(
         orphan_session_dirs_count: orphan_dirs,
         orphan_session_bytes: orphan_bytes,
         issues,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::Profile;
+
+    #[test]
+    fn thousand_healthy_profiles_only_retain_ids_for_disk_scan() {
+        let mut lib = Library::empty();
+        for id in 1..=1000 {
+            let mut profile = Profile {
+                id,
+                ..Default::default()
+            };
+            profile.config.note = "x".repeat(1024);
+            profile.bookmarks.push("https://example.org".into());
+            lib.profiles.push(profile);
+        }
+        let input = IntegrityInput::capture(&lib);
+        assert_eq!(input.profiles_count, 1000);
+        assert_eq!(input.valid_profile_ids.len(), 1000);
+        assert_eq!(input.references.capacity(), 0);
+        assert_eq!(input.dangling_accounts.capacity(), 0);
+
+        lib.profiles[2].config.group = "missing".into();
+        lib.profiles[3].config.proxy = "invalid-proxy".into();
+        lib.profiles[4].config.extension_ids = vec!["missing".into(); 2];
+        let input = IntegrityInput::capture(&lib);
+        assert_eq!(input.references.len(), 3);
+        assert_eq!(
+            input.references[0].missing_group.as_deref(),
+            Some("missing")
+        );
+        assert!(input.references[1].invalid_proxy);
+        assert_eq!(input.references[2].extensions.len(), 2);
     }
 }

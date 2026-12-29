@@ -1,7 +1,10 @@
 // The PowerShell entry point owns the disposable directory. Use the same real
 // WebView2 IPC and foreground event hook as the packaged E2E tests.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { verifyBreakdown } from '../tests/check-memory-breakdown.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -16,7 +19,9 @@ const root = path.resolve(import.meta.dirname, '..');
 const data = process.env.LUMA_DATA_DIR;
 const work = fs.realpathSync(process.env.LUMA_QA_ROOT);
 assert.equal(path.dirname(work), fs.realpathSync(path.join(root, 'artifacts')));
-assert.match(path.basename(work), /^v440-bench-[a-f0-9]{10}$/);
+assert.match(path.basename(work), /^bench-[a-f0-9]{10}$/);
+assert.equal(fs.realpathSync(exe), path.join(work, 'bin', 'LumaBrowse.exe'));
+assert.equal(process.env.LUMA_KERNELS_DIR, path.join(work, 'kernels'));
 assert.equal(data, path.join(work, 'data'));
 assert.equal(process.env.LUMA_BACKGROUND_TEST, '1');
 assert.equal(process.env.LUMA_TEST_BACKGROUND, '1');
@@ -58,9 +63,10 @@ const fixture = http.createServer((req, res) => {
       }
       document.addEventListener('freeze', () => navigator.sendBeacon('/frozen' + location.search));
       // In the 3-tab trial only the retained page should run this callback.
-      setTimeout(() => navigator.sendBeacon('/timer' + location.search), 20000);
+      if (location.search !== '?key=idle')
+        setTimeout(() => navigator.sendBeacon('/timer' + location.search), 20000);
       draw();
-      setInterval(draw, 250);
+      if (location.search !== '?key=idle') setInterval(draw, 250);
       if (main.offsetHeight && ctx) fetch('/ready' + location.search);
     </script>`);
 });
@@ -70,6 +76,8 @@ const round = (n) => Math.round(n * 100) / 100;
 const mb = (bytes) => round(bytes / MiB);
 const report = {
   measuredAt: new Date().toISOString(), performanceMode: 'eco', bytesPerMB: MiB,
+  exeSha256: createHash('sha256').update(fs.readFileSync(exe)).digest('hex'),
+  breakdown: {},
   samples: 3, sampleIntervalMs: 500, stableDelayMs: 2000,
 };
 const tracked = new Set();
@@ -107,6 +115,52 @@ async function close(id) {
   const result = await api(`profiles/${id}/close`, {});
   assert.equal(result.closed, true);
   active.delete(id);
+}
+
+async function breakdown(stage) {
+  const value = await api('memory/breakdown');
+  verifyBreakdown(value, manager.pid, active, tracked);
+  report.breakdown[stage] = value;
+}
+
+async function measureIdleManager(id) {
+  await open(id, 'visible', 'idle');
+  await page.getByTestId('topbar-running-pill').waitFor({ state: 'visible' });
+  await page.waitForSelector('.luma-chain-link svg path');
+  await sleep(5000);
+  const ui = () => page.evaluate(() => ({
+    visibility: document.visibilityState,
+    running: document.querySelector('[data-testid="topbar-running-pill"]')?.textContent,
+    waves: document.querySelectorAll('.luma-chain-link svg path').length,
+    animations: document.getAnimations().filter(a =>
+      a.playState === 'running' && a.effect?.getTiming().iterations === Infinity).length,
+  }));
+  const before = await ui();
+  assert.equal(before.visibility, 'visible');
+  assert.match(before.running, /^1\s/);
+  assert(before.waves > 0);
+  assert.equal(before.animations, 0, 'Unbounded manager animation');
+  const { stdout } = await promisify(execFile)(process.env.LUMA_TEST_PWSH, [
+    '-NoProfile', '-NonInteractive', '-File', path.join(import.meta.dirname, 'Measure-IdleManager.ps1'),
+    '-ManagerPid', String(manager.pid), '-ExePath', exe,
+  ], { windowsHide: true, timeout: 45000 });
+  const sample = JSON.parse(stdout);
+  assert(Number.isFinite(sample.cpuPct) && sample.cpuPct >= 0 && sample.elapsedMs >= 4000);
+  assert.deepEqual(await ui(), before, 'Running window must stay visible throughout sampling');
+  assert.equal((await api('health')).running, 1);
+  report.idleManagerWithRunningBrowserCpuPct = sample.cpuPct;
+  report.idleManager = { ...sample, ...before, settleMs: 5000, profileMode: 'visible' };
+  await breakdown('oneVisibleIdle');
+  // Reconcile the native process table against an independent, parent-scoped
+  // Windows query without reading a command line from any other process tree.
+  const managerRows = report.breakdown.oneVisibleIdle.processes.filter(p => p.profileId === null);
+  assert.deepEqual(new Set(managerRows.map(p => p.pid)), new Set(sample.processes.map(p => p.pid)),
+    'OS process tree and detail API disagree about manager membership');
+  for (const { pid, role } of sample.processes) {
+    if (['gpu', 'network', 'renderer'].includes(role))
+      assert.equal(managerRows.find(row => row.pid === pid).role, role, 'OS role mismatch');
+  }
+  await close(id);
 }
 
 // Use the middle observation by private working set. Keep the actual sample,
@@ -196,11 +250,13 @@ try {
   const boot = await invoke(page, 'get_bootstrap_state', { compact: false });
   assert.equal(boot.prefs.browserPerformanceMode, 'eco');
   const idle = await sample();
+  await breakdown('managerAlone');
   report.managerPrivateWorkingSetMB = mb(idle.managerPrivateWorkingSetBytes);
   report.managerPrivateMB = mb(idle.managerPrivateBytes);
   const id = boot.profiles[0].id;
   const launchMs = await open(id, 'headless', 'solo');
   report.headless = { launchMs, privateWorkingSetMB: mb((await sample()).totalBrowsersPrivateWorkingSetBytes) };
+  await breakdown('oneHeadless');
   const refusal = await api('maintenance/cache-clean', { profileId: id });
   assert.equal(refusal.runningSkipped, 1);
   assert.equal(refusal.filesRemoved, 0);
@@ -248,6 +304,7 @@ try {
   const starts = await Promise.allSettled(ids.map((n, i) => open(n, 'headless', 'parallel-' + i)));
   for (const result of starts) if (result.status === 'rejected') throw result.reason;
   const many = await sample();
+  await breakdown('concurrentHeadless');
   assert.equal(many.profiles.length, 3);
   report.concurrentHeadless = {
     windows: many.profiles.length,
@@ -256,6 +313,7 @@ try {
     privateWorkingSetMB: many.profiles.map((p) => mb(p.privateWorkingSetBytes)),
   };
   for (const n of ids) await close(n);
+  await measureIdleManager(id);
   report.cache = { ...await checkCleaner(await create('Bench Cache')), runningProtected: true };
   assert.equal((await api('health')).running, 0);
 } finally {
@@ -277,6 +335,8 @@ try {
 assert.equal(manager.exitCode, 0, 'Isolated manager must shut down cleanly');
 fs.mkdirSync(path.dirname(output), { recursive: true });
 fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
+console.log('Idle manager CPU with a running profile: ' + report.idleManagerWithRunningBrowserCpuPct + '%');
+assert(report.idleManagerWithRunningBrowserCpuPct < 5, 'Idle CPU regression at or above 5% of one logical core');
 console.log('| Scenario (eco) | Real measurement (1 MB = 1,048,576 bytes) |');
 console.log('|---|---:|');
 console.log('| Cold start to authenticated API health | ' + report.coldStartMs + ' ms |');

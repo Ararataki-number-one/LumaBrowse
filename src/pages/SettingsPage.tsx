@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { IdleTabFreezeControls } from '../components/IdleTabFreezeControls';
 import type { CloseBehavior, EngineFamily, ThemeMode } from '../api/types';
 import { cn } from '../lib/cn';
 import {
@@ -537,6 +538,8 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
           </div>
+          <div className="border-t border-hairline" />
+          <IdleTabFreezeControls scope="settings" />
           <div className="border-t border-hairline" />
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>

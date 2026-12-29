@@ -1,28 +1,25 @@
-//! Zero-external-dependency Win32 process-tree memory monitor.
-//!
-//! Uses a single `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` pass to map parent -> child PID
-//! relationships, walks each running browser profile's full descendant tree (root + GPU + Network +
-//! Renderer + Utility processes), and aggregates `PrivateUsage` & `WorkingSetSize` via
-//! `K32GetProcessMemoryInfo` alongside system-wide RAM via `GlobalMemoryStatusEx`.
+//! Process-tree memory telemetry and explicit Windows memory controls.
+//! Ordinary samples use a lightweight PID topology when available. Details
+//! are collected only on demand. Trimming remains an explicit user action.
+mod breakdown;
+mod native;
+mod os;
+mod topology;
+
+pub use breakdown::{MemoryBreakdown, ProcessUsage, sample_process_breakdown};
+
+pub use os::{MemoryTelemetrySnapshot, ProfileMemoryStats};
+use os::{OwnedHandle, snapshot_children_matching, snapshot_process_children};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::size_of;
-use std::time::{SystemTime, UNIX_EPOCH};
-use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE},
-    System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        },
-        ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-        Threading::{
-            OpenProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
-            ProcessPowerThrottling, SetProcessInformation,
-        },
+use windows::Win32::System::{
+    ProcessStatus::K32EmptyWorkingSet,
+    Threading::{
+        OpenProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+        ProcessPowerThrottling, SetProcessInformation,
     },
 };
 
@@ -38,176 +35,6 @@ pub struct MemoryTrimReport {
     pub before_private_bytes: u64,
     pub after_private_bytes: u64,
     pub reclaimed_private_bytes: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileMemoryStats {
-    pub profile_id: u32,
-    pub root_pid: u32,
-    pub private_bytes: u64,
-    pub working_set_bytes: u64,
-    pub private_working_set_bytes: u64,
-    pub process_count: u32,
-}
-
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct MemoryTelemetrySnapshot {
-    pub sampled_at: u64,
-    pub system_total_bytes: u64,
-    pub system_avail_bytes: u64,
-    pub system_used_percent: u8,
-    pub manager_private_bytes: u64,
-    pub manager_working_set_bytes: u64,
-    pub manager_private_working_set_bytes: u64,
-    pub manager_process_count: u32,
-    pub total_browsers_private_bytes: u64,
-    pub total_browsers_working_set_bytes: u64,
-    pub total_browsers_private_working_set_bytes: u64,
-    pub total_browser_processes: u32,
-    pub profiles: Vec<ProfileMemoryStats>,
-}
-
-/// Win10 2004+ / Win11 `PROCESS_MEMORY_COUNTERS_EX2` layout providing `PrivateWorkingSetSize`
-/// (the exact 1:1 metric displayed in Windows Task Manager's "Memory" column).
-#[repr(C)]
-#[derive(Default)]
-struct ProcessMemoryCountersEx2 {
-    cb: u32,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_usage: usize,
-    private_working_set_size: usize,
-    shared_commit_usage: u64,
-}
-
-fn unix_now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn query_system_memory() -> (u64, u64, u8) {
-    let mut status = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `status.dwLength` matches `MEMORYSTATUSEX` size as required by Win32.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut status).is_ok() };
-    if !ok {
-        return (0, 0, 0);
-    }
-    let pct = status.dwMemoryLoad.min(100) as u8;
-    (status.ullTotalPhys, status.ullAvailPhys, pct)
-}
-
-// Only constructed from successful, owning Win32 calls. Never wrap a pseudo-handle.
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: this is the sole owner of a valid process or snapshot handle.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
-fn query_process_memory(pid: u32) -> Option<(u64, u64, u64)> {
-    if pid == 0 {
-        return None;
-    }
-    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only and safe on any PID;
-    // the handle is always closed before returning.
-    unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return None;
-        };
-        let handle = OwnedHandle(handle);
-        let mut ex2 = ProcessMemoryCountersEx2 {
-            cb: size_of::<ProcessMemoryCountersEx2>() as u32,
-            ..Default::default()
-        };
-        if K32GetProcessMemoryInfo(
-            handle.0,
-            (&mut ex2 as *mut ProcessMemoryCountersEx2).cast(),
-            size_of::<ProcessMemoryCountersEx2>() as u32,
-        )
-        .as_bool()
-        {
-            return Some((
-                ex2.private_usage as u64,
-                ex2.working_set_size as u64,
-                ex2.private_working_set_size as u64,
-            ));
-        }
-
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-            ..Default::default()
-        };
-        let ok = K32GetProcessMemoryInfo(
-            handle.0,
-            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
-            size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        )
-        .as_bool();
-        if !ok {
-            return None;
-        }
-        let private_bytes = counters.PrivateUsage as u64;
-        let working_set_bytes = counters.WorkingSetSize as u64;
-        let private_ws = working_set_bytes.min(private_bytes);
-        Some((private_bytes, working_set_bytes, private_ws))
-    }
-}
-
-fn snapshot_process_children() -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
-    snapshot_children_matching(|_| true)
-}
-
-fn snapshot_children_matching(
-    include: impl Fn(&PROCESSENTRY32W) -> bool,
-) -> (HashSet<u32>, HashMap<u32, Vec<u32>>) {
-    let mut existing = HashSet::with_capacity(256);
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::with_capacity(128);
-    // SAFETY: The bindings reject INVALID_HANDLE_VALUE. OwnedHandle closes the snapshot on every path.
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return (existing, children);
-        };
-        let snap = OwnedHandle(snap);
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snap.0, &mut entry).is_ok() {
-            loop {
-                let pid = entry.th32ProcessID;
-                let ppid = entry.th32ParentProcessID;
-                if pid != 0 && include(&entry) {
-                    existing.insert(pid);
-                    if ppid != 0 && ppid != pid {
-                        children.entry(ppid).or_default().push(pid);
-                    }
-                }
-                entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-                if Process32NextW(snap.0, &mut entry).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    (existing, children)
 }
 
 fn collect_tree_pids(
@@ -240,102 +67,9 @@ fn collect_tree_pids(
     out
 }
 
-fn sum_tree_memory(
-    root_pid: u32,
-    existing: &HashSet<u32>,
-    children: &HashMap<u32, Vec<u32>>,
-    stop_boundaries: &HashSet<u32>,
-    mem_cache: &mut HashMap<u32, Option<(u64, u64, u64)>>,
-) -> (u64, u64, u64, u32) {
-    let pids = collect_tree_pids(root_pid, existing, children, stop_boundaries);
-    let mut priv_total = 0u64;
-    let mut ws_total = 0u64;
-    let mut priv_ws_total = 0u64;
-    let mut count = 0u32;
-    for pid in pids {
-        let entry = *mem_cache
-            .entry(pid)
-            .or_insert_with(|| query_process_memory(pid));
-        if let Some((p, w, pws)) = entry {
-            priv_total = priv_total.saturating_add(p);
-            ws_total = ws_total.saturating_add(w);
-            priv_ws_total = priv_ws_total.saturating_add(pws);
-            count = count.saturating_add(1);
-        }
-    }
-    (priv_total, ws_total, priv_ws_total, count)
-}
-
-/// Samples system RAM, the LumaBrowse host + WebView2 process tree, and each running browser
-/// profile's complete descendant process tree in a single OS snapshot pass.
+/// One system snapshot, one memory query per reachable PID, no command lines.
 pub fn sample_memory_telemetry(profile_roots: &[(u32, u32)]) -> MemoryTelemetrySnapshot {
-    let (system_total_bytes, system_avail_bytes, system_used_percent) = query_system_memory();
-    let (existing, children) = snapshot_process_children();
-    let mut mem_cache = HashMap::with_capacity(existing.len().min(16 + profile_roots.len() * 8));
-
-    // Exclude spawned browser roots from the manager tree so Chromium/Camoucat children
-    // spawned directly by lumabrowse.exe are never double-counted as manager RAM.
-    let browser_root_pids: HashSet<u32> = profile_roots
-        .iter()
-        .map(|&(_, pid)| pid)
-        .filter(|&p| p != 0)
-        .collect();
-
-    let manager_pid = std::process::id();
-    let (
-        manager_private_bytes,
-        manager_working_set_bytes,
-        manager_private_working_set_bytes,
-        manager_process_count,
-    ) = sum_tree_memory(
-        manager_pid,
-        &existing,
-        &children,
-        &browser_root_pids,
-        &mut mem_cache,
-    );
-
-    let no_stops = HashSet::new();
-    let mut profiles = Vec::with_capacity(profile_roots.len());
-    let mut total_browsers_private_bytes = 0u64;
-    let mut total_browsers_working_set_bytes = 0u64;
-    let mut total_browsers_private_working_set_bytes = 0u64;
-    let mut total_browser_processes = 0u32;
-
-    for &(profile_id, root_pid) in profile_roots {
-        let (private_bytes, working_set_bytes, private_working_set_bytes, process_count) =
-            sum_tree_memory(root_pid, &existing, &children, &no_stops, &mut mem_cache);
-        total_browsers_private_bytes = total_browsers_private_bytes.saturating_add(private_bytes);
-        total_browsers_working_set_bytes =
-            total_browsers_working_set_bytes.saturating_add(working_set_bytes);
-        total_browsers_private_working_set_bytes =
-            total_browsers_private_working_set_bytes.saturating_add(private_working_set_bytes);
-        total_browser_processes = total_browser_processes.saturating_add(process_count);
-        profiles.push(ProfileMemoryStats {
-            profile_id,
-            root_pid,
-            private_bytes,
-            working_set_bytes,
-            private_working_set_bytes,
-            process_count,
-        });
-    }
-
-    MemoryTelemetrySnapshot {
-        sampled_at: unix_now_secs(),
-        system_total_bytes,
-        system_avail_bytes,
-        system_used_percent,
-        manager_private_bytes,
-        manager_working_set_bytes,
-        manager_private_working_set_bytes,
-        manager_process_count,
-        total_browsers_private_bytes,
-        total_browsers_working_set_bytes,
-        total_browsers_private_working_set_bytes,
-        total_browser_processes,
-        profiles,
-    }
+    breakdown::sample(profile_roots, false).snapshot
 }
 
 fn empty_pid_working_set(pid: u32) -> bool {
@@ -436,6 +170,7 @@ pub fn trim_manager_working_set() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::HANDLE;
 
     #[test]
     fn tree_walk_excludes_boundaries_and_handles_cycles() {

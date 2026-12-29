@@ -120,6 +120,7 @@ export const ProfileDetailDrawer: React.FC = () => {
           <Button
             size="xs"
             variant="outline"
+            data-preload="create"
             onClick={() => {
               setInspectorProfileId(null);
               openEditProfile(profile.id);

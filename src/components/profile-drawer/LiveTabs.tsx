@@ -25,6 +25,9 @@ export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerP
     setTabsLoading(true);
     try {
       const list = await api.listProfileTabs(inspectorProfileId);
+      const sessions = useAppStore.getState().bootstrap?.running;
+      if (!sessions?.some((s) => s.profileId === inspectorProfileId && s.pid === runningSession.pid))
+        return;
       setProfileTabs(inspectorProfileId, list || []);
     } catch (e) {
       toast.error(`拉取实时标签页失败：${String(e)}`);

@@ -131,6 +131,7 @@ export function renderNameCell(row: RowProps, pyClass: string) {
           >
             <Tooltip content={`${p.config.name}（双击可快速改名）`}>
               <span
+                data-preload="drawer"
                 onClick={() => setInspectorProfileId(p.id)}
                 className="truncate text-[13px] font-medium text-ink hover:text-accent cursor-pointer transition-colors"
               >

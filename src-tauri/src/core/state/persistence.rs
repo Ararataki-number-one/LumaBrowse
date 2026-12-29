@@ -10,6 +10,35 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+const ACTIVITY_LIMIT: usize = 200;
+const MESSAGE_BYTES: usize = 1024;
+const DETAIL_BYTES: usize = 4096;
+
+fn activity_field(value: impl Into<String>, limit: usize) -> String {
+    let raw = zeroize::Zeroizing::new(value.into());
+    // Never redact just a prefix: a credential marker may follow the cut.
+    // Avoid allocating another oversized lowercase buffer for unbounded errors.
+    if raw.len() > 16 * 1024 {
+        return "（字段过长，已省略）".into();
+    }
+    let clean = crate::core::validation::activity_text(&raw);
+    if clean.len() <= limit {
+        return clean.to_owned();
+    }
+    let mut clipped = String::with_capacity(limit);
+    clipped.push_str(&clean[..clean.floor_char_boundary(limit - '…'.len_utf8())]);
+    clipped.push('…');
+    clipped
+}
+
+fn prepend_activity(entries: &mut Vec<ActivityEntry>, entry: ActivityEntry) {
+    entries.truncate(ACTIVITY_LIMIT - 1);
+    if entries.len() == entries.capacity() && entries.len() > ACTIVITY_LIMIT / 2 {
+        entries.reserve_exact(ACTIVITY_LIMIT - entries.len());
+    }
+    entries.insert(0, entry);
+}
+
 impl AppState {
     pub fn persist_workbench(&self) -> Result<()> {
         let _writer = self.board_writer.reserve();
@@ -61,8 +90,8 @@ impl AppState {
         message: impl Into<String>,
         detail: impl Into<String>,
     ) {
-        let entry = self.record_activity(level, message, detail);
-        if let Some(handle) = app {
+        let entry = self.record_activity(level, message, detail, app.is_some());
+        if let (Some(handle), Some(entry)) = (app, entry) {
             let _ = handle.emit("activity-logged", &entry);
         }
     }
@@ -74,8 +103,8 @@ impl AppState {
         message: impl Into<String>,
         detail: impl Into<String>,
     ) {
-        let entry = self.record_activity(level, message, detail);
-        if let Some(emit) = emitter
+        let entry = self.record_activity(level, message, detail, emitter.is_some());
+        if let (Some(emit), Some(entry)) = (emitter, entry)
             && let Ok(val) = serde_json::to_value(&entry)
         {
             emit("activity-logged", val);
@@ -87,25 +116,19 @@ impl AppState {
         level: &str,
         message: impl Into<String>,
         detail: impl Into<String>,
-    ) -> ActivityEntry {
-        let message = zeroize::Zeroizing::new(message.into());
-        let detail = zeroize::Zeroizing::new(detail.into());
+        notify: bool,
+    ) -> Option<ActivityEntry> {
         let entry = ActivityEntry {
             id: self.next_activity_id.fetch_add(1, Ordering::Relaxed),
             at: now(),
-            level: level.into(),
-            message: crate::core::validation::activity_text(&message).into(),
-            detail: crate::core::validation::activity_text(&detail).into(),
+            level: level[..level.floor_char_boundary(32)].into(),
+            message: activity_field(message, MESSAGE_BYTES),
+            detail: activity_field(detail, DETAIL_BYTES),
         };
-        {
-            let mut list = self.activities.lock().or_recover();
-            list.insert(0, entry.clone());
-            if list.len() > 200 {
-                list.truncate(200);
-            }
-        }
+        let outgoing = notify.then(|| entry.clone());
+        prepend_activity(&mut self.activities.lock().or_recover(), entry);
         self.unread_activities.fetch_add(1, Ordering::Relaxed);
-        entry
+        outgoing
     }
 
     pub fn emit_state_changed(&self, app: Option<&AppHandle>, reason: &str) {
@@ -142,5 +165,40 @@ impl AppState {
             use std::io::Write;
             let _ = writeln!(std::io::stderr(), "Manager state flush failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_burst_is_byte_bounded_and_newest_first() {
+        let mut list = Vec::new();
+        let text = "测".repeat(1500);
+        for id in 1..=256 {
+            prepend_activity(
+                &mut list,
+                ActivityEntry {
+                    id,
+                    at: id,
+                    level: "info".into(),
+                    message: activity_field(&text, MESSAGE_BYTES),
+                    detail: activity_field(&text, DETAIL_BYTES),
+                },
+            );
+        }
+        assert_eq!(list.len(), ACTIVITY_LIMIT);
+        assert_eq!(list.capacity(), ACTIVITY_LIMIT);
+        assert_eq!(list[0].id, 256);
+        assert_eq!(list[199].id, 57);
+        assert!(list.iter().all(|e| e.message.len() <= MESSAGE_BYTES
+            && e.detail.len() <= DETAIL_BYTES
+            && e.detail.ends_with('…')));
+        assert_eq!(
+            activity_field(format!("{text} token=secret"), MESSAGE_BYTES),
+            "•••"
+        );
+        assert!(!activity_field("x".repeat(65536), DETAIL_BYTES).contains('x'));
     }
 }

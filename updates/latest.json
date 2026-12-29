@@ -1,12 +1,12 @@
 {
-  "version": "5.1.0",
-  "tag": "v5.1.0",
-  "publishedAt": "2026-12-29T17:19:06Z",
-  "notes": "# lulu浏览器 v5.1.0 · Windows x64\n- **系统 Chrome 与 Edge**　修复自定义 WebGL 厂商和渲染器在系统内核中未生效的问题。启动时先在空白页设置请求头和文档策略，再打开配置的网址。主页面、同源 iframe、专用和共享 Worker 共用语言、时区、硬件与图形设置。\n- **三条内核路径**　系统 Chromium 通过 CDP 加载完整策略。Fingerprint-Chromium 沿用原生实现，跳过重复脚本。Servo 的偏好设置、命令行参数和启动脚本按同一份配置生成。\n- **配置体检与修复**　Windows、macOS、Linux、Android 和 iOS 预设联动平台、UA、显卡、字体、屏幕和硬件。编辑时可预览冲突。一键修复会校准不一致的参数，保留原有种子。旧配置中的 16 或 32 GB 可通过体检改为浏览器可报告的 8 GB。\n- **实机评分**　系统内核的 4 分差额由运行结果决定。只有主页面、iframe 和 Worker 完成复验且读数一致，才能获得全部内核分。未启动的窗口仍显示静态结果，网页策略禁止 Worker 时会标记未验证。\n- **高刷新率屏幕**　运行和传输指示改为静态显示，保留状态配色。主控台与可见浏览器继续使用硬件加速，由 Windows 选择显示适配器。\n- **Edge 启动**　修复从 Windows 兼容性检测器启动时 Edge 更换进程、窗口列表提前清空的问题。仅调整 Edge 子进程的环境，保留用户设置的其他兼容模式。\n- **权限与数据恢复**　网站禁止定位时，页面不能读取配置坐标。保留旧版快照的整数内存编码。系统浏览器唤醒时，延迟打开的标签页如未确认导航成功，休眠记录会保留用于重试。\n- **长路径收件**　修复在较深目录接收文件时，临时文件下载完整却无法完成改名的问题。遇到同名文件仍另存副本。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.1.0/LumaBrowse-v5.1.0-Windows-x64.zip",
-  "sha256": "e0ee8ade83165139aed6dc4eb4c24af72859f6cfbf9c365c4ddb5ec72c1bfbef",
-  "sizeBytes": 13354775,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.1.0/LumaBrowse-v5.1.0-Windows-x64-Setup.exe",
-  "installerSha256": "cb470c9f5a7f7900eaabede9be1dddc88bc68a0910e7a972f0c1f2df9849d0be",
-  "installerSizeBytes": 11055654
+  "version": "5.2.0",
+  "tag": "v5.2.0",
+  "publishedAt": "2026-12-29T19:15:05Z",
+  "notes": "# lulu浏览器 v5.2.0 · Windows x64\n- **空闲开销**　主控台按需读取内存。支持轻量进程快照的系统优先用它建立进程树，其他系统沿用原采集方式。单实例服务空闲时不再每隔 25 毫秒检查一次连接。\n- **内存明细**　启用本地控制 API 后，可用带身份验证的 `GET /api/v1/memory/breakdown` 查看主控台、WebView2 和各窗口的主进程、渲染器、网络、GPU 与辅助进程。返回值包含进程编号、角色和内存计数，省去完整路径、启动参数和网页地址。\n- **自动冻结闲置后台标签**　默认关闭。可在设置或顶部内存面板开启，默认闲置 10 分钟，范围为 1–120 分钟。仅对能确认处于后台的 Chromium 标签生效。保留主标签，跳过人工接管、可见页面及检测到编辑或媒体活动的页面。冻结会暂停页面脚本，需要持续运行后台任务时请保持关闭。\n- **减少常驻数据**　按访问意图预载页面，关闭观察器时释放画面。主控台隐藏 15 秒后清理已关闭窗口的临时状态，保留草稿。完整性检查不再复制整个资料库，活动记录限制单条长度和总条数。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.2.0/LumaBrowse-v5.2.0-Windows-x64.zip",
+  "sha256": "e4039263fc826e2ad48fda151eac63e3890e0b523dce2ed49b70d07fa231720e",
+  "sizeBytes": 13408672,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.2.0/LumaBrowse-v5.2.0-Windows-x64-Setup.exe",
+  "installerSha256": "d409c3444e0dffc206aa155a4ee32715952cebb5451ce4afa63fd25aee99dd19",
+  "installerSizeBytes": 11103551
 }

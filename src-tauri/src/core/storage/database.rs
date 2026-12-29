@@ -5,6 +5,7 @@ use crate::core::vault::Result;
 use crate::extensions::hub::ExtensionEntry;
 use redb::{Database, TableDefinition};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
@@ -16,46 +17,76 @@ pub(super) const KEY_LIVE_SESSION: &str = "live_session_v2";
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct RawProfileConfigProxy {
-    proxy: String,
+struct RawProfileConfigProxy<'a> {
+    #[serde(borrow)]
+    proxy: Cow<'a, str>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct RawProfileProxy {
-    config: RawProfileConfigProxy,
+struct RawProfileProxy<'a> {
+    #[serde(borrow)]
+    config: RawProfileConfigProxy<'a>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct RawRouteAddr {
-    address: String,
+struct RawRouteAddr<'a> {
+    #[serde(borrow)]
+    address: Cow<'a, str>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct RawAccountSecrets {
-    password: String,
-    totp_secret: String,
+struct RawAccountSecrets<'a> {
+    #[serde(borrow)]
+    password: Cow<'a, str>,
+    #[serde(borrow)]
+    totp_secret: Cow<'a, str>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct RawPrefsSecrets {
-    quick: RawProfileConfigProxy,
-    api_token: String,
+struct RawPrefsSecrets<'a> {
+    #[serde(borrow)]
+    quick: RawProfileConfigProxy<'a>,
+    #[serde(borrow)]
+    api_token: Cow<'a, str>,
 }
 
 /// Lightweight serde projection for `verify_redb_dpapi_health`: skips deserializing
 /// 1,000+ full 46-field `FingerprintConfig` objects while auditing every DPAPI ciphertext.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct RawSecretsProjection {
-    profiles: Vec<RawProfileProxy>,
-    templates: Vec<RawProfileConfigProxy>,
-    routes: Vec<RawRouteAddr>,
-    accounts: Vec<RawAccountSecrets>,
-    prefs: RawPrefsSecrets,
+struct RawSecretsProjection<'a> {
+    #[serde(borrow)]
+    profiles: Vec<RawProfileProxy<'a>>,
+    #[serde(borrow)]
+    templates: Vec<RawProfileConfigProxy<'a>>,
+    #[serde(borrow)]
+    routes: Vec<RawRouteAddr<'a>>,
+    #[serde(borrow)]
+    accounts: Vec<RawAccountSecrets<'a>>,
+    #[serde(borrow)]
+    prefs: RawPrefsSecrets<'a>,
+}
+
+impl<'a> RawSecretsProjection<'a> {
+    // Canonical ciphertext is ASCII and borrows from the redb guard. Cow
+    // still accepts escaped JSON written by an older exporter.
+    fn fields(&self) -> impl Iterator<Item = &Cow<'a, str>> {
+        self.profiles
+            .iter()
+            .map(|p| &p.config.proxy)
+            .chain(self.templates.iter().map(|p| &p.proxy))
+            .chain(self.routes.iter().map(|r| &r.address))
+            .chain(
+                self.accounts
+                    .iter()
+                    .flat_map(|a| [&a.password, &a.totp_secret]),
+            )
+            .chain([&self.prefs.quick.proxy, &self.prefs.api_token])
+    }
 }
 
 #[derive(Debug)]
@@ -173,29 +204,13 @@ impl Storage {
         let Ok(Some(guard)) = table.get(KEY_LIBRARY) else {
             return (false, 0, 0, 0);
         };
-        let Ok(raw_lib) = serde_json::from_slice::<RawSecretsProjection>(guard.value()) else {
+        let Ok(raw_lib) = serde_json::from_slice::<RawSecretsProjection<'_>>(guard.value()) else {
             return (false, 0, 0, 0);
         };
 
         let mut counts = HashMap::<&str, usize>::new();
-        let fields = raw_lib
-            .profiles
-            .iter()
-            .map(|p| p.config.proxy.as_str())
-            .chain(raw_lib.templates.iter().map(|p| p.proxy.as_str()))
-            .chain(raw_lib.routes.iter().map(|r| r.address.as_str()))
-            .chain(
-                raw_lib
-                    .accounts
-                    .iter()
-                    .flat_map(|a| [a.password.as_str(), a.totp_secret.as_str()]),
-            )
-            .chain([
-                raw_lib.prefs.quick.proxy.as_str(),
-                raw_lib.prefs.api_token.as_str(),
-            ]);
-        for value in fields.filter(|s| vault::is_protected(s)) {
-            *counts.entry(value).or_default() += 1;
+        for value in raw_lib.fields().filter(|s| vault::is_protected(s)) {
+            *counts.entry(value.as_ref()).or_default() += 1;
         }
         let checked = counts.values().sum::<usize>();
         let unique = counts.into_iter().collect::<Vec<_>>();
@@ -341,6 +356,9 @@ impl Storage {
         write_txn
             .open_table(STATE_TABLE)?
             .insert(KEY_LIBRARY, bytes.as_slice())?;
+        // redb has copied the row. Release the potentially multi-MiB serialized
+        // buffer before durable commit and publication of the separate snapshot.
+        drop(bytes);
         write_txn.commit()?;
         atomic_write(&self.dir.join("public_snapshot.json"), &snapshot)
     }
@@ -362,4 +380,28 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_projection_borrows_canonical_fields_and_decodes_escapes() -> Result<()> {
+        let json = br#"{
+            "profiles":[{"config":{"proxy":"one"}}],
+            "templates":[{"proxy":"two"}],
+            "routes":[{"address":"three"}],
+            "accounts":[{"password":"four","totpSecret":"five"}],
+            "prefs":{"quick":{"proxy":"six"},"apiToken":"seven"}
+        }"#;
+        let projection: RawSecretsProjection<'_> = serde_json::from_slice(json)?;
+        assert_eq!(projection.fields().count(), 7);
+        assert!(projection.fields().all(|s| matches!(s, Cow::Borrowed(_))));
+        let legacy: RawSecretsProjection<'_> =
+            serde_json::from_slice(br#"{"prefs":{"apiToken":"dpapi\u003av1\u003aexample"}}"#)?;
+        assert!(matches!(legacy.prefs.api_token, Cow::Owned(_)));
+        assert_eq!(legacy.prefs.api_token, "dpapi:v1:example");
+        Ok(())
+    }
 }

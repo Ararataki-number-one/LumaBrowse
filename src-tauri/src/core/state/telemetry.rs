@@ -1,5 +1,5 @@
 //! Visibility-aware telemetry and independent background maintenance deadlines.
-use super::{AppState, LiveBrowser};
+use super::{AppState, LiveBrowser, idle_tabs::IdleScheduler};
 use crate::browser::{
     cdp,
     engines::LaunchMode,
@@ -143,6 +143,7 @@ impl AppState {
             let mut last_gc = last_sample;
             let mut last_check = last_sample;
             let maintenance = !win32_layout::background_test_mode();
+            let mut idle_tabs = IdleScheduler::new(!maintenance);
             while let Some(state) = owner.upgrade() {
                 tick = tick.wrapping_add(1);
                 if !state.emit_traffic(&app, &mut traffic, tick) {
@@ -158,11 +159,14 @@ impl AppState {
                 }
                 let hidden = state.manager_hidden.load(Ordering::Acquire);
                 let focused = state.manager_focused.load(Ordering::Acquire);
-                let (hibernate, gc) = {
+                let (hibernate, gc, idle_minutes) = {
                     let lib = state.library.read().or_recover();
                     (
                         maintenance && lib.prefs.auto_hibernate_enabled,
                         maintenance && lib.prefs.browser_performance_mode != "balanced",
+                        lib.prefs
+                            .auto_freeze_idle_tabs
+                            .then_some(lib.prefs.auto_freeze_idle_mins),
                     )
                 };
                 let sample_interval = Duration::from_secs(if focused { 2 } else { 10 });
@@ -205,8 +209,11 @@ impl AppState {
                         tokio::task::spawn_blocking(move || owner.purge_background_tabs()).await;
                 }
                 // Notify retains a permit across the scan/await boundary. Hidden balanced
-                // sessions with no RAM guard have no recurring timer at all.
+                // sessions without opt-in maintenance have no recurring timer at all.
                 let mut delay = (!hidden).then_some(Duration::from_secs(1));
+                if let Some(left) = idle_tabs.tick(&state, idle_minutes) {
+                    delay = Some(delay.map_or(left, |d| d.min(left)));
+                }
                 if hibernate {
                     let left = HIBERNATE_INTERVAL.saturating_sub(last_check.elapsed());
                     delay = Some(delay.map_or(left, |d| d.min(left)));

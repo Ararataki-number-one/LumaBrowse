@@ -75,6 +75,10 @@ pub struct Preferences {
     pub auto_hibernate_ram_percent: u8,
     #[serde(default = "default_hibernate_idle_mins")]
     pub auto_hibernate_idle_mins: u32,
+    #[serde(default)]
+    pub auto_freeze_idle_tabs: bool,
+    #[serde(default = "default_freeze_idle_mins")]
+    pub auto_freeze_idle_mins: u16,
     #[serde(default = "default_browser_performance_mode")]
     pub browser_performance_mode: String,
 }
@@ -101,6 +105,10 @@ pub(super) fn default_hibernate_ram_percent() -> u8 {
 
 pub(super) fn default_hibernate_idle_mins() -> u32 {
     30
+}
+
+fn default_freeze_idle_mins() -> u16 {
+    10
 }
 
 pub(super) fn default_browser_performance_mode() -> String {
@@ -158,6 +166,8 @@ impl Default for Preferences {
             auto_hibernate_enabled: false,
             auto_hibernate_ram_percent: default_hibernate_ram_percent(),
             auto_hibernate_idle_mins: default_hibernate_idle_mins(),
+            auto_freeze_idle_tabs: false,
+            auto_freeze_idle_mins: default_freeze_idle_mins(),
             browser_performance_mode: default_browser_performance_mode(),
         }
     }
@@ -251,6 +261,7 @@ impl Preferences {
         self.kernel_update_interval_hours = self.kernel_update_interval_hours.clamp(1, 720);
         self.auto_hibernate_ram_percent = self.auto_hibernate_ram_percent.clamp(50, 95);
         self.auto_hibernate_idle_mins = self.auto_hibernate_idle_mins.clamp(5, 720);
+        self.auto_freeze_idle_mins = self.auto_freeze_idle_mins.clamp(1, 120);
         if self.browser_performance_mode.is_empty() {
             self.browser_performance_mode = default_browser_performance_mode();
         }

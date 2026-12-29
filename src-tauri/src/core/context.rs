@@ -47,6 +47,8 @@ pub struct LiveBrowser {
 pub struct AppState {
     pub(crate) first_paint: tokio::sync::Notify,
     pub(super) telemetry_wake: Arc<tokio::sync::Notify>,
+    // Session identity includes the process so a relaunched profile starts fresh.
+    pub(super) idle_tabs: Mutex<BTreeMap<(u32, u32), crate::browser::cdp::idle::History>>,
     pub(super) visibility_epoch: AtomicU64,
     pub(super) webdriver_wait: (Mutex<()>, std::sync::Condvar),
     pub(super) recovery_dirty: AtomicBool,
