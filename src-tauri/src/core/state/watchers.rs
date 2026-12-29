@@ -210,7 +210,7 @@ impl AppState {
                         .is_some_and(|s| Arc::ptr_eq(s, &session))
                     {
                         sessions.remove(&session.profile_id);
-                        state.ai_activity.clear_profile(session.profile_id);
+                        state.ai_activity.remove_profile(session.profile_id);
                         state.screencasts.stop(session.profile_id);
                         true
                     } else {
@@ -218,6 +218,7 @@ impl AppState {
                     }
                 };
                 if removed {
+                    state.ai_activity.notify_removed(session.profile_id);
                     state.wake_browser_workers();
                     if let Some(ref bridge) = session.bridge {
                         bridge.shutdown();

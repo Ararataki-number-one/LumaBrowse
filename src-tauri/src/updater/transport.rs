@@ -48,7 +48,7 @@ pub(super) async fn get_following_whitelisted_redirects(
         if let Some(acc) = accept_header {
             req = req.header(reqwest::header::ACCEPT, acc);
         }
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if status.is_redirection() {
             let loc = resp
@@ -77,7 +77,7 @@ pub(super) async fn fetch_text_limited(
     let mut resp =
         get_following_whitelisted_redirects(client, url, allow_test_loopback, accept).await?;
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
         if buf.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
             return Err("更新清单响应体积超出安全上限".into());
         }

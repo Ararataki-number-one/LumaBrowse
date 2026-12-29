@@ -119,9 +119,7 @@ pub fn get(state: &AppState) -> Result<CloudSyncConfigView> {
     let mut view = read(&state.data_dir)?.view();
     view["lastRestore"] = state
         .storage
-        .lock()
-        .map_err(|_| IO)?
-        .restore_status()
+        .with(|db| db.restore_status())
         .map_err(|_| IO)?
         .unwrap_or(Value::Null);
     Ok(view)
@@ -203,7 +201,12 @@ fn endpoint(s: &Settings) -> Result<Url> {
     Ok(u)
 }
 pub async fn save(state: &AppState, mut input: CloudInput) -> Result<CloudSyncConfigView> {
-    let mut preview = state.sync.cloud.lock().await;
+    let _operation = state
+        .sync
+        .cloud_operations
+        .acquire()
+        .await
+        .map_err(|_| IO)?;
     let mut c = read(&state.data_dir)?;
     let mut s = std::mem::take(&mut input.settings);
     s.endpoint = s.endpoint.trim().trim_end_matches('/').to_string();
@@ -265,7 +268,7 @@ pub async fn save(state: &AppState, mut input: CloudInput) -> Result<CloudSyncCo
         .store(c.settings.auto_sync_enabled, SeqCst);
     state.sync.auto_cloud.wake.notify_one();
 
-    *preview = None;
+    *state.sync.cloud.lock().await = None;
     Ok(c.view())
 }
 fn sha(data: impl AsRef<[u8]>) -> String {
@@ -775,12 +778,15 @@ fn restore(
             core::storage::RestorePlan,
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let mut library = state.library.write().map_err(|_| MERGE)?;
-        let mut board = state.workbench.write().map_err(|_| MERGE)?;
-        let mut pool = state.sync.ai.pool.lock().map_err(|_| MERGE)?;
-        let mut next = library.clone();
-        let mut next_board = board.clone();
-        let mut next_pool = pool.clone();
+        // Global order for durable writers: library, board, AI, cookie stripes, redb.
+        // Readers retain the old committed state until all file replacements succeed.
+        let writers = (state.writer.reserve(), state.board_writer.reserve());
+        let library = state.library.reserve();
+        let board = state.workbench.reserve();
+        let pool = state.sync.ai.pool.reserve();
+        let mut next = state.library.read().map_err(|_| MERGE)?.clone();
+        let mut next_board = state.workbench.read().map_err(|_| MERGE)?.clone();
+        let mut next_pool = state.sync.ai.pool.read().map_err(|_| MERGE)?.clone();
         let mut plan = RestorePlan {
             id: id.clone(),
             files: vec![],
@@ -838,19 +844,25 @@ fn restore(
         }
         let status = state
             .storage
-            .lock()
-            .map_err(|_| MERGE)?
-            .commit_restore(&next, plan, None)
+            .with(|db| db.commit_restore(&next, plan, None))
             .map_err(|_| MERGE)?;
         if status != "Committed" {
             return Ok(json!({"restoreId":id,"status":status}));
         }
-        *library = next;
-        *board = next_board;
-        *pool = next_pool;
-        state.sync.auto_cloud.library_changed(&library);
-        state.sync.auto_cloud.board_changed(&board);
+        {
+            let mut lib = library.write();
+            let mut wb = board.write();
+            let mut quota = pool.write();
+            *lib = next;
+            *wb = next_board;
+            *quota = next_pool;
+        }
         drop((guards, pool, board, library));
+        let lib = state.library.read().or_recover().clone();
+        let wb = state.workbench.read().or_recover().clone();
+        state.sync.auto_cloud.library_changed(&lib);
+        state.sync.auto_cloud.board_changed(&wb);
+        drop(writers);
         // Browser I/O happens after durable commit. A failed live write stays
         // encrypted in the queue and retries independently of conflict merges.
         let mut pending = 0;
@@ -869,7 +881,7 @@ fn restore(
             }
         }
         if pending > 0 {
-            let _ = state.storage.lock().or_recover().mark_partial(&id);
+            let _ = state.storage.with(|db| db.mark_partial(&id));
         }
         Ok(
             json!({"restoreId":id,"status":if pending>0{"Partial"}else{"Committed"},"pendingProfiles":pending,"profiles":report,"workbench":stats,"vault":vault,"aiPoolAdded":added}),
@@ -956,7 +968,13 @@ async fn execute(
     Ok(result)
 }
 pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
-    let mut preview = state.sync.cloud.lock().await;
+    let _operation = state
+        .sync
+        .cloud_operations
+        .acquire()
+        .await
+        .map_err(|_| IO)?;
+    let mut preview = state.sync.cloud.lock().await.clone();
     let mut c = read(&state.data_dir)?;
     let dir = match action {
         Action::Push => "push",
@@ -971,6 +989,7 @@ pub async fn run(state: Arc<AppState>, action: Action) -> Result<Value> {
         .or_recover()
         .local_generation;
     let result = execute(state.clone(), &c, action, &mut preview).await;
+    *state.sync.cloud.lock().await = preview;
     c.last_error = result.as_ref().err().copied().unwrap_or_default().into();
     if let Ok(v) = &result
         && !dir.is_empty()
@@ -1023,11 +1042,15 @@ impl BackupProgress {
 const PROGRESS: &str = "backup_progress.json";
 impl AutoCloud {
     fn update(&self, change: impl FnOnce(&mut BackupProgress)) {
-        let mut p = self.progress.lock().or_recover();
-        change(&mut p);
+        let _writer = self.progress_writer.reserve();
+        let p = {
+            let mut p = self.progress.lock().or_recover();
+            change(&mut p);
+            p.clone()
+        };
         self.wake.notify_one();
         if let Some(state) = self.owner.get().and_then(Weak::upgrade)
-            && let Ok(bytes) = serde_json::to_vec(&*p)
+            && let Ok(bytes) = serde_json::to_vec(&p)
         {
             let _ = atomic_write(&state.data_dir.join(PROGRESS), &bytes);
         }
@@ -1096,6 +1119,7 @@ impl AutoCloud {
         if lock.replace(digest).is_none() {
             return;
         }
+        drop(lock);
         if let Some(state) = self.owner.get().and_then(Weak::upgrade) {
             state.sync.events.publish(None, topic, kind, json!({}));
         }
@@ -1158,7 +1182,10 @@ async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {
     if !start.due(now_ms(), exit) {
         return false;
     }
-    let mut preview = state.sync.cloud.lock().await;
+    let Ok(_operation) = state.sync.cloud_operations.acquire().await else {
+        return true;
+    };
+    let mut preview = state.sync.cloud.lock().await.clone();
     let Ok(mut c) = read(&state.data_dir) else {
         return true;
     };
@@ -1172,6 +1199,7 @@ async fn auto_upload(state: Arc<AppState>, exit: bool) -> bool {
         return false;
     }
     let result = execute(state.clone(), &c, Action::Push, &mut preview).await;
+    *state.sync.cloud.lock().await = preview;
     c.last_error = result.as_ref().err().copied().unwrap_or_default().into();
     if let Ok(v) = &result {
         c.last_sync_at_ms = now_ms();

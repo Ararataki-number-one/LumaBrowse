@@ -5,7 +5,7 @@ pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
-    if meta.file_type().is_symlink() {
+    if crate::core::paths::plain_or_absent(path).is_err() {
         return 0;
     }
     if meta.is_file() {
@@ -24,7 +24,7 @@ pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
+            if ft.is_symlink() || crate::core::paths::plain_or_absent(&entry.path()).is_err() {
                 continue;
             }
             if ft.is_dir() {

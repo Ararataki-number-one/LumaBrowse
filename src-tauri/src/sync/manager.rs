@@ -80,6 +80,7 @@ impl SyncManager {
             ai: Default::default(),
             auto_cloud: Default::default(),
             cloud: Default::default(),
+            cloud_operations: tokio::sync::Semaphore::new(1),
             node: Mutex::new(None),
             proxy_pool: Arc::new(ProxyBridgePool::new()),
             blob_tickets: Arc::new(BlobTicketStore::new()),
@@ -418,7 +419,8 @@ impl SyncManager {
             t.abort()
         }
         self.proxy_pool.shutdown_all();
-        if let Some(node) = self.node.lock().ok().and_then(|mut g| g.take()) {
+        let node = self.node.lock().ok().and_then(|mut g| g.take());
+        if let Some(node) = node {
             node.close().await;
         }
     }
@@ -434,7 +436,8 @@ impl SyncManager {
             t.abort()
         }
         self.proxy_pool.shutdown_all();
-        if let Some(node) = self.node.lock().ok().and_then(|mut g| g.take()) {
+        let node = self.node.lock().ok().and_then(|mut g| g.take());
+        if let Some(node) = node {
             // Fire-and-forget close on current tokio runtime if available, otherwise spawn short helper.
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {

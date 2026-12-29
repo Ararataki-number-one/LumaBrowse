@@ -22,10 +22,11 @@ pub(super) fn spawn_portable_swap_helper(
         return Err("安装目录无写入权限".into());
     }
     verify_pending(staged_root, expected)?;
-    let updates_dir = data_dir.join("updates");
+    let updates_dir = crate::core::paths::managed(data_dir, Path::new("updates"))?;
     fs::create_dir_all(&updates_dir)?;
     let script_path = updates_dir.join(format!("apply-{}.ps1", uuid::Uuid::new_v4()));
-    fs::write(&script_path, APPLY_UPDATE_PS1.as_bytes())?;
+    use std::io::Write;
+    fs::File::create_new(&script_path)?.write_all(APPLY_UPDATE_PS1.as_bytes())?;
     let pid = std::process::id().to_string();
     use std::os::windows::process::CommandExt;
     let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法访问系统目录")?)

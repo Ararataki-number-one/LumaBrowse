@@ -18,7 +18,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Sender},
+        mpsc::{self, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -386,13 +386,13 @@ impl FrameCadence {
 
 struct ActiveScreencast {
     stop: Arc<AtomicBool>,
-    tx: Sender<ScreencastInput>,
+    tx: SyncSender<ScreencastInput>,
 }
 
 impl Drop for ActiveScreencast {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        let _ = self.tx.send(ScreencastInput::Stop);
+        let _ = self.tx.try_send(ScreencastInput::Stop);
     }
 }
 
@@ -437,7 +437,7 @@ impl ScreencastManager {
     }
 
     fn reserve(&self, profile_id: u32) -> (StreamGuard, mpsc::Receiver<ScreencastInput>) {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(256);
         let stop = Arc::new(AtomicBool::new(false));
         self.sessions.lock().or_recover().insert(
             profile_id,
@@ -727,14 +727,18 @@ impl ScreencastManager {
     }
 
     pub fn send_input(&self, profile_id: u32, input: ScreencastInput) -> Result<()> {
-        let guard = self.sessions.lock().or_recover();
-        let active = guard
+        let tx = self
+            .sessions
+            .lock()
+            .or_recover()
             .get(&profile_id)
-            .ok_or("当前未开启该窗口的实时观察流")?;
-        active
+            .ok_or("当前未开启该窗口的实时观察流")?
             .tx
-            .send(input)
-            .map_err(|_| "实时观察连接已断开".into())
+            .clone();
+        tx.try_send(input).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => "实时观察输入过快，请稍后再试".into(),
+            mpsc::TrySendError::Disconnected(_) => "实时观察连接已断开".into(),
+        })
     }
 
     pub fn stop(&self, profile_id: u32) -> bool {
@@ -769,6 +773,18 @@ mod tests {
         assert_eq!(c.interval(at(3001)), Duration::from_millis(160));
         c.last_activity_at = at(7000);
         assert_eq!(c.interval(at(7000)), Duration::from_millis(160));
+    }
+
+    #[test]
+    fn saturated_input_does_not_block_stop() {
+        let manager = ScreencastManager::new();
+        let (worker, _rx) = manager.reserve(1);
+        for _ in 0..256 {
+            assert!(manager.send_input(1, ScreencastInput::Stop).is_ok())
+        }
+        assert!(manager.send_input(1, ScreencastInput::Stop).is_err());
+        assert!(manager.stop(1));
+        assert!(worker.stopped());
     }
 
     #[test]

@@ -39,7 +39,7 @@ impl Radar {
             && let Ok(data) = vault::unprotect_string(&raw).map(Zeroizing::new)
             && let Ok(pool) = serde_json::from_str(&data)
         {
-            *self.pool.lock().or_recover() = pool
+            *self.pool.write().or_recover() = pool
         }
     }
     pub fn set_emitter(&self, e: SyncEventEmitter) {
@@ -51,7 +51,8 @@ impl Radar {
         kind: &str,
         apply: impl FnOnce(&mut Pool) -> Result<T>,
     ) -> Result<T> {
-        let mut guard = self.pool.lock().or_recover();
+        let transaction = self.pool.reserve();
+        let guard = self.pool.read().or_recover();
         let mut p = guard.clone();
         p.rollover();
         let result = apply(&mut p)?;
@@ -61,6 +62,7 @@ impl Radar {
                 .iter()
                 .zip(&p.accounts)
                 .any(|(a, b)| a.id != b.id || a.model_filter != b.model_filter);
+        drop(guard);
         p.updated = now_ms();
         p.save(&state.data_dir)?;
         let event = if kind == "account_switched" {
@@ -68,8 +70,8 @@ impl Radar {
         } else {
             json!({"updatedAtMs":p.updated})
         };
-        *guard = p;
-        drop(guard);
+        *transaction.write() = p;
+        drop(transaction);
         if config_changed {
             state.sync.auto_cloud.pool_changed(&state.data_dir)
         }
@@ -84,7 +86,7 @@ impl Radar {
             .is_some_and(|t| !t.is_finished())
     }
     pub(crate) fn health(&self) -> Value {
-        let port = self.pool.lock().or_recover().port;
+        let port = self.pool.read().or_recover().port;
         // Check only the local listening socket. No credentials, model requests or quota probes.
         let running = self.running()
             && std::net::TcpStream::connect_timeout(
@@ -92,7 +94,7 @@ impl Radar {
                 std::time::Duration::from_millis(250),
             )
             .is_ok();
-        let mut p = self.pool.lock().or_recover();
+        let mut p = self.pool.write().or_recover();
         p.refresh_status();
         let selected = |path| ranked(&p, path, None).first().map(|a| a.id.as_str());
         let mut ready = 0;
@@ -125,8 +127,11 @@ impl Radar {
     }
     pub fn view(&self, state: &AppState, local: bool) -> Value {
         let running = self.running();
-        let mut p = self.pool.lock().or_recover();
+        let mut p = self.pool.write().or_recover();
         p.refresh_status();
+        let snapshot = p.clone();
+        drop(p);
+        let p = snapshot;
         json!({"todayRequests":p.usage.requests,"todayFailovers":p.usage.failovers,"todayTokens":p.usage.tokens,"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
     }
     pub fn stop(&self) {

@@ -37,15 +37,16 @@ impl AppState {
         enabled: bool,
         port_override: Option<u16>,
     ) -> Result<ControlApiStatus> {
+        let _writer = self.control_writer.reserve();
         let (port, token) = {
             let mut lib = self.library.write().or_recover();
-            lib.prefs.api_enabled = enabled;
             if let Some(p) = port_override {
                 if p < 1024 {
                     return Err("API 端口范围为 1024～65535".into());
                 }
                 lib.prefs.api_port = p;
             }
+            lib.prefs.api_enabled = enabled;
             if enabled && lib.prefs.api_token.is_empty() {
                 lib.prefs.api_token = generate_token()?;
             }
@@ -54,7 +55,8 @@ impl AppState {
         self.persist()?;
 
         // Stop existing server first
-        if let Some(old) = self.control_server.lock().or_recover().take() {
+        let old = self.control_server.lock().or_recover().take();
+        if let Some(old) = old {
             old.shutdown();
             remove_runtime_file(&self.data_dir);
         }
@@ -81,15 +83,24 @@ impl AppState {
     }
 
     pub fn rotate_control_api_token(&self, app: Option<&AppHandle>) -> Result<ControlApiStatus> {
+        let _writer = self.control_writer.reserve();
         let new_token = generate_token()?;
         {
             let mut lib = self.library.write().or_recover();
             lib.prefs.api_token = new_token.clone();
         }
         self.persist()?;
-        if let Some(ref srv) = *self.control_server.lock().or_recover() {
-            srv.set_token(new_token.clone())?;
-            write_runtime_file(&self.data_dir, srv.port(), &new_token)?;
+        let port = {
+            let server = self.control_server.lock().or_recover();
+            if let Some(srv) = server.as_ref() {
+                srv.set_token(new_token.clone())?;
+                Some(srv.port())
+            } else {
+                None
+            }
+        };
+        if let Some(port) = port {
+            write_runtime_file(&self.data_dir, port, &new_token)?;
         }
         self.log_activity(app, "info", "已轮换本地 API Token", "");
         Ok(self.control_api_status())
@@ -467,10 +478,10 @@ impl AppState {
             }
             ApiAction::ListRunningTabs => {
                 let targets: Vec<(u32, String, String, u16)> = {
-                    let sessions = self.sessions.lock().or_recover();
+                    let sessions = self.session_snapshot();
                     let lib = self.library.read().or_recover();
                     sessions
-                        .values()
+                        .iter()
                         .filter_map(|s| {
                             let port = s.cdp_port?;
                             let name = lib
@@ -506,8 +517,8 @@ impl AppState {
             }
             ApiAction::SystemIntegrity => {
                 let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
-                    self.storage.lock().or_recover().verify_redb_dpapi_health();
-                let lib = self.library.read().or_recover();
+                    self.storage.with(|db| db.verify_redb_dpapi_health());
+                let lib = self.library.read().or_recover().clone();
                 let report = crate::core::integrity::inspect_library_integrity(
                     &lib,
                     &self.data_dir,
@@ -547,6 +558,7 @@ impl AppState {
                 match self.wake_hibernated_profile(app, id, mode) {
                     Ok(view) => Ok(json!({
                         "woken": true,
+                        "bridgePort": view.bridge_port,
                         "profileId": id,
                         "mode": view.launch_mode,
                         "cdpPort": view.cdp_port,

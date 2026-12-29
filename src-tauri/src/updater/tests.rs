@@ -700,3 +700,53 @@ fn installer_metadata_keeps_portable_update_contract() {
     assert_eq!(decoded.sha256, "a".repeat(64));
     assert_eq!(decoded.size_bytes, 1234);
 }
+
+#[test]
+fn updater_requires_canonical_release_origin() {
+    for suffix in [
+        "/a/../b",
+        "/a%2fb",
+        "/%2e%2e/releases",
+        "/a%5cb",
+        "/a%252fb",
+    ] {
+        assert!(
+            validate_update_url(
+                &format!("https://github.com/Ararataki-number-one/LumaBrowse{suffix}"),
+                false
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        validate_update_url(
+            "https://github.com:8080/Ararataki-number-one/LumaBrowse/releases",
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn updater_defers_exit_install_during_download() {
+    let manager = UpdaterManager::new();
+    let _download = manager.download_lock.try_acquire().unwrap();
+    let root = temp_test_dir("busy");
+    manager.set_install_on_exit(true);
+    assert!(!manager.install_pending(&root, &root, false).unwrap());
+    assert!(manager.install_pending(&root, &root, true).is_err());
+    assert!(manager.inner.try_lock().unwrap().install_on_exit);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn archive_rejects_aliased_components_before_extraction() {
+    let root = temp_test_dir("aliases");
+    let path = root.join("fixture.zip");
+    for rel in ["root/./file", "root//file", "root/file."] {
+        fs::write(&path, build_test_zip(&[(rel, b"data")])).unwrap();
+        assert!(extract_update_zip_safe(&path, &root.join("out")).is_err());
+        assert!(!root.join("out").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}

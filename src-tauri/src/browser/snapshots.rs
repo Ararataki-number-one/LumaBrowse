@@ -10,7 +10,7 @@ use crate::extensions::hub::{reject_link, safe_component};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -36,6 +36,8 @@ struct SnapshotPayload {
     pub config: ProfileConfig,
     pub cookies: Vec<CookieItem>,
     pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,8 +55,25 @@ pub struct RestoredSnapshot {
     pub urls: Vec<String>,
 }
 
-fn snapshots_dir(data_dir: &Path, profile_id: u32) -> PathBuf {
-    data_dir.join("snapshots").join(profile_id.to_string())
+fn snapshots_dir(data_dir: &Path, profile_id: u32) -> Result<PathBuf> {
+    crate::core::paths::managed(
+        data_dir,
+        &Path::new("snapshots").join(profile_id.to_string()),
+    )
+}
+
+fn read_snapshot(path: &Path) -> Result<SnapshotEnvelope> {
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    reject_link(path)?;
+    let mut raw = zeroize::Zeroizing::new(Vec::new());
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > LIMIT {
+        return Err("快照超过容量上限".into());
+    }
+    Ok(serde_json::from_slice(&raw)?)
 }
 
 fn check_snap_id(id: &str) -> Result<()> {
@@ -100,10 +119,19 @@ pub fn create_snapshot(
         protected_cfg.proxy = vault::protect_proxy_if_secret(&protected_cfg.proxy)?;
     }
 
+    let cookie_count = cookies.len();
+    let tab_count = urls.len();
+    let private = if cookies.is_empty() && urls.is_empty() {
+        None
+    } else {
+        let plain = zeroize::Zeroizing::new(serde_json::to_string(&(&cookies, &urls))?);
+        Some(vault::protect_string(&plain)?)
+    };
     let payload = SnapshotPayload {
         config: protected_cfg,
-        cookies,
-        urls,
+        cookies: vec![],
+        urls: vec![],
+        private,
     };
     let sha256 = payload_sha256(&payload)?;
     let ts = now();
@@ -117,32 +145,30 @@ pub fn create_snapshot(
         os: config.fingerprint.os.clone(),
         seed: config.fingerprint.seed,
         has_proxy,
-        cookie_count: payload.cookies.len(),
-        tab_count: payload.urls.len(),
+        cookie_count,
+        tab_count,
         sha256,
     };
 
-    let dir = snapshots_dir(data_dir, profile_id);
+    let dir = snapshots_dir(data_dir, profile_id)?;
     fs::create_dir_all(&dir)?;
     reject_link(&dir)?;
     let dest = dir.join(format!("{id}.json"));
-    let tmp = dir.join(format!(".{id}.tmp"));
-    let mut file = File::create(&tmp)?;
-    serde_json::to_writer_pretty(
-        &mut file,
-        &SnapshotEnvelope {
-            meta: meta.clone(),
-            payload,
-        },
-    )?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp, &dest)?;
+    let bytes = serde_json::to_vec_pretty(&SnapshotEnvelope {
+        meta: meta.clone(),
+        payload,
+    })?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err("快照超过容量上限".into());
+    }
+    crate::core::storage::atomic_write(&dest, &bytes)?;
     Ok(meta)
 }
 
 pub fn list_snapshots(data_dir: &Path, profile_id: u32) -> Vec<ProfileSnapshotMeta> {
-    let dir = snapshots_dir(data_dir, profile_id);
+    let Ok(dir) = snapshots_dir(data_dir, profile_id) else {
+        return vec![];
+    };
     if !dir.is_dir() || reject_link(&dir).is_err() {
         return Vec::new();
     }
@@ -155,8 +181,9 @@ pub fn list_snapshots(data_dir: &Path, profile_id: u32) -> Vec<ProfileSnapshotMe
         if p.extension().is_none_or(|e| e != "json") || reject_link(&p).is_err() {
             continue;
         }
-        if let Ok(raw) = fs::read(&p)
-            && let Ok(env) = serde_json::from_slice::<SnapshotEnvelope>(&raw)
+        if let Ok(env) = read_snapshot(&p)
+            && env.meta.profile_id == profile_id
+            && p.file_stem().is_some_and(|id| id == env.meta.id.as_str())
         {
             out.push(env.meta);
         }
@@ -171,19 +198,27 @@ pub fn load_snapshot_for_restore(
     snap_id: &str,
 ) -> Result<RestoredSnapshot> {
     check_snap_id(snap_id)?;
-    let path = snapshots_dir(data_dir, profile_id).join(format!("{snap_id}.json"));
+    let path = snapshots_dir(data_dir, profile_id)?.join(format!("{snap_id}.json"));
     if !path.is_file() {
         return Err("找不到指定的快照文件".into());
     }
-    reject_link(&path)?;
-    let raw = fs::read(&path)?;
-    let mut env: SnapshotEnvelope = serde_json::from_slice(&raw)?;
+    let mut env = read_snapshot(&path)?;
+    if env.meta.id != snap_id || env.meta.profile_id != profile_id {
+        return Err("快照与目标窗口不匹配".into());
+    }
     let actual_sha = payload_sha256(&env.payload)?;
     if !actual_sha.eq_ignore_ascii_case(&env.meta.sha256) {
         return Err("快照文件 SHA-256 校验失败，内容可能已损坏或被篡改".into());
     }
     if !env.payload.config.proxy.trim().is_empty() {
         env.payload.config.proxy = vault::unprotect_proxy_if_secret(&env.payload.config.proxy)?;
+    }
+    if let Some(cipher) = env.payload.private.take() {
+        if !vault::is_protected(&cipher) {
+            return Err("快照加密数据无效".into());
+        }
+        let plain = zeroize::Zeroizing::new(vault::unprotect_string(&cipher)?);
+        (env.payload.cookies, env.payload.urls) = serde_json::from_str(&plain)?;
     }
     env.payload.config.normalize()?;
     Ok(RestoredSnapshot {
@@ -196,7 +231,7 @@ pub fn load_snapshot_for_restore(
 
 pub fn delete_snapshot(data_dir: &Path, profile_id: u32, snap_id: &str) -> Result<bool> {
     check_snap_id(snap_id)?;
-    let path = snapshots_dir(data_dir, profile_id).join(format!("{snap_id}.json"));
+    let path = snapshots_dir(data_dir, profile_id)?.join(format!("{snap_id}.json"));
     if !path.is_file() {
         return Ok(false);
     }
@@ -208,6 +243,20 @@ pub fn delete_snapshot(data_dir: &Path, profile_id: u32, snap_id: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_are_bound_to_window_and_filename() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let meta = create_snapshot(&root, 1, "test", &ProfileConfig::default(), vec![], vec![])?;
+        let other = snapshots_dir(&root, 2)?;
+        fs::create_dir_all(&other)?;
+        let name = format!("{}.json", meta.id);
+        fs::copy(snapshots_dir(&root, 1)?.join(&name), other.join(name))?;
+        assert!(list_snapshots(&root, 2).is_empty());
+        assert!(load_snapshot_for_restore(&root, 2, &meta.id).is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn snapshot_create_dpapi_proxy_verify_tamper_and_restore() -> Result<()> {
@@ -243,9 +292,10 @@ mod tests {
         assert!(meta.has_proxy);
 
         // Verify plaintext password is NOT stored on disk in snapshot file!
-        let snap_path = snapshots_dir(&dir, 3).join(format!("{}.json", meta.id));
+        let snap_path = snapshots_dir(&dir, 3)?.join(format!("{}.json", meta.id));
         let disk_raw = fs::read_to_string(&snap_path)?;
         assert!(!disk_raw.contains("secret999"));
+        assert!(!disk_raw.contains("example.com/dashboard") && !disk_raw.contains("\"tok\""));
 
         let list = list_snapshots(&dir, 3);
         assert_eq!(list.len(), 1);

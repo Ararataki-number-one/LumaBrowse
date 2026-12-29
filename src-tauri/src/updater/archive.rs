@@ -54,7 +54,10 @@ pub fn extract_update_zip_safe(zip_path: &Path, dest: &Path) -> Result<()> {
         if raw_name.contains('\\') || raw_name.starts_with('/') || raw_name.contains(':') {
             return Err("安全拦截：更新包包含非法路径格式".into());
         }
-        let trimmed = raw_name.trim_end_matches('/');
+        let trimmed = raw_name.strip_suffix('/').unwrap_or(raw_name);
+        if !trimmed.split('/').all(safe_component) {
+            return Err("更新包包含非法路径组件".into());
+        }
         if trimmed.is_empty() {
             continue;
         }
@@ -84,10 +87,15 @@ pub fn extract_update_zip_safe(zip_path: &Path, dest: &Path) -> Result<()> {
     }
 
     // Pass 2: Extract cleanly while enforcing actual copied byte limit (blocks spoofed headers).
-    if dest.exists() {
-        let _ = fs::remove_dir_all(dest);
+    if let Some(parent) = dest.parent() {
+        crate::core::paths::plain_or_absent(parent)?;
+        fs::create_dir_all(parent)?;
     }
-    fs::create_dir_all(dest)?;
+    if dest.try_exists()? {
+        reject_link(dest)?;
+        fs::remove_dir_all(dest)?;
+    }
+    fs::create_dir(dest)?;
     reject_link(dest)?;
 
     let mut actual_total = 0u64;
@@ -98,14 +106,14 @@ pub fn extract_update_zip_safe(zip_path: &Path, dest: &Path) -> Result<()> {
             let _ = fs::remove_dir_all(dest);
             return Err("安全拦截：更新包存在 ZipSlip 目录穿越路径".into());
         };
-        let target = dest.join(rel);
+        let target = crate::core::paths::managed(dest, &rel)?;
         if entry.is_dir() {
             fs::create_dir_all(&target)?;
         } else {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut out = File::create(&target)?;
+            let mut out = File::create_new(&target)?;
             loop {
                 let n = entry.read(&mut buf)?;
                 if n == 0 {

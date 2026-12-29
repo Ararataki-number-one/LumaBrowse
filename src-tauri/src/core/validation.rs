@@ -60,3 +60,35 @@ pub(crate) fn public_label(s: &str) -> &str {
         s
     }
 }
+
+/// Drop the whole free-text field when its format suggests a credential.
+/// Structured account and proxy fields are masked separately at their source.
+pub(crate) fn activity_text(s: &str) -> &str {
+    let lower = zeroize::Zeroizing::new(s.to_ascii_lowercase());
+    if [
+        "sk-",
+        "bearer ",
+        "authorization:",
+        "api_key",
+        "api-key",
+        "apikey",
+        "password=",
+        "password:",
+        "otpauth:",
+        "totp_secret",
+        "totpsecret",
+        "token=",
+        "token:",
+        "access_token",
+        "dpapi:v1:",
+        "aiza",
+    ]
+    .iter()
+    .any(|x| lower.contains(x))
+        || (s.contains('@') && s.contains(':'))
+    {
+        "•••"
+    } else {
+        s
+    }
+}

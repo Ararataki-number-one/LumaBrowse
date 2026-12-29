@@ -1,4 +1,5 @@
 //! Shared resources. Application services implement operations outside this module.
+use crate::core::transaction::{Gate, Resource, Staged};
 use crate::{
     automation::control_api::ControlServer,
     browser::{
@@ -21,7 +22,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64},
     },
     time::Instant,
@@ -50,21 +51,22 @@ pub struct AppState {
     pub(super) webdriver_wait: (Mutex<()>, std::sync::Condvar),
     pub(super) recovery_dirty: AtomicBool,
     pub(super) recovery_wake: tokio::sync::mpsc::Sender<()>,
-    pub(super) recovery_writer: Mutex<()>,
+    pub(super) recovery_writer: Gate,
     #[cfg(test)]
     pub(super) recovery_commits: AtomicU64,
     #[cfg(test)]
     pub(super) commits: AtomicU64,
-    pub(super) writer: Mutex<()>,
-    pub(super) preference_writer: tokio::sync::Mutex<()>,
+    pub(crate) writer: Gate,
+    pub(crate) board_writer: Gate,
+    pub(super) control_writer: Gate,
     pub(super) preference_revision: AtomicU64,
     pub(super) saved_preferences: AtomicU64,
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
-    pub storage: Mutex<Storage>,
-    pub library: RwLock<Library>,
+    pub storage: Resource<Storage>,
+    pub library: Staged<Library>,
     pub sessions: Mutex<BTreeMap<u32, Arc<LiveBrowser>>>,
-    pub(crate) cache_gate: RwLock<()>,
+    pub(crate) cache_gate: Gate,
     pub opening_profiles: Mutex<HashSet<u32>>,
     pub activities: Mutex<Vec<ActivityEntry>>,
     pub unread_activities: AtomicU64,
@@ -77,7 +79,7 @@ pub struct AppState {
     pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
     pub(super) engine_check: Mutex<Instant>,
     pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,
-    pub workbench: RwLock<WorkbenchState>,
+    pub workbench: Staged<WorkbenchState>,
     pub transfers: TransferManager,
     pub ytdlp_install_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub sync: Arc<Runtime<Self>>,

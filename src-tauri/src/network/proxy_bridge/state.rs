@@ -60,9 +60,21 @@ impl State {
             method: method.to_owned(),
             host: host.to_owned(),
             port,
-            path: path.chars().take(240).collect(),
+            path: path
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(240)
+                .collect(),
             action: action.to_owned(),
-            detail: detail.to_owned(),
+            detail: detail
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(240)
+                .collect(),
         };
         let mut logs = self.logs.lock().or_recover();
         logs.push_front(entry);

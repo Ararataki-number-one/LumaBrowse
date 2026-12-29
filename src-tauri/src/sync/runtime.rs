@@ -77,7 +77,7 @@ pub struct SyncStatusView {
 type PendingMap = HashMap<String, (PendingPairView, oneshot::Sender<bool>)>;
 
 pub struct Runtime<T> {
-    pub(crate) group_lock: Mutex<()>,
+    pub(crate) group_lock: crate::core::transaction::Gate,
     pub(super) events_emitter: Mutex<Option<SyncEventEmitter>>,
     pub ai: super::ai_quota::types::Radar,
     pub auto_cloud: CloudState<T>,
@@ -85,6 +85,7 @@ pub struct Runtime<T> {
     pub(super) readers: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub companions: super::companions::Companions,
     pub cloud: tokio::sync::Mutex<Option<String>>,
+    pub(super) cloud_operations: tokio::sync::Semaphore,
     pub(super) node: Mutex<Option<Arc<SyncNode>>>,
     pub(super) proxy_pool: Arc<ProxyBridgePool>,
     pub(super) blob_tickets: Arc<BlobTicketStore>,
@@ -98,6 +99,7 @@ pub struct Runtime<T> {
 pub struct CloudState<T> {
     pub(super) wake: Arc<tokio::sync::Notify>,
     pub(super) enabled: AtomicBool,
+    pub(super) progress_writer: crate::core::transaction::Gate,
     pub(super) progress: Mutex<BackupProgress>,
     pub(super) owner: OnceLock<Weak<T>>,
     pub(super) library: Mutex<Option<String>>,
@@ -117,6 +119,7 @@ impl<T> Default for CloudState<T> {
         Self {
             wake: Default::default(),
             enabled: Default::default(),
+            progress_writer: Default::default(),
             progress: Default::default(),
             owner: Default::default(),
             library: Default::default(),

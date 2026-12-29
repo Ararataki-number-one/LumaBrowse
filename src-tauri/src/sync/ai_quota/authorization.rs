@@ -60,7 +60,7 @@ pub(super) fn authorize(
         return Err(404);
     }
     {
-        let p = radar.pool.lock().or_recover();
+        let p = radar.pool.read().or_recover();
         let h = req.headers();
         if p.token.is_empty()
             || h.get_all("authorization").iter().count() != 1

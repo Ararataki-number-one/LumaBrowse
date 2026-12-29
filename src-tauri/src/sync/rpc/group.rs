@@ -24,7 +24,7 @@ pub(super) fn batch_group(
     let Some(op @ ("open" | "close")) = input["operation"].as_str() else {
         return RpcResponse::err(id, "invalid_action", "分组操作无效");
     };
-    let Ok(_lock) = state.sync.group_lock.try_lock() else {
+    let Some(_lock) = state.sync.group_lock.try_reserve() else {
         return RpcResponse::err(id, "busy", "已有分组操作执行中");
     };
     let open = op == "open";

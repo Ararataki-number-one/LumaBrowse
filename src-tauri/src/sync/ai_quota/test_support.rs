@@ -96,11 +96,11 @@ impl GatewayTest {
             )
             .unwrap();
             let id = a.id.clone();
-            radar.pool.lock().or_recover().accounts.push(a);
+            radar.pool.write().or_recover().accounts.push(a);
             id
         });
         {
-            let mut p = radar.pool.lock().or_recover();
+            let mut p = radar.pool.write().or_recover();
             p.token = TOKEN.into();
             p.port = port;
             p.active = ids[0].clone();
@@ -163,7 +163,7 @@ impl GatewayTest {
         );
     }
     pub(super) fn expire_first(&self) {
-        let mut p = self.state.sync.ai.pool.lock().or_recover();
+        let mut p = self.state.sync.ai.pool.write().or_recover();
         assert_eq!(p.accounts[0].status, "cooldown");
         p.active = self.ids[0].clone();
         p.accounts[0].cooldown = crate::core::model::now_ms() - 1;

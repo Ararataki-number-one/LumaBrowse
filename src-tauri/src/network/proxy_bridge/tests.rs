@@ -643,3 +643,37 @@ fn per_profile_rules_block_mock_remap_hosts_and_capture_logs() {
     assert!(bridge.network_logs().is_empty());
     bridge.shutdown();
 }
+
+#[test]
+fn direct_dns_answers_cannot_redirect_to_loopback() {
+    use super::connect::allowed_address;
+    for addr in [
+        "127.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "169.254.169.254",
+        "0.0.0.0",
+    ] {
+        assert!(!allowed_address("external.example", addr.parse().unwrap()));
+    }
+    assert!(allowed_address("127.0.0.1", LOCAL.into()));
+    assert!(allowed_address("localhost", LOCAL.into()));
+}
+#[test]
+fn bridge_logs_drop_queries_and_shutdown_releases_port() -> Result<()> {
+    let b = ProxyBridge::start("")?;
+    b.state.record_log(
+        "GET",
+        "example.org",
+        80,
+        "/p?token=private",
+        "mocked",
+        "/p?key=private",
+    );
+    let logs = b.network_logs();
+    assert_eq!(logs[0].path, "/p");
+    assert!(!serde_json::to_string(&logs)?.contains("private"));
+    b.shutdown();
+    assert!(TcpListener::bind((LOCAL, b.port())).is_ok());
+    Ok(())
+}

@@ -952,11 +952,16 @@ pub async fn compact_database(
 ) -> Result<CompactDatabaseReport, String> {
     let state_arc = Arc::clone(&state);
     let report = tokio::task::spawn_blocking(move || -> Result<CompactDatabaseReport, String> {
-        let mut storage = state_arc.storage.lock().or_recover();
-        let (before_bytes, after_bytes, compacted) = storage.compact_database().map_err(err)?;
-        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
-            storage.verify_redb_dpapi_health();
-        drop(storage);
+        let (
+            (before_bytes, after_bytes, compacted),
+            (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted),
+        ) = state_arc
+            .storage
+            .with(|db| {
+                db.compact_database()
+                    .map(|report| (report, db.verify_redb_dpapi_health()))
+            })
+            .map_err(err)?;
         if !redb_ok {
             return Err("数据库紧缩后完整性校验失败".into());
         }
@@ -995,12 +1000,9 @@ pub async fn run_integrity_health_check(
 ) -> Result<IntegrityHealthReport, String> {
     let state_arc = Arc::clone(&state);
     tokio::task::spawn_blocking(move || {
-        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) = state_arc
-            .storage
-            .lock()
-            .or_recover()
-            .verify_redb_dpapi_health();
-        let lib = state_arc.library.read().or_recover();
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
+            state_arc.storage.with(|db| db.verify_redb_dpapi_health());
+        let lib = state_arc.library.read().or_recover().clone();
         inspect_library_integrity(
             &lib,
             &state_arc.data_dir,
@@ -1020,7 +1022,6 @@ pub async fn repair_integrity_issues(
     state: State<'_, Arc<AppState>>,
 ) -> Result<IntegrityRepairReport, String> {
     let state_arc = Arc::clone(&state);
-    let running_ids = state.running_ids();
     let (
         removed_missing_extensions,
         cleaned_dangling_refs,
@@ -1028,12 +1029,23 @@ pub async fn repair_integrity_issues(
         freed_bytes,
         report_after,
     ) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let maintenance = state_arc.cache_gate.reserve();
+        let mut running_ids = state_arc.running_ids();
+        running_ids.extend(
+            state_arc
+                .opening_profiles
+                .lock()
+                .or_recover()
+                .iter()
+                .copied(),
+        );
+        let transaction = state_arc.library.reserve();
         let removed_missing_extensions: usize;
         let mut cleaned_dangling_refs = 0usize;
         let valid_profile_ids: HashSet<u32>;
 
         {
-            let mut lib = state_arc.library.write().or_recover();
+            let mut lib = state_arc.library.read().or_recover().clone();
 
             // 1. Remove missing-folder extension registrations
             let before_ext = lib.extensions.len();
@@ -1077,12 +1089,14 @@ pub async fn repair_integrity_issues(
                     cleaned_dangling_refs += 1;
                 }
             }
+            *transaction.write() = lib;
         }
 
         // 4. Safely remove orphan sessions/<id> dirs with no matching profile & not running
         let mut removed_orphan_dirs = 0usize;
         let mut freed_bytes = 0u64;
-        let sessions_root = state_arc.data_dir.join("sessions");
+        let sessions_root =
+            crate::core::paths::managed(&state_arc.data_dir, Path::new("sessions")).map_err(err)?;
         if let Ok(entries) = fs::read_dir(&sessions_root) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -1096,7 +1110,10 @@ pub async fn repair_integrity_issues(
                 else {
                     continue;
                 };
-                if !valid_profile_ids.contains(&pid) && !running_ids.contains(&pid) {
+                if crate::core::paths::plain_or_absent(&path).is_ok()
+                    && !valid_profile_ids.contains(&pid)
+                    && !running_ids.contains(&pid)
+                {
                     let sz = dir_size_bytes(&path);
                     if fs::remove_dir_all(&path).is_ok() {
                         removed_orphan_dirs += 1;
@@ -1106,14 +1123,12 @@ pub async fn repair_integrity_issues(
             }
         }
 
+        drop((transaction, maintenance));
         state_arc.persist().map_err(err)?;
 
-        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) = state_arc
-            .storage
-            .lock()
-            .or_recover()
-            .verify_redb_dpapi_health();
-        let lib = state_arc.library.read().or_recover();
+        let (redb_ok, dpapi_checked, dpapi_healthy, dpapi_corrupted) =
+            state_arc.storage.with(|db| db.verify_redb_dpapi_health());
+        let lib = state_arc.library.read().or_recover().clone();
         let report_after = inspect_library_integrity(
             &lib,
             &state_arc.data_dir,

@@ -15,7 +15,7 @@ pub(super) const NETWORK: &str = "服务暂时不可用";
 pub struct Radar {
     pub(super) probe_client: std::sync::OnceLock<reqwest::Client>,
     pub(super) recovering: Mutex<std::collections::HashSet<String>>,
-    pub(in crate::sync) pool: Arc<Mutex<Pool>>,
+    pub(in crate::sync) pool: Arc<crate::core::transaction::Staged<Pool>>,
     pub(super) listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(super) manage: tokio::sync::Mutex<()>,
     pub(super) probing: tokio::sync::Mutex<()>,

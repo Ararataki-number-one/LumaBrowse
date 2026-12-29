@@ -35,12 +35,31 @@ impl Pool {
     }
 }
 
+fn flush_snapshot(
+    pool: &crate::core::transaction::Staged<Pool>,
+    root: &std::path::Path,
+    scheduled: bool,
+) -> Result<()> {
+    let transaction = pool.reserve();
+    let mut snapshot = pool.read().or_recover().clone();
+    let result = snapshot.flush(root);
+    let mut current = transaction.write();
+    if result.is_ok() {
+        current.pending = 0;
+    }
+    if scheduled && (result.is_ok() || current.exiting) {
+        current.scheduled = false;
+        return Ok(());
+    }
+    result
+}
+
 impl Radar {
     pub(crate) fn begin_shutdown(&self) {
-        self.pool.lock().or_recover().exiting = true;
+        self.pool.write().or_recover().exiting = true;
     }
     pub(crate) fn flush(&self, root: &std::path::Path) -> Result<()> {
-        self.pool.lock().or_recover().flush(root)
+        flush_snapshot(&self.pool, root, false)
     }
 
     // The pool lock serializes snapshots, flushes and immediate configuration
@@ -51,42 +70,42 @@ impl Radar {
         kind: &str,
         apply: impl FnOnce(&mut Pool) -> Result<()>,
     ) -> Result<()> {
-        let mut p = self.pool.lock().or_recover();
+        let mut p = self.pool.write().or_recover();
         p.rollover();
         apply(&mut p)?;
         p.updated = now_ms();
         p.pending = p.pending.saturating_add(1);
-        if p.exiting || p.pending >= METRIC_BATCH {
-            p.save(&state.data_dir)?;
-        } else if !p.scheduled {
-            let pool = Arc::downgrade(&self.pool);
-            let root = state.data_dir.clone();
-            p.scheduled = true;
-            if std::thread::Builder::new()
-                .name("quota-flush".into())
-                .spawn(move || {
-                    loop {
-                        std::thread::sleep(FLUSH_DELAY);
-                        let Some(pool) = pool.upgrade() else { break };
-                        let mut p = pool.lock().or_recover();
-                        if p.flush(&root).is_ok() || p.exiting {
-                            p.scheduled = false;
-                            break;
-                        }
-                    }
-                })
-                .is_err()
-            {
-                p.scheduled = false;
-                p.save(&state.data_dir)?;
-            }
-        }
+        let flush = p.exiting || p.pending >= METRIC_BATCH;
+        let schedule = !flush && !p.scheduled;
+        p.scheduled |= schedule;
         let event = if kind == "account_switched" {
             p.recent.first().cloned().unwrap_or_default()
         } else {
             json!({"updatedAtMs":p.updated})
         };
         drop(p);
+        if flush {
+            self.flush(&state.data_dir)?;
+        } else if schedule {
+            let pool = Arc::downgrade(&self.pool);
+            let root = state.data_dir.clone();
+            if std::thread::Builder::new()
+                .name("quota-flush".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(FLUSH_DELAY);
+                        let Some(pool) = pool.upgrade() else { break };
+                        if flush_snapshot(&pool, &root, true).is_ok() {
+                            break;
+                        }
+                    }
+                })
+                .is_err()
+            {
+                self.pool.write().or_recover().scheduled = false;
+                self.flush(&state.data_dir)?;
+            }
+        }
         self.notify(state, kind, event);
         Ok(())
     }

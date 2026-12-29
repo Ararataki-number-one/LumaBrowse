@@ -3,9 +3,10 @@
 //! LumaBrowse is already running seamlessly opens that profile instead of hitting `DatabaseBusy`.
 use crate::core::vault::Result;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -17,22 +18,54 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const IPC_FILE_NAME: &str = "instance_ipc.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InstanceIpcEndpoint {
     port: u16,
     token: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InstanceIpcMessage {
     token: String,
     open_profile: Option<u32>,
+}
+
+impl Drop for InstanceIpcMessage {
+    fn drop(&mut self) {
+        self.token.zeroize()
+    }
+}
+impl Drop for InstanceIpcEndpoint {
+    fn drop(&mut self) {
+        self.token.zeroize()
+    }
+}
+
+/// One bounded newline-terminated frame. A partial read never extends the deadline.
+fn read_frame(mut sock: &TcpStream, limit: usize, budget: Duration) -> Option<Zeroizing<Vec<u8>>> {
+    let started = Instant::now();
+    let mut line = Zeroizing::new(Vec::with_capacity(limit));
+    let mut chunk = Zeroizing::new([0u8; 512]);
+    while line.len() < limit {
+        let remaining = budget.checked_sub(started.elapsed())?;
+        sock.set_read_timeout(Some(remaining)).ok()?;
+        let n = sock.read(&mut chunk[..]).ok()?;
+        if n == 0 || line.len() + n > limit || started.elapsed() > budget {
+            return None;
+        }
+        line.extend_from_slice(&chunk[..n]);
+        if line.contains(&b'\n') {
+            return line.ends_with(b"\n").then_some(line);
+        }
+    }
+    None
 }
 
 fn generate_ipc_token() -> Result<String> {
@@ -43,6 +76,7 @@ fn generate_ipc_token() -> Result<String> {
     for b in bytes {
         let _ = write!(token, "{b:02x}");
     }
+    bytes.zeroize();
     Ok(token)
 }
 
@@ -70,21 +104,18 @@ impl InstanceIpcServer {
         F: Fn(Option<u32>) + Send + Sync + 'static,
     {
         fs::create_dir_all(data_dir)?;
-        let token = generate_ipc_token()?;
+        let token = Zeroizing::new(generate_ipc_token()?);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
 
         let ep = InstanceIpcEndpoint {
             port,
-            token: token.clone(),
+            token: token.to_string(),
         };
         let path = data_dir.join(IPC_FILE_NAME);
-        let tmp = data_dir.join(format!(".{IPC_FILE_NAME}.{}.tmp", std::process::id()));
-        let bytes = serde_json::to_vec(&ep)?;
-        fs::write(&tmp, bytes)?;
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path)?;
+        let bytes = Zeroizing::new(serde_json::to_vec(&ep)?);
+        crate::core::storage::atomic_write(&path, &bytes)?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
@@ -98,14 +129,8 @@ impl InstanceIpcServer {
                             let _ = sock.set_nonblocking(false);
                             let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
                             let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
-                            let mut line = String::new();
-                            let ok = {
-                                let mut reader = BufReader::new((&sock).take(2048));
-                                reader.read_line(&mut line).is_ok()
-                            };
-                            if ok
-                                && let Ok(msg) =
-                                    serde_json::from_str::<InstanceIpcMessage>(line.trim())
+                            if let Some(line) = read_frame(&sock, 2048, Duration::from_secs(2))
+                                && let Ok(msg) = serde_json::from_slice::<InstanceIpcMessage>(&line)
                                 && constant_time_eq(&token, &msg.token)
                             {
                                 (cb)(msg.open_profile.filter(|&id| id > 0));
@@ -137,9 +162,8 @@ impl InstanceIpcServer {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
-        if let Ok(mut g) = self.worker.lock()
-            && let Some(h) = g.take()
-        {
+        let worker = self.worker.lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = worker {
             let _ = h.join();
         }
         let _ = fs::remove_file(self.data_dir.join(IPC_FILE_NAME));
@@ -159,14 +183,14 @@ pub fn try_forward_to_running_instance(data_dir: &Path, open_profile: Option<u32
     let Ok(file) = fs::File::open(&path) else {
         return false;
     };
-    let mut raw = Vec::new();
+    let mut raw = Zeroizing::new(Vec::new());
     if file.take(2049).read_to_end(&mut raw).is_err() || raw.len() > 2048 {
         return false;
     }
-    let Ok(ep) = serde_json::from_slice::<InstanceIpcEndpoint>(&raw) else {
+    let Ok(mut ep) = serde_json::from_slice::<InstanceIpcEndpoint>(&raw) else {
         return false;
     };
-    if ep.port == 0 || ep.token.len() < 16 {
+    if ep.port == 0 || ep.token.len() != 64 || !ep.token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
@@ -176,19 +200,17 @@ pub fn try_forward_to_running_instance(data_dir: &Path, open_profile: Option<u32
     let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
     let payload = InstanceIpcMessage {
-        token: ep.token,
+        token: std::mem::take(&mut ep.token),
         open_profile: open_profile.filter(|&id| id > 0),
     };
-    let Ok(mut line) = serde_json::to_string(&payload) else {
+    let Ok(mut line) = serde_json::to_string(&payload).map(Zeroizing::new) else {
         return false;
     };
     line.push('\n');
     if sock.write_all(line.as_bytes()).is_err() {
         return false;
     }
-    let mut reply = String::new();
-    let mut reader = BufReader::new(sock.take(64));
-    reader.read_line(&mut reply).is_ok() && reply.trim() == "OK"
+    read_frame(&sock, 64, Duration::from_secs(2)).is_some_and(|b| b.as_slice() == b"OK\n")
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -233,10 +255,6 @@ fn sanitize_shortcut_filename(profile_id: u32, profile_name: &str) -> String {
     format!("{base}.lnk")
 }
 
-fn escape_ps_single(s: &str) -> String {
-    s.replace('\'', "''")
-}
-
 fn resolve_desktop_dir() -> Result<PathBuf> {
     let profile = std::env::var_os("USERPROFILE").ok_or("无法定位 Windows 桌面目录")?;
     let desktop = PathBuf::from(profile).join("Desktop");
@@ -270,30 +288,32 @@ pub fn create_profile_desktop_shortcut(
     let args = format!("--open-profile {profile_id}");
     let desc = format!("直接启动 lulu浏览器 隔离窗口 #{profile_id}");
 
-    let script = format!(
-        "$ws = New-Object -ComObject WScript.Shell; \
-         $sc = $ws.CreateShortcut('{}'); \
-         $sc.TargetPath = '{}'; \
-         $sc.Arguments = '{}'; \
-         $sc.WorkingDirectory = '{}'; \
-         $sc.Description = '{}'; \
-         $sc.IconLocation = '{},0'; \
-         $sc.Save()",
-        escape_ps_single(&lnk_path.to_string_lossy()),
-        escape_ps_single(&target_exe),
-        escape_ps_single(&args),
-        escape_ps_single(&work_dir),
-        escape_ps_single(&desc),
-        escape_ps_single(&target_exe),
-    );
-
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+    // Keep all user-provided strings out of the PowerShell parser.
+    const SCRIPT: &str = r#"
+        $ErrorActionPreference = 'Stop'
+        $ws = New-Object -ComObject WScript.Shell
+        $sc = $ws.CreateShortcut($env:LUMA_LINK)
+        $sc.TargetPath = $env:LUMA_EXE
+        $sc.Arguments = $env:LUMA_ARGS
+        $sc.WorkingDirectory = $env:LUMA_WORK
+        $sc.Description = $env:LUMA_DESCRIPTION
+        $sc.IconLocation = $env:LUMA_EXE + ',0'
+        $sc.Save()
+    "#;
+    crate::core::paths::plain_or_absent(&lnk_path)?;
+    let ps = PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少系统目录")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let out = Command::new(ps)
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("LUMA_LINK", &lnk_path)
+        .env("LUMA_EXE", &target_exe)
+        .env("LUMA_ARGS", &args)
+        .env("LUMA_WORK", &work_dir)
+        .env("LUMA_DESCRIPTION", &desc)
         .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("创建桌面快捷方式失败：{stderr}").into());
+        return Err("创建桌面快捷方式失败".into());
     }
     if !lnk_path.is_file() {
         return Err("快捷方式文件未成功生成".into());
@@ -310,6 +330,32 @@ pub fn create_profile_desktop_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
+    #[test]
+    fn ipc_requires_terminator_within_limit() -> Result<()> {
+        for frame in [b"abcd".as_slice(), b"1234\n"] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let mut client = TcpStream::connect(listener.local_addr()?)?;
+            client.write_all(frame)?;
+            client.shutdown(std::net::Shutdown::Write)?;
+            assert!(read_frame(&listener.accept()?.0, 4, Duration::from_secs(1)).is_none());
+        }
+        Ok(())
+    }
+    #[test]
+    fn shortcut_quotes_are_literal_data() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let res = create_profile_desktop_shortcut(
+            &std::env::current_exe()?,
+            5,
+            "A’B'C$字面值",
+            Some(&root),
+        )?;
+        assert!(res.shortcut_path.contains("A’B'C$字面值"));
+        assert_eq!(res.arguments, "--open-profile 5");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn parses_open_profile_flag_and_creates_real_lnk_in_temp_dir() -> Result<()> {

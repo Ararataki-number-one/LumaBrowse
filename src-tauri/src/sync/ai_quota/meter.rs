@@ -45,7 +45,7 @@ impl RequestMeter {
         self.header_ms = Some(ms);
         self.phase = Phase::HeadersReceived;
         // Record headers immediately, even for streams that stay open for minutes.
-        let mut pool = self.state.sync.ai.pool.lock().or_recover();
+        let mut pool = self.state.sync.ai.pool.write().or_recover();
         if let Some(a) = pool.accounts.iter_mut().find(|a| a.id == self.account) {
             a.avg_latency_ms = match a.avg_latency_ms {
                 0 => ms as u32,

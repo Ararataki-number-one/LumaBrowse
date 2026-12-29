@@ -227,13 +227,15 @@ impl AppState {
     }
 
     pub fn installed_kernels(&self) -> Vec<InstalledKernel> {
-        let mut guard = self.installed_kernels_cache.lock().or_recover();
-        if let Some(ref cached) = *guard {
-            return cached.clone();
+        if let Some(cached) = self.installed_kernels_cache.lock().or_recover().clone() {
+            return cached;
         }
         let fresh = engine_manager::list_installed_with_shared(&self.data_dir);
-        *guard = Some(fresh.clone());
-        fresh
+        self.installed_kernels_cache
+            .lock()
+            .or_recover()
+            .get_or_insert(fresh)
+            .clone()
     }
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {

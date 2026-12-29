@@ -18,7 +18,7 @@ pub(super) async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
     let _lock = radar.probing.try_lock().map_err(|_| "正在检测")?;
     let batch: Vec<_> = radar
         .pool
-        .lock()
+        .read()
         .or_recover()
         .accounts
         .iter()

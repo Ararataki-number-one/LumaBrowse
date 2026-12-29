@@ -125,7 +125,9 @@ pub fn is_protected(s: &str) -> bool {
 }
 
 pub fn protect_string(plain: &str) -> Result<String> {
-    if plain.is_empty() || is_protected(plain) {
+    if plain.is_empty()
+        || (is_protected(plain) && unprotect_string(plain).map(zeroize::Zeroizing::new).is_ok())
+    {
         return Ok(plain.to_owned());
     }
     if plain.len() <= 8192
@@ -152,7 +154,7 @@ pub fn unprotect_string(stored: &str) -> Result<String> {
 }
 
 pub fn protect_proxy_if_secret(proxy: &str) -> Result<String> {
-    if crate::network::address::proxy_has_auth(proxy) {
+    if proxy.contains('@') {
         protect_string(proxy)
     } else {
         Ok(proxy.to_owned())
@@ -188,6 +190,19 @@ pub fn decrypt_backup_json(raw: &str) -> Result<(String, bool)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn malformed_secret_markers_still_get_encrypted() -> Result<()> {
+        for raw in ["dpapi:v1:private-text", "http://user:private-text@invalid"] {
+            let stored = if raw.contains('@') {
+                protect_proxy_if_secret(raw)?
+            } else {
+                protect_string(raw)?
+            };
+            assert!(!stored.contains("private-text"));
+            assert_eq!(unprotect_string(&stored)?, raw);
+        }
+        Ok(())
+    }
     #[test]
     fn dpapi_round_trip_and_backup_envelope() -> Result<()> {
         let secret = "中文\0Secret#2026!";

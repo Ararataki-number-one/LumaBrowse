@@ -299,15 +299,16 @@ fn pending_path(data_dir: &Path, profile_id: u32) -> std::path::PathBuf {
         .join(format!("{profile_id}.dpapi"))
 }
 
-use crate::core::{RecoverLock, storage::atomic_write};
-use std::sync::{Mutex, MutexGuard};
-
-static QUEUES: [Mutex<()>; 128] = [const { Mutex::new(()) }; 128];
-pub(crate) fn lock_queues(ids: impl Iterator<Item = u32>) -> Vec<MutexGuard<'static, ()>> {
+use crate::core::{
+    storage::atomic_write,
+    transaction::{Gate, Permit},
+};
+static QUEUES: [Gate; 128] = [const { Gate::new() }; 128];
+pub(crate) fn lock_queues(ids: impl Iterator<Item = u32>) -> Vec<Permit<'static>> {
     ids.map(|id| id as usize % QUEUES.len())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .map(|i| QUEUES[i].lock().or_recover())
+        .map(|i| QUEUES[i].reserve())
         .collect()
 }
 #[derive(Serialize, Deserialize, Default, PartialEq)]

@@ -39,7 +39,7 @@ fn metrics_batch_threshold_timer_and_shutdown() -> crate::sync::node::SyncResult
     let disk = || {
         let radar = Radar::default();
         radar.init(&state);
-        radar.pool.lock().or_recover().usage.tokens
+        radar.pool.write().or_recover().usage.tokens
     };
     for _ in 1..METRIC_BATCH {
         record_tokens(&state, &id, 1);
@@ -49,7 +49,7 @@ fn metrics_batch_threshold_timer_and_shutdown() -> crate::sync::node::SyncResult
     assert_eq!(disk(), u64::from(METRIC_BATCH));
     record_tokens(&state, &id, 2);
     let start = std::time::Instant::now();
-    while state.sync.ai.pool.lock().or_recover().pending > 0
+    while state.sync.ai.pool.write().or_recover().pending > 0
         && start.elapsed() < Duration::from_secs(6)
     {
         std::thread::sleep(Duration::from_millis(50));
@@ -224,7 +224,7 @@ fn multiline_sse_utf8_cancellation_and_midnight() -> crate::sync::node::SyncResu
         let mut m = RequestMeter::new(state.clone(), id, false);
         m.finish(true);
     }
-    let pool = state.sync.ai.pool.lock().unwrap();
+    let pool = state.sync.ai.pool.write().unwrap();
     let prev = pool.usage.previous.as_ref().unwrap();
     assert_eq!((prev.interrupted, prev.tokens), (1, 42));
     assert_eq!(
@@ -693,7 +693,7 @@ async fn gateway_overload_failover_half_open_and_reset() {
     for (i, status) in [529, 503, 502, 500, 504].into_iter().enumerate() {
         g.failover(json_reply(status, "{}")).await;
         {
-            let pool = radar.pool.lock().unwrap();
+            let pool = radar.pool.write().unwrap();
             let a = &pool.accounts[0];
             assert_eq!(a.consecutive_errors, i as u32 + 1);
             assert_eq!(a.cooldown - a.checked, 15_000 << i.min(3));
@@ -707,11 +707,11 @@ async fn gateway_overload_failover_half_open_and_reset() {
     assert_eq!(busy.headers()["x-luma-account-id"], g.ids[1]);
     assert_eq!(busy.headers()["x-luma-failover-count"], "0");
     drop(lease);
-    radar.pool.lock().unwrap().active = g.ids[0].clone();
+    radar.pool.write().unwrap().active = g.ids[0].clone();
     let (success, ()) = tokio::join!(g.get(), g.respond(0, json_reply(200, "{}")));
     assert_eq!(success.headers()["x-luma-account-id"], g.ids[0]);
     {
-        let p = radar.pool.lock().unwrap();
+        let p = radar.pool.write().unwrap();
         let a = &p.accounts[0];
         assert!(a.ready() && !a.recovery);
         assert_eq!(a.consecutive_errors, 0);
@@ -724,7 +724,7 @@ async fn gateway_overload_failover_half_open_and_reset() {
 #[tokio::test]
 async fn gateway_socket_close_and_truncated_body_use_backup_group() {
     let g = GatewayTest::start().await;
-    g.state.sync.ai.pool.lock().unwrap().accounts[1].group = "spare".into();
+    g.state.sync.ai.pool.write().unwrap().accounts[1].group = "spare".into();
     let partial = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{}";
     for (reply, delay) in [(String::new(), 15_000), (partial.into(), 30_000)] {
         g.failover(reply).await;
@@ -750,7 +750,7 @@ async fn gateway_auth_failures_switch_but_shared_limits_stop() {
         (403, r#"{"error":{"code":"permission_denied"}}"#),
     ] {
         g.failover(json_reply(code, body)).await;
-        let mut p = radar.pool.lock().unwrap();
+        let mut p = radar.pool.write().unwrap();
         assert_eq!(p.accounts[0].status, "error");
         assert!(p.accounts[0].error.starts_with(&format!("HTTP {code}")));
         clear_cooldown(&mut p.accounts[0]).unwrap();
@@ -766,7 +766,7 @@ async fn gateway_auth_failures_switch_but_shared_limits_stop() {
         let (r, ()) = tokio::join!(g.get(), g.respond(0, json_reply(code, body)));
         assert_eq!(r.status().as_u16(), code);
         assert!(!r.headers().contains_key("x-luma-account-id"));
-        assert_eq!(radar.pool.lock().unwrap().usage.failovers, 2);
+        assert_eq!(radar.pool.write().unwrap().usage.failovers, 2);
     }
     g.close().await;
 }
@@ -805,7 +805,7 @@ async fn gateway_stream_forwards_before_eof_and_measures_headers() {
             received.extend_from_slice(&r.chunk().await.unwrap().unwrap());
         }
         assert_eq!(received, first.as_bytes());
-        let ttft = radar.pool.lock().unwrap().accounts[1].avg_latency_ms;
+        let ttft = radar.pool.write().unwrap().accounts[1].avg_latency_ms;
         assert!(ttft >= 25);
         ack.send(()).unwrap();
         assert_eq!(r.text().await.unwrap(), second);
@@ -820,7 +820,7 @@ async fn gateway_stream_forwards_before_eof_and_measures_headers() {
         up
     );
     {
-        let p = radar.pool.lock().unwrap();
+        let p = radar.pool.write().unwrap();
         let b = &p.accounts[1];
         assert_eq!(b.usage.latency_sum, u64::from(ttft));
         assert_eq!(
@@ -843,7 +843,7 @@ async fn gateway_stream_forwards_before_eof_and_measures_headers() {
 async fn self_test_is_read_only_and_echoed_json_is_denied() {
     let g = GatewayTest::start().await;
     let radar = &g.state.sync.ai;
-    radar.pool.lock().unwrap().strategy = "round_robin".into();
+    radar.pool.write().unwrap().strategy = "round_robin".into();
     for (i, secret) in [KEYS[0], TOKEN].into_iter().enumerate() {
         let h = super::command(g.state.clone(), json!({"action":"self_test"}), true)
             .await
@@ -852,7 +852,7 @@ async fn self_test_is_read_only_and_echoed_json_is_denied() {
         assert_eq!(h["readyCount"], 2);
         assert_eq!(h["selected"]["openai"], g.ids[i]);
         assert!(h["selected"]["anthropic"].is_null());
-        assert_eq!(radar.pool.lock().unwrap().cursor, i);
+        assert_eq!(radar.pool.write().unwrap().cursor, i);
         let body = json!({"echo":secret}).to_string();
         let (r, ()) = tokio::join!(g.get(), g.respond(i, json_reply(200, &body)));
         assert_eq!(r.status(), 502);

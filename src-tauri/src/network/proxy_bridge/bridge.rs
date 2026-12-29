@@ -135,17 +135,11 @@ impl ProxyBridge {
     }
 
     pub fn shutdown(&self) {
-        let mut listener = self.listener.lock().or_recover();
-        if let Some(handle) = listener.take() {
+        let listener = self.listener.lock().or_recover().take();
+        if let Some(handle) = listener {
             self.state.stopped.store(true, Relaxed);
-            for socket in self
-                .state
-                .sockets
-                .lock()
-                .or_recover()
-                .drain(..)
-                .filter_map(|s| s.upgrade())
-            {
+            let sockets = std::mem::take(&mut *self.state.sockets.lock().or_recover());
+            for socket in sockets.into_iter().filter_map(|s| s.upgrade()) {
                 let _ = socket.shutdown(Shutdown::Both);
             }
             let _ = TcpStream::connect_timeout(

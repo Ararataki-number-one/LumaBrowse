@@ -59,7 +59,8 @@ impl AppState {
         let mut report = env_audit::plan_geo_alignment(profile_id, &mut next, &probe, source)?;
         let changed = !report.changed_fields.is_empty();
         let update_route = {
-            let mut lib = self.library.write().or_recover();
+            let transaction = self.library.reserve();
+            let mut lib = self.library.read().or_recover().clone();
             let p = lib.get_mut(profile_id)?;
             if p.archived || p.trashed != 0 || p.config != before {
                 return Err("探测期间窗口配置已变更，请重新校准".into());
@@ -79,14 +80,16 @@ impl AppState {
                 p.config = next;
                 p.bump_sync_revision();
             }
-            if source == "live_probe"
+            let updated = if source == "live_probe"
                 && let Some(route) = lib.routes.iter_mut().find(|r| r.address == before.proxy)
             {
                 route.record_probe(&probe);
                 true
             } else {
                 false
-            }
+            };
+            *transaction.write() = lib;
+            updated
         };
         if changed || update_route {
             self.persist()?;
@@ -208,7 +211,8 @@ impl AppState {
         let mut total_fixes_applied = 0usize;
         let mut snapshots_created = 0usize;
         {
-            let mut lib = self.library.write().or_recover();
+            let transaction = self.library.reserve();
+            let mut lib = self.library.read().or_recover().clone();
             let routes = lib.routes.clone();
             for p in lib
                 .profiles
@@ -248,6 +252,7 @@ impl AppState {
                     total_fixes_applied += applied;
                 }
             }
+            *transaction.write() = lib;
         }
         if fixed_profiles > 0 {
             self.persist()?;

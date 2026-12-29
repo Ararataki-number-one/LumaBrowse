@@ -17,7 +17,7 @@ impl AppState {
         &self,
         task: impl FnOnce(&std::collections::HashSet<u32>) -> T,
     ) -> T {
-        let _gate = self.cache_gate.write().or_recover();
+        let _gate = self.cache_gate.reserve();
         let mut busy = self.opening_profiles.lock().or_recover().clone();
         busy.extend(self.running_ids());
         task(&busy)

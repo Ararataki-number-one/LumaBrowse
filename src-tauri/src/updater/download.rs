@@ -44,7 +44,7 @@ where
     F: FnMut(UpdateDownloadProgress),
 {
     use tokio::io::AsyncWriteExt;
-    let staging_root = data_dir.join("updates").join("staging");
+    let staging_root = crate::core::paths::managed(data_dir, Path::new("updates/staging"))?;
     tokio::fs::create_dir_all(&staging_root).await?;
 
     let safe_ver = sanitize_version_for_path(&manifest.version);
@@ -78,7 +78,7 @@ where
     let total_bytes = resp
         .content_length()
         .or((manifest.size_bytes > 0).then_some(manifest.size_bytes));
-    let mut out_file = match tokio::fs::File::create(&part_path).await {
+    let mut out_file = match tokio::fs::File::create_new(&part_path).await {
         Ok(f) => tokio::io::BufWriter::with_capacity(128 * 1024, f),
         Err(e) => {
             cleanup().await;
@@ -102,7 +102,7 @@ where
             Err(e) => {
                 drop(out_file);
                 cleanup().await;
-                return Err(format!("下载中断：{e}").into());
+                return Err(format!("下载中断：{}", e.without_url()).into());
             }
         };
         if let Err(e) = out_file.write_all(&chunk).await {

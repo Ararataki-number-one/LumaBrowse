@@ -93,7 +93,13 @@ pub(super) async fn gateway(
     } else {
         None
     };
-    let candidates = || choices(&mut radar.pool.lock().or_recover(), &path, model.as_deref());
+    let candidates = || {
+        choices(
+            &mut radar.pool.write().or_recover(),
+            &path,
+            model.as_deref(),
+        )
+    };
     let mut list = candidates().into_iter();
     let mut previous = None;
     let mut last = 503;
@@ -114,7 +120,7 @@ pub(super) async fn gateway(
         if tried.contains(&a.id) {
             continue;
         }
-        if !radar.pool.lock().or_recover().accounts.iter().any(|x| {
+        if !radar.pool.write().or_recover().accounts.iter().any(|x| {
             x.id == a.id
                 && x.ready()
                 && x.supports(model.as_deref())

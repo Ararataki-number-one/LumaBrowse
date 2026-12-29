@@ -30,6 +30,22 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::thread;
 use std::time::Duration;
 
+struct HeaderReader<'a> {
+    stream: &'a TcpStream,
+    deadline: Option<std::time::Instant>,
+}
+impl io::Read for HeaderReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.deadline {
+            let left = until
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or(ErrorKind::TimedOut)?;
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FailContext {
     pub(super) host: String,
@@ -46,11 +62,16 @@ pub(super) fn serve(
 ) -> io::Result<()> {
     client.set_read_timeout(Some(Duration::from_secs(15)))?;
     client.set_write_timeout(Some(TIMEOUT))?;
-    let mut input = BufReader::new(client);
+    let mut input = BufReader::new(HeaderReader {
+        stream: client,
+        deadline: Some(std::time::Instant::now() + Duration::from_secs(15)),
+    });
     if input.fill_buf()?.is_empty() {
         return Ok(());
     }
     let head = Head::read(&mut input)?;
+    input.get_mut().deadline = None;
+    client.set_read_timeout(Some(Duration::from_secs(15)))?;
     if let Some((method, path_and_query)) = match_local_dashboard_request(&head, state.port) {
         return serve_local_dashboard(client, state, &method, &path_and_query, replied);
     }
@@ -153,12 +174,18 @@ pub(super) fn serve(
                         ) =>
                     {
                         // System proxy daemon is not running; fall back gracefully to direct connection.
-                        (Upstream::Direct, connect(&target_authority, state)?)
+                        (
+                            Upstream::Direct,
+                            super::connect::direct(&target_authority, &target_host, state)?,
+                        )
                     }
                     Err(e) => return Err(e),
                 }
             } else {
-                (Upstream::Direct, connect(&target_authority, state)?)
+                (
+                    Upstream::Direct,
+                    super::connect::direct(&target_authority, &target_host, state)?,
+                )
             }
         }
         explicit @ (Upstream::Http { host_port, .. } | Upstream::Socks5 { host_port, .. }) => {

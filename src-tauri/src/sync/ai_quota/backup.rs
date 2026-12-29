@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 pub(in crate::sync) fn seal_pool(state: &AppState, pass: &str) -> Result<(Value, usize)> {
     use age::secrecy::SecretString;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let entries:Vec<_>=state.sync.ai.pool.lock().or_recover().accounts.iter().map(|a|json!({
+    let entries:Vec<_>=state.sync.ai.pool.read().or_recover().accounts.iter().map(|a|json!({
  "mode":a.mode,"provider":a.provider,"name":a.name,"priority":a.priority,"group":a.group,
  "modelFilter":a.model_filter,"syncUuid":a.uuid,"windowSec":a.window,"lowThresholdPercent":a.threshold,
  "baseUrl":if a.web(){""}else{&a.base},"url":if a.web(){&a.base}else{""},"apiKey":a.key

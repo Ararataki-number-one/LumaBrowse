@@ -54,6 +54,12 @@ fn waiting_child(native: bool) -> Result<(BrowserProcess, ChildStdin)> {
 fn process_watcher_handles_both_exit_signals_under_200ms() -> Result<()> {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let state = AppState::init(root.clone(), root.clone())?;
+    let weak = Arc::downgrade(&state);
+    state.ai_activity.on_change(move |_| {
+        if let Some(state) = weak.upgrade() {
+            assert!(state.sessions.try_lock().is_ok());
+        }
+    });
     for native in [false, true] {
         let (child, mut gate) = waiting_child(native)?;
         let session = browser(1, child.id());
@@ -152,9 +158,7 @@ fn navigation_burst_coalesces_and_shutdown_flush_survives_reopen() -> Result<()>
     assert_eq!(state.recovery_commits.load(Ordering::Acquire), 1);
     let saved = state
         .storage
-        .lock()
-        .or_recover()
-        .load_live_session()
+        .with(|db| db.load_live_session())
         .ok_or("missing recovery")?;
     assert_eq!(saved.windows[0].tabs, ["https://example.org/80"]);
     navigate(81);
@@ -176,14 +180,7 @@ fn navigation_burst_coalesces_and_shutdown_flush_survives_reopen() -> Result<()>
         .ok_or("reopen lost recovery")?;
     assert_eq!(saved.windows[0].tabs, ["https://example.org/82"]);
     fresh.replace_live_recovery_snapshot()?;
-    assert!(
-        fresh
-            .storage
-            .lock()
-            .or_recover()
-            .load_live_session()
-            .is_none()
-    );
+    assert!(fresh.storage.with(|db| db.load_live_session()).is_none());
     drop(fresh);
     let _ = std::fs::remove_dir_all(root);
     Ok(())
@@ -320,7 +317,7 @@ fn geo_alignment_is_reversible_idempotent_and_bound_to_the_full_route() -> Resul
     let again = align()?;
     assert!(again.snapshot_id.is_none() && again.changed_fields.is_empty());
     assert_eq!(snapshots::list_snapshots(&root, 1).len(), 2);
-    let saved = state.storage.lock().or_recover().load_library()?;
+    let saved = state.storage.with(|db| db.load_library())?;
     assert_eq!(saved.get(1)?.config.fingerprint.webrtc, "proxy_only");
     assert_eq!(saved.get(1)?.config.fingerprint.geo_longitude, 139.69);
     {
@@ -466,5 +463,44 @@ fn external_takeover_blocks_single_and_multi_profile_mutations_only() -> Result<
     state.sessions.lock().or_recover().remove(&1);
     drop(state);
     let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn concurrent_tab_listing_and_recovery_use_independent_snapshots() -> Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.clone(), root.clone())?;
+    state.log_activity(
+        None,
+        "warn",
+        "api_key=private",
+        "http://a:private@localhost",
+    );
+    assert!(!serde_json::to_string(&*state.activities.lock().or_recover())?.contains("private"));
+    let before = state.session_snapshot();
+    assert!(state.sessions.try_lock().is_ok());
+    assert!(before.is_empty());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..10 {
+                state.replace_live_recovery_snapshot().unwrap()
+            }
+        });
+        scope.spawn(|| {
+            for _ in 0..100 {
+                assert!(
+                    state
+                        .control_action(
+                            None,
+                            crate::automation::control_api::ApiAction::ListRunningTabs
+                        )
+                        .is_ok()
+                );
+                state.library.write().or_recover().prefs.api_enabled = false;
+            }
+        });
+    });
+    drop(state);
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }

@@ -41,7 +41,11 @@ pub struct AiProfileSummary {
 }
 
 fn clipped(s: &str, limit: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(limit).collect()
+    crate::core::validation::activity_text(s)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
 }
 
 fn safe_url(raw: &str) -> Option<String> {
@@ -238,9 +242,15 @@ impl AiActivityTracker {
     }
 
     pub fn clear_profile(&self, id: u32) {
-        if self.profiles.lock().or_recover().remove(&id).is_some()
-            && let Some(notify) = self.notify.get()
-        {
+        if self.remove_profile(id) {
+            self.notify_removed(id);
+        }
+    }
+    pub(crate) fn remove_profile(&self, id: u32) -> bool {
+        self.profiles.lock().or_recover().remove(&id).is_some()
+    }
+    pub(crate) fn notify_removed(&self, id: u32) {
+        if let Some(notify) = self.notify.get() {
             notify(id);
         }
     }
@@ -353,6 +363,17 @@ impl AiActivityTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_redacts_sensitive_titles_and_takeover_reasons() {
+        let t = AiActivityTracker::default();
+        t.start_profile(1);
+        t.navigation(1, "https://example.org/?token=private", "Bearer private");
+        t.set_takeover(1, true, None, Some("otpauth://totp/private"));
+        t.action(1, "mcp", "http://user:private@localhost", 5, false);
+        let s = serde_json::to_string(&t.summary(1, 10)).unwrap();
+        assert!(!s.contains("private"));
+    }
 
     #[test]
     fn bounded_newest_first_and_pruned() -> crate::core::Result<()> {

@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 type StandbyBridge = (Zeroizing<String>, Arc<ProxyBridge>);
 #[derive(Default)]
 pub struct ProxyBridgePool {
+    writer: crate::core::transaction::Gate,
     bridges: Mutex<HashMap<u32, StandbyBridge>>,
 }
 
@@ -29,7 +30,8 @@ impl ProxyBridgePool {
             return Ok(port);
         }
 
-        let mut pool = self
+        let _turn = self.writer.reserve();
+        let pool = self
             .bridges
             .lock()
             .map_err(|_| "proxy bridge pool lock poisoned")?;
@@ -39,22 +41,25 @@ impl ProxyBridgePool {
             return Ok(cached_bridge.port());
         }
 
-        if let Some((_, old_bridge)) = pool.remove(&profile_id) {
-            old_bridge.shutdown();
-        }
-
+        drop(pool);
         let bridge = Arc::new(ProxyBridge::start(proxy_str)?);
         let port = bridge.port();
-        pool.insert(profile_id, (Zeroizing::new(proxy_str.to_owned()), bridge));
+        let old = self
+            .bridges
+            .lock()
+            .map_err(|_| "bridge unavailable")?
+            .insert(profile_id, (Zeroizing::new(proxy_str.to_owned()), bridge));
+        drop(old);
         Ok(port)
     }
 
     /// Shuts down all pooled standby bridges cleanly.
     pub fn shutdown_all(&self) {
-        if let Ok(mut pool) = self.bridges.lock() {
-            for (_, (_, bridge)) in pool.drain() {
-                bridge.shutdown();
-            }
-        }
+        let _turn = self.writer.reserve();
+        let old = self
+            .bridges
+            .lock()
+            .map(|mut pool| std::mem::take(&mut *pool));
+        drop(old);
     }
 }

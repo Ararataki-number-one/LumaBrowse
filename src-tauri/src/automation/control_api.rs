@@ -347,7 +347,8 @@ impl ControlServer {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.lock().or_recover().take() {
+        let worker = self.worker.lock().or_recover().take();
+        if let Some(worker) = worker {
             self.shutdown.notify_one();
             let _ = worker.join();
         }
@@ -395,7 +396,10 @@ async fn serve(
     };
     let (status, value) = match result {
         Ok(Ok(value)) => (200, value),
-        Ok(Err((code, message))) => (code, json!({"error": message})),
+        Ok(Err((code, message))) => (
+            code,
+            json!({"error": crate::core::validation::activity_text(&message)}),
+        ),
         Err(code) => (code, json!({"error": reason(code)})),
     };
     let auth = if status == 401 {
@@ -886,6 +890,35 @@ mod tests {
             head.split_whitespace().nth(1).unwrap().parse().unwrap(),
             serde_json::from_str(data).unwrap(),
         )
+    }
+
+    #[test]
+    fn control_errors_redact_sensitive_fields_and_reject_duplicate_headers() {
+        let server = ControlServer::start(0, "token".into(), |req| {
+            let _ = req.reply.send(Err((409, "api_key=private".into())));
+        })
+        .unwrap();
+        let head = "Host: localhost\r\nAuthorization: Bearer token\r\n";
+        let (status, error) = req(server.port(), "GET /api/v1/health", head, "");
+        assert_eq!(status, 409);
+        assert!(!error.to_string().contains("private"));
+        for (extra, status) in [
+            ("Host: localhost", 403),
+            ("Authorization: Bearer token", 401),
+            ("Content-Length: 0", 400),
+            ("Transfer-Encoding: chunked", 400),
+        ] {
+            assert_eq!(
+                req(
+                    server.port(),
+                    "GET /api/v1/health",
+                    &format!("{head}{extra}\r\n"),
+                    ""
+                )
+                .0,
+                status
+            );
+        }
     }
 
     #[test]

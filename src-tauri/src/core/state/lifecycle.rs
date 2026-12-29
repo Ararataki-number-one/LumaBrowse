@@ -17,13 +17,17 @@ impl AppState {
         self.sessions.lock().or_recover().keys().copied().collect()
     }
 
-    pub fn running_views(&self) -> Vec<RunningSessionView> {
+    pub(super) fn session_snapshot(&self) -> Vec<Arc<super::LiveBrowser>> {
         self.sessions
             .lock()
             .or_recover()
             .values()
-            .map(|s| s.view())
+            .cloned()
             .collect()
+    }
+
+    pub fn running_views(&self) -> Vec<RunningSessionView> {
+        self.session_snapshot().iter().map(|s| s.view()).collect()
     }
 
     pub fn running_window_rects(&self, ids: Option<&[u32]>) -> Vec<WindowRectView> {
@@ -180,26 +184,31 @@ impl AppState {
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
         self.screencasts.stop(profile_id);
         // Session removal precedes Chromium exit. Keep maintenance out of that gap.
-        let closing = self.cache_gate.read().or_recover();
-        let session = {
+        let closing = self.cache_gate.reserve();
+        let (session, cleared) = {
             let mut sessions = self.sessions.lock().or_recover();
-            self.ai_activity.clear_profile(profile_id);
-            sessions.remove(&profile_id)
+            (
+                sessions.remove(&profile_id),
+                self.ai_activity.remove_profile(profile_id),
+            )
         };
+        if cleared {
+            self.ai_activity.notify_removed(profile_id);
+        }
         let Some(session) = session else {
             return Ok(());
         };
         session.alive.store(false, Ordering::Release);
         self.wake_browser_workers();
-        if let Some(ref mut ctrl) = *session.control.lock().or_recover() {
+        let control = session.control.lock().or_recover().take();
+        if let Some(mut ctrl) = control {
             ctrl.close();
         }
         if let Some(port) = session.cdp_port {
             let _ = cdp::close_browser(port);
         }
-        if let Some(wd_port) = session.webdriver_port
-            && let Some(sid) = session.webdriver_session.lock().or_recover().take()
-        {
+        let sid = session.webdriver_session.lock().or_recover().take();
+        if let (Some(wd_port), Some(sid)) = (session.webdriver_port, sid) {
             let _ = webdriver::delete_session(wd_port, &sid);
         }
         win32_layout::close_process_windows(session.pid);
@@ -248,11 +257,13 @@ impl AppState {
         if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
             flag.store(true, Ordering::Release);
         }
-        if let Some(srv) = self.control_server.lock().or_recover().take() {
+        let srv = self.control_server.lock().or_recover().take();
+        if let Some(srv) = srv {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
         }
-        if let Some(ipc) = self.instance_ipc.lock().or_recover().take() {
+        let ipc = self.instance_ipc.lock().or_recover().take();
+        if let Some(ipc) = ipc {
             ipc.shutdown();
         }
     }
@@ -268,11 +279,13 @@ impl AppState {
             flag.store(true, Ordering::Release);
         }
         self.close_all_profiles(None);
-        if let Some(srv) = self.control_server.lock().or_recover().take() {
+        let srv = self.control_server.lock().or_recover().take();
+        if let Some(srv) = srv {
             srv.shutdown();
             remove_runtime_file(&self.data_dir);
         }
-        if let Some(ipc) = self.instance_ipc.lock().or_recover().take() {
+        let ipc = self.instance_ipc.lock().or_recover().take();
+        if let Some(ipc) = ipc {
             ipc.shutdown();
         }
     }

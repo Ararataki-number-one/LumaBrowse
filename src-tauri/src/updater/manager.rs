@@ -53,7 +53,7 @@ impl Default for UpdaterInnerState {
 pub struct UpdaterManager {
     pub(super) inner: Mutex<UpdaterInnerState>,
     pub(super) active_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    pub(super) download_lock: tokio::sync::Mutex<()>,
+    pub(super) download_lock: tokio::sync::Semaphore,
 }
 
 impl Default for UpdaterManager {
@@ -67,7 +67,7 @@ impl UpdaterManager {
         Self {
             inner: Mutex::new(UpdaterInnerState::default()),
             active_cancel: Mutex::new(None),
-            download_lock: tokio::sync::Mutex::new(()),
+            download_lock: tokio::sync::Semaphore::new(1),
         }
     }
 
@@ -87,7 +87,14 @@ impl UpdaterManager {
         install_dir: &Path,
         relaunch: bool,
     ) -> Result<bool> {
-        let mut g = self.inner.lock().or_recover();
+        let Ok(_operation) = self.download_lock.try_acquire() else {
+            return if relaunch {
+                Err("更新任务正在进行".into())
+            } else {
+                Ok(false)
+            };
+        };
+        let g = self.inner.lock().or_recover().clone();
         if !relaunch && !g.install_on_exit {
             return Ok(false);
         }
@@ -108,6 +115,7 @@ impl UpdaterManager {
             return Err("已暂存版本不是当前更新".into());
         }
         spawn_portable_swap_helper(data_dir, install_dir, root, digest, relaunch)?;
+        let mut g = self.inner.lock().or_recover();
         g.install_on_exit = false;
         g.download_state = "installing".into();
         Ok(true)
@@ -167,6 +175,11 @@ impl UpdaterManager {
 
     /// Checks for updates using the dual-source manifest strategy (or test loopback override).
     pub async fn check_now(&self) -> Result<UpdateManifest> {
+        let _operation = self
+            .download_lock
+            .acquire()
+            .await
+            .map_err(|_| "更新服务不可用")?;
         {
             let mut g = self.inner.lock().or_recover();
             if g.download_state == "idle" || g.download_state == "error" {
@@ -178,11 +191,12 @@ impl UpdaterManager {
         let res = fetch_update_manifest(manifest_override.as_deref()).await;
         match res {
             Ok(manifest) => {
-                let mut g = self.inner.lock().or_recover();
+                let current = self.inner.lock().or_recover().clone();
                 let same_staged =
-                    g.staged_version.as_deref().is_some_and(|v| {
+                    current.staged_version.as_deref().is_some_and(|v| {
                         compare_semver(v, &manifest.version) == CmpOrdering::Equal
-                    }) && g.staged_path.as_ref().is_some_and(|p| p.is_dir());
+                    }) && current.staged_path.as_ref().is_some_and(|p| p.is_dir());
+                let mut g = self.inner.lock().or_recover();
                 g.available_update = Some(manifest.clone());
                 if g.download_state == "checking" || g.download_state == "error" {
                     g.download_state = if same_staged {
@@ -223,7 +237,14 @@ impl UpdaterManager {
         data_dir: &Path,
         emitter: Option<UpdaterEventEmitter>,
     ) -> Result<PathBuf> {
-        let _dl_guard = self.download_lock.lock().await;
+        let _dl_guard = self
+            .download_lock
+            .acquire()
+            .await
+            .map_err(|_| "更新服务不可用")?;
+        if self.inner.lock().or_recover().download_state == "installing" {
+            return Err("更新正在安装".into());
+        }
         let manifest = self
             .get_available_update()
             .ok_or("当前没有可下载的更新，请先检查更新")?;

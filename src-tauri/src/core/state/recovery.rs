@@ -43,16 +43,12 @@ impl AppState {
 
     pub fn flush_live_recovery_snapshot(&self) -> Result<()> {
         // Serialize capture as well as commit, so an older snapshot cannot win a shutdown race.
-        let _writer = self.recovery_writer.lock().or_recover();
+        let _writer = self.recovery_writer.reserve();
         if !self.recovery_dirty.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
         let snapshot = self.live_recovery_snapshot();
-        let result = self
-            .storage
-            .lock()
-            .or_recover()
-            .save_live_session(&snapshot);
+        let result = self.storage.with(|db| db.save_live_session(&snapshot));
         if result.is_err() {
             self.save_live_recovery_snapshot();
         }
@@ -64,10 +60,10 @@ impl AppState {
     }
 
     fn live_recovery_snapshot(&self) -> LiveSession {
+        let sessions = self.session_snapshot();
         let lib = self.library.read().or_recover();
-        let sessions = self.sessions.lock().or_recover();
         let windows: Vec<LiveWindow> = sessions
-            .values()
+            .iter()
             .filter_map(|s| {
                 let name = lib.get(s.profile_id).ok()?.config.name.clone();
                 let tabs: Vec<String> = s

@@ -180,7 +180,7 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
         })?,
         "activate" | "next_ready" => {
             let (from, target) = {
-                let mut p = radar.pool.lock().or_recover();
+                let mut p = radar.pool.write().or_recover();
                 for a in &mut p.accounts {
                     a.revive();
                 }
@@ -254,7 +254,7 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
     if local {
         return Ok(radar.view(&state, true));
     }
-    let p = radar.pool.lock().or_recover();
+    let p = radar.pool.write().or_recover();
     Ok(
         json!({"ok":true,"action":action,"activeAccountId":p.active,"activeAccountName":p.accounts.iter().find(|a|a.id==p.active).map(|a|a.name.as_str()).unwrap_or_default(),"message":"设置已更新"}),
     )

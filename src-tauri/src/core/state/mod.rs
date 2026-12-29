@@ -19,6 +19,7 @@ use crate::browser::{engine_manager, engines, screencast};
 use crate::core::RecoverLock;
 use crate::core::model::{ActivityEntry, now};
 use crate::core::storage::Storage;
+use crate::core::transaction::{Resource, Staged};
 use crate::core::vault::Result;
 use crate::network::proxy_bridge::BridgeSnapshot;
 use crate::plugins::registry;
@@ -29,7 +30,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -179,19 +180,20 @@ impl AppState {
             webdriver_wait: Default::default(),
             recovery_dirty: AtomicBool::new(false),
             recovery_wake,
-            recovery_writer: Mutex::new(()),
+            recovery_writer: Default::default(),
             #[cfg(test)]
             recovery_commits: AtomicU64::new(0),
             #[cfg(test)]
             commits: AtomicU64::new(0),
-            writer: Mutex::new(()),
-            preference_writer: tokio::sync::Mutex::new(()),
+            writer: Default::default(),
+            board_writer: Default::default(),
+            control_writer: Default::default(),
             preference_revision: AtomicU64::new(0),
             saved_preferences: AtomicU64::new(0),
             data_dir,
             exe_dir,
-            storage: Mutex::new(storage),
-            library: RwLock::new(library),
+            storage: Resource::new(storage),
+            library: Staged::new(library),
             sessions: Mutex::new(BTreeMap::new()),
             cache_gate: Default::default(),
             opening_profiles: Mutex::new(HashSet::new()),
@@ -206,7 +208,7 @@ impl AppState {
             installed_kernels_cache: Mutex::new(Some(installed)),
             engine_check: Mutex::new(Instant::now()),
             detected_engines_cache: Mutex::new(Some(detected_final)),
-            workbench: RwLock::new(workbench),
+            workbench: Staged::new(workbench),
             transfers: TransferManager::new(),
             ytdlp_install_cancel: Mutex::new(None),
             sync: Arc::new(SyncManager::new()),

@@ -96,25 +96,27 @@ impl AppState {
         profile_id: u32,
         mode_override: Option<LaunchMode>,
     ) -> Result<RunningSessionView> {
-        let saved = hibernation::take_hibernated(&self.data_dir, profile_id)?;
-        if let Some(handle) = app {
-            let _ = handle.emit(
-                "hibernated-updated",
-                hibernation::load_hibernated(&self.data_dir),
-            );
+        let saved = hibernation::load_hibernated(&self.data_dir)
+            .into_iter()
+            .find(|p| p.profile_id == profile_id);
+        let mode = mode_override
+            .or_else(|| saved.as_ref().map(|p| p.launch_mode))
+            .unwrap_or(LaunchMode::Visible);
+        let urls = saved
+            .as_ref()
+            .map(|p| p.urls.clone())
+            .filter(|urls| !urls.is_empty());
+        let view = self.open_profile_with_mode(app, profile_id, mode, urls)?;
+        if saved.is_some() {
+            hibernation::remove_hibernated(&self.data_dir, profile_id)?;
+            if let Some(handle) = app {
+                let _ = handle.emit(
+                    "hibernated-updated",
+                    hibernation::load_hibernated(&self.data_dir),
+                );
+            }
         }
-        let (mode, urls) = match saved {
-            Some(entry) => (
-                mode_override.unwrap_or(entry.launch_mode),
-                if entry.urls.is_empty() {
-                    None
-                } else {
-                    Some(entry.urls)
-                },
-            ),
-            None => (mode_override.unwrap_or(LaunchMode::Visible), None),
-        };
-        self.open_profile_with_mode(app, profile_id, mode, urls)
+        Ok(view)
     }
 
     pub fn hibernate_all_running_profiles(

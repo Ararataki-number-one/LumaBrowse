@@ -99,8 +99,8 @@ impl AppState {
         let _opening_guard = {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
-                if let Some(existing) = self.sessions.lock().or_recover().get(&profile_id).cloned()
-                {
+                let existing = self.sessions.lock().or_recover().get(&profile_id).cloned();
+                if let Some(existing) = existing {
                     let cur_mode = *existing.launch_mode.lock().or_recover();
                     if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
                         win32_layout::focus_process_window(existing.pid);
@@ -108,7 +108,7 @@ impl AppState {
                     return Ok(existing.view());
                 }
                 let reserved = {
-                    let _gate = self.cache_gate.read().or_recover();
+                    let _gate = self.cache_gate.reserve();
                     self.opening_profiles.lock().or_recover().insert(profile_id)
                 };
                 if reserved {
@@ -123,7 +123,8 @@ impl AppState {
                 thread::sleep(Duration::from_millis(50));
             }
         };
-        if let Some(existing) = self.sessions.lock().or_recover().get(&profile_id).cloned() {
+        let existing = self.sessions.lock().or_recover().get(&profile_id).cloned();
+        if let Some(existing) = existing {
             let cur_mode = *existing.launch_mode.lock().or_recover();
             if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
                 win32_layout::focus_process_window(existing.pid);
@@ -134,7 +135,7 @@ impl AppState {
         let (
             mut profile,
             active_kernels,
-            ext_paths,
+            mut ext_paths,
             dark,
             check_proxy_before_open,
             show_startup_dashboard,
@@ -148,7 +149,6 @@ impl AppState {
             let mut ext_paths: Vec<String> = p.config.extensions.clone();
             for eid in &p.config.extension_ids {
                 if let Some(ext) = lib.extensions.iter().find(|e| &e.id == eid)
-                    && Path::new(&ext.path).is_dir()
                     && !ext_paths.contains(&ext.path)
                 {
                     ext_paths.push(ext.path.clone());
@@ -179,6 +179,7 @@ impl AppState {
             )
         };
 
+        ext_paths.retain(|p| Path::new(p).is_dir());
         // Pre-open proxy reachability gate BEFORE creating ProxyBridge or spawning Chromium (zero resource leak)
         if check_proxy_before_open
             && !profile.config.proxy.is_empty()
@@ -314,7 +315,10 @@ impl AppState {
             None
         };
 
-        let profile_dir = self.data_dir.join("sessions").join(profile_id.to_string());
+        let profile_dir = crate::core::paths::managed(
+            &self.data_dir,
+            &Path::new("sessions").join(profile_id.to_string()),
+        )?;
         std::fs::create_dir_all(&profile_dir)?;
 
         let startup_urls = match override_urls {

@@ -9,8 +9,9 @@ pub fn copy_guide(state: &AppState, kind: &str) -> Result<()> {
     if !state.sync.ai.running() {
         return Err("请先启用网关");
     }
-    let p = state.sync.ai.pool.lock().or_recover();
+    let p = state.sync.ai.pool.read().or_recover();
     let snippet = Zeroizing::new(guide(kind, p.port, &p.token)?);
+    drop(p);
     crate::browser::win32_layout::set_sensitive_clipboard(&snippet).map_err(|_| "无法复制配置")
 }
 pub(super) fn guide(kind: &str, port: u16, token: &str) -> Result<String> {
