@@ -181,14 +181,33 @@ impl AppState {
         Ok(view)
     }
 
+    // Call with sessions locked. A late watcher must not take the replacement
+    // session's binding, even if a profile ID or numeric PID has been reused.
+    pub(super) fn take_browser_binding(
+        &self,
+        session: &super::LiveBrowser,
+    ) -> Option<Arc<win32_layout::BoundBrowser>> {
+        let mut bindings = self.browser_bindings.lock().or_recover();
+        if !bindings
+            .get(&session.profile_id)?
+            .matches(session.pid, &session.alive)
+        {
+            return None;
+        }
+        bindings.remove(&session.profile_id)
+    }
+
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
         self.screencasts.stop(profile_id);
         // Session removal precedes Chromium exit. Keep maintenance out of that gap.
         let closing = self.cache_gate.reserve();
-        let (session, cleared) = {
+        let (session, binding, cleared) = {
             let mut sessions = self.sessions.lock().or_recover();
+            let session = sessions.remove(&profile_id);
+            let binding = session.as_ref().and_then(|s| self.take_browser_binding(s));
             (
-                sessions.remove(&profile_id),
+                session,
+                binding,
                 self.ai_activity.remove_profile(profile_id),
             )
         };
@@ -200,19 +219,31 @@ impl AppState {
         };
         session.alive.store(false, Ordering::Release);
         self.wake_browser_workers();
-        let control = session.control.lock().or_recover().take();
-        if let Some(mut ctrl) = control {
-            ctrl.close();
+        // Unbound fixtures and stale sessions have no authority over a PID,
+        // HWND or loopback port. No session-map lock is held during I/O.
+        if let Some(browser) = binding {
+            let control = session.control.lock().or_recover().take();
+            if let Some(mut ctrl) = control
+                && browser.running()
+            {
+                ctrl.close();
+            }
+            if let Some(port) = session.cdp_port
+                && browser.running()
+            {
+                let _ = cdp::close_browser_if_running(port, || browser.running());
+            }
+            let sid = session.webdriver_session.lock().or_recover().take();
+            if let (Some(wd_port), Some(sid)) = (session.webdriver_port, sid)
+                && browser.running()
+            {
+                let _ = webdriver::delete_session(wd_port, &sid);
+            }
+            if browser.running() {
+                win32_layout::close_process_windows(session.pid);
+            }
+            browser.wait_or_terminate(2500);
         }
-        if let Some(port) = session.cdp_port {
-            let _ = cdp::close_browser(port);
-        }
-        let sid = session.webdriver_session.lock().or_recover().take();
-        if let (Some(wd_port), Some(sid)) = (session.webdriver_port, sid) {
-            let _ = webdriver::delete_session(wd_port, &sid);
-        }
-        win32_layout::close_process_windows(session.pid);
-        win32_layout::wait_or_terminate_pid(session.pid, 2500);
         drop(closing);
         if let Some(ref b) = session.bridge {
             b.shutdown();

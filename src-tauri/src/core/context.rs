@@ -68,6 +68,9 @@ pub struct AppState {
     pub storage: Resource<Storage>,
     pub library: Staged<Library>,
     pub sessions: Mutex<BTreeMap<u32, Arc<LiveBrowser>>>,
+    // Publish and remove bindings under the sessions lock, always in that order.
+    pub(super) browser_bindings:
+        Mutex<BTreeMap<u32, Arc<crate::browser::win32_layout::BoundBrowser>>>,
     pub(crate) cache_gate: Gate,
     pub opening_profiles: Mutex<HashSet<u32>>,
     pub activities: Mutex<Vec<ActivityEntry>>,

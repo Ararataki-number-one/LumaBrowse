@@ -1,12 +1,12 @@
 {
-  "version": "5.2.0",
-  "tag": "v5.2.0",
-  "publishedAt": "2026-12-29T19:15:05Z",
-  "notes": "# lulu浏览器 v5.2.0 · Windows x64\n- **空闲开销**　主控台按需读取内存。支持轻量进程快照的系统优先用它建立进程树，其他系统沿用原采集方式。单实例服务空闲时不再每隔 25 毫秒检查一次连接。\n- **内存明细**　启用本地控制 API 后，可用带身份验证的 `GET /api/v1/memory/breakdown` 查看主控台、WebView2 和各窗口的主进程、渲染器、网络、GPU 与辅助进程。返回值包含进程编号、角色和内存计数，省去完整路径、启动参数和网页地址。\n- **自动冻结闲置后台标签**　默认关闭。可在设置或顶部内存面板开启，默认闲置 10 分钟，范围为 1–120 分钟。仅对能确认处于后台的 Chromium 标签生效。保留主标签，跳过人工接管、可见页面及检测到编辑或媒体活动的页面。冻结会暂停页面脚本，需要持续运行后台任务时请保持关闭。\n- **减少常驻数据**　按访问意图预载页面，关闭观察器时释放画面。主控台隐藏 15 秒后清理已关闭窗口的临时状态，保留草稿。完整性检查不再复制整个资料库，活动记录限制单条长度和总条数。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.2.0/LumaBrowse-v5.2.0-Windows-x64.zip",
-  "sha256": "e4039263fc826e2ad48fda151eac63e3890e0b523dce2ed49b70d07fa231720e",
-  "sizeBytes": 13408672,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.2.0/LumaBrowse-v5.2.0-Windows-x64-Setup.exe",
-  "installerSha256": "d409c3444e0dffc206aa155a4ee32715952cebb5451ce4afa63fd25aee99dd19",
-  "installerSizeBytes": 11103551
+  "version": "5.3.0",
+  "tag": "v5.3.0",
+  "publishedAt": "2026-12-29T20:25:58Z",
+  "notes": "# lulu浏览器 v5.3.0 · Windows x64\n- **窗口关闭更稳妥**　启动浏览器时绑定本次会话的进程句柄。关闭时只等待已绑定的子进程，只有明确等待超时才会尝试终止。旧窗口的退出通知不会接管重开的窗口，隐形窗口的位置记录随会话释放。\n- **限制跨窗口误操作**　调试连接必须与目标窗口的本机端口和标签编号相符。地址不一致时停止派发命令。\n- **桌面端代码拆分**　将 11 个千行 Rust 文件按职责拆分，覆盖命令行、本地 API、浏览器窗口与标签、传输、同步和系统设置。保留 `LumaBrowse.exe`、`lumactl.exe`、原资料目录与升级入口。\n- **自动检查**　构建前检查文件行数、模块归属、依赖环和不安全调用的说明。新增检查还发现窗口命令反向引用应用入口，现已将共用的 WebView2 内存策略移到独立模块。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.3.0/LumaBrowse-v5.3.0-Windows-x64.zip",
+  "sha256": "5022fcf9539c77ccb37cfec83fb4e69beebf687187dcd86c2cf39bef406784b2",
+  "sizeBytes": 13412140,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.3.0/LumaBrowse-v5.3.0-Windows-x64-Setup.exe",
+  "installerSha256": "1cc4431c1ce835d289d53047e7269cfb30e0351c45651b467cd267fb64f34673",
+  "installerSizeBytes": 11101487
 }

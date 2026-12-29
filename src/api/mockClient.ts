@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '5.2.0',
+  version: '5.3.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -285,7 +285,7 @@ const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v5.2.0 预览模式已就绪',
+      message: 'lulu浏览器 v5.3.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],
@@ -741,7 +741,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '5.2.0',
+        currentVersion: '5.3.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

@@ -197,6 +197,7 @@ impl AppState {
             storage: Resource::new(storage),
             library: Staged::new(library),
             sessions: Mutex::new(BTreeMap::new()),
+            browser_bindings: Mutex::default(),
             cache_gate: Default::default(),
             opening_profiles: Mutex::new(HashSet::new()),
             activities: Mutex::new(boot_activities),

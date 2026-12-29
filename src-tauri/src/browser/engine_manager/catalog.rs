@@ -77,6 +77,8 @@ fn read_windows_system_proxy() -> Option<String> {
     let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
     let mut enabled: u32 = 0;
     let mut enabled_len: u32 = size_of::<u32>() as u32;
+    // SAFETY: RegGetValueW is restricted to a DWORD and receives an aligned
+    // u32 together with its size in bytes and two terminated wide strings.
     let rc = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -93,6 +95,8 @@ fn read_windows_system_proxy() -> Option<String> {
     }
     let mut buf = [0u16; 512];
     let mut buf_bytes: u32 = (buf.len() * 2) as u32;
+    // SAFETY: The buffer remains live, the input size is in bytes and the
+    // returned UTF-16 length is checked before slicing off the terminator.
     let rc2 = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -104,10 +108,10 @@ fn read_windows_system_proxy() -> Option<String> {
             Some(&mut buf_bytes),
         )
     };
-    if rc2.is_err() || buf_bytes < 2 {
+    if rc2.is_err() || buf_bytes < 2 || !buf_bytes.is_multiple_of(2) {
         return None;
     }
-    let slice = &buf[..(buf_bytes as usize / 2).saturating_sub(1)];
+    let slice = buf.get(..buf_bytes as usize / 2 - 1)?;
     let raw = String::from_utf16_lossy(slice).trim().to_owned();
     if raw.is_empty() {
         return None;

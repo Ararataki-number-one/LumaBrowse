@@ -193,6 +193,8 @@ impl Default for FingerprintConfig {
     }
 }
 
+// SAFETY: ICU uses UTF-16 for time zones and NUL-terminated bytes for language
+// tags. The calls supply i32 capacities and status, and an i8 UBool for zones.
 #[link(name = "icu", kind = "raw-dylib")]
 unsafe extern "C" {
     fn ucal_getCanonicalTimeZoneID(

@@ -394,17 +394,25 @@ impl AppState {
 
         let (child, control) = engines::spawn_engine(&profile, &spec)?;
         let pid = child.id();
+        let alive = Arc::new(AtomicBool::new(true));
+        let browser = win32_layout::BoundBrowser::bind(&child, &alive)?;
         // Only apply Windows 11 EcoQoS throttling in `ultra` Headless mode; keep P-cores
         // unlocked in `eco` / `balanced` so pages and AI actions stay maximally snappy.
         if launch_mode == LaunchMode::Headless && performance_mode == "ultra" {
+            let bound = Arc::downgrade(&browser);
+            let active = alive.clone();
             let _ = thread::Builder::new()
                 .name(format!("eco-qos-{profile_id}"))
                 .spawn(move || {
                     thread::sleep(Duration::from_millis(900));
-                    let _ = memory::set_process_tree_eco_qos(pid, true);
+                    if let Some(process) = bound.upgrade()
+                        && active.load(Ordering::Acquire)
+                        && process.running()
+                    {
+                        let _ = memory::set_process_tree_eco_qos(pid, true);
+                    }
                 });
         }
-        let alive = Arc::new(AtomicBool::new(true));
         let initial_launch_ms = if cdp_port.is_none() {
             launch_started.elapsed().as_millis().max(1) as u64
         } else {
@@ -450,6 +458,10 @@ impl AppState {
             {
                 let mut sessions = self.sessions.lock().or_recover();
                 self.ai_activity.start_profile(profile_id);
+                self.browser_bindings
+                    .lock()
+                    .or_recover()
+                    .insert(profile_id, browser);
                 sessions.insert(profile_id, session.clone());
             }
             self.sync.events.publish(

@@ -223,6 +223,7 @@ impl AppState {
                         .is_some_and(|s| Arc::ptr_eq(s, &session))
                     {
                         sessions.remove(&session.profile_id);
+                        drop(state.take_browser_binding(&session));
                         state.ai_activity.remove_profile(session.profile_id);
                         state.screencasts.stop(session.profile_id);
                         true

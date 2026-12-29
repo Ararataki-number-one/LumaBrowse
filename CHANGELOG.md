@@ -2,6 +2,11 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.3.0](docs/releases/v5.3.0.md)
+
+- Split 11 large Rust files by responsibility and added build checks for dependencies, file sizes and safety notes.
+- Bound browser shutdown to the spawned process handle and verified the local debugging port and page identity.
+
 ## [v5.2.0](docs/releases/v5.2.0.md)
 
 - Reduced process sampling overhead and added authenticated per-process memory reports.

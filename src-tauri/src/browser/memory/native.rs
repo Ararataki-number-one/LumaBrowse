@@ -8,8 +8,11 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::core::{s, w};
 use zeroize::Zeroizing;
 
+// SAFETY: NTSTATUS is i32, lengths are ULONG and buffers are caller-owned.
 type QuerySystem = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
+// SAFETY: Only the matching ntdll process-query export receives a live query handle.
 type QueryProcess = unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
+// SAFETY: This FARPROC type is only used for conversion, never for invocation.
 type Export = unsafe extern "system" fn() -> isize;
 const LENGTH_MISMATCH: i32 = 0xc0000004u32 as i32;
 const BUFFER_TOO_SMALL: i32 = 0xc0000023u32 as i32;

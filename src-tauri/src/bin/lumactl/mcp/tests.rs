@@ -1,0 +1,40 @@
+//! Offline tool discovery and snapshot access.
+
+use super::handle_rpc;
+use serde_json::json;
+use std::fs;
+
+#[test]
+fn mcp_initialize_and_offline_tools() {
+    let dir = std::env::temp_dir().join(format!("luma-v2-ctl-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("public_snapshot.json"),
+        json!({
+            "version": "2.0.0",
+            "apiEnabled": true,
+            "windows": [{"id": 1, "name": "主店", "runtime": "chromium"}],
+            "projects": [{"name": "", "label": "默认项目", "count": 1}],
+            "projectLayouts": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let init = handle_rpc(&dir, json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "lumabrowse");
+    let list = handle_rpc(&dir, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+    let got = handle_rpc(
+        &dir,
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_profile","arguments":{"id":1}}}),
+    )
+    .unwrap();
+    assert_eq!(got["result"]["isError"], false);
+    assert!(
+        got["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("主店")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

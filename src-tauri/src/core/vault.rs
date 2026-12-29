@@ -40,6 +40,8 @@ struct Blob {
     data: *mut u8,
 }
 
+// SAFETY: The declarations use the Windows ABI and repr(C) DATA_BLOB layout.
+// All output buffers belong to the caller and must be released by LocalFree.
 #[link(name = "crypt32")]
 unsafe extern "system" {
     fn CryptProtectData(
@@ -62,6 +64,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+// SAFETY: LocalFree is called once on the allocation returned by successful DPAPI operations.
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LocalFree(memory: *mut c_void) -> *mut c_void;

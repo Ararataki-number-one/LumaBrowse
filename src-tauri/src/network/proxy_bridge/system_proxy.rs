@@ -233,6 +233,8 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
     let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
     let mut enabled: u32 = 0;
     let mut enabled_len: u32 = size_of::<u32>() as u32;
+    // SAFETY: Both key strings are NUL-terminated. The return buffer is an
+    // aligned live DWORD of exactly enabled_len bytes, limited to REG_DWORD.
     let rc = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -250,6 +252,8 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
 
     let mut srv_buf = [0u16; 1024];
     let mut srv_bytes: u32 = (srv_buf.len() * 2) as u32;
+    // SAFETY: srv_bytes is the writable byte capacity of the live UTF-16 array.
+    // The API takes the buffers only for the duration of this call.
     let rc_srv = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -261,16 +265,18 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
             Some(&mut srv_bytes),
         )
     };
-    if rc_srv.is_err() || srv_bytes < 2 {
+    if rc_srv.is_err() || srv_bytes < 2 || !srv_bytes.is_multiple_of(2) {
         return None;
     }
-    let srv_slice = &srv_buf[..(srv_bytes as usize / 2).saturating_sub(1)];
+    let srv_slice = srv_buf.get(..srv_bytes as usize / 2 - 1)?;
     let server_raw = String::from_utf16_lossy(srv_slice);
 
     let mut ovr_buf = [0u16; 2048];
     let mut ovr_bytes: u32 = (ovr_buf.len() * 2) as u32;
-    let override_raw = unsafe {
-        let rc_ovr = RegGetValueW(
+    // SAFETY: NUL-terminated value name and bounded UTF-16 destination are
+    // valid until the synchronous registry read returns.
+    let rc_ovr = unsafe {
+        RegGetValueW(
             HKEY_CURRENT_USER,
             subkey,
             w!("ProxyOverride"),
@@ -278,13 +284,13 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
             None,
             Some(ovr_buf.as_mut_ptr().cast()),
             Some(&mut ovr_bytes),
-        );
-        if rc_ovr.is_ok() && ovr_bytes >= 2 {
-            let ovr_slice = &ovr_buf[..(ovr_bytes as usize / 2).saturating_sub(1)];
-            String::from_utf16_lossy(ovr_slice)
-        } else {
-            String::new()
-        }
+        )
+    };
+    let override_raw = if rc_ovr.is_ok() && ovr_bytes >= 2 && ovr_bytes.is_multiple_of(2) {
+        let ovr_slice = ovr_buf.get(..ovr_bytes as usize / 2 - 1)?;
+        String::from_utf16_lossy(ovr_slice)
+    } else {
+        String::new()
     };
 
     parse_system_proxy_server(&server_raw, &override_raw)
