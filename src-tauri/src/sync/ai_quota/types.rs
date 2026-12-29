@@ -61,6 +61,10 @@ impl Default for Pool {
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct AiAccountEntry {
+    #[serde(default)]
+    pub(super) avg_latency_ms: u32,
+    #[serde(default)]
+    pub(super) consecutive_errors: u32,
     #[serde(skip)]
     pub(super) generation: u64,
     #[serde(default)]

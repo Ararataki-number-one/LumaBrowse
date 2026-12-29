@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '4.5.0',
+  version: '4.6.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -283,7 +283,7 @@ const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v4.5.0 预览模式已就绪',
+      message: 'lulu浏览器 v4.6.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],
@@ -656,6 +656,13 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'parse_cloud_links':
       return [] as T;
     case 'ai_quota_command':
+      if ((args?.input as { action?: string })?.action === 'self_test') {
+        return {
+          ok: false, gatewayRunning: false, gatewayPort: 17892, strategy: 'priority',
+          readyCount: 0, cooldownCount: 0, errorCount: 0, exhaustedCount: 0,
+          selected: { openai: null, anthropic: null }, accounts: [],
+        } as T;
+      }
       return {accounts:[],strategy:'priority',gatewayRunning:false,gatewayPort:17892,activeAccountId:'',recentSwitches:[]} as T;
     case 'sync_get_companion_status':
       return { apollo:{ installed:false, running:false, serviceName:'Apollo', hostAddresses:[], httpsPort:47984 }, scrcpy:{installed:false,adbInstalled:false},recentRemoteControls:[] } as T;
@@ -726,7 +733,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '4.5.0',
+        currentVersion: '4.6.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

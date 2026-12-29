@@ -39,6 +39,20 @@ impl RequestMeter {
     pub(super) fn elapsed_ms(&self) -> u64 {
         self.start.elapsed().as_millis().clamp(1, u32::MAX as u128) as u64
     }
+    pub(super) fn headers_received(&mut self) {
+        use crate::core::RecoverLock;
+        let ms = self.elapsed_ms();
+        self.header_ms = Some(ms);
+        self.phase = Phase::HeadersReceived;
+        // Record headers immediately, even for streams that stay open for minutes.
+        let mut pool = self.state.sync.ai.pool.lock().or_recover();
+        if let Some(a) = pool.accounts.iter_mut().find(|a| a.id == self.account) {
+            a.avg_latency_ms = match a.avg_latency_ms {
+                0 => ms as u32,
+                old => ((3 * u64::from(old) + ms + 2) / 4) as u32,
+            };
+        }
+    }
     pub(super) fn finish(&mut self, complete: bool) {
         if matches!(self.phase, Phase::Completed | Phase::Interrupted) {
             return;
@@ -96,9 +110,7 @@ impl Usage {
         if m.failover {
             self.failovers = self.failovers.saturating_add(1);
         }
-        self.latency_sum = self
-            .latency_sum
-            .saturating_add(m.header_ms.unwrap_or_else(|| m.elapsed_ms()));
+        self.latency_sum = self.latency_sum.saturating_add(m.header_ms.unwrap_or(0));
         self.tokens = self.tokens.saturating_add(m.usage.tokens());
         if m.phase == Phase::Completed {
             self.completed = self.completed.saturating_add(1)

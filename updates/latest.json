@@ -1,12 +1,12 @@
 {
-  "version": "4.5.0",
-  "tag": "v4.5.0",
-  "publishedAt": "2026-12-29T07:30:18Z",
-  "notes": "# lulu浏览器 v4.5.0 · 地区设置与隐私体检\n## 使用变化\n- 窗口详情的「按代理校准地理」优先使用 15 分钟内该线路的成功测速结果。没有可用缓存时，点击按钮会通过绑定的代理探测出口。未绑定代理的窗口不会直连查询。\n- 校准会同步时区和语言。出口同时返回有效经纬度时，使用探测值，不添加随机偏移。已阻止定位或受限的窗口保留原有定位设置。WebRTC 直连会调整为仅中继，已经禁用的仍保持禁用。\n- 配置变动前自动保存快照，可在「时间机器快照」回滚。重复校准不产生重复快照，同一秒保存的快照也能分别恢复。运行中的窗口下次启动时应用新设置。\n- 修复系统 Chromium 未加载 WebRTC 与 Canvas 隐私保护脚本的问题。两项保护与 Servo 共用实现。\n- 实机体检新增区域、UA 客户端提示、屏幕可用范围、WebGL、嵌入页面和 Worker 环境检查。总分仍为 100 分。页面安全策略阻止检查时，报告会标明哪些项目未验证。\n## 本地自动化\n`POST /api/v1/profiles/:id/align-geo`、`lumactl align-geo <id>` 和 MCP 工具 `align_profile_geo` 默认只使用缓存。允许联网时传入 `{\"probeIfMissing\":true}`，命令行使用 `--probe-if-missing`。响应包含数据来源、实际变更字段及快照编号。人工接管期间，外部写入返回 HTTP 423。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.5.0/LumaBrowse-v4.5.0-Windows-x64.zip",
-  "sha256": "1761b82ec58666b23c54f36548dab2d0d63a0170bccfb866a63aaf4a16063638",
-  "sizeBytes": 13281246,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.5.0/LumaBrowse-v4.5.0-Windows-x64-Setup.exe",
-  "installerSha256": "096fa9436da6d89c2803f4aacb11030ea400c7f2e3eb2cabecc049898c5ea354",
-  "installerSizeBytes": 11006618
+  "version": "4.6.0",
+  "tag": "v4.6.0",
+  "publishedAt": "2026-12-29T09:09:15Z",
+  "notes": "# lulu浏览器 v4.6.0 · AI 额度雷达与自动切换网关 3.0\n## 故障切换与恢复\n- 连接中断、超时、普通响应读取失败，或收到 500、502、503、504、529 和上游过载错误时，网关会在返回内容前尝试下一个可用账号。流式响应开始后不会重放请求。\n- 短时故障按 15、30、60、120 秒退避，最长 120 秒。服务商指定的重试时间优先。冷却结束后先放行一次请求，成功后清零连续故障次数。429 继续遵守服务商的重置时间。\n- 401 和明确表示凭据撤销、停用或权限不足的 403 会暂停该账号。组织、项目或工作区共用的限制会停止本次切换。\n- 同组账号优先。组内无可用账号时，会在其他已启用的账号中匹配协议和模型前缀。启用网关前，请确认这些上游均获准接收请求内容。\n## 健康分与本机自检\n- 「智能健康加权」按健康分从高到低选择账号，同分时先看优先级，再看首包延迟。健康分综合状态、余量、当日中断比例、连续故障和首包延迟。延迟采用响应头到达时间的指数移动平均。\n- 「网关自检」检查本机监听、可用与受限账号数量，并预览 OpenAI 兼容和 Anthropic 的下一候选账号。自检不调用模型，也不改变轮询顺序。\n- 开启本地控制 API 后，可通过 `GET /api/v1/ai-quota/health`、`lumactl ai-quota-health` 或 MCP 工具 `get_ai_quota_health` 读取同一份脱敏摘要。\n- 成功响应附带 `x-luma-account-id` 和 `x-luma-failover-count`。SSE 逐块转发，并指示反向代理关闭缓冲。\n- 「接入指南」新增 Claude Code 的 `settings.json` 片段。Codex 的显示名改为「lulu浏览器」，沿用 `luma_local`。含令牌的配置仅按需复制到本机敏感剪贴板，请勿分享。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.6.0/LumaBrowse-v4.6.0-Windows-x64.zip",
+  "sha256": "b8ffcacbc0554aa3143b6db19c223bbeb642c8685eebc76b617c8a4bda73f986",
+  "sizeBytes": 13297403,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.6.0/LumaBrowse-v4.6.0-Windows-x64-Setup.exe",
+  "installerSha256": "ec8d73b4089d66a07f7b2a3c027457a0c99ae526bb5e389c261f0492d0d99758",
+  "installerSizeBytes": 11020739
 }

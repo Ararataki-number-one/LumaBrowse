@@ -22,6 +22,7 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
     let action = input["action"].as_str().unwrap_or_default();
     let id = input["accountId"].as_str().unwrap_or_default();
     match action {
+        "self_test" if local => return Ok(radar.health()),
         "status" => {
             if input["refresh"] == true {
                 refresh(&state, "").await?
@@ -126,7 +127,10 @@ pub async fn command(state: Arc<AppState>, input: Value, local: bool) -> Result<
         })?,
         "set_strategy" => radar.change(&state, "quota_updated", |p| {
             let st = input["strategy"].as_str().unwrap_or_default();
-            if !matches!(st, "priority" | "round_robin" | "highest_quota") {
+            if !matches!(
+                st,
+                "priority" | "round_robin" | "highest_quota" | "health_weighted"
+            ) {
                 return Err(INVALID);
             }
             p.strategy = st.into();

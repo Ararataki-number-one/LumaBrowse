@@ -39,7 +39,10 @@ pub(super) fn denied(status: u16) -> Out {
         json!({"error":{"message":"Gateway request unavailable","status":status}}).to_string(),
     )
 }
-pub(super) fn authorize(radar: &Radar, req: &Request<Incoming>) -> std::result::Result<(), u16> {
+pub(super) fn authorize(
+    radar: &Radar,
+    req: &Request<Incoming>,
+) -> std::result::Result<Zeroizing<String>, u16> {
     let method = req.method();
     let path = req.uri().path();
     if req.uri().authority().is_some()
@@ -75,8 +78,8 @@ pub(super) fn authorize(radar: &Radar, req: &Request<Incoming>) -> std::result::
         }) {
             return Err(403);
         }
+        Ok(Zeroizing::new(p.token.clone()))
     }
-    Ok(())
 }
 #[derive(Deserialize)]
 pub(super) struct ModelOnly<'a> {

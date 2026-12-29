@@ -10,8 +10,9 @@ import { chromium } from 'playwright';
 
 const root = path.resolve(import.meta.dirname, '..');
 const artifacts = fs.realpathSync(path.join(root, 'artifacts'));
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const original = fs.realpathSync(process.argv[2] || path.join(artifacts,
-  'release-v4.5.0/LumaBrowse-v4.5.0-Windows-x64/LumaBrowse.exe'));
+  `release-v${version}/LumaBrowse-v${version}-Windows-x64/LumaBrowse.exe`));
 assert.equal(path.basename(original).toLowerCase(), 'lumabrowse.exe');
 const release = path.join(root, 'src-tauri/target/release');
 const build = path.join(release, 'build/lumabrowse');
@@ -136,7 +137,7 @@ try {
   };
   const api = (id, op, ...args) => request('profiles/' + id + '/' + op, ...args);
   const get = async (id) => (await invoke(page, 'list_profiles')).find((p) => p.id === id);
-  assert.equal((await request('health')).version, '4.5.0');
+  assert.equal((await request('health')).version, version);
   const geo = boot.profiles[0].id;
   const before = await get(geo);
   assert(mcp().some((t) => t.name === 'align_profile_geo' && !t.annotations.readOnlyHint));

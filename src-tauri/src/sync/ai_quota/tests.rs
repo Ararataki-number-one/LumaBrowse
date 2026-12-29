@@ -15,6 +15,7 @@ use super::selector::choices;
 use super::test_support::record_attempt;
 use super::test_support::record_tokens;
 use super::test_support::seed_for_tests;
+use super::test_support::{GatewayTest, KEYS, TOKEN, json_reply};
 use super::types::AiAccountEntry;
 use super::types::Pool;
 use super::types::Radar;
@@ -65,6 +66,8 @@ fn metrics_batch_threshold_timer_and_shutdown() -> crate::sync::node::SyncResult
 }
 fn fixture() -> AiAccountEntry {
     AiAccountEntry {
+        avg_latency_ms: 0,
+        consecutive_errors: 0,
         model_filter: String::new(),
         usage: Usage::default(),
         retry_until: 0,
@@ -465,7 +468,12 @@ fn model_prefix_before_strategy_and_provider_retry() {
     next.model_filter = "deepseek-".into();
     let mut p = Pool::default();
     p.accounts = vec![first, next];
-    for strategy in ["priority", "round_robin", "highest_quota"] {
+    for strategy in [
+        "priority",
+        "round_robin",
+        "highest_quota",
+        "health_weighted",
+    ] {
         p.strategy = strategy.into();
         let list = choices(&mut p, "/v1/chat/completions", Some("deepseek-chat"));
         assert_eq!(list.len(), 1);
@@ -481,7 +489,9 @@ fn local_guide_only_escapes_shell_and_keeps_token_out_of_toml() {
     let secret = "fixture'only;$(literal)";
     let conf = guide("codex", 17892, secret).unwrap();
     assert!(
-        conf.contains("wire_api = \"responses\"")
+        conf.contains("name = \"lulu浏览器\"")
+            && conf.contains("model_provider = \"luma_local\"")
+            && conf.contains("wire_api = \"responses\"")
             && conf.contains("env_key = \"OPENAI_API_KEY\"")
             && !conf.contains(secret)
     );
@@ -496,6 +506,15 @@ fn local_guide_only_escapes_shell_and_keeps_token_out_of_toml() {
             .contains("http://127.0.0.1:17892/v1/models")
     );
     assert!(!guide("anthropic", 17892, secret).unwrap().contains("/v1"));
+    let token = r#"literal'and"quoted\token"#;
+    let settings: Value =
+        serde_json::from_str(&guide("claude_code", 19532, token).unwrap()).unwrap();
+    assert_eq!(
+        settings["env"]["ANTHROPIC_BASE_URL"],
+        "http://127.0.0.1:19532"
+    );
+    assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], token);
+    assert!(guide("claude_code", 17892, "").is_err());
 }
 #[tokio::test]
 async fn pool_dpapi_usage_and_clear_cooldown_are_persistent() -> crate::sync::node::SyncResult<()> {
@@ -527,4 +546,319 @@ async fn pool_dpapi_usage_and_clear_cooldown_are_persistent() -> crate::sync::no
     drop(state);
     let _ = std::fs::remove_dir_all(root);
     Ok(())
+}
+
+#[test]
+fn transient_backoff_caps_and_honors_provider_deadlines() {
+    let mut a = fixture();
+    for (i, (status, delay)) in [(500, 15), (502, 30), (503, 60), (504, 120), (529, 120)]
+        .into_iter()
+        .enumerate()
+    {
+        let reason = failure(&mut a, status, &Default::default(), &Value::Null);
+        assert_eq!(reason, Some("上游过载/5xx 自动切换"));
+        assert_eq!(a.cooldown - a.checked, delay * 1000);
+        assert_eq!(a.consecutive_errors, i as u32 + 1);
+        assert!(a.recovery && !a.ready() && !a.revive());
+        a.cooldown = now_ms() - 1;
+        assert!(a.revive() && a.ready() && a.recovery);
+    }
+    for kind in ["overloaded_error", "server_error"] {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("retry-after", "241".parse().unwrap());
+        let before = now_ms();
+        let body = json!({"error":{"code":"other","type":kind}});
+        assert!(failure(&mut a, 200, &h, &body).is_some());
+        assert!(a.cooldown >= before + 241_000);
+        assert_eq!(a.cooldown, a.retry_until);
+        assert!((240..=241).contains(&a.next_reset_secs()));
+        clear_cooldown(&mut a).unwrap();
+        assert!(!a.ready());
+    }
+}
+
+#[test]
+fn weighted_health_priority_latency_and_group_fallback() {
+    let mut a = fixture();
+    a.remaining = Some(100.);
+    a.avg_latency_ms = 400;
+    let mut b = a.clone();
+    b.id = "two".into();
+    b.priority = 2;
+    b.avg_latency_ms = 40;
+    let mut backup = b.clone();
+    backup.group = "backup".into();
+    backup.priority = 1;
+    backup.id = "backup".into();
+    backup.model_filter = "gpt-".into();
+    let mut p = Pool::default();
+    p.active = a.id.clone();
+    p.strategy = "health_weighted".into();
+    p.accounts = vec![a, b, backup];
+    let pick = |p: &mut Pool| choices(p, "/v1/responses", Some("gpt-test"))[0].id.clone();
+    assert_eq!(pick(&mut p), "one");
+    assert_eq!(p.accounts[0].health_score(), 100);
+    p.accounts[1].priority = 1;
+    assert_eq!(pick(&mut p), "two");
+    p.accounts[1].avg_latency_ms = 2001;
+    assert_eq!(pick(&mut p), "one");
+    p.accounts[1].avg_latency_ms = 40;
+    p.accounts[1].consecutive_errors = 2;
+    assert_eq!(pick(&mut p), "one");
+    p.accounts[1].consecutive_errors = 0;
+    p.accounts[1].usage.interrupted = 1;
+    assert_eq!(pick(&mut p), "one");
+    p.accounts[0].status = "low".into();
+    p.accounts[0].remaining = Some(1.);
+    assert_eq!(pick(&mut p), "two");
+    p.accounts[0].status = "exhausted".into();
+    p.accounts[1].cool(now_ms() + 5000);
+    assert_eq!(p.accounts[0].health_score(), 0);
+    assert_eq!(pick(&mut p), "backup");
+    assert!(choices(&mut p, "/v1/responses", Some("other")).is_empty());
+    assert!(choices(&mut p, "/v1/messages", None).is_empty());
+    p.accounts[2].enabled = false;
+    assert!(choices(&mut p, "/v1/responses", None).is_empty());
+}
+
+#[test]
+fn forbidden_is_account_specific_and_survives_late_failures() {
+    for body in [
+        json!({"error":{"code":"api_key_revoked"}}),
+        json!({"error":{"type":"permission_error"}}),
+        json!({"error":{"message":"Account suspended"}}),
+        json!("Permission denied"),
+    ] {
+        let mut a = fixture();
+        assert_eq!(
+            failure(&mut a, 403, &Default::default(), &body),
+            Some("HTTP 403 权限/凭据受限")
+        );
+        let mut stale = fixture();
+        stale.transient(super::cooldown::NETWORK_SWITCH, None);
+        AccountOutcome {
+            observed: &stale,
+            probe: false,
+        }
+        .merge(&mut a);
+        assert_eq!(a.status, "error");
+        assert!(!a.ready());
+        assert_eq!(a.health_score(), 0);
+    }
+    for body in [
+        json!({"error":{"code":"permission_denied","scope":"organization"}}),
+        json!({"error":{"code":"unsupported_region"}}),
+    ] {
+        assert!(failure(&mut fixture(), 403, &Default::default(), &body).is_none());
+    }
+}
+
+#[test]
+fn response_guard_blocks_credentials_across_every_transport_split() {
+    use super::response::ResponseGuard;
+    use hyper::body::Bytes;
+    use zeroize::Zeroizing;
+    let guard = || {
+        ResponseGuard::new(
+            "fixture-key-123".into(),
+            Zeroizing::new("gateway-test-token".into()),
+        )
+    };
+    for secret in ["fixture-key-123", "gateway-test-token"] {
+        for i in 1..secret.len() {
+            let mut g = guard();
+            let first = g
+                .filter(Bytes::from(format!("data: {}", &secret[..i])))
+                .unwrap();
+            assert_eq!(first.as_ref(), b"data: ");
+            assert!(
+                g.filter(Bytes::from(format!("{}\n\n", &secret[i..])))
+                    .is_err()
+            );
+        }
+    }
+    let mut g = guard();
+    let data = b"data: fixture-key-124\n\n";
+    let mut output = Vec::new();
+    for byte in data {
+        output.extend_from_slice(&g.filter(Bytes::copy_from_slice(&[*byte])).unwrap());
+    }
+    assert_eq!(output, data);
+}
+
+#[tokio::test]
+async fn gateway_overload_failover_half_open_and_reset() {
+    let g = GatewayTest::start().await;
+    let radar = &g.state.sync.ai;
+    for (i, status) in [529, 503, 502, 500, 504].into_iter().enumerate() {
+        g.failover(json_reply(status, "{}")).await;
+        {
+            let pool = radar.pool.lock().unwrap();
+            let a = &pool.accounts[0];
+            assert_eq!(a.consecutive_errors, i as u32 + 1);
+            assert_eq!(a.cooldown - a.checked, 15_000 << i.min(3));
+            assert!(a.recovery);
+            assert_eq!(pool.recent[0]["reason"], "上游过载/5xx 自动切换");
+        }
+        g.expire_first();
+    }
+    let lease = radar.claim(&g.ids[0]).unwrap();
+    let (busy, ()) = tokio::join!(g.get(), g.respond(1, json_reply(200, "{}")));
+    assert_eq!(busy.headers()["x-luma-account-id"], g.ids[1]);
+    assert_eq!(busy.headers()["x-luma-failover-count"], "0");
+    drop(lease);
+    radar.pool.lock().unwrap().active = g.ids[0].clone();
+    let (success, ()) = tokio::join!(g.get(), g.respond(0, json_reply(200, "{}")));
+    assert_eq!(success.headers()["x-luma-account-id"], g.ids[0]);
+    {
+        let p = radar.pool.lock().unwrap();
+        let a = &p.accounts[0];
+        assert!(a.ready() && !a.recovery);
+        assert_eq!(a.consecutive_errors, 0);
+        assert_eq!((p.usage.requests, p.usage.failovers), (7, 5));
+        assert_eq!((a.usage.completed, a.usage.interrupted), (1, 5));
+    }
+    g.close().await;
+}
+
+#[tokio::test]
+async fn gateway_socket_close_and_truncated_body_use_backup_group() {
+    let g = GatewayTest::start().await;
+    g.state.sync.ai.pool.lock().unwrap().accounts[1].group = "spare".into();
+    let partial = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{}";
+    for (reply, delay) in [(String::new(), 15_000), (partial.into(), 30_000)] {
+        g.failover(reply).await;
+        let view = g.state.sync.ai.view(&g.state, true);
+        let first = &view["accounts"][0];
+        assert_eq!(first["lastError"], "网络超时/连接中断自动切换");
+        assert_eq!(
+            first["cooldownUntilMs"].as_i64().unwrap() - first["lastCheckedMs"].as_i64().unwrap(),
+            delay
+        );
+        assert_eq!(first["avgLatencyMs"] == 0, delay == 15_000);
+        g.expire_first();
+    }
+    g.close().await;
+}
+
+#[tokio::test]
+async fn gateway_auth_failures_switch_but_shared_limits_stop() {
+    let g = GatewayTest::start().await;
+    let radar = &g.state.sync.ai;
+    for (code, body) in [
+        (401, "{}"),
+        (403, r#"{"error":{"code":"permission_denied"}}"#),
+    ] {
+        g.failover(json_reply(code, body)).await;
+        let mut p = radar.pool.lock().unwrap();
+        assert_eq!(p.accounts[0].status, "error");
+        assert!(p.accounts[0].error.starts_with(&format!("HTTP {code}")));
+        clear_cooldown(&mut p.accounts[0]).unwrap();
+        p.active = g.ids[0].clone();
+    }
+    for (code, body) in [
+        (
+            403,
+            r#"{"error":{"code":"permission_denied","scope":"organization"}}"#,
+        ),
+        (429, r#"{"error":{"scope":"workspace"}}"#),
+    ] {
+        let (r, ()) = tokio::join!(g.get(), g.respond(0, json_reply(code, body)));
+        assert_eq!(r.status().as_u16(), code);
+        assert!(!r.headers().contains_key("x-luma-account-id"));
+        assert_eq!(radar.pool.lock().unwrap().usage.failovers, 2);
+    }
+    g.close().await;
+}
+
+#[tokio::test]
+async fn gateway_stream_forwards_before_eof_and_measures_headers() {
+    use tokio::io::AsyncWriteExt;
+    let g = GatewayTest::start().await;
+    let radar = &g.state.sync.ai;
+    let (ack, wait) = tokio::sync::oneshot::channel();
+    let first = "data: {\"usage\":{\"input_tokens\":9}}\n\n";
+    let second = "data: {\"usage\":{\"output_tokens\":4}}\n\ndata: [DONE]\n\n";
+    let up = async {
+        let mut socket = g.accept(1).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\nX-Debug: {}\r\n\r\n{first}",
+            KEYS[1]
+        );
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        // Sending the second event depends on actual receipt of the first.
+        wait.await.unwrap();
+        socket.write_all(second.as_bytes()).await.unwrap();
+    };
+    let downstream = async {
+        let mut r = g.get().await;
+        let h = r.headers();
+        assert_eq!(r.status(), 200);
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(h["x-accel-buffering"], "no");
+        assert_eq!(h["x-luma-failover-count"], "1");
+        assert_eq!(h["x-luma-account-id"], g.ids[1]);
+        assert!(!h.contains_key("x-debug"));
+        let mut received = Vec::new();
+        while received.len() < first.len() {
+            received.extend_from_slice(&r.chunk().await.unwrap().unwrap());
+        }
+        assert_eq!(received, first.as_bytes());
+        let ttft = radar.pool.lock().unwrap().accounts[1].avg_latency_ms;
+        assert!(ttft >= 25);
+        ack.send(()).unwrap();
+        assert_eq!(r.text().await.unwrap(), second);
+        ttft
+    };
+    let (ttft, (), ()) = tokio::join!(
+        downstream,
+        g.respond(
+            0,
+            json_reply(200, r#"{"error":{"type":"overloaded_error"}}"#)
+        ),
+        up
+    );
+    {
+        let p = radar.pool.lock().unwrap();
+        let b = &p.accounts[1];
+        assert_eq!(b.usage.latency_sum, u64::from(ttft));
+        assert_eq!(
+            (b.usage.tokens, p.usage.tokens, b.usage.completed),
+            (13, 13, 1)
+        );
+    }
+    let health = radar.health();
+    assert_eq!(health["accounts"][1]["avgLatencyMs"], ttft);
+    assert_eq!(health["cooldownCount"], 1);
+    assert_eq!(health["selected"]["openai"], g.ids[1]);
+    for s in [KEYS[0], KEYS[1], TOKEN] {
+        assert!(!health.to_string().contains(s));
+        assert!(!radar.view(&g.state, true).to_string().contains(s));
+    }
+    g.close().await;
+}
+
+#[tokio::test]
+async fn self_test_is_read_only_and_echoed_json_is_denied() {
+    let g = GatewayTest::start().await;
+    let radar = &g.state.sync.ai;
+    radar.pool.lock().unwrap().strategy = "round_robin".into();
+    for (i, secret) in [KEYS[0], TOKEN].into_iter().enumerate() {
+        let h = super::command(g.state.clone(), json!({"action":"self_test"}), true)
+            .await
+            .unwrap();
+        assert_eq!(h["ok"], true);
+        assert_eq!(h["readyCount"], 2);
+        assert_eq!(h["selected"]["openai"], g.ids[i]);
+        assert!(h["selected"]["anthropic"].is_null());
+        assert_eq!(radar.pool.lock().unwrap().cursor, i);
+        let body = json!({"echo":secret}).to_string();
+        let (r, ()) = tokio::join!(g.get(), g.respond(i, json_reply(200, &body)));
+        assert_eq!(r.status(), 502);
+        assert!(!r.text().await.unwrap().contains(secret));
+    }
+    radar.stop();
+    assert_eq!(radar.health()["gatewayRunning"], false);
+    g.close().await;
 }

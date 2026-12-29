@@ -187,6 +187,20 @@ export function AiQuotaPage() {
   const web = mode === 'browser_profile';
   const url = 'http://127.0.0.1:' + (v?.gatewayPort ?? 17892);
   const form = useRef<HTMLFormElement>(null);
+  async function selfTest() {
+    try {
+      const health = await api.quotaHealth();
+      const name = (id: string | null) => list.find((a) => a.id === id)?.name ?? '无';
+      const showResult = health.ok ? toast.success : toast.warning;
+      showResult(
+        health.ok ? '网关自检通过' : health.gatewayRunning ? '暂无可用 API 账号' : '网关未运行',
+        `可用 ${health.readyCount} · 冷却 ${health.cooldownCount} · 异常 ${health.errorCount} · 用尽 ${health.exhaustedCount}。OpenAI 兼容 · ${name(health.selected.openai)}，Anthropic · ${name(health.selected.anthropic)}`,
+        5500,
+      );
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data: Record<string, unknown> = Object.fromEntries(new FormData(e.currentTarget));
@@ -292,6 +306,9 @@ export function AiQuotaPage() {
                 onClick={() => void api.copyToClipboard(url).then(() => toast.success('地址已复制'))}
               >
                 <Copy size={13} />
+              </Button>
+              <Button size="xs" variant="soft" data-testid="ai-self-test" disabled={busy} onClick={() => void selfTest()}>
+                网关自检
               </Button>
               <Guide port={v.gatewayPort} running={running} />
             </div>
@@ -514,7 +531,7 @@ export function AiQuotaPage() {
                 <p>
                   {web
                     ? '使用本机已创建的环境。计时器只记录手动标记，不读取第三方登录信息。'
-                    : '同组同协议的账号可用于故障转移。仅添加有权独立使用的凭据。余额与速率取自服务商公开接口，未返回时只显示可用性。'}
+                    : '同组优先。组内无可用账号时，网关会尝试其他组中协议和模型匹配的已启用账号。仅添加有权独立使用的凭据。'}
                 </p>
               </>
             ) : editing === 'gateway' ? (
@@ -547,7 +564,7 @@ export function AiQuotaPage() {
                 </div>
                 <label className={line}>
                   <input type="checkbox" required name="independent" />
-                  我确认同组上游独立授权且允许故障转移，允许将请求内容转发给这些上游，并遵守各服务商的共同限额。
+                  我确认启用的上游均独立授权，允许按协议和模型匹配转发请求，包括同组无可用账号时跨组切换，并遵守服务商的共同限额。
                 </label>
               </>
             ) : (
@@ -627,6 +644,7 @@ export function AiQuotaPage() {
                       {browser ? <Globe size={16} /> : <KeyRound size={16} />}
                       <h3 className="font-semibold text-sm text-ink break-all">{a.name}</h3>
                       <Badge>{platforms[a.provider]}</Badge>
+                      <Badge variant="outline">健康 {a.healthScore}</Badge>
                       {a.id === active?.id && <Badge variant="accent">主账号</Badge>}
                       <Badge
                         variant={a.enabled ? (blocked ? 'warning' : styles[a.status]) : 'default'}
@@ -657,7 +675,7 @@ export function AiQuotaPage() {
                         </button>
                         <span className="ml-auto">
                           {a.todayRequests ?? 0} 次 · {(a.todayTokens ?? 0).toLocaleString()} Token ·{' '}
-                          {a.avgLatencyMs ? a.avgLatencyMs + ' ms' : '暂无延迟'}
+                          {a.avgLatencyMs ? '首包 ' + a.avgLatencyMs + ' ms' : '暂无延迟'}
                         </span>
                       </div>
                     )}
@@ -737,6 +755,7 @@ export function AiQuotaPage() {
                 ['priority', '优先级顺延'],
                 ['round_robin', '轮询'],
                 ['highest_quota', '最高余量'],
+                ['health_weighted', '智能健康加权'],
               ].map(([strategy, title]) => (
                 <Button
                   key={strategy}
@@ -750,8 +769,7 @@ export function AiQuotaPage() {
               ))}
             </div>
             <p className="text-xs leading-relaxed">
-              自动路由仅使用同组、同协议的健康 API
-              账号。限流后按服务商的重试时间冷却，余额不足或鉴权失败时暂停使用。
+              同组优先，组内无可用账号时再跨组匹配协议和模型。健康分综合余量、请求成功率、连续故障和首包延迟。冷却到期后先放行一次请求。
             </p>
           </div>
           <div className={panel + ' space-y-2'}>

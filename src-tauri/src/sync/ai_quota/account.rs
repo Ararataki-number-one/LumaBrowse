@@ -9,6 +9,40 @@ use serde_json::Value;
 use serde_json::json;
 
 impl AiAccountEntry {
+    pub(super) fn latency_ms(&self) -> u32 {
+        if self.avg_latency_ms == 0 {
+            // Older pools have daily totals but no EMA yet.
+            self.usage.average()
+        } else {
+            self.avg_latency_ms
+        }
+    }
+    pub(super) fn health_score(&self) -> u8 {
+        if !self.enabled {
+            return 0;
+        }
+        let base: u8 = match self.status.as_str() {
+            "ready" | "low" if self.retry_until > now_ms() => 20,
+            "ready" => 100,
+            "low" => 75,
+            "cooldown" => 20,
+            _ => return 0,
+        };
+        let quota = ((100. - self.remaining.unwrap_or(100.).clamp(0., 100.)) / 10.).round() as u8;
+        // Interrupted attempts include failures that triggered a switch. Don't
+        // penalize the healthy account for successfully taking over a request.
+        let failed = self.usage.interrupted;
+        let attempts = self.usage.completed.saturating_add(failed).max(1);
+        let reliability = (u128::from(failed) * 30 / u128::from(attempts)) as u8;
+        let latency = self.latency_ms().saturating_sub(2000).div_ceil(250).min(20) as u8;
+        base.saturating_sub(
+            quota + reliability + latency + self.consecutive_errors.min(5) as u8 * 6,
+        )
+    }
+    pub(super) fn next_reset_secs(&self) -> i64 {
+        let deadline = self.reset.max(self.cooldown).max(self.retry_until);
+        deadline.saturating_sub(now_ms()).max(0).saturating_add(999) / 1000
+    }
     pub(super) fn ready(&self) -> bool {
         self.enabled
             && self.retry_until <= now_ms()
@@ -68,7 +102,10 @@ impl AiAccountEntry {
         v["modelFilter"] = json!(self.model_filter);
         v["todayRequests"] = json!(self.usage.requests);
         v["todayTokens"] = json!(self.usage.tokens);
-        v["avgLatencyMs"] = json!(self.usage.average());
+        v["avgLatencyMs"] = json!(self.latency_ms());
+        v["healthScore"] = json!(self.health_score());
+        v["consecutiveErrors"] = json!(self.consecutive_errors);
+        v["nextResetSecs"] = json!(self.next_reset_secs());
         if self.retry_until > now_ms() && self.status == "ready" {
             v["resetAtMs"] = json!(self.retry_until);
             v["lastError"] = json!("仍需等待服务商重置");
@@ -98,6 +135,9 @@ pub(super) fn safe_label(raw: &str) -> Result<String> {
 pub(super) fn base(provider: &str, custom: &str) -> Result<String> {
     let url = match provider {
         "openai" => "https://api.openai.com",
+        // A local Messages-compatible relay must be explicitly addressed by
+        // literal loopback IP. Never redirect the built-in provider to another host.
+        "anthropic" if custom.starts_with("http://127.0.0.1:") => custom,
         "anthropic" => "https://api.anthropic.com",
         "gemini" => "https://generativelanguage.googleapis.com",
         "openrouter" => "https://openrouter.ai",
@@ -162,6 +202,8 @@ pub(super) fn account_for(lib: &crate::core::model::Library, p: &Value) -> Resul
         return Err(INVALID);
     }
     Ok(AiAccountEntry {
+        avg_latency_ms: 0,
+        consecutive_errors: 0,
         model_filter: filter,
         usage: Usage::default(),
         retry_until: 0,

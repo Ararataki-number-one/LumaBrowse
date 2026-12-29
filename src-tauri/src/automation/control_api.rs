@@ -66,6 +66,7 @@ pub enum ApiAction {
     AiActivity {
         id: Option<u32>,
     },
+    AiQuotaHealth,
     PageSnapshot {
         id: u32,
         args: SnapshotArgs,
@@ -649,6 +650,7 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
         ("GET", "/api/v1/health") => Ok(Health),
         ("GET", "/api/v1/profiles") => Ok(ListProfiles),
         ("GET", "/api/v1/ai-activity") => Ok(AiActivity { id: None }),
+        ("GET", "/api/v1/ai-quota/health") => Ok(AiQuotaHealth),
         ("GET", "/api/v1/tabs") | ("GET", "/api/tabs") => Ok(ListRunningTabs),
         ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
             Ok(MemoryTelemetry)

@@ -1,3 +1,4 @@
+use super::cooldown::OVERLOADED;
 use super::types::AiAccountEntry;
 use crate::core::model::now_ms;
 use serde_json::Value;
@@ -101,6 +102,59 @@ pub(super) fn rate(a: &mut AiAccountEntry, h: &reqwest::header::HeaderMap) {
         }
     }
 }
+pub(super) fn shared_scope(h: &reqwest::header::HeaderMap, body: &Value) -> bool {
+    [
+        header(h, "x-ratelimit-scope"),
+        body["error"]["scope"].as_str(),
+        body["scope"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "global" | "shared" | "organization" | "org" | "project" | "workspace"
+        )
+    })
+}
+
+fn restricted(body: &Value) -> bool {
+    let error = &body["error"];
+    [
+        &error["code"],
+        &error["type"],
+        &error["message"],
+        error,
+        &body["code"],
+        &body["message"],
+        body,
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .any(|s| {
+        let text = s.to_ascii_lowercase().replace(['_', '-'], " ");
+        [
+            "revoked",
+            "suspend",
+            "permission",
+            "forbidden",
+            "access denied",
+            "invalid api key",
+            "deactivated",
+            "disabled",
+            "not authorized",
+            "unauthorized",
+            "insufficient scope",
+            "权限不足",
+            "无权限",
+            "已撤销",
+            "已停用",
+        ]
+        .iter()
+        .any(|pattern| text.contains(pattern))
+    })
+}
+
 pub(super) fn failure(
     a: &mut AiAccountEntry,
     status: u16,
@@ -136,6 +190,17 @@ pub(super) fn failure(
     } else if status == 401 {
         a.status = "error".into();
         "HTTP 401 鉴权失败"
+    } else if status == 403 && !shared_scope(h, body) && restricted(body) {
+        a.status = "error".into();
+        "HTTP 403 权限/凭据受限"
+    } else if matches!(status, 500 | 502 | 503 | 504 | 529)
+        || matches!(
+            body["error"]["type"].as_str(),
+            Some("overloaded_error" | "server_error")
+        )
+    {
+        a.transient(OVERLOADED, header(h, "retry-after").and_then(until));
+        return Some(OVERLOADED);
     } else {
         return None;
     };

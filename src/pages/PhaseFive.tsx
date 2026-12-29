@@ -168,6 +168,7 @@ export function Guide({ port, running }: { port: number; running: boolean }) {
   const examples = [
     ['openai', 'OpenAI · PowerShell', 'OPENAI_BASE_URL = ' + host + '/v1'],
     ['anthropic', 'Anthropic · PowerShell', 'ANTHROPIC_BASE_URL = ' + host],
+    ['claude_code', 'Claude Code · settings.json', 'env · ANTHROPIC_BASE_URL = ' + host],
     ['codex', 'Codex CLI · TOML', 'model_providers.luma_local · wire_api = "responses"'],
     ['curl', 'cURL 验证 · PowerShell', 'GET ' + host + '/v1/models'],
   ];
@@ -212,7 +213,7 @@ export function Guide({ port, running }: { port: number; running: boolean }) {
           ))}
           <p className="mt-4 p-3 rounded-xl bg-subtle text-xs leading-relaxed">
             {running
-              ? '环境变量和 cURL 片段包含本机令牌，请勿分享或存入共享历史。Codex 配置引用 OPENAI_API_KEY，请先在同一终端设置 OpenAI 环境变量。'
+              ? '环境变量、Claude Code 和 cURL 片段包含本机令牌，请勿分享或提交到仓库。Codex 配置引用 OPENAI_API_KEY，请先在同一终端设置 OpenAI 环境变量。'
               : '请先启用网关，再使用复制功能。'}
           </p>
         </Dialog>

@@ -1506,6 +1506,9 @@ export type LinkReport = {
 };
 
 export type RadarAccount = {
+  healthScore: number;
+  consecutiveErrors: number;
+  nextResetSecs: number;
   providerRetryUntilMs?: number;
   modelFilter: string;
   todayRequests: number;
@@ -1530,6 +1533,19 @@ export type RadarAccount = {
   lowThresholdPercent: number;
   windowSec: number;
   running: boolean;
+};
+export type RadarHealth = {
+  ok: boolean;
+  gatewayRunning: boolean;
+  gatewayPort: number;
+  strategy: string;
+  readyCount: number;
+  cooldownCount: number;
+  errorCount: number;
+  exhaustedCount: number;
+  selected: { openai: string | null; anthropic: string | null };
+  accounts: Pick<RadarAccount, 'id' | 'provider' | 'enabled' | 'status' | 'healthScore' |
+    'avgLatencyMs' | 'consecutiveErrors' | 'nextResetSecs'>[];
 };
 export type RadarView = {
   todayRequests: number;

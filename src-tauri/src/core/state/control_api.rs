@@ -196,6 +196,7 @@ impl AppState {
             | CloneProfile { .. }
             | GetCdp { .. }
             | AiActivity { .. }
+            | AiQuotaHealth
             | ListRunningTabs
             | SystemIntegrity
             | KernelsHealth
@@ -252,6 +253,7 @@ impl AppState {
         };
         match action {
             ApiAction::AiActivity { id: None } => Ok(json!(self.ai_overview())),
+            ApiAction::AiQuotaHealth => Ok(self.sync.ai.health()),
             ApiAction::AiActivity { id: Some(id) } => self
                 .ai_activity
                 .summary(id, 40)

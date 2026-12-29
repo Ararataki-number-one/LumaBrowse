@@ -290,6 +290,13 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 },
                 "annotations": {"readOnlyHint": true, "openWorldHint": false}
             }),
+            tool_schema(
+                "get_ai_quota_health",
+                "自检本机 AI 网关，查看可用账号数、路由选择、健康分和首包延迟",
+                false,
+                false,
+                true,
+            ),
             json!({
                 "name":"get_ai_activity",
                 "description":"查看运行窗口的 AI 动作、人工提醒与接管锁。传 id 返回最近 40 条，不传则每窗口 8 条。",
@@ -588,6 +595,9 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                     .and_then(|arr| arr.iter_mut().find(|v| v["id"] == id).map(Value::take))
                     .ok_or_else(|| "找不到指定窗口".into())
             })
+        }
+        "get_ai_quota_health" => {
+            Control::load(dir).and_then(|api| api.request("GET", "ai-quota/health", ""))
         }
         "get_ai_activity" => {
             let path = if args.get("id").is_some() {
@@ -1079,6 +1089,9 @@ fn main() {
                 .unwrap_or_else(|| usage());
             Control::load(&dir).and_then(|c| c.request("GET", &format!("profiles/{id}/audit"), ""))
         }
+        "ai-quota-health" | "get-ai-quota-health" | "get_ai_quota_health" => {
+            Control::load(&dir).and_then(|api| api.request("GET", "ai-quota/health", ""))
+        }
         "ai-activity" | "get-ai-activity" | "get_ai_activity" => {
             let path = if rest.is_empty() {
                 "ai-activity".into()
@@ -1228,7 +1241,7 @@ fn main() {
 fn usage() -> ! {
     eprintln!("lumactl.exe [--data-dir DIR] align-geo <id> [--probe-if-missing]");
     eprintln!(
-        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | freeze-inactive-tabs <id> [keepTargetId] | cache-scan | cache-clean [id] | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | ai-activity [id] | page-snapshot <id> [sel] [maxElements] [maxChars] [targetId] | page-wait-idle <id> [quietMs] [timeoutMs] [targetId] | page-diagnostics <id> | page-recover <id> [url] [targetId] | page-click <id> (<sel>|--ref <ref>) | page-type <id> (<sel>|--ref <ref>) <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
+        "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | freeze-inactive-tabs <id> [keepTargetId] | cache-scan | cache-clean [id] | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | ai-quota-health | ai-activity [id] | page-snapshot <id> [sel] [maxElements] [maxChars] [targetId] | page-wait-idle <id> [quietMs] [timeoutMs] [targetId] | page-diagnostics <id> | page-recover <id> [url] [targetId] | page-click <id> (<sel>|--ref <ref>) | page-type <id> (<sel>|--ref <ref>) <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );
     std::process::exit(2);
 }

@@ -1,3 +1,4 @@
+use super::selector::ranked;
 use super::types::Pool;
 use super::types::Radar;
 use super::types::Result;
@@ -10,6 +11,15 @@ use crate::sync::emitter::SyncEventEmitter;
 use serde_json::Value;
 use serde_json::json;
 use zeroize::Zeroizing;
+
+impl Pool {
+    pub(super) fn refresh_status(&mut self) {
+        self.rollover();
+        for a in &mut self.accounts {
+            a.revive();
+        }
+    }
+}
 
 impl Radar {
     pub(super) fn notify(&self, state: &AppState, kind: &str, event: Value) {
@@ -66,18 +76,57 @@ impl Radar {
         self.notify(state, kind, event);
         Ok(result)
     }
-    pub fn view(&self, state: &AppState, local: bool) -> Value {
-        let running = self
-            .listener
+    pub(super) fn running(&self) -> bool {
+        self.listener
             .lock()
             .or_recover()
             .as_ref()
-            .is_some_and(|t| !t.is_finished());
+            .is_some_and(|t| !t.is_finished())
+    }
+    pub(crate) fn health(&self) -> Value {
+        let port = self.pool.lock().or_recover().port;
+        // Check only the local listening socket. No credentials, model requests or quota probes.
+        let running = self.running()
+            && std::net::TcpStream::connect_timeout(
+                &(std::net::Ipv4Addr::LOCALHOST, port).into(),
+                std::time::Duration::from_millis(250),
+            )
+            .is_ok();
         let mut p = self.pool.lock().or_recover();
-        p.rollover();
-        for a in &mut p.accounts {
-            a.revive();
+        p.refresh_status();
+        let selected = |path| ranked(&p, path, None).first().map(|a| a.id.as_str());
+        let mut ready = 0;
+        let mut cooldown = 0;
+        let mut errors = 0;
+        let mut exhausted = 0;
+        let mut accounts = Vec::new();
+        for a in p.accounts.iter().filter(|a| !a.web()) {
+            if a.enabled {
+                match a.status.as_str() {
+                    "error" => errors += 1,
+                    "exhausted" => exhausted += 1,
+                    _ if a.ready() => ready += 1,
+                    _ => cooldown += 1,
+                }
+            }
+            accounts.push(json!({
+                "id":a.id, "provider":a.provider, "enabled":a.enabled, "status":a.status,
+                "healthScore":a.health_score(), "avgLatencyMs":a.latency_ms(),
+                "consecutiveErrors":a.consecutive_errors, "nextResetSecs":a.next_reset_secs()
+            }));
         }
+        json!({
+            "ok":running && ready > 0, "gatewayRunning":running, "gatewayPort":port,
+            "strategy":p.strategy, "readyCount":ready, "cooldownCount":cooldown,
+            "errorCount":errors, "exhaustedCount":exhausted,
+            "selected":{"openai":selected("/v1/responses"),"anthropic":selected("/v1/messages")},
+            "accounts":accounts
+        })
+    }
+    pub fn view(&self, state: &AppState, local: bool) -> Value {
+        let running = self.running();
+        let mut p = self.pool.lock().or_recover();
+        p.refresh_status();
         json!({"todayRequests":p.usage.requests,"todayFailovers":p.usage.failovers,"todayTokens":p.usage.tokens,"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
     }
     pub fn stop(&self) {

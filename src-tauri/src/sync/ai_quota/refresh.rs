@@ -1,4 +1,5 @@
 use super::cooldown::AccountOutcome;
+use super::cooldown::NETWORK_SWITCH;
 use super::http::client;
 use super::provider::probe;
 use super::types::NETWORK;
@@ -47,8 +48,12 @@ pub(super) async fn refresh(state: &Arc<AppState>, id: &str) -> Result<()> {
                 .await
                 .unwrap_or(Err(NETWORK))
             {
-                a.status = "error".into();
-                a.error = e.into();
+                if e == NETWORK {
+                    a.transient(NETWORK_SWITCH, None);
+                } else {
+                    a.status = "error".into();
+                    a.error = e.into();
+                }
             }
             a.checked = now_ms();
             a.generation = generation;
