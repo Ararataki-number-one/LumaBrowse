@@ -2,9 +2,94 @@
 //!
 //! Audits 10 weighted privacy & anti-correlation dimensions across static config,
 //! proxy geo alignment, active kernel tier, and optional live browser JS verification.
+use crate::browser::fingerprint::{valid_language, valid_timezone};
 use crate::browser::{engines::DetectedEngine, page_automation::LiveFingerprintProbe};
 use crate::core::model::{Profile, ProfileConfig, Route, now};
+use crate::core::vault::Result;
+use crate::network::geo_policy::{ProbeResult, languages_for_country};
 use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeoAlignReport {
+    pub profile_id: u32,
+    pub source: String,
+    pub exit_ip: String,
+    pub country_code: String,
+    pub timezone: String,
+    pub languages: Vec<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub webrtc_mode: String,
+    pub snapshot_id: Option<String>,
+    pub changed_fields: Vec<String>,
+}
+
+/// Plan changes on a private copy. Untrusted probe data must never partially
+/// change a profile, nor enable location access after the user blocked it.
+pub(crate) fn plan_geo_alignment(
+    profile_id: u32,
+    cfg: &mut ProfileConfig,
+    probe: &ProbeResult,
+    source: &str,
+) -> Result<GeoAlignReport> {
+    if !probe.ok || probe.ip.parse::<std::net::IpAddr>().is_err() {
+        return Err("代理出口探测失败，请检查代理连接".into());
+    }
+    if !valid_timezone(&probe.timezone) {
+        return Err("代理出口未返回有效时区，未修改窗口".into());
+    }
+    let languages = if probe.languages.is_empty() {
+        languages_for_country(&probe.country_code)
+    } else {
+        probe.languages.clone()
+    };
+    if !(1..=6).contains(&languages.len()) || !languages.iter().all(|v| valid_language(v)) {
+        return Err("代理出口语言信息无效，未修改窗口".into());
+    }
+    let fp = &mut cfg.fingerprint;
+    let coords = probe.latitude.zip(probe.longitude).filter(|(lat, lon)| {
+        !cfg.restricted
+            && fp.geolocation_mode != "block"
+            && (-90.0..=90.0).contains(lat)
+            && (-180.0..=180.0).contains(lon)
+    });
+    let mut changed_fields = Vec::new();
+    macro_rules! update {
+        ($field:ident, $key:literal, $value:expr) => {{
+            let next = $value;
+            if fp.$field != next {
+                fp.$field = next;
+                changed_fields.push($key.to_owned());
+            }
+        }};
+    }
+    update!(timezone_mode, "timezoneMode", String::from("custom"));
+    update!(timezone, "timezone", probe.timezone.clone());
+    update!(language_mode, "languageMode", String::from("custom"));
+    update!(languages, "languages", languages);
+    if let Some((lat, lon)) = coords {
+        update!(geolocation_mode, "geolocationMode", String::from("custom"));
+        update!(geo_latitude, "geoLatitude", lat);
+        update!(geo_longitude, "geoLongitude", lon);
+    }
+    if matches!(fp.webrtc.as_str(), "real" | "") {
+        update!(webrtc, "webrtc", String::from("proxy_only"));
+    }
+    Ok(GeoAlignReport {
+        profile_id,
+        source: source.into(),
+        exit_ip: probe.ip.clone(),
+        country_code: probe.country_code.clone(),
+        timezone: fp.timezone.clone(),
+        languages: fp.languages.clone(),
+        latitude: coords.map(|c| c.0),
+        longitude: coords.map(|c| c.1),
+        webrtc_mode: fp.webrtc.clone(),
+        snapshot_id: None,
+        changed_fields,
+    })
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +280,80 @@ fn build_authentic_ua(os: &str, major: &str) -> String {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"
         ),
     }
+}
+
+fn live_check(cfg: &ProfileConfig, live: &LiveFingerprintProbe) -> (u8, &'static str, String) {
+    let fp = &cfg.fingerprint;
+    let mut issues = Vec::new();
+    let mut unavailable = Vec::new();
+    if live.webdriver {
+        issues.push("浏览器报告 WebDriver 正在控制页面");
+    }
+    if live.user_agent_data_platform.is_empty() {
+        unavailable.push("UA-CH");
+    } else if fp.enabled && !live.user_agent_data_platform.eq_ignore_ascii_case(&fp.os) {
+        issues.push("UA-CH 平台与配置不一致");
+    }
+    if fp.enabled && fp.timezone_mode == "custom" && live.timezone != fp.timezone {
+        issues.push("Intl 时区与配置不一致");
+    }
+    if fp.enabled
+        && fp.language_mode == "custom"
+        && let Some(expected) = fp.languages.first()
+        && (!live.intl_locale.eq_ignore_ascii_case(expected)
+            || live
+                .languages
+                .first()
+                .is_none_or(|l| !l.eq_ignore_ascii_case(expected)))
+    {
+        issues.push("默认语言或 Intl 区域与配置不一致");
+    }
+    if live.avail_height > live.screen_height
+        || (fp.enabled
+            && fp.screen_mode == "custom"
+            && (live.screen_width != u64::from(fp.screen_width)
+                || live.screen_height != u64::from(fp.screen_height)))
+    {
+        issues.push("屏幕尺寸或可用区域异常");
+    }
+    if live.webgl_renderer.is_empty() || live.webgl_vendor.is_empty() {
+        unavailable.push("WebGL");
+    } else if fp.enabled
+        && fp.webgl_metadata == "custom"
+        && (live.webgl_vendor != fp.webgl_vendor || live.webgl_renderer != fp.webgl_renderer)
+    {
+        issues.push("WebGL 设备信息与配置不一致");
+    }
+    if !live.iframe_available {
+        unavailable.push("iframe");
+    } else if !live.iframe_webdriver_clean {
+        issues.push("iframe 的 WebDriver 状态异常");
+    }
+    match live.worker_consistent {
+        Some(false) => issues.push("Worker 与主页面的环境不一致"),
+        None => unavailable.push("Worker"),
+        Some(true) => {}
+    }
+    let mut detail = if issues.is_empty() {
+        format!(
+            "已核对可读取的运行环境 · {} · {}C",
+            live.timezone, live.hardware_concurrency
+        )
+    } else {
+        issues.join("；")
+    };
+    if !unavailable.is_empty() {
+        detail.push_str(&format!("；未验证 {}", unavailable.join("、")));
+    }
+    let score = 4u8.saturating_sub(issues.len() as u8);
+    let status = if score < 4 {
+        "fail"
+    } else if !unavailable.is_empty() {
+        "warn"
+    } else {
+        "pass"
+    };
+    (score, status, detail)
 }
 
 pub fn audit_profile_config(
@@ -693,53 +852,25 @@ pub fn audit_profile_config(
         auto_fixable: fix9,
     });
 
-    // 10. Automation / Headless Stealth Live Verification (4 pts)
+    // 10. Optional live verification shares the existing four-point allocation.
     let live_verified = live_probe.is_some();
     let (s10, st10, d10) = match live_probe {
-        Some(live) => {
-            let mut live_issues = Vec::new();
-            if live.webdriver {
-                live_issues.push("navigator.webdriver=true（暴露自动化特征）");
-            }
-            if fp.timezone_mode == "custom"
-                && !fp.timezone.is_empty()
-                && !live.timezone.is_empty()
-                && live.timezone != fp.timezone
-            {
-                live_issues.push("运行态 Intl 时区与配置不一致");
-            }
-            if live_issues.is_empty() {
-                (
-                    4u8,
-                    "pass",
-                    format!(
-                        "实机运行态复验通过：webdriver=false · TZ={} · {}C",
-                        live.timezone, live.hardware_concurrency
-                    ),
-                )
-            } else {
-                (
-                    1u8,
-                    "fail",
-                    format!("实机复验发现异常：{}", live_issues.join("；")),
-                )
-            }
-        }
+        Some(live) => live_check(config, live),
         None => (
             4u8,
             "pass",
-            "已启用无自动化横幅与隐蔽启动策略（启动窗口后可触发实机 JS 运行态复验）".into(),
+            "仅检查配置，未取得实机数据。请在窗口启动后重新体检。".into(),
         ),
     };
     checks.push(EnvironmentAuditItem {
         id: "automation-stealth".into(),
-        category: "无头隐蔽".into(),
-        title: "自动化特征隐蔽性与实机运行态自检".into(),
+        category: "实机复验".into(),
+        title: "页面、嵌入框架与 Worker 运行环境".into(),
         status: st10.into(),
         score: s10,
         max_score: 4,
         detail: d10,
-        fix_hint: "使用 Fingerprint-Chromium 或启用 46 项指纹隐藏 navigator.webdriver".into(),
+        fix_hint: "请核对地区、屏幕及图形设置。页面安全策略可能限制部分检查。".into(),
         auto_fixable: false,
     });
 
@@ -914,6 +1045,95 @@ pub fn auto_fix_profile_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geo_alignment_respects_blocks_validates_input_and_preserves_stronger_rtc() -> Result<()> {
+        let mut cfg = ProfileConfig::default();
+        cfg.fingerprint.geolocation_mode = "block".into();
+        let mut probe = ProbeResult {
+            ok: true,
+            ip: "192.0.2.1".into(),
+            timezone: "Europe/Paris".into(),
+            latitude: Some(48.86),
+            longitude: Some(2.35),
+            country_code: "FR".into(),
+            languages: vec!["fr-CA".into(), "fr".into()],
+            ..Default::default()
+        };
+        let result = plan_geo_alignment(7, &mut cfg, &probe, "live_probe")?;
+        assert_eq!(result.languages, probe.languages);
+        assert_eq!(result.webrtc_mode, "disabled");
+        assert!(result.latitude.is_none() && result.longitude.is_none());
+        assert_eq!(cfg.fingerprint.geolocation_mode, "block");
+        let stable = cfg.clone();
+        probe.timezone = "No/Such_City".into();
+        assert!(plan_geo_alignment(7, &mut cfg, &probe, "live_probe").is_err());
+        probe.timezone = "Asia/Tokyo".into();
+        probe.languages = vec!["not a language".into()];
+        assert!(plan_geo_alignment(7, &mut cfg, &probe, "live_probe").is_err());
+        assert_eq!(cfg, stable);
+        cfg.fingerprint.geolocation_mode = "prompt".into();
+        cfg.fingerprint.webrtc.clear();
+        probe.longitude = None;
+        probe.languages.clear();
+        let result = plan_geo_alignment(7, &mut cfg, &probe, "cached_route")?;
+        assert_eq!(result.webrtc_mode, "proxy_only");
+        assert_eq!(result.languages[0], "fr-FR");
+        assert!(result.latitude.is_none() && result.longitude.is_none());
+        assert_eq!(cfg.fingerprint.geolocation_mode, "prompt");
+        Ok(())
+    }
+
+    #[test]
+    fn live_probe_keeps_the_hundred_point_scale_and_reports_unavailable_capabilities() {
+        let cfg = ProfileConfig::default();
+        let fp = &cfg.fingerprint;
+        let mut live = LiveFingerprintProbe {
+            user_agent_data_platform: "Windows".into(),
+            intl_locale: fp.languages[0].clone(),
+            languages: fp.languages.clone(),
+            timezone: fp.timezone.clone(),
+            screen_width: fp.screen_width.into(),
+            screen_height: fp.screen_height.into(),
+            avail_height: fp.screen_height.into(),
+            webgl_vendor: fp.webgl_vendor.clone(),
+            webgl_renderer: fp.webgl_renderer.clone(),
+            iframe_available: true,
+            iframe_webdriver_clean: true,
+            worker_consistent: Some(true),
+            ..Default::default()
+        };
+        let baseline = audit_profile_config(&cfg, None, &[], Some(&live));
+        assert!(baseline.live_verified);
+        assert_eq!(
+            baseline
+                .checks
+                .iter()
+                .map(|c| u16::from(c.max_score))
+                .sum::<u16>(),
+            100
+        );
+        assert_eq!(live_check(&cfg, &live).1, "pass");
+        live.worker_consistent = None;
+        let skipped = live_check(&cfg, &live);
+        assert_eq!((skipped.0, skipped.1), (4, "warn"));
+        assert!(skipped.2.contains("未验证 Worker"));
+        live.worker_consistent = Some(false);
+        assert_eq!(live_check(&cfg, &live).0, 3);
+        live.iframe_webdriver_clean = false;
+        live.intl_locale = "zh-CN".into();
+        live.avail_height = live.screen_height + 1;
+        live.user_agent_data_platform = "Android".into();
+        live.webgl_vendor = "other".into();
+        let bad = audit_profile_config(&cfg, None, &[], Some(&live));
+        assert_eq!(bad.score + 4, baseline.score);
+        let item = bad.checks.last().unwrap();
+        assert_eq!(item.status, "fail");
+        for term in ["iframe", "Worker", "Intl", "UA-CH", "屏幕", "WebGL"] {
+            assert!(item.detail.contains(term));
+        }
+        assert!(!audit_profile_config(&cfg, None, &[], None).live_verified);
+    }
 
     #[test]
     fn audit_detects_conflicts_and_auto_fix_raises_score_to_a_plus() {

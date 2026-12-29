@@ -593,6 +593,7 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::profiles::send_screencast_input,
             commands::profiles::capture_profile_screenshot,
             commands::profiles::audit_profile_environment,
+            commands::profiles::align_profile_to_proxy_geo,
             commands::profiles::fix_profile_environment,
             commands::profiles::update_profile_network_rules,
             commands::profiles::get_profile_network_logs,

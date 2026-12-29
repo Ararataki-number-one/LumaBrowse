@@ -4,6 +4,73 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
+/// The packaged loopback suite also runs this test executable against its own
+/// new temporary directory. No fixture injection is compiled into the client.
+#[test]
+fn cached_geo_route_roundtrip() {
+    use lumabrowse_lib::core::{model::now, storage::Storage};
+    use lumabrowse_lib::network::geo_policy::ProbeResult;
+    let export = std::env::var_os("LUMA_ARENA_EXPORT").is_some_and(|v| v == "1");
+    let parent = std::env::temp_dir();
+    let dir = if export {
+        assert!(
+            parent
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("v450-")
+        );
+        parent.join("data")
+    } else {
+        parent.join(unique_id("geo-roundtrip"))
+    };
+    std::fs::create_dir(&dir).unwrap();
+    let storage = Storage::open(&dir).unwrap();
+    let mut lib = storage.load_library().unwrap();
+    lib.prefs.auto_check_updates = false;
+    lib.prefs.kernel_auto_check_updates = false;
+    lib.prefs.show_startup_dashboard = false;
+    let addr = "http://127.0.0.1:9";
+    lib.save_route(None, "Loopback", addr, "", "").unwrap();
+    let route = &mut lib.routes[0];
+    let sample = ProbeResult {
+        ok: true,
+        ip: "203.0.113.42".into(),
+        country_code: "JP".into(),
+        timezone: "Asia/Tokyo".into(),
+        latitude: Some(35.6762),
+        longitude: Some(139.6503),
+        at: now(),
+        ..Default::default()
+    };
+    route.record_probe(&sample);
+    let cfg = &mut lib.profiles[0].config;
+    cfg.proxy = route.address.clone();
+    cfg.fingerprint.webrtc = "real".into();
+    cfg.fingerprint.timezone = "UTC".into();
+    cfg.fingerprint.languages = vec!["en-US".into(), "en".into()];
+    cfg.fingerprint.geolocation_mode = "prompt".into();
+    storage.save_library(&lib).unwrap();
+    drop(storage);
+    let storage = Storage::open(&dir).unwrap();
+    let saved = storage.load_library().unwrap();
+    let probe = saved.routes[0].fresh_geo(now()).unwrap();
+    assert_eq!(probe.ip, sample.ip);
+    assert_eq!(probe.latitude, sample.latitude);
+    assert_eq!(probe.longitude, sample.longitude);
+    assert_eq!(saved.profiles[0].config.proxy, saved.routes[0].address);
+    assert!(
+        serde_json::to_value(saved.routes[0].view())
+            .unwrap()
+            .get("cachedProbe")
+            .is_none()
+    );
+    drop(storage);
+    if !export {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 fn http_get(port: u16, path: &str, token: &str) -> (u16, serde_json::Value) {
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

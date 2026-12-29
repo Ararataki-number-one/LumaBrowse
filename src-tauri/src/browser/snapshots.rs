@@ -107,7 +107,7 @@ pub fn create_snapshot(
     };
     let sha256 = payload_sha256(&payload)?;
     let ts = now();
-    let id = format!("snap-{ts}-{:06x}", (ts ^ u64::from(profile_id)) & 0xff_ffff);
+    let id = format!("snap-{ts}-{}", uuid::Uuid::new_v4().simple());
     let meta = ProfileSnapshotMeta {
         id: id.clone(),
         profile_id,

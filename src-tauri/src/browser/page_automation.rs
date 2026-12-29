@@ -25,7 +25,7 @@ pub enum PageBackend {
     WebDriver { port: u16, session_id: String },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFingerprintProbe {
     pub webdriver: bool,
@@ -35,6 +35,16 @@ pub struct LiveFingerprintProbe {
     pub languages: Vec<String>,
     pub hardware_concurrency: u64,
     pub device_pixel_ratio: f64,
+    pub user_agent_data_platform: String,
+    pub intl_locale: String,
+    pub screen_width: u64,
+    pub screen_height: u64,
+    pub avail_height: u64,
+    pub webgl_vendor: String,
+    pub webgl_renderer: String,
+    pub iframe_webdriver_clean: bool,
+    pub iframe_available: bool,
+    pub worker_consistent: Option<bool>,
 }
 
 fn select_cdp_target(port: u16, target_id: Option<&str>) -> Result<CdpTarget> {
@@ -597,38 +607,9 @@ pub fn eval_js(backend: &PageBackend, args: &EvalArgs) -> Result<Value> {
 
 /// Evaluates live fingerprint signals inside a running Chromium/Servo window for audit verification.
 pub fn probe_live_fingerprint(backend: &PageBackend) -> Result<LiveFingerprintProbe> {
-    let val = eval_on_backend(
-        backend,
-        None,
-        r#"
-        return {
-          webdriver: Boolean(navigator.webdriver),
-          userAgent: String(navigator.userAgent || ''),
-          platform: String(navigator.platform || ''),
-          timezone: String((Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || ''),
-          languages: Array.isArray(navigator.languages) ? navigator.languages.map(String) : [],
-          hardwareConcurrency: Number(navigator.hardwareConcurrency || 0),
-          devicePixelRatio: Number(window.devicePixelRatio || 1)
-        };
-        "#,
-    )?;
-    Ok(LiveFingerprintProbe {
-        webdriver: val["webdriver"].as_bool().unwrap_or(false),
-        user_agent: val["userAgent"].as_str().unwrap_or_default().to_owned(),
-        platform: val["platform"].as_str().unwrap_or_default().to_owned(),
-        timezone: val["timezone"].as_str().unwrap_or_default().to_owned(),
-        languages: val["languages"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        hardware_concurrency: val["hardwareConcurrency"].as_u64().unwrap_or(0),
-        device_pixel_ratio: val["devicePixelRatio"].as_f64().unwrap_or(1.0),
-    })
+    // A navigation or a malformed page result must not count as a live check.
+    let val = eval_on_backend(backend, None, include_str!("live_probe.js"))?;
+    Ok(serde_json::from_value(val)?)
 }
 
 #[cfg(test)]

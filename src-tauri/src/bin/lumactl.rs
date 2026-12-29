@@ -40,6 +40,14 @@ impl Control {
         Ok(config)
     }
 
+    fn align_geo(&self, id: u32, probe: bool) -> Result<Value, String> {
+        self.request(
+            "POST",
+            &format!("profiles/{id}/align-geo"),
+            &json!({"probeIfMissing": probe}).to_string(),
+        )
+    }
+
     fn request(&self, method: &str, path: &str, body: &str) -> Result<Value, String> {
         let timeout = if path == "health" {
             Duration::from_secs(2)
@@ -520,6 +528,15 @@ fn list_tools(dir: &Path) -> Vec<Value> {
                 false,
             ),
             json!({
+                "name": "align_profile_geo",
+                "description": "按绑定代理出口同步窗口地区设置，修改前创建快照。默认仅使用近期测速缓存，明确允许后才通过代理联网探测。",
+                "inputSchema": { "type":"object", "properties": {
+                    "id":{"type":"integer","minimum":1,"maximum":u32::MAX},
+                    "probeIfMissing":{"type":"boolean","default":false}
+                }, "required":["id"], "additionalProperties":false },
+                "annotations":{"readOnlyHint":false,"openWorldHint":true}
+            }),
+            json!({
                 "name": "freeze_inactive_tabs",
                 "description": "通过 Chromium 冻结后台标签，保留指定或首个普通标签",
                 "inputSchema": { "type":"object", "properties": {
@@ -620,6 +637,14 @@ fn call_tool(dir: &Path, params: &Value) -> Result<Value, &'static str> {
                 &json!({"reason": "mcp-all"}).to_string(),
             )
         }),
+        "align_profile_geo" => {
+            let id = id_val().ok_or("Invalid profile id")?;
+            let probe = match args.get("probeIfMissing") {
+                None => false,
+                Some(v) => v.as_bool().ok_or("Invalid probeIfMissing")?,
+            };
+            Control::load(dir).and_then(|api| api.align_geo(id, probe))
+        }
         "freeze_inactive_tabs" => {
             let id = id_val().ok_or("Invalid profile id")?;
             Control::load(dir).and_then(|api| {
@@ -856,6 +881,19 @@ fn main() {
         "profiles" | "windows" | "projects" | "status" | "summary" => query_snapshot(&dir, &mode),
         "tabs" => Control::load(&dir).and_then(|c| c.request("GET", "tabs", "")),
         "memory" => Control::load(&dir).and_then(|c| c.request("GET", "telemetry/memory", "")),
+        "align-geo" | "align-profile-geo" | "align_profile_geo" => {
+            let id = rest
+                .first()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| usage());
+            let probe = match &rest[1..] {
+                [] => false,
+                [flag] if flag == "--probe-if-missing" => true,
+                _ => usage(),
+            };
+            Control::load(&dir).and_then(|api| api.align_geo(id, probe))
+        }
         "freeze-inactive-tabs" | "freeze_inactive_tabs" => {
             let id = rest
                 .first()
@@ -1188,6 +1226,7 @@ fn main() {
 }
 
 fn usage() -> ! {
+    eprintln!("lumactl.exe [--data-dir DIR] align-geo <id> [--probe-if-missing]");
     eprintln!(
         "lumactl.exe [--data-dir DIR] (profiles | windows | projects | status | summary | tabs | memory | memory-optimize | freeze-inactive-tabs <id> [keepTargetId] | cache-scan | cache-clean [id] | integrity | kernels-health | kernels-repair | hibernated | hibernate-all | audit-fleet | audit-fix-all | rpa-list) | mcp | open <id> [--headless|--stealth|--visible] | mode <id> <visible|headless|stealth> | (screenshot | audit | hibernate | snapshots | close | clone | cdp) <id> | wake <id> [--headless|--stealth|--visible] | snapshot-create <id> [label] | rpa-run <macro_id> <id1,id2> | page-open <id> <url> | page-dom <id> [sel] | ai-activity [id] | page-snapshot <id> [sel] [maxElements] [maxChars] [targetId] | page-wait-idle <id> [quietMs] [timeoutMs] [targetId] | page-diagnostics <id> | page-recover <id> [url] [targetId] | page-click <id> (<sel>|--ref <ref>) | page-type <id> (<sel>|--ref <ref>) <text> | page-eval <id> <js> | hot-swap <id> <proxy|direct>"
     );

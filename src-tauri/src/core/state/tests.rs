@@ -261,6 +261,111 @@ fn cache_maintenance_excludes_launching_and_live_sessions() -> Result<()> {
 }
 
 #[test]
+fn geo_alignment_is_reversible_idempotent_and_bound_to_the_full_route() -> Result<()> {
+    use crate::browser::snapshots;
+    use crate::network::geo_policy::ProbeResult;
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.clone(), root.clone())?;
+    let align = || state.align_profile_to_proxy_geo(None, 1, false);
+    assert!(align().unwrap_err().to_string().contains("未绑定代理"));
+    let proxy = "http://one:secret@127.0.0.1:19002";
+    let other = "http://two:secret@127.0.0.1:19002";
+    let at = now();
+    let probe = ProbeResult {
+        ok: true,
+        at,
+        ip: "192.0.2.4".into(),
+        country_code: "JP".into(),
+        timezone: "Asia/Tokyo".into(),
+        latitude: Some(35.68),
+        longitude: Some(139.69),
+        ..Default::default()
+    };
+    let route_id = {
+        let mut lib = state.library.write().or_recover();
+        lib.get_mut(1)?.config.proxy = other.into();
+        let id = lib.save_route(None, "test", proxy, "", "")?.id;
+        let r = &mut lib.routes[0];
+        r.record_probe(&probe);
+        assert!(r.fresh_geo(at + 900).is_some());
+        assert!(r.fresh_geo(at + 901).is_none());
+        assert!(r.fresh_geo(at - 1).is_none());
+        id
+    };
+    assert!(align().is_err());
+    let before = {
+        let mut lib = state.library.write().or_recover();
+        let cfg = &mut lib.get_mut(1)?.config;
+        cfg.proxy = proxy.into();
+        cfg.fingerprint.timezone = "UTC".into();
+        cfg.fingerprint.webrtc = "real".into();
+        cfg.fingerprint.geolocation_mode = "prompt".into();
+        cfg.clone()
+    };
+    let manual = snapshots::create_snapshot(&root, 1, "manual", &before, vec![], vec![])?;
+    let report = align()?;
+    assert_eq!(report.source, "cached_route");
+    assert_eq!(report.timezone, "Asia/Tokyo");
+    assert_eq!(report.languages[0], "ja-JP");
+    assert_eq!(report.webrtc_mode, "proxy_only");
+    assert_eq!(report.latitude, probe.latitude);
+    let id = report.snapshot_id.as_deref().ok_or("missing snapshot")?;
+    assert_ne!(id, manual.id);
+    for key in [id, &manual.id] {
+        assert_eq!(
+            snapshots::load_snapshot_for_restore(&root, 1, key)?.config,
+            before
+        );
+    }
+    let again = align()?;
+    assert!(again.snapshot_id.is_none() && again.changed_fields.is_empty());
+    assert_eq!(snapshots::list_snapshots(&root, 1).len(), 2);
+    let saved = state.storage.lock().or_recover().load_library()?;
+    assert_eq!(saved.get(1)?.config.fingerprint.webrtc, "proxy_only");
+    assert_eq!(saved.get(1)?.config.fingerprint.geo_longitude, 139.69);
+    {
+        let mut lib = state.library.write().or_recover();
+        let updated = lib.save_route(Some(&route_id), "test", other, "", "")?;
+        assert!(updated.cached_probe.is_none());
+        assert!(updated.timezone.is_empty() && updated.last_ip.is_empty());
+    }
+    assert!(align().is_err());
+    drop(state);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn geo_alignment_fails_closed_on_snapshot_error() -> Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.clone(), root.clone())?;
+    let before = {
+        let mut lib = state.library.write().or_recover();
+        let route = lib.save_route(None, "route", "http://127.0.0.1:19871", "", "")?;
+        lib.routes[0].record_probe(&crate::network::geo_policy::ProbeResult {
+            at: now(),
+            ok: true,
+            ip: "203.0.113.99".into(),
+            timezone: "Asia/Tokyo".into(),
+            country_code: "JP".into(),
+            ..Default::default()
+        });
+        let cfg = &mut lib.get_mut(1)?.config;
+        cfg.proxy = route.address;
+        cfg.fingerprint.webrtc = "real".into();
+        cfg.clone()
+    };
+    let dest = root.join("snapshots");
+    std::fs::create_dir_all(&dest)?;
+    std::fs::write(dest.join("1"), b"not a directory")?;
+    assert!(state.align_profile_to_proxy_geo(None, 1, false).is_err());
+    assert_eq!(state.library.read().or_recover().get(1)?.config, before);
+    drop(state);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn external_takeover_blocks_single_and_multi_profile_mutations_only() -> Result<()> {
     use crate::automation::control_api::ApiAction::*;
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -275,6 +380,10 @@ fn external_takeover_blocks_single_and_multi_profile_mutations_only() -> Result<
     };
     for mutation in [
         click(),
+        AlignProfileGeo {
+            id: 1,
+            probe_if_missing: true,
+        },
         FreezeInactiveTabs {
             id: 1,
             keep_target_id: None,

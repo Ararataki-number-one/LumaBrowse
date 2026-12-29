@@ -2056,8 +2056,20 @@ mod tests {
             "http://127.0.0.1:19888"
         );
         assert_eq!(sv_prefs["network_http_no_proxy"], "");
+        assert_eq!(
+            sv_prefs["intl_locale_override"],
+            zero_noise_profile.config.fingerprint.languages[0]
+        );
         let sv_script =
             fs::read_to_string(servo_dir.join("userscripts").join("00-luma-fingerprint.js"))?;
+        assert_eq!(
+            Some(sv_script.as_str()),
+            fingerprint_script::privacy_script(
+                &zero_noise_profile.config.fingerprint,
+                zero_noise_profile.config.restricted,
+            )
+            .as_deref()
+        );
         assert!(sv_script.contains("Asia/Tokyo"));
         assert!(sv_script.contains(&zero_noise_profile.config.fingerprint.seed.to_string()));
 

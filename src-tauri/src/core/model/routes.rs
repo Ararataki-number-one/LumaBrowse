@@ -138,8 +138,16 @@ impl Library {
         if let Some(id) = id.filter(|s| !s.is_empty())
             && let Some(existing) = self.routes.iter_mut().find(|r| r.id == id)
         {
+            if existing.address != normalized {
+                // Credentials may select different exits on the same host.
+                *existing = Route {
+                    id: existing.id.clone(),
+                    address: normalized,
+                    created: existing.created,
+                    ..Default::default()
+                };
+            }
             existing.name = final_name;
-            existing.address = normalized;
             existing.note = note;
             existing.group = group;
             return Ok(existing.clone());

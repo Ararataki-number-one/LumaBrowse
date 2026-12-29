@@ -1,12 +1,12 @@
 {
-  "version": "4.4.0",
-  "tag": "v4.4.0",
-  "publishedAt": "2026-12-29T05:31:41Z",
-  "notes": "# lulu浏览器 v4.4.0 · 后台标签冻结与磁盘清理\n## 使用变化\n- “一键瘦身”会保留主标签，用 Chromium 原生生命周期接口暂停其他普通标签，再回收 V8 和 Blink 内存。浏览器进程不再被强制清空工作集。需要后台持续计时或执行任务的页面，请先切到该标签。\n- 在内存监控中悬停“清理过期缓存”查看可释放空间，点击一次清理已关闭窗口。按目录白名单处理，不按文件年龄筛选。保留 Cookie、站点登录存储、扩展、书签、GPUCache 和 ShaderCache。\n- 窗口详情、分页列表、代理管理和工作台卡片已拆分。流量、标签数与内存读数按窗口独立更新。\n## 自动化\n- `POST /api/v1/profiles/:id/tabs/freeze-inactive` 可传 `keepTargetId`。未指定或未命中时保留首个普通标签，人工接管中返回 HTTP 423。\n- `GET /api/v1/maintenance/cache-scan` 预览可清理空间，`POST /api/v1/maintenance/cache-clean` 可传 `profileId` 限定窗口。省略时清理所有已停止窗口。\n- lumactl 新增 `freeze-inactive-tabs`、`cache-scan`、`cache-clean`。对应 MCP 工具为 `freeze_inactive_tabs`、`scan_browser_caches`、`clean_browser_caches`。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.4.0/LumaBrowse-v4.4.0-Windows-x64.zip",
-  "sha256": "cbaaf9817c90b5917dd4a5620e514fdac3e2f4338c40e0c7a869c844daa44e1c",
-  "sizeBytes": 13244201,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.4.0/LumaBrowse-v4.4.0-Windows-x64-Setup.exe",
-  "installerSha256": "f1594eb2f04f54e0f05592ad69895df5f4b2ccb4dbe3e069200dc56d6892dc2c",
-  "installerSizeBytes": 10977850
+  "version": "4.5.0",
+  "tag": "v4.5.0",
+  "publishedAt": "2026-12-29T07:30:18Z",
+  "notes": "# lulu浏览器 v4.5.0 · 地区设置与隐私体检\n## 使用变化\n- 窗口详情的「按代理校准地理」优先使用 15 分钟内该线路的成功测速结果。没有可用缓存时，点击按钮会通过绑定的代理探测出口。未绑定代理的窗口不会直连查询。\n- 校准会同步时区和语言。出口同时返回有效经纬度时，使用探测值，不添加随机偏移。已阻止定位或受限的窗口保留原有定位设置。WebRTC 直连会调整为仅中继，已经禁用的仍保持禁用。\n- 配置变动前自动保存快照，可在「时间机器快照」回滚。重复校准不产生重复快照，同一秒保存的快照也能分别恢复。运行中的窗口下次启动时应用新设置。\n- 修复系统 Chromium 未加载 WebRTC 与 Canvas 隐私保护脚本的问题。两项保护与 Servo 共用实现。\n- 实机体检新增区域、UA 客户端提示、屏幕可用范围、WebGL、嵌入页面和 Worker 环境检查。总分仍为 100 分。页面安全策略阻止检查时，报告会标明哪些项目未验证。\n## 本地自动化\n`POST /api/v1/profiles/:id/align-geo`、`lumactl align-geo <id>` 和 MCP 工具 `align_profile_geo` 默认只使用缓存。允许联网时传入 `{\"probeIfMissing\":true}`，命令行使用 `--probe-if-missing`。响应包含数据来源、实际变更字段及快照编号。人工接管期间，外部写入返回 HTTP 423。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.5.0/LumaBrowse-v4.5.0-Windows-x64.zip",
+  "sha256": "1761b82ec58666b23c54f36548dab2d0d63a0170bccfb866a63aaf4a16063638",
+  "sizeBytes": 13281246,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v4.5.0/LumaBrowse-v4.5.0-Windows-x64-Setup.exe",
+  "installerSha256": "096fa9436da6d89c2803f4aacb11030ea400c7f2e3eb2cabecc049898c5ea354",
+  "installerSizeBytes": 11006618
 }

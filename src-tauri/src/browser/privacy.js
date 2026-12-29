@@ -1,10 +1,4 @@
-((policy) => {
-    'use strict';
     const patchedWindows = new WeakSet();
-
-    // Mix all decimal digits, including the high bits of imported u64 seeds.
-    let baseSeed = 2166136261;
-    for (const digit of policy.seed) baseSeed = Math.imul(baseSeed ^ digit.charCodeAt(0), 16777619);
 
     function mulberry32(state) {
         return () => {
@@ -13,42 +7,6 @@
             t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
             return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
         };
-    }
-
-    function coordHash(s, x, y) {
-        let h = (s ^ Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263)) | 0;
-        h = Math.imul(h ^ (h >>> 13), 1274126177);
-        return (h ^ (h >>> 16)) >>> 0;
-    }
-
-    // Sparse deterministic perturbation: skips pure transparent, pure black, and pure white pixels
-    // so blank/solid-B&W anti-noise canaries stay clean while colored/rendered images vary by seed.
-    function pixels(bytes, start, rows, width, stride, channels) {
-        let touched = 0;
-        let firstEligible = -1;
-        for (let y = 0; y < rows; y++) {
-            const base = start + y * stride;
-            for (let x = 0; x < width; x++) {
-                const i = base + x * channels;
-                const r = bytes[i], g = bytes[i + 1], b = bytes[i + 2];
-                const a = channels === 4 ? bytes[i + 3] : 255;
-                if (a === 0) continue;
-                if ((r === 0 && g === 0 && b === 0) || (r === 255 && g === 255 && b === 255)) continue;
-                if (firstEligible < 0) firstEligible = i;
-                const h = coordHash(baseSeed, x, y);
-                if ((h & 7) === 0) {
-                    const ch = h % 3;
-                    const delta = (h & 8) ? 1 : -1;
-                    bytes[i + ch] = Math.min(254, Math.max(1, bytes[i + ch] + delta));
-                    touched++;
-                }
-            }
-        }
-        if (touched === 0 && firstEligible >= 0) {
-            const ch = (baseSeed >>> 0) % 3;
-            const delta = (baseSeed & 1) ? 1 : -1;
-            bytes[firstEligible + ch] = Math.min(254, Math.max(1, bytes[firstEligible + ch] + delta));
-        }
     }
 
     function gpuIdentity(gpu) {
@@ -101,6 +59,8 @@ gp(np,'userAgentData',()=>uad);
     function install(win) {
         if (!win || patchedWindows.has(win)) return;
         patchedWindows.add(win);
+        protectConnections(win);
+        protectCanvas(win);
 
         const seed = baseSeed;
         const nativeStrings = new WeakMap();
@@ -256,77 +216,7 @@ gp(np,'userAgentData',()=>uad);
             if (!win.navigator.geolocation && navProto) defineGetter(navProto, 'geolocation', () => geo);
         }
 
-        // 3. Canvas 2D & OffscreenCanvas (pure-color-safe sparse deterministic perturbation)
-        const canvas = win.HTMLCanvasElement?.prototype;
         const ctx = win.CanvasRenderingContext2D?.prototype;
-        const getImageData = ctx?.getImageData;
-        if (canvas && ctx) {
-            if (policy.canvas === 'block') {
-                defineMethod(canvas, 'toDataURL', denied);
-                defineMethod(canvas, 'toBlob', denied);
-                defineMethod(ctx, 'getImageData', denied);
-                if (win.OffscreenCanvas) defineMethod(win.OffscreenCanvas.prototype, 'convertToBlob', denied);
-                if (win.OffscreenCanvasRenderingContext2D)
-                    defineMethod(win.OffscreenCanvasRenderingContext2D.prototype, 'getImageData', denied);
-            } else if (policy.canvas === 'noise' || policy.glNoise) {
-                const glCanvases = new WeakSet();
-                const getContext = canvas.getContext;
-                defineMethod(canvas, 'getContext', function getContextWrapped(...args) {
-                    const result = getContext.apply(this, args);
-                    if (result && /webgl/.test(args[0])) glCanvases.add(this);
-                    return result;
-                }, 'getContext');
-                function perturb(image) {
-                    if (image?.data instanceof Uint8ClampedArray)
-                        pixels(image.data, 0, image.height, image.width, image.width * 4, 4);
-                    return image;
-                }
-                if (policy.canvas === 'noise') {
-                    defineMethod(ctx, 'getImageData', function getImageDataWrapped(...args) {
-                        return perturb(getImageData.apply(this, args));
-                    }, 'getImageData');
-                    if (win.OffscreenCanvasRenderingContext2D?.prototype?.getImageData) {
-                        const offGet = win.OffscreenCanvasRenderingContext2D.prototype.getImageData;
-                        defineMethod(win.OffscreenCanvasRenderingContext2D.prototype, 'getImageData', function (...args) {
-                            return perturb(offGet.apply(this, args));
-                        }, 'getImageData');
-                    }
-                    if (win.OffscreenCanvas?.prototype?.convertToBlob) {
-                        const offBlob = win.OffscreenCanvas.prototype.convertToBlob;
-                        defineMethod(win.OffscreenCanvas.prototype, 'convertToBlob', function (...args) {
-                            try {
-                                const w = this.width, h = this.height;
-                                if (w > 0 && h > 0) {
-                                    const copy = new win.OffscreenCanvas(w, h);
-                                    const t = copy.getContext('2d');
-                                    if (t) {
-                                        t.drawImage(this, 0, 0);
-                                        t.putImageData(perturb(win.OffscreenCanvasRenderingContext2D.prototype.getImageData.call(t, 0, 0, w, h)), 0, 0);
-                                        return offBlob.apply(copy, args);
-                                    }
-                                }
-                            } catch {}
-                            return offBlob.apply(this, args);
-                        }, 'convertToBlob');
-                    }
-                }
-                for (const method of ['toDataURL', 'toBlob']) {
-                    const exportImage = canvas[method];
-                    defineMethod(canvas, method, function (...args) {
-                        const { width, height } = this;
-                        const noise = glCanvases.has(this) ? policy.glNoise : policy.canvas === 'noise';
-                        if (!noise || !width || !height) return exportImage.apply(this, args);
-                        const copy = win.document.createElement('canvas');
-                        copy.width = width;
-                        copy.height = height;
-                        const target = getContext.call(copy, '2d');
-                        target.drawImage(this, 0, 0);
-                        target.putImageData(perturb(getImageData.call(target, 0, 0, width, height)), 0, 0);
-                        return exportImage.apply(copy, args);
-                    }, method);
-                }
-            }
-        }
 
         // 4. WebGL & WebGPU consistency
         for (const GL of [win.WebGLRenderingContext, win.WebGL2RenderingContext]) {
@@ -492,25 +382,7 @@ gp(np,'userAgentData',()=>uad);
             }
         }
 
-        // 8. WebRTC protection
-        if (policy.denyRtc) {
-            for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {
-                if (name in win) win[name] = undefined;
-            }
-        } else if (policy.relayOnly && win.RTCPeerConnection) {
-            const Peer = win.RTCPeerConnection;
-            const setConfiguration = Peer.prototype.setConfiguration;
-            const relay = config => ({ ...config, iceTransportPolicy: 'relay' });
-            defineMethod(Peer.prototype, 'setConfiguration', function setConfigurationWrapped(config) {
-                return setConfiguration.call(this, relay(config));
-            }, 'setConfiguration');
-            class RelayPeer extends Peer {
-                constructor(config, ...args) { super(relay(config), ...args); }
-            }
-            maskNative(RelayPeer, 'RTCPeerConnection');
-            win.RTCPeerConnection = RelayPeer;
-            if (win.webkitRTCPeerConnection) win.webkitRTCPeerConnection = RelayPeer;
-        } else if (policy.rtc && win.RTCPeerConnection) {
+        if (policy.rtc && win.RTCPeerConnection) {
             const local = policy.rtc.local || policy.rtc.public;
             const remote = policy.rtc.public || local;
             const address = ip => /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|f[cd]|fe80:|::1$)|\.local$/i.test(ip) ? local : remote;
@@ -667,4 +539,3 @@ gp(np,'userAgentData',()=>uad);
     }
 
     install(window);
-})(__POLICY__);

@@ -13,6 +13,7 @@ import os from 'node:os';
 import {
   startForegroundWatcher,
   invoke,
+  waitForCondition,
   waitForHttp,
   getFreePort,
 } from './e2e-v340-phase3-companions-cloud.mjs';
@@ -97,11 +98,11 @@ const child = spawn(exe, [], {
 });
 tracked.add(child.pid);
 
-let browser;
+let browser, page, openedProfile;
 try {
   await waitForHttp(`${cdpUrl}/json/version`, 30000);
   browser = await chromium.connectOverCDP(cdpUrl);
-  const page = browser.contexts()[0].pages()[0];
+  page = browser.contexts()[0].pages()[0];
   await page.waitForSelector('[data-row-profile-id]', { timeout: 25000 });
 
   // 1. Verify Memory Monitor UI Pill & Popover (baseline before browser launch)
@@ -144,6 +145,7 @@ try {
     urls: [fixtureUrl],
   });
   assert.equal(openRes.status, 200, JSON.stringify(openRes));
+  openedProfile = pidId;
   assert.equal(openRes.json.mode, 'headless');
   assert(openRes.json.pid > 0, 'headless browser pid must be > 0');
   assert(openRes.json.cdpPort > 0, 'headless browser cdpPort must be > 0');
@@ -206,15 +208,13 @@ try {
   assert(toVis.json.pid > 0);
   tracked.add(toVis.json.pid);
   await waitForHttp(`http://127.0.0.1:${toVis.json.cdpPort}/json/version`, 15000);
-  await page.waitForTimeout(800);
-
-  // Verify tab URL was preserved across headless -> visible transition!
-  const tabsAfterVis = await apiRequest(apiPort, token, 'GET', '/api/v1/tabs');
-  assert.equal(tabsAfterVis.status, 200);
-  assert(
-    tabsAfterVis.json.tabs.some((t) => t.profileId === pidId && t.url.startsWith(fixtureUrl)),
-    'Expected fixtureUrl tab preserved after headless -> visible: ' + JSON.stringify(tabsAfterVis.json)
-  );
+  // The browser endpoint becomes ready before the restored tab finishes navigation.
+  const restoredTab = await waitForCondition(async () => {
+    const response = await apiRequest(apiPort, token, 'GET', '/api/v1/tabs');
+    assert.equal(response.status, 200, JSON.stringify(response));
+    return response.json.tabs.find((t) => t.profileId === pidId && t.url === fixtureUrl);
+  }, 15000, 150, 'original fixture tab after headless -> visible');
+  assert.equal(restoredTab.url, fixtureUrl);
 
   // Zero-restart Visible -> Stealth (MUST keep exact same PID!)
   const toStealth = await apiRequest(apiPort, token, 'POST', `/api/v1/profiles/${pidId}/mode`, {
@@ -235,13 +235,15 @@ try {
   // Close cleanly via API
   const closeRes = await apiRequest(apiPort, token, 'POST', `/api/v1/profiles/${pidId}/close`);
   assert.equal(closeRes.status, 200);
+  openedProfile = undefined;
   console.log(
     'PASS [5/5] Seamless mode transitions verified:',
     `headless(${openRes.json.pid}) -> visible(${toVis.json.pid}, tab preserved) <-> stealth(${toStealth.json.pid}, 0ms same PID)`
   );
 
-  await invoke(page, 'window_close').catch(() => {});
 } finally {
+  if (page && openedProfile) await invoke(page, 'close_profile', { id: openedProfile }).catch(() => {});
+  if (page) await invoke(page, 'window_close').catch(() => {});
   if (browser) await browser.close().catch(() => {});
   if (child.exitCode === null) child.kill();
   fixtureServer.close();

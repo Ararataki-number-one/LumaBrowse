@@ -255,11 +255,8 @@ impl AppState {
         let script = if is_fingerprint_patched {
             String::new()
         } else {
-            fingerprint_script::privacy_script(
-                &profile.config.fingerprint,
-                profile.config.restricted,
-            )
-            .unwrap_or_default()
+            fingerprint_script::content_privacy_script(&profile.config.fingerprint)
+                .unwrap_or_default()
         };
         let state = self.clone();
         let _ = thread::Builder::new()

@@ -103,6 +103,10 @@ pub enum ApiAction {
     FixProfileAudit {
         id: u32,
     },
+    AlignProfileGeo {
+        id: u32,
+        probe_if_missing: bool,
+    },
     ProfileNetworkLogs {
         id: u32,
     },
@@ -581,6 +585,12 @@ struct FreezeBody {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct AlignGeoBody {
+    probe_if_missing: bool,
+}
+
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CleanBody {
     profile_id: Option<u32>,
@@ -787,6 +797,13 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                     Ok(PageEval { id, args })
                 }
                 ("GET", "audit") => Ok(AuditProfile { id }),
+                ("POST", "align-geo") => {
+                    let args: AlignGeoBody = page_options(body)?;
+                    Ok(AlignProfileGeo {
+                        id,
+                        probe_if_missing: args.probe_if_missing,
+                    })
+                }
                 ("POST", "audit/fix") => Ok(FixProfileAudit { id }),
                 ("GET", "network-logs") => Ok(ProfileNetworkLogs { id }),
                 ("POST", "close") => Ok(CloseProfile { id }),
@@ -834,8 +851,8 @@ fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> {
                     _,
                     "open" | "mode" | "screenshot" | "page/open-url" | "page/read-dom"
                     | "page/click" | "page/type" | "page/wait" | "page/eval" | "audit"
-                    | "audit/fix" | "network-logs" | "close" | "clone" | "cdp" | "hot-swap-proxy"
-                    | "hibernate" | "wake" | "snapshots",
+                    | "audit/fix" | "align-geo" | "network-logs" | "close" | "clone" | "cdp"
+                    | "hot-swap-proxy" | "hibernate" | "wake" | "snapshots",
                 ) => Err(405),
                 _ => Err(404),
             }
@@ -867,6 +884,37 @@ mod tests {
             head.split_whitespace().nth(1).unwrap().parse().unwrap(),
             serde_json::from_str(data).unwrap(),
         )
+    }
+
+    #[test]
+    fn align_geo_requires_explicit_boolean_to_probe() {
+        use ApiAction::AlignProfileGeo;
+        let path = "/api/v1/profiles/42/align-geo";
+        for body in [b"".as_slice(), b"{}", br#"{"probeIfMissing":false}"#] {
+            assert!(matches!(
+                route("POST", path, body),
+                Ok(AlignProfileGeo {
+                    id: 42,
+                    probe_if_missing: false
+                })
+            ));
+        }
+        assert!(matches!(
+            route("POST", path, br#"{"probeIfMissing":true}"#),
+            Ok(AlignProfileGeo {
+                id: 42,
+                probe_if_missing: true
+            })
+        ));
+        for bad in [
+            br#"{"probeIfMissing":"true"}"#.as_slice(),
+            br#"{"profileId":42}"#,
+            b"null",
+            br#"{"probeIfMissing":null}"#,
+        ] {
+            assert!(matches!(route("POST", path, bad), Err(400)));
+        }
+        assert!(matches!(route("GET", path, b""), Err(405)));
     }
 
     #[test]

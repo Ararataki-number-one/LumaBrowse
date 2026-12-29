@@ -454,12 +454,12 @@ fn apply_session_overrides(
         }
         return Ok(());
     }
-    // Track B: Non-patched fallback Chromium (Chrome/Edge/Brave) uses full Stealth + CDP Emulation overrides
+    // Install the transport/readback controls on the attached page and future documents.
     if !script.is_empty() {
         client.send_command(
             sid,
-            "Page.addScriptToExecuteOnDocumentCreated",
-            json!({"source":script}),
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source":script, "runImmediately":true}),
         )?;
     }
     client.send_command(

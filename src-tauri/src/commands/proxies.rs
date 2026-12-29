@@ -303,43 +303,21 @@ pub async fn probe_proxies(
         handles.push(tokio::spawn(async move {
             let _p = permit;
             let res = probe::probe_proxy(&addr, 12).await;
-            (rid, res)
+            (rid, addr, res)
         }));
     }
 
     let mut results = Vec::with_capacity(total);
     for (done_idx, h) in handles.into_iter().enumerate() {
-        if let Ok((rid, res)) = h.await {
+        if let Ok((rid, addr, res)) = h.await {
             {
                 let mut lib = state.library.write().or_recover();
-                if let Some(route) = lib.routes.iter_mut().find(|r| r.id == rid) {
-                    route.last_checked_at = res.at;
-                    route.last_error = res.error.clone();
-                    route.record_probe_latency(res.ok, res.ms);
-                    if res.ok {
-                        route.last_ip = res.ip.clone();
-                        route.last_latency_ms = Some(res.ms);
-                        if !res.country.is_empty() {
-                            route.country = res.country.clone();
-                        }
-                        if !res.country_code.is_empty() {
-                            route.country_code = res.country_code.clone();
-                        }
-                        if !res.city.is_empty() {
-                            route.city = res.city.clone();
-                        }
-                        if !res.timezone.is_empty() {
-                            route.timezone = res.timezone.clone();
-                        }
-                        if !res.asn.is_empty() {
-                            route.asn = res.asn.clone();
-                        }
-                        if !res.isp.is_empty() {
-                            route.isp = res.isp.clone();
-                        }
-                    } else {
-                        route.last_latency_ms = None;
-                    }
+                if let Some(route) = lib
+                    .routes
+                    .iter_mut()
+                    .find(|r| r.id == rid && r.address == addr)
+                {
+                    route.record_probe(&res);
                 }
             }
             let _ = app.emit(

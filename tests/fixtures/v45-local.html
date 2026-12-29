@@ -1,0 +1,97 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local privacy diagnostics</title>
+<link rel="icon" href="data:,">
+<main>Local privacy diagnostics</main>
+<script>
+  // Results never leave the page. The desktop test reads them via the local Control API.
+  async function canvasDigest() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 80;
+    canvas.height = 40;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'rgb(71, 121, 161)';
+    ctx.fillRect(0, 0, 80, 40);
+    const bytes = ctx.getImageData(0, 0, 80, 40).data;
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function rtcPrivacy() {
+    if (!window.RTCPeerConnection) return { policy: 'disabled', leaked: false };
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    let timer;
+    try {
+      const initial = pc.getConfiguration().iceTransportPolicy;
+      pc.setConfiguration({ iceServers: [], iceTransportPolicy: 'all' });
+      const policy = pc.getConfiguration().iceTransportPolicy;
+      const addresses = [];
+      const capture = (addr) => {
+        if (addr && addr !== '0.0.0.0' && addr !== '::') addresses.push(addr);
+      };
+      const done = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), 3500);
+        pc.onicecandidate = ({ candidate }) => {
+          if (candidate?.type === 'host') capture(candidate.address);
+          if (candidate) capture(candidate.relatedAddress);
+          if (!candidate) resolve(true);
+        };
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === 'complete') resolve(true);
+        };
+      });
+      pc.createDataChannel('local');
+      await pc.setLocalDescription(await pc.createOffer());
+      if (!(await done)) throw new Error('ICE gathering timeout');
+      for (const line of pc.localDescription.sdp.split(/\r?\n/)) {
+        if (!line.startsWith('a=candidate:')) continue;
+        if (line.includes(' typ host')) capture(line.split(/\s+/)[4]);
+        capture(line.match(/\braddr (\S+)/)?.[1]);
+      }
+      const leaked = addresses.some((a) => a.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(a));
+      return { initial, policy, leaked };
+    } finally {
+      clearTimeout(timer);
+      pc.close();
+    }
+  }
+
+  async function frameLocales() {
+    const frame = document.createElement('iframe');
+    try {
+      frame.hidden = true;
+      document.body.appendChild(frame);
+      const blank = frame.contentWindow.navigator.language;
+      await new Promise((resolve) => {
+        frame.onload = () => {
+          if (frame.contentDocument?.URL === 'about:srcdoc') resolve();
+        };
+        frame.srcdoc = '<p>Local frame</p>';
+      });
+      return [blank, frame.contentDocument.defaultView.navigator.language];
+    } finally {
+      frame.remove();
+    }
+  }
+
+  async function collect() {
+    const hints = navigator.userAgentData;
+    const dt = new Intl.DateTimeFormat().resolvedOptions();
+    const [canvas, rtc, locales] = await Promise.all([canvasDigest(), rtcPrivacy(), frameLocales()]);
+    return {
+      canvas, rtc, locales, language: navigator.language, languages: navigator.languages,
+      userAgent: navigator.userAgent, platform: hints?.platform, brands: hints?.brands,
+      defaultLocales: [dt.locale, Intl.NumberFormat(undefined).resolvedOptions().locale,
+        new Intl.Collator().resolvedOptions().locale],
+      explicitLocale: new Intl.NumberFormat('de-DE').resolvedOptions().locale,
+      timezone: dt.timeZone, width: screen.width, height: screen.height,
+      availHeight: screen.availHeight, availWidth: screen.availWidth,
+      existing: localStorage.getItem('isolation-check'),
+    };
+  }
+  collect().then((value) => {
+    window.result = value;
+    localStorage.setItem('isolation-check', 'local');
+  }).catch((error) => { window.result = { error: String(error) }; })
+    .finally(() => { document.querySelector('main').id = 'ready'; });
+</script>

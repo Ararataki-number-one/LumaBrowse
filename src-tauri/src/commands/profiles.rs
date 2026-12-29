@@ -2,7 +2,7 @@ use crate::browser::{
     ai_activity::AiProfileSummary,
     cdp::{self, CdpTarget},
     engines::LaunchMode,
-    env_audit::EnvironmentAuditReport,
+    env_audit::{EnvironmentAuditReport, GeoAlignReport},
     fingerprint::FingerprintConfig,
     memory::MemoryTelemetrySnapshot,
     page_automation::{
@@ -808,6 +808,23 @@ pub async fn audit_profile_environment(
     .await
     .map_err(|e| e.to_string())?
     .map_err(err)
+}
+
+#[tauri::command]
+pub async fn align_profile_to_proxy_geo(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: u32,
+    probe_if_missing: Option<bool>,
+) -> Result<GeoAlignReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .align_profile_to_proxy_geo(Some(&app), profile_id, probe_if_missing.unwrap_or(false))
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Copy, ShieldCheck } from 'lucide-react';
 import { api, isTauriRuntime } from '../../api/client';
+import { flagshipApi } from '../../api/flagshipClient';
 import { cn } from '../../lib/cn';
 import { useFields } from '../../store/bootstrap/selectors';
 import { useAppStore } from '../../store/useAppStore';
@@ -20,6 +21,7 @@ export function Overview({ profile, runningSession }: DrawerProps) {
   const setPage = useAppStore((s) => s.setPage);
   const refreshState = useAppStore((s) => s.refreshState);
   const [clearCacheConfirmOpen, setClearCacheConfirmOpen] = useState(false);
+  const [aligning, setAligning] = useState(false);
   const matchedRoute = useMemo(
     () => (profile && bootstrap ? findRouteForProfile(profile, bootstrap.routes) : null),
     [bootstrap, profile]
@@ -68,12 +70,19 @@ export function Overview({ profile, runningSession }: DrawerProps) {
   };
 
   const handleSyncGeo = async () => {
+    setAligning(true);
     try {
-      await api.syncProfileGeoFromProxy(profile.id);
+      const report = await flagshipApi.alignProfileGeo(profile.id, true);
+      if (!report.changedFields.length) {
+        toast.info('当前地区设置已与代理出口一致');
+        return;
+      }
       await refreshState();
-      toast.success('已根据代理出口 IP 同步时区、语言与经纬度');
+      toast.success(`已同步 ${report.timezone} · ${report.languages[0]}，已保存快照${runningSession ? '，下次启动生效' : ''}`);
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      setAligning(false);
     }
   };
 
@@ -230,9 +239,6 @@ export function Overview({ profile, runningSession }: DrawerProps) {
                 <span>复制 CDP</span>
               </Button>
             )}
-            <Button size="xs" variant="outline" onClick={() => void handleSyncGeo()}>
-              同步代理地理
-            </Button>
             <Popover
               open={clearCacheConfirmOpen}
               onOpenChange={setClearCacheConfirmOpen}
@@ -291,11 +297,26 @@ export function Overview({ profile, runningSession }: DrawerProps) {
             />
             <span>防关联一致性体检</span>
           </span>
-          {hasVersionMismatch && !runningSession && (
-            <Button size="xs" variant="accent" onClick={() => void handleAlignKernelVersion()}>
-              一键对齐 v{activeEngineMajor}
+          <div className="flex flex-wrap gap-1.5">
+            {hasVersionMismatch && !runningSession && (
+              <Button size="xs" variant="accent" onClick={() => void handleAlignKernelVersion()}>
+                一键对齐 v{activeEngineMajor}
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant="outline"
+              data-testid="drawer-align-geo"
+              loading={aligning}
+              disabled={!profile.config.proxy || aligning}
+              title={profile.config.proxy
+                ? '无近期缓存时通过代理联网探测。保存快照后同步时区、语言及可用的出口坐标，限制 WebRTC 直连。'
+                : '请先为此窗口绑定代理'}
+              onClick={() => void handleSyncGeo()}
+            >
+              按代理校准地理
             </Button>
-          )}
+          </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <Badge variant={kernelMeta.isFingerprintPatched ? 'success' : 'accent'}>

@@ -13,6 +13,20 @@ export interface HibernatedProfile {
   reason: string;
 }
 
+export interface GeoAlignReport {
+  profileId: number;
+  source: 'cached_route' | 'live_probe';
+  exitIp: string;
+  countryCode: string;
+  timezone: string;
+  languages: string[];
+  latitude: number | null;
+  longitude: number | null;
+  webrtcMode: string;
+  snapshotId: string | null;
+  changedFields: string[];
+}
+
 export interface ProfileSnapshotMeta {
   id: string;
   profileId: number;
@@ -178,6 +192,8 @@ export const flagshipApi = {
     return listen<HibernatedProfile[]>('hibernated-updated', (ev) => cb(ev.payload));
   },
 
+  alignProfileGeo: (profileId: number, probeIfMissing = false) =>
+    call<GeoAlignReport>('align_profile_to_proxy_geo', { profileId, probeIfMissing }),
   listSnapshots: (profileId: number) =>
     call<ProfileSnapshotMeta[]>('list_profile_snapshots', { profileId }, []),
   createSnapshot: (profileId: number, label: string) =>

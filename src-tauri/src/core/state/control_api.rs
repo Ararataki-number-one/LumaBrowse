@@ -163,6 +163,7 @@ impl AppState {
             HibernateProfile { id, .. } => ("hibernate_profile", vec![*id], true),
             HotSwapProxy { id, .. } => ("hot_swap_proxy", vec![*id], true),
             FixProfileAudit { id } => ("fix_profile_audit", vec![*id], true),
+            AlignProfileGeo { id, .. } => ("align_profile_geo", vec![*id], true),
             CaptureScreenshot { id } => ("capture_screenshot", vec![*id], false),
             PageOpenUrl { id, .. } => ("page_open_url", vec![*id], true),
             PageReadDom { id, .. } => ("page_read_dom", vec![*id], false),
@@ -399,6 +400,16 @@ impl AppState {
                     Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),
                     Err(e) => Err((404, e.to_string())),
                 }
+            }
+            ApiAction::AlignProfileGeo {
+                id,
+                probe_if_missing,
+            } => {
+                let result = self.align_geo_guarded(app, id, probe_if_missing, recheck);
+                if let Some(msg) = blocked.get() {
+                    return Err((423, msg.clone()));
+                }
+                page(result.map(|report| json!(report)))
             }
             ApiAction::FixProfileAudit { id } => match self.fix_profile_environment(app, id) {
                 Ok(rep) => serde_json::to_value(rep).map_err(|e| (500, e.to_string())),

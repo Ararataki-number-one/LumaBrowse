@@ -13,11 +13,13 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
 
   useEffect(() => {
     if (!inspectorProfileId) return;
+    let active = true;
     void flagshipApi
       .listSnapshots(inspectorProfileId)
-      .then((list) => setSnapshots(list || []))
-      .catch(() => setSnapshots([]));
-  }, [inspectorProfileId]);
+      .then((list) => { if (active) setSnapshots(list || []); })
+      .catch(() => { if (active) setSnapshots([]); });
+    return () => { active = false; };
+  }, [inspectorProfileId, profile.syncRevision]);
 
   return (
     <div

@@ -3,11 +3,106 @@ use crate::browser::{cdp, cookies, dashboard, env_audit, page_automation, snapsh
 use crate::core::RecoverLock;
 use crate::core::model::{ProfileConfig, now};
 use crate::core::vault::Result;
-use crate::network::address;
+use crate::network::{address, probe};
 use std::time::Duration;
 use tauri::AppHandle;
 
 impl AppState {
+    pub fn align_profile_to_proxy_geo(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        probe_if_missing: bool,
+    ) -> Result<env_audit::GeoAlignReport> {
+        self.align_geo_guarded(app, profile_id, probe_if_missing, |_| Ok(()))
+    }
+
+    pub(super) fn align_geo_guarded(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        probe_if_missing: bool,
+        guard: impl Fn(u32) -> Result<()>,
+    ) -> Result<env_audit::GeoAlignReport> {
+        let (before, cached) = {
+            let lib = self.library.read().or_recover();
+            let p = lib.get(profile_id)?;
+            if p.archived || p.trashed != 0 {
+                return Err("请先恢复回收站中的窗口".into());
+            }
+            if p.config.proxy.trim().is_empty() {
+                return Err("当前窗口未绑定代理，无法按代理出口自动校准".into());
+            }
+            // A masked host:port can be shared by different authenticated routes.
+            let cached = lib
+                .routes
+                .iter()
+                .filter(|r| r.address == p.config.proxy)
+                .filter_map(|r| r.fresh_geo(now()))
+                .max_by_key(|result| result.at)
+                .cloned();
+            (p.config.clone(), cached)
+        };
+        // Both callers use blocking workers. Never hold a library lock over a network request.
+        let (probe, source) = match cached {
+            Some(result) => (result, "cached_route"),
+            None if probe_if_missing => {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(probe::probe_proxy(&before.proxy, 8));
+                (result, "live_probe")
+            }
+            None => return Err("未找到近期有效的代理出口信息，请先测速或允许实时探测".into()),
+        };
+        let mut next = before.clone();
+        let mut report = env_audit::plan_geo_alignment(profile_id, &mut next, &probe, source)?;
+        let changed = !report.changed_fields.is_empty();
+        let update_route = {
+            let mut lib = self.library.write().or_recover();
+            let p = lib.get_mut(profile_id)?;
+            if p.archived || p.trashed != 0 || p.config != before {
+                return Err("探测期间窗口配置已变更，请重新校准".into());
+            }
+            guard(profile_id)?;
+            if changed {
+                let snapshot = snapshots::create_snapshot(
+                    &self.data_dir,
+                    profile_id,
+                    "按代理校准地理前自动保护",
+                    &before,
+                    Vec::new(),
+                    before.pages.clone(),
+                )?;
+                guard(profile_id)?;
+                report.snapshot_id = Some(snapshot.id);
+                p.config = next;
+                p.bump_sync_revision();
+            }
+            if source == "live_probe"
+                && let Some(route) = lib.routes.iter_mut().find(|r| r.address == before.proxy)
+            {
+                route.record_probe(&probe);
+                true
+            } else {
+                false
+            }
+        };
+        if changed || update_route {
+            self.persist()?;
+            self.emit_state_changed(app, "align_profile_to_proxy_geo");
+        }
+        if changed {
+            self.log_activity(
+                app,
+                "success",
+                format!("已按代理出口校准窗口 #{profile_id} 的地区设置"),
+                format!("更新 {} 项，已保存修改前快照", report.changed_fields.len()),
+            );
+        }
+        Ok(report)
+    }
+
     pub fn audit_profile_environment(
         &self,
         profile_id: Option<u32>,

@@ -1,6 +1,7 @@
 use crate::core::clock::now;
 use crate::network::address::proxy_display;
 use crate::network::address::proxy_parts;
+use crate::network::geo_policy::ProbeResult;
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::atomic::AtomicU64;
@@ -34,6 +35,8 @@ pub struct Route {
     pub recent_latencies: Vec<i32>,
     pub last_error: String,
     pub last_checked_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_probe: Option<ProbeResult>,
     pub created: u64,
 }
 
@@ -63,6 +66,40 @@ pub struct RouteView {
 }
 
 impl Route {
+    pub fn record_probe(&mut self, result: &ProbeResult) {
+        self.last_checked_at = result.at;
+        self.last_error.clone_from(&result.error);
+        self.record_probe_latency(result.ok, result.ms);
+        self.last_latency_ms = result.ok.then_some(result.ms);
+        self.cached_probe = None;
+        if !result.ok {
+            return;
+        }
+        self.last_ip.clone_from(&result.ip);
+        // Even an IP-only response replaces the previous exit's region.
+        self.country.clone_from(&result.country);
+        self.country_code.clone_from(&result.country_code);
+        self.city.clone_from(&result.city);
+        self.timezone.clone_from(&result.timezone);
+        self.asn.clone_from(&result.asn);
+        self.isp.clone_from(&result.isp);
+        if !result.timezone.is_empty() {
+            self.cached_probe = Some(result.clone());
+        }
+    }
+
+    pub fn fresh_geo(&self, at: u64) -> Option<&ProbeResult> {
+        const MAX_AGE_SECONDS: u64 = 15 * 60;
+        let probe = self.cached_probe.as_ref()?;
+        (probe.ok
+            && self.last_error.is_empty()
+            && !probe.timezone.trim().is_empty()
+            && probe.at == self.last_checked_at
+            && probe.at > 0
+            && at.checked_sub(probe.at)? <= MAX_AGE_SECONDS)
+            .then_some(probe)
+    }
+
     pub fn record_probe_latency(&mut self, ok: bool, ms: u64) {
         let sample: i32 = if ok {
             (ms.min(i32::MAX as u64) as i32).max(1)

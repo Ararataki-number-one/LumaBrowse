@@ -1,4 +1,4 @@
-//! Document-start Stealth policy generator for CDP injection.
+//! Shared readback and transport privacy controls, plus Servo's userscript.
 use crate::browser::fingerprint::FingerprintConfig;
 use serde_json::{Value, json};
 
@@ -63,13 +63,43 @@ pub fn coordinates(fp: &FingerprintConfig) -> Value {
     })
 }
 
+fn render_script(fp: &FingerprintConfig, mut policy: Value, entry: &str) -> String {
+    policy["seed"] = fp.seed.to_string().into();
+    policy["canvas"] = fp.canvas.clone().into();
+    policy["glNoise"] = (fp.webgl_image == "noise").into();
+    policy["denyRtc"] = (fp.webrtc == "disabled"
+        || (fp.webrtc == "replace"
+            && fp.webrtc_public_ip.is_empty()
+            && fp.webrtc_local_ip.is_empty()))
+    .into();
+    policy["relayOnly"] = (fp.webrtc == "proxy_only").into();
+    let escaped = policy
+        .to_string()
+        .replace('<', r"\u003c")
+        .replace('>', r"\u003e")
+        .replace('&', r"\u0026")
+        .replace('\u{2028}', r"\u2028")
+        .replace('\u{2029}', r"\u2029");
+    let controls = include_str!("content_privacy.js");
+    format!("((policy) => {{\n    'use strict';\n{controls}\n{entry}\n}})({escaped});")
+}
+
+pub fn content_privacy_script(fp: &FingerprintConfig) -> Option<String> {
+    fp.enabled.then(|| {
+        render_script(
+            fp,
+            json!({}),
+            "    protectConnections(window);\n    protectCanvas(window);",
+        )
+    })
+}
+
 pub fn privacy_script(fp: &FingerprintConfig, restricted: bool) -> Option<String> {
     if !fp.enabled {
         return None;
     }
     let replace = fp.webrtc == "replace";
     let policy = json!({
-        "seed": fp.seed.to_string(),
         "hints": metadata(fp),
         "platform": fp.platform,
         "languages": (fp.language_mode != "system").then_some(&fp.languages),
@@ -92,24 +122,42 @@ pub fn privacy_script(fp: &FingerprintConfig, restricted: bool) -> Option<String
             "audiooutput": fp.media_speakers
         },
         "voices": fp.speech_voices == "noise",
-        "canvas": fp.canvas,
-        "glNoise": fp.webgl_image == "noise",
         "gpu": (fp.webgl_metadata == "custom").then_some([&fp.webgl_vendor, &fp.webgl_renderer]),
         "audio": fp.audio == "noise",
         "rects": fp.client_rects == "noise",
         "fonts": (fp.fonts_mode == "custom").then_some(&fp.fonts),
-        "denyRtc": fp.webrtc == "disabled" || (replace && fp.webrtc_public_ip.is_empty() && fp.webrtc_local_ip.is_empty()),
-        "relayOnly": fp.webrtc == "proxy_only",
         "rtc": replace.then(|| json!({"public": fp.webrtc_public_ip, "local": fp.webrtc_local_ip})),
         "protectLocal": fp.port_scan_protection,
         "ports": fp.port_scan_allowlist
     });
-    let escaped = policy
-        .to_string()
-        .replace('<', r"\u003c")
-        .replace('>', r"\u003e")
-        .replace('&', r"\u0026")
-        .replace('\u{2028}', r"\u2028")
-        .replace('\u{2029}', r"\u2029");
-    Some(include_str!("privacy.js").replacen("__POLICY__", &escaped, 1))
+    Some(render_script(fp, policy, include_str!("privacy.js")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_privacy_controls_are_shared_and_minimize_profile_data() {
+        let mut fp = FingerprintConfig {
+            webrtc: "proxy_only".into(),
+            seed: u64::MAX,
+            ..Default::default()
+        };
+        let content = content_privacy_script(&fp).unwrap();
+        let servo = privacy_script(&fp, false).unwrap();
+        for script in [&content, &servo] {
+            assert!(script.contains(include_str!("content_privacy.js")));
+            assert!(script.contains(r#""relayOnly":true"#));
+            assert!(script.contains(&u64::MAX.to_string()));
+            assert!(!script.contains("__POLICY__"));
+        }
+        assert!(!content.contains("navigator"));
+        assert!(!content.contains("Function.prototype"));
+        assert!(!content.contains(&fp.timezone));
+        assert!(!content.contains(&fp.webgl_renderer));
+        fp.enabled = false;
+        assert!(content_privacy_script(&fp).is_none());
+        assert!(privacy_script(&fp, false).is_none());
+    }
 }
