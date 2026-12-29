@@ -1,9 +1,9 @@
-//! Shared readback and transport privacy controls, plus Servo's userscript.
+//! Render one policy for CDP emulation, document-start scripts and worker realms.
 use crate::browser::fingerprint::FingerprintConfig;
 use serde_json::{Value, json};
 
 fn metadata(fp: &FingerprintConfig) -> Value {
-    let mobile = matches!(fp.os.as_str(), "android" | "ios");
+    let mobile = fp.mobile();
     let platform = match fp.os.as_str() {
         "android" => "Android",
         "ios" => "iOS",
@@ -11,7 +11,11 @@ fn metadata(fp: &FingerprintConfig) -> Value {
         "linux" => "Linux",
         _ => "Windows",
     };
-    let arm = mobile || (fp.os == "macos" && fp.webgl_renderer.contains("Apple"));
+    let arm = mobile
+        || (fp.os == "macos"
+            && [&fp.webgl_vendor, &fp.webgl_renderer]
+                .iter()
+                .any(|field| field.to_ascii_lowercase().contains("apple")));
     let version = match (fp.os.as_str(), fp.os_version.as_str()) {
         ("windows", "11") => "15.0.0".into(),
         ("windows", _) => "10.0.0".into(),
@@ -63,16 +67,23 @@ pub fn coordinates(fp: &FingerprintConfig) -> Value {
     })
 }
 
-fn render_script(fp: &FingerprintConfig, mut policy: Value, entry: &str) -> String {
-    policy["seed"] = fp.seed.to_string().into();
-    policy["canvas"] = fp.canvas.clone().into();
-    policy["glNoise"] = (fp.webgl_image == "noise").into();
-    policy["denyRtc"] = (fp.webrtc == "disabled"
-        || (fp.webrtc == "replace"
-            && fp.webrtc_public_ip.is_empty()
-            && fp.webrtc_local_ip.is_empty()))
-    .into();
-    policy["relayOnly"] = (fp.webrtc == "proxy_only").into();
+fn shared_policy(fp: &FingerprintConfig) -> Value {
+    json!({
+        "seed": fp.seed.to_string(),
+        "hints": metadata(fp),
+        "ua": fp.effective_user_agent(),
+        "platform": fp.platform,
+        "languages": (fp.language_mode != "system").then_some(&fp.languages),
+        "timezone": (fp.timezone_mode != "system" && !fp.timezone.is_empty()).then_some(&fp.timezone),
+        "cores": fp.cpu_cores,
+        "memory": fp.device_memory,
+        "canvas": fp.canvas,
+        "glNoise": fp.webgl_image == "noise",
+        "gpu": (fp.webgl_metadata == "custom").then_some([&fp.webgl_vendor, &fp.webgl_renderer]),
+    })
+}
+
+fn render_script(policy: Value, entry: &str) -> String {
     let escaped = policy
         .to_string()
         .replace('<', r"\u003c")
@@ -81,39 +92,42 @@ fn render_script(fp: &FingerprintConfig, mut policy: Value, entry: &str) -> Stri
         .replace('\u{2028}', r"\u2028")
         .replace('\u{2029}', r"\u2029");
     let controls = include_str!("content_privacy.js");
-    format!("((policy) => {{\n    'use strict';\n{controls}\n{entry}\n}})({escaped});")
+    let shared = include_str!("privacy_shared.js");
+    format!("((policy) => {{\n    'use strict';\n{controls}\n{shared}\n{entry}\n}})({escaped});")
 }
 
-pub fn content_privacy_script(fp: &FingerprintConfig) -> Option<String> {
-    fp.enabled.then(|| {
-        render_script(
-            fp,
-            json!({}),
-            "    protectConnections(window);\n    protectCanvas(window);",
-        )
-    })
+// Workers do not need location, device lists, ICE addresses or local port exceptions.
+pub fn worker_script(fp: &FingerprintConfig) -> String {
+    render_script(shared_policy(fp), "    installShared(self);")
 }
 
 pub fn privacy_script(fp: &FingerprintConfig, restricted: bool) -> Option<String> {
+    document_script(fp, restricted, false)
+}
+
+pub fn servo_script(fp: &FingerprintConfig, restricted: bool) -> Option<String> {
+    document_script(fp, restricted, true)
+}
+
+fn document_script(fp: &FingerprintConfig, restricted: bool, userscript: bool) -> Option<String> {
     if !fp.enabled {
         return None;
     }
     let replace = fp.webrtc == "replace";
-    let policy = json!({
-        "hints": metadata(fp),
-        "platform": fp.platform,
-        "languages": (fp.language_mode != "system").then_some(&fp.languages),
-        "timezone": (fp.timezone_mode != "system" && !fp.timezone.is_empty()).then_some(&fp.timezone),
-        "cores": fp.cpu_cores,
-        "memory": fp.device_memory,
+    let mut policy = shared_policy(fp);
+    let mut document = json!({
+        "workerFallback": userscript,
+        "touchPoints": if fp.mobile() { 5 } else { 0 },
+        "denyRtc": fp.webrtc == "disabled" || (replace && fp.webrtc_public_ip.is_empty() && fp.webrtc_local_ip.is_empty()),
+        "relayOnly": fp.webrtc == "proxy_only",
         "screen": (fp.screen_mode == "custom").then(|| json!({
             "width": fp.screen_width,
             "height": fp.screen_height,
+            "availHeight": fp.avail_height(),
             "depth": fp.color_depth,
             "dpr": fp.device_pixel_ratio
         })),
         "denyLocation": restricted || fp.denies_location(),
-        "location": (!restricted && fp.emulates_location()).then(|| coordinates(fp)),
         "dnt": match fp.do_not_track.as_str() { "on" => Some("1"), "off" => Some("0"), _ => None },
         "media": fp.media_devices,
         "devices": {
@@ -122,7 +136,6 @@ pub fn privacy_script(fp: &FingerprintConfig, restricted: bool) -> Option<String
             "audiooutput": fp.media_speakers
         },
         "voices": fp.speech_voices == "noise",
-        "gpu": (fp.webgl_metadata == "custom").then_some([&fp.webgl_vendor, &fp.webgl_renderer]),
         "audio": fp.audio == "noise",
         "rects": fp.client_rects == "noise",
         "fonts": (fp.fonts_mode == "custom").then_some(&fp.fonts),
@@ -130,7 +143,8 @@ pub fn privacy_script(fp: &FingerprintConfig, restricted: bool) -> Option<String
         "protectLocal": fp.port_scan_protection,
         "ports": fp.port_scan_allowlist
     });
-    Some(render_script(fp, policy, include_str!("privacy.js")))
+    policy.as_object_mut()?.append(document.as_object_mut()?);
+    Some(render_script(policy, include_str!("privacy.js")))
 }
 
 #[cfg(test)]
@@ -138,26 +152,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn content_privacy_controls_are_shared_and_minimize_profile_data() {
+    fn document_and_worker_share_identity_without_exposing_coordinates() {
         let mut fp = FingerprintConfig {
             webrtc: "proxy_only".into(),
+            geolocation_mode: "custom".into(),
             seed: u64::MAX,
             ..Default::default()
         };
-        let content = content_privacy_script(&fp).unwrap();
-        let servo = privacy_script(&fp, false).unwrap();
-        for script in [&content, &servo] {
-            assert!(script.contains(include_str!("content_privacy.js")));
-            assert!(script.contains(r#""relayOnly":true"#));
+        let window = privacy_script(&fp, false).unwrap();
+        let worker = worker_script(&fp);
+        for script in [&window, &worker] {
+            assert!(script.contains(include_str!("privacy_shared.js")));
             assert!(script.contains(&u64::MAX.to_string()));
-            assert!(!script.contains("__POLICY__"));
+            assert!(script.contains(&fp.webgl_renderer));
+            assert!(script.contains(&user_agent_override(&fp)["userAgentMetadata"].to_string()));
         }
-        assert!(!content.contains("navigator"));
-        assert!(!content.contains("Function.prototype"));
-        assert!(!content.contains(&fp.timezone));
-        assert!(!content.contains(&fp.webgl_renderer));
+        assert!(window.contains(r#""relayOnly":true"#));
+        assert!(window.contains(r#""availHeight":1040"#));
+        assert_eq!(coordinates(&fp)["latitude"], 40.7128);
+        let servo = servo_script(&fp, false).unwrap();
+        for script in [&window, &worker, &servo] {
+            assert!(!script.contains("40.7128"));
+            assert!(!script.contains("-74.006"));
+            assert!(!script.contains("policy.location"));
+        }
+        assert!(window.contains(r#""denyLocation":false"#));
+        let restricted = privacy_script(&fp, true).unwrap();
+        assert!(!restricted.contains("40.7128"));
+        assert!(restricted.contains(r#""denyLocation":true"#));
         fp.enabled = false;
-        assert!(content_privacy_script(&fp).is_none());
         assert!(privacy_script(&fp, false).is_none());
+        assert!(servo_script(&fp, false).is_none());
     }
 }

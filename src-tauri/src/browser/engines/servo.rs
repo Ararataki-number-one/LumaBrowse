@@ -85,7 +85,7 @@ pub fn prepare_servo_profile(profile: &Profile, spec: &LaunchSpec) -> Result<Lau
     let userscripts_dir = spec.profile_dir.join("userscripts");
     let fp_script_path = userscripts_dir.join("00-luma-fingerprint.js");
     let mut use_userscripts = false;
-    if let Some(script) = fingerprint_script::privacy_script(fp, config.restricted) {
+    if let Some(script) = fingerprint_script::servo_script(fp, config.restricted) {
         fs::create_dir_all(&userscripts_dir)?;
         fs::write(&fp_script_path, script)?;
         use_userscripts = true;
@@ -93,7 +93,7 @@ pub fn prepare_servo_profile(profile: &Profile, spec: &LaunchSpec) -> Result<Lau
         let _ = fs::remove_file(&fp_script_path);
     }
 
-    if fp.timezone_mode != "system" && !fp.timezone.is_empty() {
+    if fp.enabled && fp.timezone_mode != "system" && !fp.timezone.is_empty() {
         env.push(("TZ".into(), fp.timezone.clone()));
     }
 
@@ -111,9 +111,13 @@ pub fn prepare_servo_profile(profile: &Profile, spec: &LaunchSpec) -> Result<Lau
         args.push("--screen-size".into());
         args.push(format!("{}x{}", fp.screen_width, fp.screen_height));
     }
-    if fp.enabled && fp.device_pixel_ratio > 0.0 && fp.device_pixel_ratio.is_finite() {
+    if fp.enabled
+        && fp.screen_mode == "custom"
+        && fp.device_pixel_ratio > 0.0
+        && fp.device_pixel_ratio.is_finite()
+    {
         args.push("--device-pixel-ratio".into());
-        args.push(format!("{:.2}", fp.device_pixel_ratio.clamp(0.5, 4.0)));
+        args.push(fp.device_pixel_ratio.clamp(0.5, 4.0).to_string());
     }
     if fp.enabled && fp.cpu_cores > 0 {
         args.push("--layout-threads".into());

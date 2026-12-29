@@ -106,15 +106,15 @@ impl AppState {
             .as_ref()
             .map(|p| p.urls.clone())
             .filter(|urls| !urls.is_empty());
-        let view = self.open_profile_with_mode(app, profile_id, mode, urls)?;
-        if saved.is_some() {
-            hibernation::remove_hibernated(&self.data_dir, profile_id)?;
-            if let Some(handle) = app {
-                let _ = handle.emit(
-                    "hibernated-updated",
-                    hibernation::load_hibernated(&self.data_dir),
-                );
-            }
+        let view = self.launch_profile(app, profile_id, mode, urls, saved.is_some())?;
+        if let Some(entry) = saved
+            && hibernation::complete_wake(&self.data_dir, &entry)?
+            && let Some(handle) = app
+        {
+            let _ = handle.emit(
+                "hibernated-updated",
+                hibernation::load_hibernated(&self.data_dir),
+            );
         }
         Ok(view)
     }

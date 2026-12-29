@@ -108,7 +108,7 @@ fn chrome_with_pipe(
         LaunchMode::Stealth => win32_layout::spawn_stealth_with_env(exe, &flags, true, &[])?,
         LaunchMode::Visible if background => win32_layout::spawn_no_activate(exe, &flags, true)?,
         LaunchMode::Visible => {
-            let mut command = Command::new(exe);
+            let mut command = win32_layout::browser_command(exe);
             command.args(&flags);
             BrowserProcess::Std(command.spawn()?)
         }
@@ -198,7 +198,7 @@ pub fn spawn_engine(
                     None,
                 )),
                 LaunchMode::Visible => {
-                    let mut command = Command::new(&spec.executable);
+                    let mut command = win32_layout::browser_command(&spec.executable);
                     command.args(flags);
                     Ok((BrowserProcess::Std(command.spawn()?), None))
                 }

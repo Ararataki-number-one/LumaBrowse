@@ -21,8 +21,8 @@
     { "code": "pt-BR", "label": "Português (Brasil)", "chain": ["pt-BR", "pt", "en-US", "en"] }
   ],
   "resolutions": ["1920x1080", "2560x1440", "1680x1050", "1536x864", "1440x900", "1366x768", "1280x800", "3840x2160", "412x915", "390x844"],
-  "cpuCores": [0, 2, 4, 6, 8, 12, 16, 24, 32],
-  "deviceMemory": [0, 2, 4, 8, 16, 32],
+  "cpuCores": [2, 4, 6, 8, 10, 12, 16, 20, 24, 32],
+  "deviceMemory": [0.25, 0.5, 1, 2, 4, 8],
   "gpus": {
     "windows": [
       { "vendor": "Google Inc. (NVIDIA)", "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)" },
@@ -35,7 +35,7 @@
       { "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)" },
       { "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)" },
       { "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)" },
-      { "vendor": "Google Inc. (Intel Inc.)", "renderer": "ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)" }
+      { "vendor": "Google Inc. (AMD)", "renderer": "ANGLE (AMD, AMD Radeon Pro 5500M OpenGL Engine, OpenGL 4.1)" }
     ],
     "linux": [
       { "vendor": "Google Inc. (Mesa)", "renderer": "ANGLE (Mesa, Mesa Intel(R) UHD Graphics 770 (ADL-S GT1), OpenGL 4.6)" },
@@ -53,8 +53,8 @@
   "fontSets": {
     "windows": ["Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Impact", "Microsoft YaHei", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"],
     "macos": ["Arial", "Avenir", "Courier New", "Georgia", "Helvetica", "Helvetica Neue", "Menlo", "Monaco", "PingFang SC", "SF Pro Text", "Times New Roman", "Verdana"],
-    "linux": ["DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans", "Liberation Serif", "Liberation Mono", "Noto Sans", "Ubuntu", "Ubuntu Mono"],
+    "linux": ["DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans", "Liberation Serif", "Liberation Mono", "Noto Sans", "Noto Sans CJK SC", "Ubuntu", "Ubuntu Mono"],
     "android": ["Droid Sans", "Noto Sans", "Noto Serif", "Roboto", "Roboto Mono"],
-    "ios": ["Avenir", "Courier New", "Georgia", "Helvetica Neue", "PingFang SC", "San Francisco", "Times New Roman"]
+    "ios": ["Avenir", "Courier New", "Georgia", "Helvetica Neue", "PingFang SC", "San Francisco", "SF Pro Text", "Times New Roman"]
   }
 }

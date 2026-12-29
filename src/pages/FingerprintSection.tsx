@@ -344,7 +344,7 @@ export default function FingerprintSection({ updateFp, handleRandomize, fp }: Pr
               onValueChange={(v) => {
                 if (v) updateFp('cpuCores', Number(v));
               }}
-              options={[2, 4, 6, 8, 12, 16, 24].map((n) => ({
+              options={[2, 4, 6, 8, 10, 12, 16, 20, 24, 32].map((n) => ({
                 value: String(n),
                 label: `${n} 核`,
               }))}
@@ -356,7 +356,7 @@ export default function FingerprintSection({ updateFp, handleRandomize, fp }: Pr
               onValueChange={(v) => {
                 if (v) updateFp('deviceMemory', Number(v));
               }}
-              options={[4, 8, 16, 32].map((n) => ({
+              options={[0.25, 0.5, 1, 2, 4, 8].map((n) => ({
                 value: String(n),
                 label: `${n} GB`,
               }))}
@@ -373,7 +373,7 @@ export default function FingerprintSection({ updateFp, handleRandomize, fp }: Pr
               onValueChange={(v) => {
                 if (v) updateFp('devicePixelRatio', Number(v));
               }}
-              options={[1, 1.25, 1.5, 2].map((n) => ({
+              options={[1, 1.25, 1.5, 2, 3].map((n) => ({
                 value: String(n),
                 label: `${n}x`,
               }))}

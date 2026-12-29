@@ -343,8 +343,8 @@ fn parse_v12_fingerprint(v: &Value) -> FingerprintConfig {
     if let Some(n) = obj.get("cpu_cores").and_then(Value::as_u64) {
         fp.cpu_cores = n as u16;
     }
-    if let Some(n) = obj.get("device_memory").and_then(Value::as_u64) {
-        fp.device_memory = n as u16;
+    if let Some(n) = obj.get("device_memory").and_then(Value::as_f64) {
+        fp.device_memory = n;
     }
     if let Some(s) = obj.get("canvas").and_then(Value::as_str) {
         fp.canvas = s.to_owned();

@@ -1,6 +1,6 @@
 //! Renderer-only encoding. The ordinary IPC response and sync wire format
 //! remain full objects. Never serialize Profile itself: it includes mobile data.
-use crate::browser::fingerprint::FingerprintConfig;
+use crate::browser::fingerprint::{FingerprintConfig, device_memory_json};
 use crate::core::model::{KEEP_PROXY_SENTINEL, Profile, ProfileConfig};
 use crate::network::address::proxy_has_auth;
 use serde::{Serialize, Serializer, ser::SerializeMap};
@@ -83,7 +83,10 @@ impl Serialize for Fingerprint<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let Self(row, base) = *self;
         let mut out = s.serialize_map(None)?;
-        differences!(out, FingerprintConfig, row, base, [];
+        if row.device_memory != base.device_memory {
+            out.serialize_entry("deviceMemory", &device_memory_json(row.device_memory))?;
+        }
+        differences!(out, FingerprintConfig, row, base, [device_memory];
             enabled => "enabled",
             seed => "seed",
             os => "os",
@@ -109,7 +112,6 @@ impl Serialize for Fingerprint<'_> {
             color_depth => "colorDepth",
             device_pixel_ratio => "devicePixelRatio",
             cpu_cores => "cpuCores",
-            device_memory => "deviceMemory",
             canvas => "canvas",
             webgl_image => "webglImage",
             webgl_metadata => "webglMetadata",
@@ -144,6 +146,7 @@ mod tests {
         profile.config.name = "example".into();
         profile.config.proxy = "http://demo:private-fixture@localhost:8000".into();
         profile.config.fingerprint = FingerprintConfig::generate(Some("macos"), None, "all", None);
+        profile.config.fingerprint.device_memory = 4.;
         profile.config.fingerprint.languages = vec!["zh-CN".into()];
         profile.mobile_fingerprint = Some(serde_json::json!({"other":"private-mobile"}));
         let expected = serde_json::json!([profile.view()]);

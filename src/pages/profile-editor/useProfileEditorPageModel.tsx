@@ -7,6 +7,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { KEEP_PROXY_SENTINEL, resolveActualKernelMeta } from '../../theme/tokens';
 import {
   auditFingerprintConsistency,
+  useFingerprintPreview,
   autoAlignFingerprintConfig,
   parseFingerprintPreset,
   serializeFingerprintPreset,
@@ -280,10 +281,11 @@ export function useProfileEditorPageModel() {
   );
   const allTagOptions = Object.keys(bootstrap?.prefs.tags ?? {});
 
+  const corrected = useFingerprintPreview(fp);
   const fpConflicts = useMemo(
     () =>
-      auditFingerprintConsistency(config, selectedRoute, bootstrap?.detectedEngines, hasAnyProxyBound),
-    [bootstrap?.detectedEngines, config.fingerprint, config.runtime, hasAnyProxyBound, selectedRoute]
+      auditFingerprintConsistency(config, selectedRoute, bootstrap?.detectedEngines, hasAnyProxyBound, corrected),
+    [bootstrap?.detectedEngines, config.fingerprint, config.runtime, hasAnyProxyBound, selectedRoute, corrected]
   );
 
   const noiseStrategy: 'balanced' | 'zero_noise' =
@@ -322,7 +324,8 @@ export function useProfileEditorPageModel() {
       config,
       selectedRoute,
       bootstrap?.detectedEngines,
-      hasAnyProxyBound
+      hasAnyProxyBound,
+      corrected
     );
     setConfig(fixed);
     toast.success('已一键自动对齐全部指纹冲突项');

@@ -94,6 +94,17 @@ impl AppState {
         launch_mode: LaunchMode,
         override_urls: Option<Vec<String>>,
     ) -> Result<RunningSessionView> {
+        self.launch_profile(app, profile_id, launch_mode, override_urls, false)
+    }
+
+    pub(super) fn launch_profile(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        launch_mode: LaunchMode,
+        override_urls: Option<Vec<String>>,
+        restoring: bool,
+    ) -> Result<RunningSessionView> {
         let launch_started = Instant::now();
         // Per-profile RAII concurrency guard: prevents duplicate SingletonLock races & orphan bridges
         let _opening_guard = {
@@ -101,6 +112,9 @@ impl AppState {
             loop {
                 let existing = self.sessions.lock().or_recover().get(&profile_id).cloned();
                 if let Some(existing) = existing {
+                    if restoring {
+                        return Err("窗口已在运行，休眠记录已保留，请先关闭窗口再唤醒".into());
+                    }
                     let cur_mode = *existing.launch_mode.lock().or_recover();
                     if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
                         win32_layout::focus_process_window(existing.pid);
@@ -125,6 +139,9 @@ impl AppState {
         };
         let existing = self.sessions.lock().or_recover().get(&profile_id).cloned();
         if let Some(existing) = existing {
+            if restoring {
+                return Err("窗口已在运行，休眠记录已保留，请先关闭窗口再唤醒".into());
+            }
             let cur_mode = *existing.launch_mode.lock().or_recover();
             if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
                 win32_layout::focus_process_window(existing.pid);
@@ -321,7 +338,7 @@ impl AppState {
         )?;
         std::fs::create_dir_all(&profile_dir)?;
 
-        let startup_urls = match override_urls {
+        let mut startup_urls = match override_urls {
             Some(urls) if !urls.is_empty() => urls,
             _ => {
                 let mut urls = dashboard::filter_dashboard_urls(profile.startup_urls());
@@ -342,6 +359,21 @@ impl AppState {
             .prefs
             .browser_performance_mode
             .clone();
+        // A command-line URL can issue its first request before CDP attaches. Start
+        // stock Chromium on a blank document, then navigate with the policy installed.
+        let mut deferred_urls = Vec::new();
+        if cdp_port.is_some()
+            && !resolved.is_fingerprint_patched
+            && profile.config.fingerprint.enabled
+        {
+            if startup_urls
+                .iter()
+                .any(|u| u != "about:blank" && !address::valid(u))
+            {
+                return Err("启动页网址无效".into());
+            }
+            deferred_urls = std::mem::take(&mut startup_urls);
+        }
         let spec = LaunchSpec {
             profile_id,
             kind: resolved.kind,
@@ -473,14 +505,36 @@ impl AppState {
 
         // Spawn persistent CDP session for Chromium engines (C++ native pass-through or fallback Stealth + pending cookies + live tabs)
         if let Some(port) = cdp_port {
-            self.spawn_cdp_worker(
+            // A blank-page caller can immediately navigate over another connection.
+            // Wait for document setup before advertising that tab as usable.
+            let initial_blank = matches!(deferred_urls.as_slice(), [url] if url == "about:blank");
+            let receipt = (initial_blank || (restoring && !deferred_urls.is_empty()))
+                .then(std::sync::mpsc::channel);
+            let (tx, rx) = receipt.unzip();
+            if let Err(error) = self.spawn_cdp_worker(
                 port,
                 launch_started,
                 profile,
                 resolved.is_fingerprint_patched,
+                deferred_urls,
+                restoring,
+                tx,
                 session,
                 app.cloned(),
-            );
+            ) {
+                self.close_profile(app, profile_id)?;
+                return Err(error.into());
+            }
+            if let Some(rx) = rx
+                && !matches!(rx.recv_timeout(Duration::from_secs(22)), Ok(true))
+            {
+                if !restoring {
+                    return Err("空白标签页初始化未完成，请关闭窗口后重试".into());
+                }
+                return Err(
+                    "未确认所有标签页恢复成功，已保留休眠记录。请检查网络后关闭窗口再唤醒".into(),
+                );
+            }
         } else if let Some(wd_port) = webdriver_port {
             self.spawn_webdriver_worker(wd_port, launch_started, session, app.cloned());
         }

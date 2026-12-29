@@ -1,0 +1,201 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local profile matrix</title>
+<link rel="icon" href="data:,">
+<main>Local profile matrix</main>
+<div id="box" style="position:absolute;left:28px;top:36px;width:110px;height:23px"></div>
+<script>
+  'use strict';
+  const first = [navigator.platform, navigator.language, navigator.hardwareConcurrency,
+    Intl.DateTimeFormat().resolvedOptions().timeZone];
+
+  function graphics(canvas, type) {
+    const gl = canvas.getContext(type);
+    if (!gl) throw Error(type + ' unavailable');
+    try {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (!ext) throw Error('Missing graphics extension');
+      return [gl.VENDOR, gl.RENDERER, ext.UNMASKED_VENDOR_WEBGL, ext.UNMASKED_RENDERER_WEBGL]
+        .map(key => gl.getParameter(key));
+    } finally {
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  }
+
+  async function identity(realm) {
+    const n = realm.navigator;
+    const { DateTimeFormat, NumberFormat, Collator } = realm.Intl;
+    const dt = new DateTimeFormat().resolvedOptions();
+    const data = n.userAgentData;
+    return {
+      ua: n.userAgent, platform: n.platform, language: n.language, languages: Array.from(n.languages),
+      cores: n.hardwareConcurrency, memory: n.deviceMemory, brands: data.brands,
+      hints: await data.getHighEntropyValues(['platform', 'platformVersion', 'architecture',
+        'bitness', 'fullVersionList', 'uaFullVersion']),
+      locales: [dt.locale, NumberFormat(undefined).resolvedOptions().locale,
+        new Collator().resolvedOptions().locale, new NumberFormat('de-DE').resolvedOptions().locale],
+      zone: dt.timeZone, explicitZone: DateTimeFormat('fr-FR', { timeZone: 'UTC' }).resolvedOptions().timeZone,
+      offsets: [0, 6].map(m => new realm.Date(Date.UTC(2026, m, 15)).getTimezoneOffset()),
+      gpu: ['webgl', 'webgl2'].map(type => graphics(realm.document
+        ? realm.document.createElement('canvas') : new realm.OffscreenCanvas(4, 4), type)),
+    };
+  }
+
+  async function sampleWorker(shared) {
+    const code = [graphics, identity].join('\n') + '\n' +
+      'const send = port => identity(self).then(r => port.postMessage(r), e => port.postMessage({error:String(e)}));' +
+      (shared ? 'self.onconnect = e => send(e.ports[0]);' : 'send(self);');
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const worker = shared ? new SharedWorker(url) : new Worker(url);
+    const channel = shared ? worker.port : worker;
+    let timer;
+    try {
+      return await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(Error('Worker timeout')), 6000);
+        channel.onmessage = e => e.data.error ? reject(Error(e.data.error)) : resolve(e.data);
+        worker.onerror = e => reject(Error('Worker: ' + e.message));
+      });
+    } finally {
+      clearTimeout(timer);
+      if (shared) channel.close(); else worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function frames() {
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    document.body.append(frame);
+    try {
+      const blank = await identity(frame.contentWindow);
+      const samples = [blank];
+      for (const url of ['about:srcdoc', location.origin + '/frame']) {
+        await new Promise(resolve => {
+          frame.onload = () => { if (frame.contentDocument.URL === url) resolve(); };
+          if (url === 'about:srcdoc') frame.srcdoc = '<p>Embedded</p>';
+          else { frame.src = url; frame.removeAttribute('srcdoc'); }
+        });
+        samples.push(await identity(frame.contentWindow));
+      }
+      return samples;
+    } finally { frame.remove(); }
+  }
+
+  async function digest(data) {
+    const sum = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(sum), b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function canvasSample() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 80; canvas.height = 32;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const bytes = () => ctx.getImageData(0, 0, 80, 32).data;
+    if (!bytes().every(n => !n)) throw Error('transparent canvas');
+    for (const level of [0, 255]) {
+      ctx.fillStyle = level ? '#fff' : '#000';
+      ctx.fillRect(0, 0, 80, 32);
+      if (!bytes().every((n, i) => n === (i % 4 === 3 ? 255 : level))) throw Error('solid canvas');
+    }
+    ctx.fillStyle = '#427395';
+    ctx.fillRect(0, 0, 80, 32);
+    const image = new Image();
+    image.src = canvas.toDataURL();
+    await image.decode();
+    const out = document.createElement('canvas').getContext('2d');
+    out.drawImage(image, 0, 0);
+    if (await digest(bytes()) !== await digest(bytes())) throw Error('unstable canvas readback');
+    return [await digest(bytes()), await digest(out.getImageData(0, 0, 80, 32).data)];
+  }
+
+  async function audioSample() {
+    const ctx = new OfflineAudioContext(1, 4096, 44100);
+    const oscillator = ctx.createOscillator();
+    oscillator.frequency.value = 440;
+    oscillator.connect(ctx.destination);
+    oscillator.start();
+    const buffer = await ctx.startRendering();
+    const first = await digest(buffer.getChannelData(0));
+    const copy = new Float32Array(buffer.length);
+    buffer.copyFromChannel(copy, 0);
+    if (first !== await digest(copy) || first !== await digest(buffer.getChannelData(0)))
+      throw Error('unstable audio readback');
+    return first;
+  }
+
+  async function rtc() {
+    if (typeof RTCPeerConnection === 'undefined') {
+      if (window.webkitRTCPeerConnection) throw Error('legacy RTC constructor still exposed');
+      return { policy: 'disabled', hosts: 0 };
+    }
+    const pc = new RTCPeerConnection({ iceServers: [], iceTransportPolicy: 'all' });
+    let timer;
+    try {
+      const initial = pc.getConfiguration().iceTransportPolicy;
+      pc.setConfiguration({ iceServers: [], iceTransportPolicy: 'all' });
+      let hosts = 0;
+      const done = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(Error('ICE timeout')), 4000);
+        pc.onicecandidate = ({ candidate }) => {
+          if (!candidate) resolve();
+          else if (candidate.type === 'host' || candidate.relatedAddress) hosts++;
+        };
+        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') resolve(); };
+      });
+      pc.createDataChannel('local');
+      await pc.setLocalDescription(await pc.createOffer());
+      await done;
+      if (/ typ host\b| raddr /i.test(pc.localDescription.sdp)) hosts++;
+      return { initial, policy: pc.getConfiguration().iceTransportPolicy, hosts };
+    } finally { clearTimeout(timer); pc.close(); }
+  }
+
+  async function deniedLocation() {
+    const permission = await navigator.permissions.query({ name: 'geolocation' });
+    if (permission.state !== 'denied') throw Error('Expected a denied location policy');
+    return Promise.all(['getCurrentPosition', 'watchPosition'].map(method => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(Error('Geolocation callback timeout')), 4000);
+      const watch = navigator.geolocation[method](() => {
+        clearTimeout(timeout);
+        reject(Error('A denied page received a position'));
+      }, error => {
+        clearTimeout(timeout);
+        if (method === 'watchPosition') navigator.geolocation.clearWatch(watch);
+        resolve(error.code);
+      });
+    })));
+  }
+
+  async function collect() {
+    const main = await identity(window);
+    const offscreen = ['webgl', 'webgl2'].map(type => graphics(new OffscreenCanvas(4, 4), type));
+    const adapter = await navigator.gpu?.requestAdapter();
+    const gpuInfo = adapter?.info;
+    const webgpu = gpuInfo ? [gpuInfo.vendor, gpuInfo.architecture, gpuInfo.device, gpuInfo.description] : null;
+    const dedicated = await sampleWorker(false);
+    const shared = await sampleWorker(true);
+    const children = await frames();
+    const box = document.getElementById('box');
+    const rect = box.getBoundingClientRect();
+    if (!(rect instanceof DOMRect) || JSON.stringify(rect) !== JSON.stringify(box.getClientRects()[0]))
+      throw Error('DOMRect inconsistency');
+    const media = (await navigator.mediaDevices.enumerateDevices()).map(d => d.toJSON());
+    const readback = await canvasSample();
+    const storage = [localStorage.getItem('matrix'), document.cookie];
+    localStorage.setItem('matrix', 'ok');
+    document.cookie = 'matrix=ok; Path=/; SameSite=Strict';
+    await fetch('/headers', { cache: 'no-store' });
+    const functions = [WebGLRenderingContext.prototype.getParameter, CanvasRenderingContext2D.prototype.getImageData,
+      AudioBuffer.prototype.getChannelData, Element.prototype.getClientRects,
+      Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get];
+    if (!functions.every(fn => fn.toString() === Function.prototype.toString.call(fn)) ||
+        !identity.toString().includes('function identity')) throw Error('Function.toString incompatible');
+    return { first, main, dedicated, shared, children, offscreen, webgpu, media, storage,
+      screen: [screen.width, screen.height, screen.availHeight, devicePixelRatio, navigator.maxTouchPoints],
+      rtc: await rtc(), locationErrors: await deniedLocation(), canvas: readback, rect: rect.toJSON(), audio: await audioSample(),
+      fonts: ['Segoe UI', 'SF Pro Text'].map(f => document.fonts.check('16px "' + f + '"')) };
+  }
+  collect().then(result => { window.sample = result; }, error => {
+    window.sample = { error: String(error) + ' ' + error.stack };
+  }).finally(() => { document.querySelector('main').id = 'ready'; });
+</script>

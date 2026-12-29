@@ -10,7 +10,7 @@ static WRITER: Gate = Gate::new();
 
 const FILE_NAME: &str = "hibernated.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HibernatedProfile {
     pub profile_id: u32,
@@ -68,11 +68,20 @@ pub fn take_hibernated(data_dir: &Path, profile_id: u32) -> Result<Option<Hibern
     Ok(Some(removed))
 }
 
+/// A slow navigation must not consume a newer hibernation of the same profile.
+pub(crate) fn complete_wake(data_dir: &Path, entry: &HibernatedProfile) -> Result<bool> {
+    remove_matching(data_dir, |item| item == entry)
+}
+
 pub fn remove_hibernated(data_dir: &Path, profile_id: u32) -> Result<bool> {
+    remove_matching(data_dir, |item| item.profile_id == profile_id)
+}
+
+fn remove_matching(data_dir: &Path, matches: impl Fn(&HibernatedProfile) -> bool) -> Result<bool> {
     let _turn = WRITER.reserve();
     let mut list = load_hibernated(data_dir);
     let before = list.len();
-    list.retain(|x| x.profile_id != profile_id);
+    list.retain(|x| !matches(x));
     if list.len() != before {
         store(data_dir, &list)?;
         return Ok(true);
@@ -129,7 +138,10 @@ mod tests {
             freed_memory_bytes: 256 * 1024 * 1024,
             reason: "manual".into(),
         };
+        let mut stale = entry.clone();
+        stale.hibernated_at -= 1;
         let list = upsert_hibernated(&dir, entry)?;
+        assert!(!complete_wake(&dir, &stale)?);
         assert_eq!(list.len(), 1);
         assert_eq!(load_hibernated(&dir)[0].urls.len(), 2);
 

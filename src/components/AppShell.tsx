@@ -172,7 +172,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const resolvedDark = useAppStore((s) => s.resolvedDark);
   const reduceTransparency = useAppStore((s) => s.reduceTransparency);
   const themePref = useAppStore((s) => s.bootstrap?.prefs.theme ?? 'light');
-  const version = useAppStore((s) => s.bootstrap?.version ?? '5.0.0');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '5.1.0');
   const syncStatus = useSyncUpdaterStore((s) => s.syncStatus);
   const hasUnskippedUpdate = useSyncUpdaterStore((s) => Boolean(s.updateStatus?.hasUnskippedUpdate));
   const prefsShortcuts = useAppStore((s) => s.bootstrap?.prefs.shortcuts);
@@ -791,7 +791,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 onClick={() => setWorkbenchView('transfers')}
                 className="inline-flex h-7 items-center gap-1.5 rounded-full bg-accent-soft border border-accent/25 px-2.5 text-[11.5px] font-semibold text-accent hover:brightness-95 transition-all cursor-pointer tabular-nums"
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
                 <span>{activeTransfersCount} 下载中</span>
               </button>
             )}
@@ -812,7 +812,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     aria-label="运行中窗口速控"
                     className="inline-flex h-7 items-center gap-1.5 rounded-full bg-success-soft border border-success/25 px-2.5 text-[11.5px] font-semibold text-success hover:brightness-95 transition-all cursor-pointer tabular-nums"
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-success animate-pulse" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
                     <span>{runningCount} 运行中</span>
                   </button>
                 }

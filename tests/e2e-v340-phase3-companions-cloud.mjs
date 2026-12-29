@@ -113,36 +113,55 @@ function startForegroundWatcher() {
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', watchScript],
     { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
   );
-  let output = '';
-  let resolved = false;
-  const ready = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Watch-Foreground.ps1 ready timeout')), 10000);
-    proc.stdout.on('data', (chunk) => {
-      output += chunk.toString('utf8');
-      if (!resolved && output.includes('ready')) {
-        resolved = true;
-        clearTimeout(timer);
-        resolve();
-      }
+  let output = '', stderr = '', failure;
+  // Register before "ready". A hook can exit at any time, even while the test
+  // is running. Only "close" guarantees the last stdout events have arrived.
+  const closed = new Promise(resolve => proc.once('close', (code, signal) => resolve({ code, signal })));
+  proc.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  function deadline(promise, stage, ms) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        proc.kill();
+        reject(new Error('Foreground watcher timeout at ' + stage));
+      }, ms);
     });
-    proc.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+  const ready = deadline(new Promise((resolve, reject) => {
+    for (const stream of [proc, proc.stdout, proc.stderr, proc.stdin]) {
+      stream.on('error', err => {
+        failure ??= err;
+        reject(err);
+        if (!proc.killed && proc.pid) proc.kill();
+      });
+    }
+    proc.stdout.setEncoding('utf8').on('data', chunk => {
+      output += chunk;
+      if (/^ready\r?\n/.test(output)) resolve();
     });
-  });
+    closed.then(() => reject(failure ?? new Error('Foreground watcher failed to start: ' + stderr)));
+  }), 'startup', 10000);
   return {
     ready,
     async stopAndCount(trackedPids) {
-      proc.stdin.write('stop\n');
-      proc.stdin.end();
-      await new Promise((resolve) => proc.once('exit', resolve));
+      await ready;
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        throw failure ?? new Error('Foreground watcher exited before stop: ' + stderr);
+      }
+      proc.stdin.end('stop\n');
+      const { code, signal } = await deadline(closed, 'shutdown', 5000);
+      if (failure) throw failure;
+      assert.equal(code, 0, 'Foreground watcher failed (' + (signal ?? code) + '): ' + stderr);
+      const lines = output.trimEnd().split(/\r?\n/);
+      assert.equal(lines.shift(), 'ready');
+      assert.equal(lines.pop(), 'stopped', 'Incomplete foreground event stream');
       const pidSet = new Set([...trackedPids].filter(Boolean).map(String));
       const matches = [];
-      for (const line of output.split(/\r?\n/)) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length >= 2 && (pidSet.has(parts[0]) || pidSet.has(parts[1]))) {
-          matches.push(line.trim());
-        }
+      for (const line of lines) {
+        assert.match(line, /^\d+ \d+$/, 'Malformed foreground event');
+        const [pid, owner] = line.split(' ');
+        if (pidSet.has(pid) || pidSet.has(owner)) matches.push(line);
       }
       return { count: matches.length, matches };
     },

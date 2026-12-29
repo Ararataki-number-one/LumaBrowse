@@ -250,17 +250,23 @@ impl AppState {
         launch_started: Instant,
         profile: crate::core::model::Profile,
         is_fingerprint_patched: bool,
+        deferred_urls: Vec<String>,
+        restoring: bool,
+        startup_receipt: Option<std::sync::mpsc::Sender<bool>>,
         session: Arc<LiveBrowser>,
         app: Option<AppHandle>,
-    ) {
+    ) -> std::io::Result<()> {
         let script = if is_fingerprint_patched {
             String::new()
         } else {
-            fingerprint_script::content_privacy_script(&profile.config.fingerprint)
-                .unwrap_or_default()
+            fingerprint_script::privacy_script(
+                &profile.config.fingerprint,
+                profile.config.restricted,
+            )
+            .unwrap_or_default()
         };
         let state = self.clone();
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name(format!("cdp-{}", session.profile_id))
             .spawn(move || {
                 // Adaptive short-step backoff for fast loopback CDP readiness (eliminates 200ms fixed tail lag)
@@ -310,15 +316,39 @@ impl AppState {
                     });
                 }
                 let alive_flag = session.alive.clone();
-                let _ = cdp::run_fingerprint_session(
+                let result = cdp::run_fingerprint_session(
                     port,
                     &profile,
                     &script,
                     is_fingerprint_patched,
+                    &deferred_urls,
+                    restoring,
+                    |ok| {
+                        if let Some(sender) = startup_receipt {
+                            let _ = sender.send(ok);
+                        }
+                        if !ok && alive_flag.load(Ordering::Acquire) {
+                            state.log_activity(
+                                app.as_ref(),
+                                "warn",
+                                format!("窗口 #{} 未能打开所有启动页", session.profile_id),
+                                "请检查网络连接和页面加载状态",
+                            );
+                        }
+                    },
                     || alive_flag.load(Ordering::Acquire),
                     |targets| state.tabs_changed(&session, targets, app.as_ref()),
                 );
-            });
+                if result.is_err() && alive_flag.load(Ordering::Acquire) {
+                    state.log_activity(
+                        app.as_ref(),
+                        "warn",
+                        format!("窗口 #{} 的浏览器连接中断", session.profile_id),
+                        "标签页状态可能未更新，请重新打开窗口",
+                    );
+                }
+            })?;
+        Ok(())
     }
 }
 

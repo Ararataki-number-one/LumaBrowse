@@ -36,7 +36,7 @@ function defaultMockFingerprint(
     colorDepth: 24,
     devicePixelRatio: os === 'macos' ? 2 : 1,
     cpuCores: 8,
-    deviceMemory: 16,
+    deviceMemory: 8,
     canvas: 'noise',
     webglImage: 'noise',
     webglMetadata: 'custom',
@@ -48,7 +48,7 @@ function defaultMockFingerprint(
     audio: 'noise',
     clientRects: 'noise',
     fontsMode: 'custom',
-    fonts: ['Arial', 'Segoe UI', 'Microsoft YaHei', 'Verdana'],
+    fonts: os === 'macos' ? ['Arial', 'Menlo', 'SF Pro Text'] : ['Arial', 'Segoe UI', 'Microsoft YaHei', 'Verdana'],
     mediaDevices: 'noise',
     mediaMicrophones: 1,
     mediaCameras: 1,
@@ -98,7 +98,7 @@ function defaultMockProfileConfig(
 }
 
 const mockState: BootstrapState = {
-  version: '5.0.0',
+  version: '5.1.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -283,7 +283,7 @@ const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v5.0.0 预览模式已就绪',
+      message: 'lulu浏览器 v5.1.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],
@@ -367,6 +367,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'list_profiles':
       return structuredClone(mockState.profiles) as T;
     case 'generate_fingerprint':
+      if (args?.scope === 'coherence') return structuredClone(args.current) as T;
       return defaultMockFingerprint((args?.os as FingerprintConfig['os']) || 'windows') as T;
     case 'preview_account_totp':
     case 'copy_account_totp':
@@ -733,7 +734,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '5.0.0',
+        currentVersion: '5.1.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

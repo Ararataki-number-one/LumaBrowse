@@ -386,6 +386,14 @@ pub async fn generate_fingerprint(
     scope: Option<String>,
     align_kernel_major: Option<String>,
 ) -> Result<FingerprintConfig, String> {
+    // The editor previews repairs on a copy without reseeding, writing, or probing engines.
+    if scope.as_deref() == Some("coherence") {
+        let mut fp = current.ok_or("请提供当前指纹配置")?;
+        for issue in crate::browser::fingerprint::validate_fingerprint_coherence(&fp) {
+            fp.repair(issue);
+        }
+        return Ok(fp);
+    }
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let detected_major = align_kernel_major.or_else(|| {

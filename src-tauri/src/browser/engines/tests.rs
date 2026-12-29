@@ -45,7 +45,7 @@ fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
     };
     let flags = build_chromium_flags(&profile, &spec).unwrap();
     assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
-    assert!(flags.contains(&"--force_low_power_gpu".into()));
+    assert!(!flags.contains(&"--force_low_power_gpu".into()));
     assert!(flags.contains(&"--use-angle=d3d11".into()));
     assert!(flags.contains(&"--disk-cache-size=134217728".into()));
     let balanced = build_chromium_flags(
@@ -95,6 +95,8 @@ fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
         ..spec.clone()
     };
     let ultra_flags = build_chromium_flags(&profile, &ultra_spec).unwrap();
+    assert!(!ultra_flags.contains(&"--force_low_power_gpu".into()));
+    assert!(ultra_flags.contains(&"--use-angle=d3d11".into()));
     assert!(ultra_flags.contains(&"--renderer-process-limit=3".into()));
     assert!(ultra_flags.contains(&"--process-per-site".into()));
     assert!(ultra_flags.contains(&"--disk-cache-size=33554432".into()));
@@ -421,7 +423,7 @@ fn resolves_fingerprint_chromium_over_system_chrome_and_prepares_camoucat() -> R
         fs::read_to_string(servo_dir.join("userscripts").join("00-luma-fingerprint.js"))?;
     assert_eq!(
         Some(sv_script.as_str()),
-        fingerprint_script::privacy_script(
+        fingerprint_script::servo_script(
             &zero_noise_profile.config.fingerprint,
             zero_noise_profile.config.restricted,
         )
@@ -431,6 +433,85 @@ fn resolves_fingerprint_chromium_over_system_chrome_and_prepares_camoucat() -> R
     assert!(sv_script.contains(&zero_noise_profile.config.fingerprint.seed.to_string()));
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn servo_profile_keeps_cli_prefs_and_worker_policy_in_sync() -> Result<()> {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let mut profile = Profile::default();
+    let fp = &mut profile.config.fingerprint;
+    fp.os = "macos".into();
+    fp.os_version = "15.2".into();
+    fp.languages = vec!["ja-JP".into(), "ja".into()];
+    fp.timezone = "Asia/Tokyo".into();
+    fp.device_pixel_ratio = 2.;
+    fp.screen_width = 1440;
+    fp.screen_height = 900;
+    fp.update_ua();
+    for issue in crate::browser::fingerprint::validate_fingerprint_coherence(fp) {
+        fp.repair(issue);
+    }
+    let spec = LaunchSpec {
+        profile_id: 1,
+        kind: EngineKind::Servo,
+        executable: dir.join("servoshell.exe"),
+        engine_version: "0.9.0".into(),
+        is_fingerprint_patched: false,
+        profile_dir: dir.clone(),
+        proxy_url: None,
+        cdp_port: None,
+        webdriver_port: Some(19444),
+        extensions: vec![],
+        urls: vec![],
+        background: true,
+        launch_mode: LaunchMode::Headless,
+        dark: false,
+        performance_mode: "eco".into(),
+    };
+    let (args, env) = prepare_servo_profile(&profile, &spec)?;
+    let fp = &profile.config.fingerprint;
+    let prefs: Value = serde_json::from_slice(&fs::read(dir.join("prefs.json"))?)?;
+    assert_eq!(prefs["user_agent"], fp.effective_user_agent());
+    assert_eq!(prefs["dom_webrtc_enabled"], false);
+    assert_eq!(prefs["intl_locale_override"], "ja-JP");
+    for pair in [
+        ["--user-agent", &fp.effective_user_agent()],
+        ["--screen-size", "1440x900"],
+        ["--device-pixel-ratio", "2"],
+        ["--layout-threads", "8"],
+    ] {
+        assert!(args.windows(2).any(|a| a == pair));
+    }
+    assert!(env.contains(&("TZ".into(), "Asia/Tokyo".into())));
+    let file = dir.join("userscripts/00-luma-fingerprint.js");
+    let js = fs::read_to_string(&file)?;
+    for term in [
+        "WebGLRenderingContext",
+        "WebGL2RenderingContext",
+        "OffscreenCanvas",
+        "buildWorkerPrelude",
+        "SharedWorker",
+        "installIntl",
+        "DateTimeFormat",
+        "NumberFormat",
+        "Collator",
+        "getTimezoneOffset",
+        "ja-JP",
+        "Asia/Tokyo",
+        r#""availHeight":875"#,
+        r#""denyRtc":true"#,
+        "iceTransportPolicy",
+        "RTCPeerConnection",
+        &fp.webgl_renderer,
+    ] {
+        assert!(js.contains(term), "{term}");
+    }
+    profile.config.fingerprint.enabled = false;
+    let (args, env) = prepare_servo_profile(&profile, &spec)?;
+    assert!(!file.exists() && !args.contains(&"--userscripts".into()));
+    assert!(!env.iter().any(|(key, _)| key == "TZ"));
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
 

@@ -259,7 +259,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
           stroke="url(#lumaRainbow1)"
           strokeWidth="1.6"
           strokeLinecap="round"
-          className="luma-wave-anim"
+          className="luma-wave-dashes"
         />
         <path
           d="M0 6.5C5.5 12.5 16.5 3.5 22 9.5"
@@ -267,7 +267,7 @@ export const EnvChainBadge: React.FC<EnvChainBadgeProps> = ({
           strokeWidth="1.4"
           strokeLinecap="round"
           opacity="0.85"
-          className="luma-wave-anim"
+          className="luma-wave-dashes"
         />
       </svg>
     </span>

@@ -1,0 +1,130 @@
+{
+  "mode": "eco",
+  "manager": "WebView2 visible document, non-activating window cloaked and offscreen",
+  "browser": "1 headless system Chrome profile, about:blank",
+  "managerScope": "Manager and WebView2 descendants only. 100% CPU is one logical core. GPU percentages sum associated 3D counters by adapter. Null means no matching counter.",
+  "memory": "Private working set, bytes",
+  "settleSeconds": 5,
+  "samples": [
+    {
+      "version": "5.0.0",
+      "round": "w7-1",
+      "exeSha256": "53ec916f11528d0ed79c10540efdcd96374b8dce31c3f4334e3f70cfe70be359",
+      "cpuPct": 87.3883,
+      "cpuMs": 3546.875,
+      "elapsedMs": 4058.75,
+      "gpu3DPct": {
+        "intel": 49.892,
+        "rtx5060": 11.215
+      },
+      "managerAloneBytes": 224157696,
+      "managerWithWindowBytes": 334532608,
+      "browserBytes": 227729408,
+      "runningAnimations": [
+        "pulse",
+        "lumaWaveFlow",
+        "lumaWaveFlow",
+        "lumaWaveFlow",
+        "lumaWaveFlow"
+      ],
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.1.0",
+      "round": "w7-1",
+      "exeSha256": "627c3577ab77567fdddb354efff8e03713bdc026546e42c0a5d041368af46cf1",
+      "cpuPct": 3.8613,
+      "cpuMs": 156.25,
+      "elapsedMs": 4046.57,
+      "gpu3DPct": {
+        "intel": null,
+        "rtx5060": 0.026
+      },
+      "managerAloneBytes": 153010176,
+      "managerWithWindowBytes": 162484224,
+      "browserBytes": 194662400,
+      "runningAnimations": [],
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.1.0",
+      "round": "w7-2",
+      "exeSha256": "627c3577ab77567fdddb354efff8e03713bdc026546e42c0a5d041368af46cf1",
+      "cpuPct": 3.4777,
+      "cpuMs": 140.625,
+      "elapsedMs": 4043.59,
+      "gpu3DPct": {
+        "intel": null,
+        "rtx5060": 0.023
+      },
+      "managerAloneBytes": 153604096,
+      "managerWithWindowBytes": 163524608,
+      "browserBytes": 185884672,
+      "runningAnimations": [],
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.0.0",
+      "round": "w7-2",
+      "exeSha256": "53ec916f11528d0ed79c10540efdcd96374b8dce31c3f4334e3f70cfe70be359",
+      "cpuPct": 69.3872,
+      "cpuMs": 2812.5,
+      "elapsedMs": 4053.34,
+      "gpu3DPct": {
+        "intel": 49.324,
+        "rtx5060": 11.449
+      },
+      "managerAloneBytes": 228577280,
+      "managerWithWindowBytes": 355127296,
+      "browserBytes": 215912448,
+      "runningAnimations": [
+        "pulse",
+        "lumaWaveFlow",
+        "lumaWaveFlow",
+        "lumaWaveFlow",
+        "lumaWaveFlow"
+      ],
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.0.0",
+      "round": "w7-3",
+      "exeSha256": "53ec916f11528d0ed79c10540efdcd96374b8dce31c3f4334e3f70cfe70be359",
+      "cpuPct": 66.4009,
+      "cpuMs": 2687.5,
+      "elapsedMs": 4047.39,
+      "gpu3DPct": {
+        "intel": 49.194,
+        "rtx5060": 10.722
+      },
+      "managerAloneBytes": 226639872,
+      "managerWithWindowBytes": 351145984,
+      "browserBytes": 211075072,
+      "runningAnimations": [
+        "pulse",
+        "lumaWaveFlow",
+        "lumaWaveFlow",
+        "lumaWaveFlow",
+        "lumaWaveFlow"
+      ],
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.1.0",
+      "round": "w7-3",
+      "exeSha256": "627c3577ab77567fdddb354efff8e03713bdc026546e42c0a5d041368af46cf1",
+      "cpuPct": 4.2401,
+      "cpuMs": 171.875,
+      "elapsedMs": 4053.57,
+      "gpu3DPct": {
+        "intel": null,
+        "rtx5060": 0.056
+      },
+      "managerAloneBytes": 152756224,
+      "managerWithWindowBytes": 165220352,
+      "browserBytes": 193150976,
+      "runningAnimations": [],
+      "foregroundActivations": 0
+    }
+  ]
+}

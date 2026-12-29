@@ -27,8 +27,15 @@ const exe = path.resolve(exeArg);
 const exeDir = path.dirname(exe);
 assert(fs.existsSync(exe), 'Missing LumaBrowse executable: ' + exe);
 
+let failRestore = false;
+let refused = 0;
 const fixtureServer = http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  if (failRestore && req.url === '/v40') {
+    refused++;
+    req.socket.destroy();
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(`<!doctype html><html><head><title>v40 Flagship Page</title></head><body>
     <h1 id="title">LumaBrowse v4.0.0 Ultimate</h1>
     <input id="box" placeholder="Type here" />
@@ -62,11 +69,11 @@ const child = spawn(exe, [], {
 });
 tracked.add(child.pid);
 
-let browser;
+let browser, page, openedId;
 try {
   await waitForHttp(`${cdpUrl}/json/version`, 30000);
   browser = await chromium.connectOverCDP(cdpUrl);
-  const page = browser.contexts()[0].pages()[0];
+  page = browser.contexts()[0].pages()[0];
   await page.waitForSelector('[data-row-profile-id]', { timeout: 25000 });
 
   // 1. Auto-Hibernate toggle switch defaults to false and persists cleanly
@@ -118,12 +125,14 @@ try {
   console.log('PASS [2/6] Time-Machine Snapshot SHA-256 rollback & .lnk Desktop Shortcut verified');
 
   // 3. Launch profile in AI Headless -> AI Grid Wall capture -> Synchronizer broadcast -> RPA Macro replay
+  openedId = pid;
   const sess = await invoke(page, 'open_profile', {
     id: pid,
     mode: 'headless',
     urls: [fixtureUrl],
   });
   tracked.add(sess.pid);
+  assert(sess.cdpPort && sess.bridgePort, 'Expected a managed browser and its local proxy bridge');
 
   const waited = await invoke(page, 'page_wait', {
     profileId: pid,
@@ -176,6 +185,30 @@ try {
   assert(hib.urls.some((u) => u.includes('/v40')), 'Hibernate must preserve open tabs: ' + JSON.stringify(hib));
   assert(hib.freedMemoryBytes > 0, JSON.stringify(hib));
 
+  // When navigation fails, the browser process still exists. Do not count
+  // its creation as a successful restore or discard the user's saved URLs.
+  failRestore = true;
+  try {
+    await assert.rejects(
+      invoke(page, 'wake_hibernated_profile', { profileId: pid, mode: 'headless' }),
+      /保留休眠记录/
+    );
+    assert(refused > 0, 'The loopback fixture must observe the failed navigation');
+    const current = await invoke(page, 'get_bootstrap_state', { compact: false });
+    const failed = current.running.find(row => row.profileId === pid);
+    assert(failed?.pid);
+    tracked.add(failed.pid);
+    assert.deepEqual(await invoke(page, 'list_hibernated_profiles'), [hib]);
+    await assert.rejects(
+      invoke(page, 'wake_hibernated_profile', { profileId: pid, mode: 'headless' }),
+      /休眠记录已保留/
+    );
+    assert.deepEqual(await invoke(page, 'list_hibernated_profiles'), [hib]);
+    await invoke(page, 'close_profile', { id: pid });
+  } finally {
+    failRestore = false;
+  }
+  console.log('PASS proxy error page and duplicate wake preserve the complete recovery record');
   const woke = await invoke(page, 'wake_hibernated_profile', { profileId: pid, mode: 'headless' });
   tracked.add(woke.pid);
   assert.notEqual(woke.pid, sess.pid, 'Woke session must spawn fresh browser process');
@@ -184,6 +217,7 @@ try {
     args: { selector: '#title', timeoutMs: 12000 },
   });
   assert.equal(wokeWait.matched, true, 'Woke profile must restore saved /v40 tab!');
+  assert.deepEqual(await invoke(page, 'list_hibernated_profiles'), []);
   console.log(
     `PASS [5/6] Smart Memory Hibernation & 1-Click Wake verified (freed ${Math.round(
       hib.freedMemoryBytes / 1024 / 1024
@@ -202,6 +236,7 @@ try {
       LUMA_TEST_BACKGROUND: '1',
     },
   });
+  tracked.add(secondLaunch.pid);
   assert.equal(
     secondLaunch.status,
     0,
@@ -245,9 +280,16 @@ try {
   }
   console.log('PASS [6/6] Single-Instance IPC Relay (exit 0) + Control API & 8 new MCP tools verified');
 
-  await invoke(page, 'close_profile', { id: pid }).catch(() => {});
-  await invoke(page, 'window_close').catch(() => {});
 } finally {
+  // The manager may intentionally keep profiles alive on exit. In particular,
+  // a rejected wake can still own an error page in a fresh browser process.
+  if (page && openedId !== undefined) {
+    const state = await invoke(page, 'get_bootstrap_state', { compact: false }).catch(() => null);
+    const active = state?.running.find(row => row.profileId === openedId);
+    if (active) tracked.add(active.pid);
+    await invoke(page, 'close_profile', { id: openedId }).catch(() => {});
+  }
+  if (page) await invoke(page, 'window_close').catch(() => {});
   fixtureServer.close();
   if (browser) await browser.close().catch(() => {});
   if (child.exitCode === null) child.kill();

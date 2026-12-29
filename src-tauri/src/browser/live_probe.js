@@ -17,21 +17,32 @@ return (async () => {
         return ['', ''];
     }
 
+    function identity(nav, intlApi) {
+        const intl = intlApi.DateTimeFormat().resolvedOptions();
+        return {
+            webdriver: Boolean(nav.webdriver),
+            userAgent: String(nav.userAgent || ''),
+            platform: String(nav.platform || ''),
+            userAgentDataPlatform: String(nav.userAgentData?.platform || ''),
+            brands: JSON.stringify(nav.userAgentData?.brands || []),
+            timezone: String(intl.timeZone || ''),
+            intlLocale: String(intl.locale || ''),
+            numberLocale: intlApi.NumberFormat().resolvedOptions().locale,
+            collatorLocale: intlApi.Collator().resolvedOptions().locale,
+            languages: Array.from(nav.languages || [], String),
+            hardwareConcurrency: Number(nav.hardwareConcurrency || 0),
+            deviceMemory: nav.deviceMemory ?? null,
+        };
+    }
+
     const [webglVendor, webglRenderer] = graphics(document.createElement('canvas'));
-    const intl = globalThis.Intl?.DateTimeFormat?.().resolvedOptions() || {};
+    const main = identity(navigator, Intl);
     const result = {
-        webdriver: Boolean(navigator.webdriver),
-        userAgent: String(navigator.userAgent || ''),
-        platform: String(navigator.platform || ''),
-        userAgentDataPlatform: String(navigator.userAgentData?.platform || ''),
-        timezone: String(intl.timeZone || ''),
-        intlLocale: String(intl.locale || ''),
-        languages: Array.from(navigator.languages || [], String),
-        hardwareConcurrency: Number(navigator.hardwareConcurrency || 0),
+        ...main,
         devicePixelRatio: Number(window.devicePixelRatio || 1),
         screenWidth: screen.width, screenHeight: screen.height, availHeight: screen.availHeight,
         webglVendor, webglRenderer,
-        iframeAvailable: false, iframeWebdriverClean: false, workerConsistent: null,
+        iframeAvailable: false, iframeConsistent: false, workerConsistent: null,
     };
 
     const frame = document.createElement('iframe');
@@ -40,7 +51,10 @@ return (async () => {
         document.documentElement.appendChild(frame);
         const child = frame.contentWindow?.navigator;
         if (child) {
-            result.iframeWebdriverClean = child.webdriver === false;
+            const sample = identity(child, frame.contentWindow.Intl);
+            const gpu = graphics(frame.contentDocument.createElement('canvas'));
+            result.iframeConsistent = JSON.stringify(sample) === JSON.stringify(main)
+                && gpu[0] === webglVendor && gpu[1] === webglRenderer;
             result.iframeAvailable = true;
         }
     } catch {
@@ -50,19 +64,14 @@ return (async () => {
     }
 
     function sampleWorker() {
-        const renderer = typeof OffscreenCanvas === 'function'
-            ? graphics(new OffscreenCanvas(1, 1))[1] : '';
-        postMessage({
-            webdriver: Boolean(navigator.webdriver),
-            platform: navigator.platform,
-            cores: navigator.hardwareConcurrency,
-            renderer,
-        });
+        const gpu = typeof OffscreenCanvas === 'function'
+            ? graphics(new OffscreenCanvas(1, 1)) : ['', ''];
+        postMessage({ identity: identity(navigator, Intl), gpu });
     }
 
     let worker, url, timer;
     try {
-        const blob = new Blob([graphics.toString(), '\n(', sampleWorker.toString(), ')();'],
+        const blob = new Blob([identity.toString(), '\n', graphics.toString(), '\n(', sampleWorker.toString(), ')();'],
             { type: 'text/javascript' });
         url = URL.createObjectURL(blob);
         worker = new Worker(url);
@@ -73,10 +82,9 @@ return (async () => {
             worker.onmessageerror = () => resolve(null);
         });
         if (sample) {
-            const same = sample.platform === result.platform
-                && sample.cores === result.hardwareConcurrency && sample.webdriver === result.webdriver;
-            result.workerConsistent = same && (!webglRenderer || !sample.renderer)
-                ? null : same && sample.renderer === webglRenderer;
+            const same = JSON.stringify(sample.identity) === JSON.stringify(main);
+            result.workerConsistent = same && (!webglRenderer || !sample.gpu[1])
+                ? null : same && sample.gpu[0] === webglVendor && sample.gpu[1] === webglRenderer;
         }
     } catch {
         // CSP and engines without blob workers must leave this result unknown.

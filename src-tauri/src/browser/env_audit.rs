@@ -2,7 +2,9 @@
 //!
 //! Audits 10 weighted privacy & anti-correlation dimensions across static config,
 //! proxy geo alignment, active kernel tier, and optional live browser JS verification.
-use crate::browser::fingerprint::{valid_language, valid_timezone};
+use crate::browser::fingerprint::{
+    CoherenceIssue, valid_language, valid_timezone, validate_fingerprint_coherence,
+};
 use crate::browser::{engines::DetectedEngine, page_automation::LiveFingerprintProbe};
 use crate::core::model::{Profile, ProfileConfig, Route, now};
 use crate::core::vault::Result;
@@ -201,47 +203,6 @@ pub fn audit_fleet_profiles(
     }
 }
 
-fn default_platform_for_os(os: &str) -> &'static str {
-    match os {
-        "macos" => "MacIntel",
-        "linux" => "Linux x86_64",
-        "android" => "Linux armv8l",
-        "ios" => "iPhone",
-        _ => "Win32",
-    }
-}
-
-fn default_fonts_for_os(os: &str) -> Vec<String> {
-    let slice: &[&str] = match os {
-        "macos" => &[
-            "SF Pro Text",
-            "Helvetica Neue",
-            "PingFang SC",
-            "Menlo",
-            "Arial",
-            "Times",
-        ],
-        "linux" => &[
-            "DejaVu Sans",
-            "Liberation Sans",
-            "Noto Sans CJK SC",
-            "Ubuntu",
-            "Monospace",
-        ],
-        "android" => &["Roboto", "Noto Sans", "Droid Sans", "Noto Sans CJK SC"],
-        "ios" => &["SF Pro Text", "Helvetica Neue", "PingFang SC", "Arial"],
-        _ => &[
-            "Arial",
-            "Segoe UI",
-            "Microsoft YaHei",
-            "Verdana",
-            "Consolas",
-            "Tahoma",
-        ],
-    };
-    slice.iter().map(|s| (*s).to_owned()).collect()
-}
-
 fn default_geo_for_country(cc: &str) -> Option<(&'static str, &'static [&'static str])> {
     match cc {
         "JP" => Some(("Asia/Tokyo", &["ja-JP", "ja", "en-US"])),
@@ -260,28 +221,6 @@ fn default_geo_for_country(cc: &str) -> Option<(&'static str, &'static [&'static
     }
 }
 
-fn build_authentic_ua(os: &str, major: &str) -> String {
-    let digits: String = major.chars().filter(char::is_ascii_digit).collect();
-    let v = if digits.is_empty() { "148" } else { &digits };
-    match os {
-        "macos" => format!(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"
-        ),
-        "linux" => format!(
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"
-        ),
-        "android" => format!(
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Mobile Safari/537.36"
-        ),
-        "ios" => format!(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/{v}.0.0.0 Mobile/15E148 Safari/604.1"
-        ),
-        _ => format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"
-        ),
-    }
-}
-
 fn live_check(cfg: &ProfileConfig, live: &LiveFingerprintProbe) -> (u8, &'static str, String) {
     let fp = &cfg.fingerprint;
     let mut issues = Vec::new();
@@ -289,22 +228,38 @@ fn live_check(cfg: &ProfileConfig, live: &LiveFingerprintProbe) -> (u8, &'static
     if live.webdriver {
         issues.push("浏览器报告 WebDriver 正在控制页面");
     }
+    if fp.enabled {
+        if live.platform != fp.platform || live.user_agent != fp.effective_user_agent() {
+            issues.push("User-Agent 或平台与配置不一致");
+        }
+        if live.hardware_concurrency != u64::from(fp.cpu_cores) {
+            issues.push("CPU 核数与配置不一致");
+        }
+        match live.device_memory {
+            None => unavailable.push("设备内存"),
+            Some(ram) if ram != fp.device_memory => issues.push("设备内存与配置不一致"),
+            _ => {}
+        }
+    }
     if live.user_agent_data_platform.is_empty() {
         unavailable.push("UA-CH");
     } else if fp.enabled && !live.user_agent_data_platform.eq_ignore_ascii_case(&fp.os) {
         issues.push("UA-CH 平台与配置不一致");
     }
-    if fp.enabled && fp.timezone_mode == "custom" && live.timezone != fp.timezone {
+    if fp.enabled && fp.timezone_mode != "system" && live.timezone != fp.timezone {
         issues.push("Intl 时区与配置不一致");
     }
     if fp.enabled
-        && fp.language_mode == "custom"
+        && fp.language_mode != "system"
         && let Some(expected) = fp.languages.first()
-        && (!live.intl_locale.eq_ignore_ascii_case(expected)
-            || live
-                .languages
-                .first()
-                .is_none_or(|l| !l.eq_ignore_ascii_case(expected)))
+        && ([
+            &live.intl_locale,
+            &live.number_locale,
+            &live.collator_locale,
+        ]
+        .iter()
+        .any(|locale| !locale.eq_ignore_ascii_case(expected))
+            || live.languages != fp.languages)
     {
         issues.push("默认语言或 Intl 区域与配置不一致");
     }
@@ -312,7 +267,9 @@ fn live_check(cfg: &ProfileConfig, live: &LiveFingerprintProbe) -> (u8, &'static
         || (fp.enabled
             && fp.screen_mode == "custom"
             && (live.screen_width != u64::from(fp.screen_width)
-                || live.screen_height != u64::from(fp.screen_height)))
+                || live.screen_height != u64::from(fp.screen_height)
+                || live.avail_height != u64::from(fp.avail_height())
+                || (live.device_pixel_ratio - fp.device_pixel_ratio).abs() > 0.0001))
     {
         issues.push("屏幕尺寸或可用区域异常");
     }
@@ -326,8 +283,8 @@ fn live_check(cfg: &ProfileConfig, live: &LiveFingerprintProbe) -> (u8, &'static
     }
     if !live.iframe_available {
         unavailable.push("iframe");
-    } else if !live.iframe_webdriver_clean {
-        issues.push("iframe 的 WebDriver 状态异常");
+    } else if !live.iframe_consistent {
+        issues.push("iframe 与主页面的环境不一致");
     }
     match live.worker_consistent {
         Some(false) => issues.push("Worker 与主页面的环境不一致"),
@@ -365,6 +322,8 @@ pub fn audit_profile_config(
     let fp = &config.fingerprint;
     let has_proxy = !config.proxy.trim().is_empty() || linked_route.is_some();
     let mut checks = Vec::with_capacity(10);
+    let issues = validate_fingerprint_coherence(fp);
+    let verification = live_probe.map(|live| live_check(config, live));
 
     // 1. Core Fingerprint Protection & Seed Integrity (12 pts)
     let (s1, st1, d1, fix1) = if !fp.enabled {
@@ -409,6 +368,23 @@ pub fn audit_profile_config(
             "pass",
             format!("已命中 C++ 底层指纹核：{} {}", e.detected_name, e.version),
         ),
+        // Stock engines can earn the remaining points only on a complete,
+        // matching live sample. Static, blocked and failed probes keep their tier.
+        Some(e)
+            if e.available
+                && matches!(e.family.as_str(), "chromium" | "servo")
+                && fp.enabled
+                && matches!(verification, Some((_, "pass", _))) =>
+        {
+            (
+                14u8,
+                "pass",
+                format!(
+                    "{} {} 已通过主页面、iframe 和 Worker 实机一致性复验",
+                    e.detected_name, e.version
+                ),
+            )
+        }
         Some(e) if e.available && e.family == "servo" => (
             12u8,
             "pass",
@@ -420,10 +396,7 @@ pub fn audit_profile_config(
         Some(e) if e.available => (
             10u8,
             "warn",
-            format!(
-                "当前使用系统浏览器 {}（CDP + Stealth 注入），高风控建议安装 Fingerprint-Chromium",
-                e.detected_name
-            ),
+            format!("系统浏览器 {} 尚未通过完整实机复验", e.detected_name),
         ),
         _ => (
             0u8,
@@ -434,12 +407,12 @@ pub fn audit_profile_config(
     checks.push(EnvironmentAuditItem {
         id: "kernel-tier".into(),
         category: "内核引擎".into(),
-        title: "独立浏览器内核防检测等级".into(),
+        title: "内核能力与运行环境验证".into(),
         status: st2.into(),
         score: s2,
         max_score: 14,
         detail: d2,
-        fix_hint: "前往「内核中心」安装 Fingerprint-Chromium、Camoucat 或 Servo Rust".into(),
+        fix_hint: "请在可用内核中打开支持 WebGL、iframe 和 Worker 的页面再体检".into(),
         auto_fixable: false,
     });
 
@@ -549,43 +522,12 @@ pub fn audit_profile_config(
     });
 
     // 5. OS / UA / Platform / Kernel Major Consistency (14 pts)
-    let ua_lower = fp.user_agent.to_ascii_lowercase();
-    let plat_lower = fp.platform.to_ascii_lowercase();
     let mut os_mismatches = Vec::new();
-    match fp.os.as_str() {
-        "windows" => {
-            if !ua_lower.contains("windows nt") {
-                os_mismatches.push("UA 未包含 Windows NT");
-            }
-            if !plat_lower.contains("win") {
-                os_mismatches.push("Platform 与 Windows 冲突");
-            }
-        }
-        "macos" => {
-            if !ua_lower.contains("macintosh") && !ua_lower.contains("mac os x") {
-                os_mismatches.push("UA 未包含 Macintosh");
-            }
-            if !plat_lower.contains("mac") {
-                os_mismatches.push("Platform 与 macOS 冲突");
-            }
-        }
-        "linux" => {
-            if (!ua_lower.contains("linux") && !ua_lower.contains("x11"))
-                || ua_lower.contains("android")
-            {
-                os_mismatches.push("UA 与 Linux 桌面不符");
-            }
-            if !plat_lower.contains("linux") {
-                os_mismatches.push("Platform 与 Linux 冲突");
-            }
-        }
-        "android" if !ua_lower.contains("android") => {
-            os_mismatches.push("UA 未包含 Android");
-        }
-        "ios" if !ua_lower.contains("iphone") && !ua_lower.contains("ipad") => {
-            os_mismatches.push("UA 未包含 iOS");
-        }
-        _ => {}
+    if issues.contains(&CoherenceIssue::Platform) {
+        os_mismatches.push("Platform 与系统冲突");
+    }
+    if issues.contains(&CoherenceIssue::UserAgent) {
+        os_mismatches.push("UA 与系统或浏览器版本冲突");
     }
     let cr_major = detected
         .iter()
@@ -719,16 +661,14 @@ pub fn audit_profile_config(
     });
 
     // 7. Canvas / WebGL / Audio / ClientRects Entropy Matrix (10 pts)
-    let webgl_lower = fp.webgl_renderer.to_ascii_lowercase();
-    let webgl_os_conflict = (fp.os == "windows" && webgl_lower.contains("apple"))
-        || (fp.os == "macos" && webgl_lower.contains("direct3d"));
+    let webgl_os_conflict = issues.contains(&CoherenceIssue::Gpu);
     let all_real = fp.canvas == "real" && fp.webgl_image == "real" && fp.audio == "real";
     let (s7, st7, d7, fix7) = if webgl_os_conflict {
         (
             3u8,
             "fail",
             format!(
-                "WebGL 渲染器 ({}) 与系统 ({}) 明显矛盾",
+                "WebGL 厂商或渲染器 ({}) 与系统 ({}) 不匹配",
                 fp.webgl_renderer, fp.os
             ),
             true,
@@ -764,19 +704,7 @@ pub fn audit_profile_config(
     });
 
     // 8. Font Authenticity (6 pts)
-    let win_only = ["segoe ui", "microsoft yahei", "consolas", "tahoma"];
-    let mac_only = ["sf pro text", "pingfang sc", "menlo"];
-    let font_conflict = fp.fonts_mode == "custom"
-        && ((fp.os == "windows"
-            && fp
-                .fonts
-                .iter()
-                .any(|f| mac_only.contains(&f.trim().to_ascii_lowercase().as_str())))
-            || (fp.os == "macos"
-                && fp
-                    .fonts
-                    .iter()
-                    .any(|f| win_only.contains(&f.trim().to_ascii_lowercase().as_str()))));
+    let font_conflict = issues.contains(&CoherenceIssue::Fonts);
     let (s8, st8, d8, fix8) = if font_conflict {
         (
             1u8,
@@ -809,9 +737,12 @@ pub fn audit_profile_config(
     });
 
     // 9. Port-Scan Protection & Hardware Plausibility (4 pts)
-    let hw_ok = fp.port_scan_protection
-        && (2..=32).contains(&fp.cpu_cores)
-        && (2..=64).contains(&fp.device_memory);
+    let hw_ok = !issues.iter().any(|i| {
+        matches!(
+            i,
+            CoherenceIssue::Cores | CoherenceIssue::Memory | CoherenceIssue::Screen
+        )
+    });
     let (s9, st9, d9, fix9) = if !fp.port_scan_protection {
         (
             1u8,
@@ -824,8 +755,12 @@ pub fn audit_profile_config(
             2u8,
             "warn",
             format!(
-                "硬件参数非常规（{} 核 / {} GB），建议调整为常见消费级配置",
-                fp.cpu_cores, fp.device_memory
+                "硬件或屏幕与系统不符（{} 核 / {} GB / {}×{} / DPR {}）",
+                fp.cpu_cores,
+                fp.device_memory,
+                fp.screen_width,
+                fp.screen_height,
+                fp.device_pixel_ratio
             ),
             true,
         )
@@ -848,14 +783,14 @@ pub fn audit_profile_config(
         score: s9,
         max_score: 4,
         detail: d9,
-        fix_hint: "开启本地端口扫描防护并将 CPU/内存对齐至消费级范围".into(),
+        fix_hint: "开启本地端口扫描防护，按系统修复 CPU、内存与屏幕参数".into(),
         auto_fixable: fix9,
     });
 
     // 10. Optional live verification shares the existing four-point allocation.
     let live_verified = live_probe.is_some();
-    let (s10, st10, d10) = match live_probe {
-        Some(live) => live_check(config, live),
+    let (s10, st10, d10) = match verification {
+        Some(result) => result,
         None => (
             4u8,
             "pass",
@@ -945,26 +880,8 @@ pub fn auto_fix_profile_config(
         fp.browser_version = maj.to_owned();
         fixed += 1;
     }
-    let want_plat = default_platform_for_os(&fp.os);
-    if fp.platform != want_plat {
-        fp.platform = want_plat.into();
-        fixed += 1;
-    }
-    let want_ua = build_authentic_ua(&fp.os, &fp.browser_version);
-    let ua_lower = fp.user_agent.to_ascii_lowercase();
-    let ua_bad = match fp.os.as_str() {
-        "windows" => !ua_lower.contains("windows nt"),
-        "macos" => !ua_lower.contains("macintosh") && !ua_lower.contains("mac os x"),
-        "linux" => {
-            (!ua_lower.contains("linux") && !ua_lower.contains("x11"))
-                || ua_lower.contains("android")
-        }
-        "android" => !ua_lower.contains("android"),
-        "ios" => !ua_lower.contains("iphone") && !ua_lower.contains("ipad"),
-        _ => false,
-    };
-    if ua_bad || fp.user_agent.is_empty() {
-        fp.user_agent = want_ua;
+    for issue in validate_fingerprint_coherence(fp) {
+        fp.repair(issue);
         fixed += 1;
     }
     if let Some(route) = linked_route {
@@ -996,47 +913,8 @@ pub fn auto_fix_profile_config(
         fp.audio = "noise".into();
         fixed += 1;
     }
-    let webgl_lower = fp.webgl_renderer.to_ascii_lowercase();
-    if fp.os == "windows" && webgl_lower.contains("apple") {
-        fp.webgl_vendor = "Google Inc. (NVIDIA)".into();
-        fp.webgl_renderer =
-            "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into();
-        fixed += 1;
-    } else if fp.os == "macos" && webgl_lower.contains("direct3d") {
-        fp.webgl_vendor = "Google Inc. (Apple)".into();
-        fp.webgl_renderer =
-            "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)".into();
-        fixed += 1;
-    }
-    if fp.fonts_mode == "custom" {
-        let want_fonts = default_fonts_for_os(&fp.os);
-        let win_only = ["segoe ui", "microsoft yahei", "consolas", "tahoma"];
-        let mac_only = ["sf pro text", "pingfang sc", "menlo"];
-        let conflict = (fp.os == "windows"
-            && fp
-                .fonts
-                .iter()
-                .any(|f| mac_only.contains(&f.trim().to_ascii_lowercase().as_str())))
-            || (fp.os == "macos"
-                && fp
-                    .fonts
-                    .iter()
-                    .any(|f| win_only.contains(&f.trim().to_ascii_lowercase().as_str())));
-        if conflict {
-            fp.fonts = want_fonts;
-            fixed += 1;
-        }
-    }
     if !fp.port_scan_protection {
         fp.port_scan_protection = true;
-        fixed += 1;
-    }
-    if !(2..=32).contains(&fp.cpu_cores) {
-        fp.cpu_cores = 8;
-        fixed += 1;
-    }
-    if !(2..=64).contains(&fp.device_memory) {
-        fp.device_memory = 16;
         fixed += 1;
     }
     fixed
@@ -1084,6 +962,25 @@ mod tests {
         Ok(())
     }
 
+    fn test_engines() -> Vec<DetectedEngine> {
+        vec![DetectedEngine {
+            family: "chromium".into(),
+            name: "FP".into(),
+            available: true,
+            version: "148.0.7778.215".into(),
+            path: "chrome.exe".into(),
+            custom_path: String::new(),
+            detected_name: "Fingerprint-Chromium".into(),
+            is_fingerprint_patched: true,
+            capabilities: vec![],
+            active_kernel_id: String::new(),
+            system_path: String::new(),
+            system_name: String::new(),
+            system_version: String::new(),
+            fallback_notice: String::new(),
+        }]
+    }
+
     #[test]
     fn live_probe_keeps_the_hundred_point_scale_and_reports_unavailable_capabilities() {
         let cfg = ProfileConfig::default();
@@ -1091,15 +988,22 @@ mod tests {
         let mut live = LiveFingerprintProbe {
             user_agent_data_platform: "Windows".into(),
             intl_locale: fp.languages[0].clone(),
+            number_locale: fp.languages[0].clone(),
+            collator_locale: fp.languages[0].clone(),
+            user_agent: fp.effective_user_agent(),
+            platform: fp.platform.clone(),
+            hardware_concurrency: fp.cpu_cores.into(),
+            device_memory: Some(fp.device_memory),
+            device_pixel_ratio: fp.device_pixel_ratio,
             languages: fp.languages.clone(),
             timezone: fp.timezone.clone(),
             screen_width: fp.screen_width.into(),
             screen_height: fp.screen_height.into(),
-            avail_height: fp.screen_height.into(),
+            avail_height: fp.avail_height().into(),
             webgl_vendor: fp.webgl_vendor.clone(),
             webgl_renderer: fp.webgl_renderer.clone(),
             iframe_available: true,
-            iframe_webdriver_clean: true,
+            iframe_consistent: true,
             worker_consistent: Some(true),
             ..Default::default()
         };
@@ -1114,13 +1018,32 @@ mod tests {
             100
         );
         assert_eq!(live_check(&cfg, &live).1, "pass");
+        let mut system = test_engines();
+        system[0].is_fingerprint_patched = false;
+        system[0].version.clone_from(&fp.browser_version);
+        let mut routed = cfg.clone();
+        routed.fingerprint.seed = 42;
+        routed.proxy = "http://127.0.0.1:30001".into();
+        routed.bridge_always = true;
+        let score = |sample: Option<&LiveFingerprintProbe>| {
+            audit_profile_config(&routed, None, &system, sample).score
+        };
+        assert_eq!(score(None), 96);
+        assert_eq!(score(Some(&live)), 100);
+        live.hardware_concurrency += 1;
+        assert!(score(Some(&live)) < 100);
+        live.hardware_concurrency -= 1;
+        live.device_memory = Some(0.5);
+        assert!(score(Some(&live)) < 100);
+        live.device_memory = Some(fp.device_memory);
         live.worker_consistent = None;
+        assert!(score(Some(&live)) < 100);
         let skipped = live_check(&cfg, &live);
         assert_eq!((skipped.0, skipped.1), (4, "warn"));
         assert!(skipped.2.contains("未验证 Worker"));
         live.worker_consistent = Some(false);
         assert_eq!(live_check(&cfg, &live).0, 3);
-        live.iframe_webdriver_clean = false;
+        live.iframe_consistent = false;
         live.intl_locale = "zh-CN".into();
         live.avail_height = live.screen_height + 1;
         live.user_agent_data_platform = "Android".into();
@@ -1159,22 +1082,7 @@ mod tests {
             timezone: "Asia/Tokyo".into(),
             ..Default::default()
         };
-        let detected = vec![DetectedEngine {
-            family: "chromium".into(),
-            name: "FP".into(),
-            available: true,
-            version: "148.0.7778.215".into(),
-            path: "chrome.exe".into(),
-            custom_path: String::new(),
-            detected_name: "Fingerprint-Chromium".into(),
-            is_fingerprint_patched: true,
-            capabilities: vec![],
-            active_kernel_id: String::new(),
-            system_path: String::new(),
-            system_name: String::new(),
-            system_version: String::new(),
-            fallback_notice: String::new(),
-        }];
+        let detected = test_engines();
 
         let before = audit_profile_config(&cfg, Some(&route), &detected, None);
         assert!(

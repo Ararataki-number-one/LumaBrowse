@@ -1,12 +1,12 @@
 {
-  "version": "5.0.0",
-  "tag": "v5.0.0",
-  "publishedAt": "2026-12-29T12:24:05Z",
-  "notes": "# lulu浏览器 v5.0.0 Golden · Windows x64\n从 v4.2.0 到 v5.0.0，桌面端集中改进了多窗口响应、AI 接管、内存回收和本地数据保护。\n- **v4.2 · 窗口响应**　窗口启停、批量编辑和备份恢复改用异步 IPC。系统在浏览器退出时通知主控台。流量和内存读数未变化时跳过推送，连续导航合并写盘。\n- **v4.3 · AI Runtime 2.0**　实时观察器显示动作时间线和页面自愈入口。手动接管默认持续 120 秒，外部写入返回 HTTP 423，仍可查看页面和截图。MCP 支持按页面快照中的短引用点击和输入。\n- **v4.4 · 内存管理**　「一键瘦身」保留主标签，通过 Chromium 原生接口冻结后台普通标签。缓存清理仅处理已关闭窗口的指定目录，保留登录数据、书签、扩展和着色器缓存。\n- **v4.5 · 代理与隐私**　「按代理校准地理」优先读取 15 分钟内的成功测速结果，变更前保存快照。修复系统 Chromium 的 WebRTC 和 Canvas 保护脚本加载问题，扩展百分制体检。\n- **v4.6 · AI 网关 3.0**　「智能健康加权」综合余量、成功率、连续故障与首包延迟。网关可在响应开始前切换故障账号，流式输出开始后不会重放。网关自检无需调用模型。\n- **v4.7 · 稳定性与安全**　修复会话锁顺序、并发休眠写入和退出通知问题。新快照中的 Cookie 和标签页地址由 Windows DPAPI 保护。更新器先检查归档路径，再校验文件清单。\n- **v5.0 · 视觉与升级**　优化暖砂、浅色和深色主题对比度，给运行徽标留出空间。窗口详情可直接体检打分，内存面板区分专用工作集与提交量。软件更新、自动休眠和性能模式集中在设置页顶部。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.0.0/LumaBrowse-v5.0.0-Windows-x64.zip",
-  "sha256": "5a882b3f42004ca4d316999a451eef09bf46ca33bb180cf163213640d5eb181f",
-  "sizeBytes": 13324474,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.0.0/LumaBrowse-v5.0.0-Windows-x64-Setup.exe",
-  "installerSha256": "9a2afcb8454b7d5f7695b2052da2ebd058c58e213bea952515453da47701d4fd",
-  "installerSizeBytes": 11039594
+  "version": "5.1.0",
+  "tag": "v5.1.0",
+  "publishedAt": "2026-12-29T17:19:06Z",
+  "notes": "# lulu浏览器 v5.1.0 · Windows x64\n- **系统 Chrome 与 Edge**　修复自定义 WebGL 厂商和渲染器在系统内核中未生效的问题。启动时先在空白页设置请求头和文档策略，再打开配置的网址。主页面、同源 iframe、专用和共享 Worker 共用语言、时区、硬件与图形设置。\n- **三条内核路径**　系统 Chromium 通过 CDP 加载完整策略。Fingerprint-Chromium 沿用原生实现，跳过重复脚本。Servo 的偏好设置、命令行参数和启动脚本按同一份配置生成。\n- **配置体检与修复**　Windows、macOS、Linux、Android 和 iOS 预设联动平台、UA、显卡、字体、屏幕和硬件。编辑时可预览冲突。一键修复会校准不一致的参数，保留原有种子。旧配置中的 16 或 32 GB 可通过体检改为浏览器可报告的 8 GB。\n- **实机评分**　系统内核的 4 分差额由运行结果决定。只有主页面、iframe 和 Worker 完成复验且读数一致，才能获得全部内核分。未启动的窗口仍显示静态结果，网页策略禁止 Worker 时会标记未验证。\n- **高刷新率屏幕**　运行和传输指示改为静态显示，保留状态配色。主控台与可见浏览器继续使用硬件加速，由 Windows 选择显示适配器。\n- **Edge 启动**　修复从 Windows 兼容性检测器启动时 Edge 更换进程、窗口列表提前清空的问题。仅调整 Edge 子进程的环境，保留用户设置的其他兼容模式。\n- **权限与数据恢复**　网站禁止定位时，页面不能读取配置坐标。保留旧版快照的整数内存编码。系统浏览器唤醒时，延迟打开的标签页如未确认导航成功，休眠记录会保留用于重试。\n- **长路径收件**　修复在较深目录接收文件时，临时文件下载完整却无法完成改名的问题。遇到同名文件仍另存副本。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.1.0/LumaBrowse-v5.1.0-Windows-x64.zip",
+  "sha256": "e0ee8ade83165139aed6dc4eb4c24af72859f6cfbf9c365c4ddb5ec72c1bfbef",
+  "sizeBytes": 13354775,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.1.0/LumaBrowse-v5.1.0-Windows-x64-Setup.exe",
+  "installerSha256": "cb470c9f5a7f7900eaabede9be1dddc88bc68a0910e7a972f0c1f2df9849d0be",
+  "installerSizeBytes": 11055654
 }

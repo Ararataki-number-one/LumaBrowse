@@ -3,7 +3,9 @@
 //! - `LUMA_TEST_BACKGROUND=1` cloaked non-activating offscreen mode (0 foreground activations)
 //! - DPI-aware Win32 browser window focus, close, and Grid / Cascade / Split layout arrangement
 //! - Direct Win32 Unicode clipboard helper for secret copy without DOM exposure
+mod environment;
 use crate::core::vault::Result;
+pub(crate) use environment::browser_command;
 use std::path::Path;
 use std::process::Child;
 use windows::{
@@ -800,30 +802,6 @@ fn ensure_background_desktop() -> Option<String> {
     ensure_background_desktop_info().map(|(_, full)| full)
 }
 
-fn build_unicode_env_block(overrides: &[(String, String)]) -> Vec<u16> {
-    let mut entries: Vec<(String, String)> = std::env::vars().collect();
-    for (k, v) in overrides {
-        if let Some(pos) = entries
-            .iter()
-            .position(|(ek, _)| ek.eq_ignore_ascii_case(k))
-        {
-            entries[pos] = (k.clone(), v.clone());
-        } else {
-            entries.push((k.clone(), v.clone()));
-        }
-    }
-    entries.sort_by_key(|a| a.0.to_ascii_uppercase());
-    let mut block = Vec::new();
-    for (k, v) in entries {
-        block.extend(k.encode_utf16());
-        block.push(b'=' as u16);
-        block.extend(v.encode_utf16());
-        block.push(0);
-    }
-    block.push(0);
-    block
-}
-
 /// Spawns an external headed browser process on the dedicated hidden Win32 desktop (`WinSta0\LumaBrowseBg`)
 /// with optional custom environment variables and strictly 0 foreground activations on the interactive desktop.
 pub fn spawn_no_activate_with_env(
@@ -843,13 +821,14 @@ pub fn spawn_no_activate_with_env(
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
+    let desktop = ensure_background_desktop();
+    // A null lpDesktop inherits the interactive desktop. A test must never fall back to it.
+    if background_test_mode() && desktop.is_none() {
+        return Err("Unable to create an isolated desktop for the browser test".into());
+    }
     let mut desktop_wide: Option<Vec<u16>> =
-        ensure_background_desktop().map(|d| d.encode_utf16().chain(std::iter::once(0)).collect());
-    let env_block = if env_overrides.is_empty() {
-        None
-    } else {
-        Some(build_unicode_env_block(env_overrides))
-    };
+        desktop.map(|d| d.encode_utf16().chain(std::iter::once(0)).collect());
+    let env_block = environment::child_block(exe, env_overrides);
     let flags = if env_block.is_some() {
         CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT
     } else {
@@ -911,11 +890,7 @@ pub fn spawn_stealth_with_env(
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let env_block = if env_overrides.is_empty() {
-        None
-    } else {
-        Some(build_unicode_env_block(env_overrides))
-    };
+    let env_block = environment::child_block(exe, env_overrides);
     let flags = if env_block.is_some() {
         CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT
     } else {
@@ -968,11 +943,7 @@ pub fn spawn_headless_with_env(
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let env_block = if env_overrides.is_empty() {
-        None
-    } else {
-        Some(build_unicode_env_block(env_overrides))
-    };
+    let env_block = environment::child_block(exe, env_overrides);
     let flags = if env_block.is_some() {
         CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
     } else {

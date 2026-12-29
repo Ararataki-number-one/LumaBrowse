@@ -240,7 +240,8 @@ try {
                 $manifestObj.installerSha256 = $setupHash
                 $manifestObj.installerSizeBytes = [int64]$setupSize
             }
-            $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
+            # Keep the release asset and Git's LF-normalized updater feed byte-identical.
+            $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4).Replace("`r`n", "`n") + "`n"
             $latestJsonPath = Join-Path $updatesDir 'latest.json'
             [IO.File]::WriteAllText($latestJsonPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
             Write-Host "Update manifest written: $latestJsonPath"

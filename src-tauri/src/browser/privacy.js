@@ -9,260 +9,96 @@
         };
     }
 
-    function gpuIdentity(gpu) {
-        const rawVendor = String(gpu[0] || '');
-        const rawRenderer = String(gpu[1] || '');
-        const lower = (rawVendor + ' ' + rawRenderer).toLowerCase();
-        let vendor = 'unknown', architecture = '';
-        if (lower.includes('nvidia')) { vendor = 'nvidia'; architecture = 'ampere'; }
-        else if (lower.includes('apple')) { vendor = 'apple'; architecture = 'metal-3'; }
-        else if (lower.includes('intel')) { vendor = 'intel'; architecture = 'gen-12lp'; }
-        else if (lower.includes('amd') || lower.includes('radeon')) { vendor = 'amd'; architecture = 'rdna-2'; }
-        else if (lower.includes('qualcomm') || lower.includes('adreno')) { vendor = 'qualcomm'; architecture = 'adreno'; }
-        else if (lower.includes('arm') || lower.includes('mali')) { vendor = 'arm'; architecture = 'valhall'; }
-        return Object.freeze({ vendor, architecture, device: rawRenderer.slice(0, 80), description: rawRenderer });
+    // CDP installs the policy in the original worker target before execution.
+    // Servo userscripts have no CDP, so serialize only the common realm functions.
+    function buildWorkerPrelude() {
+        const { platform, ua, languages, cores, memory, hints, timezone, gpu, canvas, glNoise, seed } = policy;
+        const params = JSON.stringify({ platform, ua, languages, cores, memory, hints, timezone, gpu, canvas, glNoise, seed });
+        const code = [seedOf, coordHash, pixels, protectCanvas, gpuIdentity, bindings,
+            installHints, installIntl, installGraphics, installShared].join('\n');
+        return "((policy) => { 'use strict';\n" + code +
+            "\nconst baseSeed = seedOf(policy.seed); installShared(self); })(" + params + ");";
     }
 
-    function buildWorkerPrelude() {
-        const p = JSON.stringify({
-            platform: policy.platform,
-            languages: policy.languages,
-            cores: policy.cores,
-            memory: policy.memory,
-            hints: policy.hints,
-            seed: baseSeed,
-            canvas: policy.canvas,
-            gpu: policy.gpu,
-        });
-        return `((p)=>{try{
-const wm=new WeakMap(),oTS=Function.prototype.toString;
-const mn=(fn,n)=>{try{Object.defineProperty(fn,'name',{value:n,configurable:true});}catch{}wm.set(fn,'function '+n+'() { [native code] }');return fn;};
-const ts=mn(function toString(){return wm.has(this)?wm.get(this):oTS.call(this);},'toString');
-Object.defineProperty(Function.prototype,'toString',{value:ts,writable:true,configurable:true});
-const gp=(proto,k,fn)=>{if(!proto)return;const g=mn(fn,'get '+k);Object.defineProperty(proto,k,{get:g,enumerable:true,configurable:true});};
-const np=self.WorkerNavigator&&self.WorkerNavigator.prototype;
-if(np){
-gp(np,'platform',()=>p.platform);
-gp(np,'webdriver',()=>false);
-if(p.languages){const ls=Object.freeze(p.languages.slice());gp(np,'language',()=>ls[0]);gp(np,'languages',()=>ls);}
-if(p.cores)gp(np,'hardwareConcurrency',()=>p.cores);
-if(p.memory)gp(np,'deviceMemory',()=>p.memory);
-if(!self.navigator.userAgentData?.brands?.length&&p.hints){
-const h=p.hints,base=()=>({brands:h.brands,mobile:h.mobile,platform:h.platform});
-const uad={...base(),toJSON:mn(base,'toJSON'),getHighEntropyValues:mn(async function getHighEntropyValues(keys){
-const r=base();for(const k of keys){if(k==='uaFullVersion')r[k]=h.fullVersion;else if(Object.hasOwn(h,k))r[k]=h[k];}return r;},'getHighEntropyValues')};
-gp(np,'userAgentData',()=>uad);
-}}
-}catch{}})(${p});`;
+    function installWorkers(win) {
+        if (!win.Blob || !win.URL?.createObjectURL) return;
+        let prelude;
+        const shared = new Map();
+        for (const key of ['Worker', 'SharedWorker']) {
+            if (!win[key]) continue;
+            win[key] = new win.Proxy(win[key], {
+                construct(target, args, next) {
+                    const [script, options] = args;
+                    const url = new win.URL(script, win.document.baseURI);
+                    if (url.origin !== win.location.origin || !['blob:', 'https:', 'http:'].includes(url.protocol))
+                        return Reflect.construct(target, args, next);
+                    prelude ??= buildWorkerPrelude();
+                    const module = options?.type === 'module';
+                    const cacheKey = module + url.href;
+                    const cached = key === 'SharedWorker' && shared.get(cacheKey);
+                    const load = (module ? 'await import(' : 'importScripts(') + JSON.stringify(url.href) + ');';
+                    const loader = cached || win.URL.createObjectURL(
+                        new win.Blob([prelude, '\n', load], { type: 'text/javascript' }));
+                    try {
+                        const worker = Reflect.construct(target, [loader, options], next);
+                        if (key === 'SharedWorker') shared.set(cacheKey, loader);
+                        return worker;
+                    } finally {
+                        if (!shared.has(cacheKey) || key === 'Worker') win.URL.revokeObjectURL(loader);
+                    }
+                },
+            });
+        }
     }
 
     function install(win) {
-        if (!win || patchedWindows.has(win)) return;
-        patchedWindows.add(win);
-        protectConnections(win);
-        protectCanvas(win);
-
+        if (!win || patchedWindows.has(win.document)) return;
+        patchedWindows.add(win.document);
         const seed = baseSeed;
-        const nativeStrings = new WeakMap();
-        const origToString = win.Function.prototype.toString;
-        const maskNative = (fn, name) => {
-            if (typeof fn !== 'function') return fn;
-            try {
-                win.Object.defineProperty(fn, 'name', { value: name, configurable: true });
-            } catch {}
-            nativeStrings.set(fn, `function ${name}() { [native code] }`);
-            return fn;
-        };
-        const maskedToString = maskNative(function toString() {
-            return nativeStrings.has(this) ? nativeStrings.get(this) : origToString.call(this);
-        }, 'toString');
-        win.Object.defineProperty(win.Function.prototype, 'toString', {
-            value: maskedToString,
-            writable: true,
-            configurable: true,
-        });
-
-        const defineGetter = (proto, key, fn) => {
-            if (!proto) return;
-            const getter = maskNative(fn, 'get ' + key);
-            try {
-                win.Object.defineProperty(proto, key, {
-                    get: getter,
-                    enumerable: true,
-                    configurable: true,
-                });
-            } catch {}
-        };
-        const defineMethod = (proto, key, fn, name = key) => {
-            if (!proto) return;
-            const wrapped = maskNative(fn, name);
-            try {
-                win.Object.defineProperty(proto, key, {
-                    value: wrapped,
-                    writable: true,
-                    enumerable: true,
-                    configurable: true,
-                });
-            } catch {
-                proto[key] = wrapped;
-            }
-            return wrapped;
-        };
+        const { defineGetter, defineMethod } = bindings(win);
+        const navProto = win.Navigator?.prototype;
+        protectConnections(win, defineMethod);
+        installShared(win);
         const value = (object, key, data) =>
             win.Object.defineProperty(object, key, { value: data, configurable: true });
         const denied = () => {
             throw new win.DOMException('Blocked by profile', 'SecurityError');
         };
 
-        // 1. Prototype-chain navigator & screen overrides (zero own-property pollution)
-        const navProto = win.Navigator && win.Navigator.prototype;
-        if (navProto) {
-            defineGetter(navProto, 'platform', () => policy.platform);
-            defineGetter(navProto, 'doNotTrack', () => policy.dnt);
-            defineGetter(navProto, 'webdriver', () => false);
-            if (policy.languages) {
-                const frozenLangs = win.Object.freeze(policy.languages.slice());
-                defineGetter(navProto, 'language', () => frozenLangs[0]);
-                defineGetter(navProto, 'languages', () => frozenLangs);
-            }
-            if (policy.cores) defineGetter(navProto, 'hardwareConcurrency', () => policy.cores);
-            if (policy.memory) defineGetter(navProto, 'deviceMemory', () => policy.memory);
-            if (!win.navigator.userAgentData?.brands?.length) {
-                const hints = policy.hints;
-                const { brands, mobile, platform } = hints;
-                const toJSON = maskNative(() => ({ brands, mobile, platform }), 'toJSON');
-                const getHighEntropyValues = maskNative(async function getHighEntropyValues(keys) {
-                    const result = toJSON();
-                    for (const key of keys) {
-                        if (key === 'uaFullVersion') result[key] = hints.fullVersion;
-                        else if (Object.hasOwn(hints, key)) result[key] = hints[key];
-                    }
-                    return result;
-                }, 'getHighEntropyValues');
-                const uaData = { brands, mobile, platform, toJSON, getHighEntropyValues };
-                defineGetter(navProto, 'userAgentData', () => uaData);
-            }
-        }
+        if (policy.dnt !== null) defineGetter(navProto, 'doNotTrack', () => policy.dnt);
+        defineGetter(navProto, 'maxTouchPoints', () => policy.touchPoints);
         if (policy.screen) {
-            const { width, height, depth, dpr } = policy.screen;
-            const scrProto = win.Screen && win.Screen.prototype;
-            if (scrProto) {
-                for (const [key, n] of Object.entries({
-                    width, height, availWidth: width, availHeight: height, colorDepth: depth, pixelDepth: depth,
-                })) defineGetter(scrProto, key, () => n);
-            }
+            const { width, height, availHeight, depth, dpr } = policy.screen;
+            for (const [key, n] of Object.entries({
+                width, height, availWidth: width, availHeight, colorDepth: depth, pixelDepth: depth,
+            })) defineGetter(win.Screen?.prototype, key, () => n);
             defineGetter(win, 'devicePixelRatio', () => dpr);
         }
 
-        // 1.5 Timezone alignment for engines without CDP Emulation.setTimezoneOverride (e.g. Servo Rust)
-        if (policy.timezone && win.Intl?.DateTimeFormat?.prototype?.resolvedOptions) {
-            try {
-                const origResolved = win.Intl.DateTimeFormat.prototype.resolvedOptions;
-                const currentTz = origResolved.call(new win.Intl.DateTimeFormat()).timeZone;
-                if (currentTz !== policy.timezone) {
-                    const targetTz = policy.timezone;
-                    defineMethod(win.Intl.DateTimeFormat.prototype, 'resolvedOptions', function resolvedOptions() {
-                        const res = origResolved.call(this);
-                        if (res && res.timeZone === currentTz) res.timeZone = targetTz;
-                        return res;
-                    }, 'resolvedOptions');
-                    if (win.Date?.prototype?.getTimezoneOffset) {
-                        const origOffset = win.Date.prototype.getTimezoneOffset;
-                        defineMethod(win.Date.prototype, 'getTimezoneOffset', function getTimezoneOffset() {
-                            try {
-                                const parts = new win.Intl.DateTimeFormat('en-US', {
-                                    timeZone: targetTz,
-                                    timeZoneName: 'shortOffset',
-                                }).formatToParts(this);
-                                const tzPart = parts.find(p => p.type === 'timeZoneName')?.value || '';
-                                const m = tzPart.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
-                                if (m) {
-                                    const sign = m[1] === '+' ? -1 : 1;
-                                    const mins = Number(m[2]) * 60 + Number(m[3] || 0);
-                                    return sign * mins;
-                                }
-                                if (tzPart === 'GMT' || tzPart === 'UTC') return 0;
-                            } catch {}
-                            return origOffset.call(this);
-                        }, 'getTimezoneOffset');
-                    }
-                }
-            } catch {}
-        }
-
-        // 2. Geolocation (native-masked)
-        if (policy.denyLocation || policy.location) {
-            const geo = win.Geolocation?.prototype || {};
-            const watches = new Set();
+        // The engine applies configured coordinates after checking site permission.
+        // A restricted profile can further deny access, never grant it.
+        if (policy.denyLocation) {
+            const geo = win.Geolocation?.prototype;
+            const pending = new Set();
             let serial = 0;
-            function notify(success, error) {
-                if (policy.denyLocation) {
-                    if (typeof error === 'function') error({ code: 1, PERMISSION_DENIED: 1, message: 'Blocked by profile' });
-                    return;
-                }
-                const coords = { ...policy.location, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
-                success({ coords, timestamp: Date.now() });
+            function refuse(error) {
+                if (typeof error === 'function') error({ code: 1, PERMISSION_DENIED: 1, message: 'Blocked by profile' });
             }
             defineMethod(geo, 'getCurrentPosition', function getCurrentPosition(success, error) {
-                queueMicrotask(() => notify(success, error));
+                queueMicrotask(() => refuse(error));
             });
             defineMethod(geo, 'watchPosition', function watchPosition(success, error) {
                 const id = ++serial;
-                watches.add(id);
-                queueMicrotask(() => { if (watches.has(id)) notify(success, error); });
+                pending.add(id);
+                queueMicrotask(() => { if (pending.delete(id)) refuse(error); });
                 return id;
             });
-            defineMethod(geo, 'clearWatch', function clearWatch(id) { watches.delete(id); });
-            if (!win.navigator.geolocation && navProto) defineGetter(navProto, 'geolocation', () => geo);
+            defineMethod(geo, 'clearWatch', function clearWatch(id) { pending.delete(id); });
         }
 
         const ctx = win.CanvasRenderingContext2D?.prototype;
 
-        // 4. WebGL & WebGPU consistency
-        for (const GL of [win.WebGLRenderingContext, win.WebGL2RenderingContext]) {
-            if (!GL) continue;
-            const { getParameter, readPixels } = GL.prototype;
-            if (policy.gpu) {
-                defineMethod(GL.prototype, 'getParameter', function getParameterWrapped(key) {
-                    if (key === 37445 || key === 37446) return policy.gpu[key - 37445];
-                    return getParameter.call(this, key);
-                }, 'getParameter');
-            }
-            if (policy.glNoise) {
-                defineMethod(GL.prototype, 'readPixels', function readPixelsWrapped(...args) {
-                    readPixels.apply(this, args);
-                    const [, , w, h, format, type, data, offset = 0] = args;
-                    if (!(data instanceof Uint8Array) || type !== this.UNSIGNED_BYTE ||
-                        (format !== this.RGBA && format !== this.RGB) || !(w > 0 && h > 0)) return;
-                    const channels = format === this.RGBA ? 4 : 3;
-                    const pack = key => key ? getParameter.call(this, key) : 0;
-                    const alignment = pack(this.PACK_ALIGNMENT);
-                    const stride = Math.ceil((pack(this.PACK_ROW_LENGTH) || w) * channels / alignment) * alignment;
-                    const start = Number(offset) + pack(this.PACK_SKIP_ROWS) * stride + pack(this.PACK_SKIP_PIXELS) * channels;
-                    if (start >= 0 && start + (h - 1) * stride + w * channels <= data.length)
-                        pixels(data, start, h, w, stride, channels);
-                }, 'readPixels');
-            }
-        }
-        if (policy.gpu && win.GPU?.prototype?.requestAdapter) {
-            const spoofInfo = gpuIdentity(policy.gpu);
-            const origRequestAdapter = win.GPU.prototype.requestAdapter;
-            defineMethod(win.GPU.prototype, 'requestAdapter', async function requestAdapter(...args) {
-                const adapter = await origRequestAdapter.apply(this, args);
-                if (!adapter) return adapter;
-                const reqInfo = maskNative(async () => spoofInfo, 'requestAdapterInfo');
-                return new Proxy(adapter, {
-                    get(target, prop, receiver) {
-                        if (prop === 'info') return spoofInfo;
-                        if (prop === 'requestAdapterInfo') return reqInfo;
-                        const val = Reflect.get(target, prop, target);
-                        return typeof val === 'function' ? val.bind(target) : val;
-                    },
-                });
-            }, 'requestAdapter');
-        }
-
-        // 5. AudioContext & ClientRects (native-masked)
+        // AudioContext & ClientRects
         if (policy.audio && win.AudioBuffer) {
             const seen = new WeakSet();
             function perturbAudio(data, channel) {
@@ -270,30 +106,31 @@ gp(np,'userAgentData',()=>uad);
                 for (let i = 0; i < data.length; i++) data[i] += (rand() * 2 - 1) * 1e-7;
             }
             const { getChannelData, copyFromChannel } = win.AudioBuffer.prototype;
-            defineMethod(win.AudioBuffer.prototype, 'getChannelData', function getChannelDataWrapped(channel) {
-                const data = getChannelData.call(this, channel);
+            defineMethod(win.AudioBuffer.prototype, 'getChannelData', function getChannelDataWrapped(...args) {
+                const data = getChannelData.apply(this, args);
                 if (!seen.has(data)) {
-                    perturbAudio(data, channel);
+                    perturbAudio(data, args[0]);
                     seen.add(data);
                 }
                 return data;
-            }, 'getChannelData');
+            });
             defineMethod(win.AudioBuffer.prototype, 'copyFromChannel', function copyFromChannelWrapped(dest, channel, ...rest) {
                 this.getChannelData(channel);
                 return copyFromChannel.call(this, dest, channel, ...rest);
-            }, 'copyFromChannel');
+            });
             if (win.AnalyserNode?.prototype?.getFloatFrequencyData) {
                 const frequency = win.AnalyserNode.prototype.getFloatFrequencyData;
                 defineMethod(win.AnalyserNode.prototype, 'getFloatFrequencyData', function getFloatFrequencyDataWrapped(dest) {
                     frequency.call(this, dest);
                     perturbAudio(dest.subarray(0, this.frequencyBinCount), 0);
-                }, 'getFloatFrequencyData');
+                });
             }
         }
         if (policy.rects) {
             const rand = mulberry32(seed);
             const dx = (rand() - 0.5) * 2e-5, dy = (rand() - 0.5) * 2e-5;
             function shift(rect) {
+                if (!rect.width && !rect.height) return;
                 rect.x += dx;
                 rect.y += dy;
                 if (rect.width) rect.width += dx;
@@ -306,16 +143,16 @@ gp(np,'userAgentData',()=>uad);
                     const rect = getBoundingClientRect.call(this);
                     shift(rect);
                     return rect;
-                }, 'getBoundingClientRect');
+                });
                 defineMethod(proto, 'getClientRects', function getClientRectsWrapped() {
                     const list = getClientRects.call(this);
                     for (const rect of list) shift(rect);
                     return list;
-                }, 'getClientRects');
+                });
             }
         }
 
-        // 6. Fonts allowlist & measurement normalization (native-masked)
+        // Fonts allowlist & measurement normalization
         if (policy.fonts && win.document?.fonts) {
             const allowedFonts = new Set([
                 ...policy.fonts.map(s => s.toLowerCase()),
@@ -332,7 +169,7 @@ gp(np,'userAgentData',()=>uad);
             if (check) {
                 defineMethod(fontSetProto, 'check', function checkWrapped(font, ...args) {
                     return check.call(this, font, ...args) && permitted(font);
-                }, 'check');
+                });
             }
             if (ctx?.measureText) {
                 const measure = ctx.measureText;
@@ -340,29 +177,30 @@ gp(np,'userAgentData',()=>uad);
                     const metrics = measure.apply(this, args);
                     if (!permitted(this.font)) value(metrics, 'width', Math.round(metrics.width * 4) / 4);
                     return metrics;
-                }, 'measureText');
+                });
             }
         }
 
-        // 7. Media devices & speech voices (native-masked)
-        if (policy.media !== 'real') {
-            const fakeEnumerate = async function enumerateDevices() {
+        // Media devices & speech voices
+        if (policy.media !== 'real' && win.isSecureContext !== false) {
+            const enumerate = async function enumerateDevices() {
                 if (policy.media === 'block') return [];
                 const rand = mulberry32(seed);
                 const id = () => Array.from({ length: 8 }, () =>
                     Math.floor(rand() * 4294967296).toString(16).padStart(8, '0')).join('');
-                return Object.entries(policy.devices).flatMap(([kind, count]) =>
-                    Array.from({ length: count }, () => ({ kind, label: '', deviceId: id(), groupId: id() })));
+                return ['audioinput', 'videoinput', 'audiooutput'].flatMap(kind =>
+                    Array.from({ length: policy.devices[kind] }, () => {
+                        const info = { kind, label: '', deviceId: id(), groupId: id() };
+                        const device = win.Object.create(win.MediaDeviceInfo?.prototype || win.Object.prototype);
+                        for (const [key, val] of Object.entries(info)) value(device, key, val);
+                        value(device, 'toJSON', () => ({ ...info }));
+                        return device;
+                    }));
             };
             if (win.MediaDevices?.prototype) {
-                defineMethod(win.MediaDevices.prototype, 'enumerateDevices', fakeEnumerate, 'enumerateDevices');
-            }
-            if (win.navigator.mediaDevices) {
-                if (!win.MediaDevices?.prototype)
-                    defineMethod(win.navigator.mediaDevices, 'enumerateDevices', fakeEnumerate, 'enumerateDevices');
-            } else if (navProto) {
-                const devices = {};
-                defineMethod(devices, 'enumerateDevices', fakeEnumerate, 'enumerateDevices');
+                defineMethod(win.MediaDevices.prototype, 'enumerateDevices', enumerate);
+            } else if (!win.navigator.mediaDevices) {
+                const devices = { enumerateDevices: enumerate };
                 defineGetter(navProto, 'mediaDevices', () => devices);
             }
         }
@@ -378,7 +216,7 @@ gp(np,'userAgentData',()=>uad);
                         [voices[i], voices[j]] = [voices[j], voices[i]];
                     }
                     return voices.slice(0, Math.ceil(voices.length * 0.75));
-                }, 'getVoices');
+                });
             }
         }
 
@@ -405,88 +243,44 @@ gp(np,'userAgentData',()=>uad);
             const setLocal = peer.setLocalDescription;
             defineMethod(peer, 'setLocalDescription', function setLocalDescriptionWrapped(desc, ...args) {
                 return setLocal.call(this, originals.get(desc) || desc, ...args);
-            }, 'setLocalDescription');
+            });
             for (const key of ['createOffer', 'createAnswer']) {
                 const create = peer[key];
                 defineMethod(peer, key, function (first, ...args) {
                     if (typeof first === 'function') return create.call(this, raw => first(description(raw)), ...args);
                     return create.call(this, first, ...args).then(description);
-                }, key);
-            }
-            function mapGetter(proto, key, map) {
-                const prop = win.Object.getOwnPropertyDescriptor(proto, key);
-                if (prop?.get) {
-                    const g = maskNative(function () { return map(prop.get.call(this)); }, 'get ' + key);
-                    win.Object.defineProperty(proto, key, { ...prop, get: g });
-                }
+                });
             }
             for (const key of ['localDescription', 'pendingLocalDescription', 'currentLocalDescription'])
-                mapGetter(peer, key, description);
+                defineGetter(peer, key, description);
             if (win.RTCPeerConnectionIceEvent) {
-                mapGetter(win.RTCPeerConnectionIceEvent.prototype, 'candidate', ice =>
+                defineGetter(win.RTCPeerConnectionIceEvent.prototype, 'candidate', ice =>
                     ice && new win.RTCIceCandidate({ ...ice.toJSON(), candidate: candidate(ice.candidate) }));
             }
             if (win.RTCIceTransport?.prototype?.getLocalCandidates) {
                 const get = win.RTCIceTransport.prototype.getLocalCandidates;
                 defineMethod(win.RTCIceTransport.prototype, 'getLocalCandidates', function getLocalCandidatesWrapped() {
                     return get.call(this).map(ice => new win.RTCIceCandidate({ ...ice.toJSON(), candidate: candidate(ice.candidate) }));
-                }, 'getLocalCandidates');
-            }
-        }
-
-        // 9. Same-origin dynamic iframe (about:blank / srcdoc) auto-patching
-        if (win.HTMLIFrameElement?.prototype) {
-            const cwDesc = win.Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
-            if (cwDesc?.get) {
-                defineGetter(win.HTMLIFrameElement.prototype, 'contentWindow', function () {
-                    const child = cwDesc.get.call(this);
-                    if (child) {
-                        try { if (child.Object && child.Navigator) install(child); } catch {}
-                    }
-                    return child;
-                });
-            }
-            const cdDesc = win.Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
-            if (cdDesc?.get) {
-                defineGetter(win.HTMLIFrameElement.prototype, 'contentDocument', function () {
-                    const doc = cdDesc.get.call(this);
-                    try {
-                        const child = doc?.defaultView;
-                        if (child && child.Object && child.Navigator) install(child);
-                    } catch {}
-                    return doc;
                 });
             }
         }
 
-        // 10. Dedicated Worker stealth prelude interception
-        if (win.Worker && win.Blob && win.URL?.createObjectURL) {
-            const OrigWorker = win.Worker;
-            const prelude = buildWorkerPrelude();
-            const WrappedWorker = new Proxy(OrigWorker, {
-                construct(target, args, newTarget) {
-                    const [scriptURL, options] = args;
+        // CDP runs the document script in each same-origin frame, including the
+        // initial about:blank. Servo also needs a fallback for dynamic frames.
+        if (policy.workerFallback) {
+            installWorkers(win);
+            for (const key of ['contentWindow', 'contentDocument']) {
+                defineGetter(win.HTMLIFrameElement?.prototype, key, function (result) {
                     try {
-                        const raw = String(scriptURL);
-                        const abs = new win.URL(raw, win.location.href).href;
-                        const canWrap = abs.startsWith('blob:') ||
-                            (abs.startsWith('http') && new win.URL(abs).origin === win.location.origin);
-                        if (canWrap) {
-                            const loader = options?.type === 'module'
-                                ? `${prelude}\nimport ${JSON.stringify(abs)};`
-                                : `${prelude}\nimportScripts(${JSON.stringify(abs)});`;
-                            const blobUrl = win.URL.createObjectURL(new win.Blob([loader], { type: 'application/javascript' }));
-                            return Reflect.construct(target, [blobUrl, options], newTarget);
-                        }
-                    } catch {}
-                    return Reflect.construct(target, args, newTarget);
-                },
-            });
-            maskNative(WrappedWorker, 'Worker');
-            win.Worker = WrappedWorker;
+                        const child = key === 'contentWindow' ? result : result?.defaultView;
+                        if (child?.Navigator) install(child);
+                    } catch {} // Cross-origin WindowProxy.
+                    return result;
+                });
+            }
         }
 
-        // 11. Local port-scan protection (native-masked)
+        // Local port-scan protection
         if (!policy.protectLocal) return;
         const allowedPorts = new Set(policy.ports);
         const host = name => name.replace(/\.$/, '').replace(/^\[::ffff:([a-f0-9]+):([a-f0-9]+)\]$/,
@@ -509,11 +303,11 @@ gp(np,'userAgentData',()=>uad);
 
         if (win.fetch) {
             const origFetch = win.fetch;
-            win.fetch = maskNative(async function fetch(input, ...rest) {
+            defineMethod(win, 'fetch', async function fetch(input, ...rest) {
                 const request = input instanceof win.Request ? input : String(input);
                 guard(typeof request === 'string' ? request : request.url);
                 return origFetch.call(this, request, ...rest);
-            }, 'fetch');
+            });
         }
         if (win.XMLHttpRequest?.prototype?.open) {
             const open = win.XMLHttpRequest.prototype.open;
@@ -521,20 +315,18 @@ gp(np,'userAgentData',()=>uad);
                 const url = String(input);
                 guard(url);
                 return open.call(this, method, url, ...rest);
-            }, 'open');
+            });
         }
         for (const name of ['WebSocket', 'EventSource']) {
             const Api = win[name];
             if (!Api) continue;
-            const Guarded = class extends Api {
-                constructor(input, ...rest) {
+            win[name] = new win.Proxy(Api, {
+                construct(target, [input, ...rest], next) {
                     const url = String(input);
                     guard(url);
-                    super(url, ...rest);
-                }
-            };
-            maskNative(Guarded, name);
-            win[name] = Guarded;
+                    return Reflect.construct(target, [url, ...rest], next);
+                },
+            });
         }
     }
 

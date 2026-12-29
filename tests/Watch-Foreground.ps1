@@ -22,7 +22,7 @@ public static class Foreground {
     }
     public static IntPtr Start() { return SetWinEventHook(3, 3, IntPtr.Zero, handler, 0, 0, 0); }
     public static bool Stop(IntPtr hook) { return UnhookWinEvent(hook); }
-    public static System.Threading.Tasks.Task WaitForStop() {
+    public static System.Threading.Tasks.Task<string> WaitForStop() {
         return System.Threading.Tasks.Task.Run(() => Console.ReadLine());
     }
 }
@@ -37,6 +37,9 @@ try {
         Start-Sleep -Milliseconds 20
     }
     [System.Windows.Forms.Application]::DoEvents()
+    if ($stop.GetAwaiter().GetResult() -cne 'stop') { throw 'Foreground watcher lost its control pipe' }
 } finally {
     if (![Foreground]::Stop($hook)) { throw 'Could not stop foreground hook' }
 }
+# A clean end marker distinguishes an empty event stream from a truncated one.
+[Console]::WriteLine('stopped')

@@ -72,17 +72,7 @@
   background: #e11d48;
 }
 
-@keyframes lumaWaveFlow {
-  0% {
-    stroke-dashoffset: 24;
-  }
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
-
-.luma-wave-anim {
+.luma-wave-dashes {
   stroke-dasharray: 12 4;
-  animation: lumaWaveFlow 1.5s linear infinite;
 }
 

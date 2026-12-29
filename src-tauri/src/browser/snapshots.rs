@@ -245,6 +245,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn snapshot_preserves_v5_integer_memory_and_fractional_values() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut cfg = ProfileConfig {
+            name: "Memory".into(),
+            ..Default::default()
+        };
+        cfg.fingerprint.seed = 42;
+        for memory in [0., 2., 4., 8., 16., 32., 0.25, 0.5, 1.] {
+            cfg.fingerprint.device_memory = memory;
+            let meta = create_snapshot(&root, 1, "test", &cfg, vec![], vec![])?;
+            let path = snapshots_dir(&root, 1)?.join(format!("{}.json", meta.id));
+            let payload = read_snapshot(&path)?.payload;
+            // A round trip alone could pass with a new, incompatible digest.
+            let canonical = serde_json::to_string(&payload)?;
+            assert!(canonical.contains(&format!(r#""deviceMemory":{memory},"#)));
+            let restored = load_snapshot_for_restore(&root, 1, &meta.id)?;
+            assert_eq!(restored.config.fingerprint.device_memory, memory);
+            assert_eq!(restored.config.fingerprint.seed, 42);
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn snapshots_are_bound_to_window_and_filename() -> Result<()> {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let meta = create_snapshot(&root, 1, "test", &ProfileConfig::default(), vec![], vec![])?;

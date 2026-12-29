@@ -345,7 +345,7 @@ export const PhoneSyncPage: React.FC = () => {
                       <span
                         className={cn(
                           'h-1.5 w-1.5 rounded-full',
-                          isRunning ? 'bg-success' : 'bg-warning animate-pulse'
+                          isRunning ? 'bg-success' : 'bg-warning'
                         )}
                       />
                       <span>{isRunning ? 'Iroh QUIC · 端到端加密' : '正在启动节点...'}</span>

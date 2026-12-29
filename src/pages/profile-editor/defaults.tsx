@@ -63,7 +63,7 @@ export function cloneDefaultConfig(
       colorDepth: 24,
       devicePixelRatio: 1,
       cpuCores: 8,
-      deviceMemory: 16,
+      deviceMemory: 8,
       canvas: 'noise',
       webglImage: 'noise',
       webglMetadata: 'custom',

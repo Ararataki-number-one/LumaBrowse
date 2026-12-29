@@ -46,11 +46,11 @@ const child = spawn(exe, [], {
 });
 tracked.add(child.pid);
 
-let browser;
+let browser, page, openedId;
 try {
   await waitForHttp(`${cdpUrl}/json/version`, 30000);
   browser = await chromium.connectOverCDP(cdpUrl);
-  const page = browser.contexts()[0].pages()[0];
+  page = browser.contexts()[0].pages()[0];
   await page.waitForSelector('[data-row-profile-id]', { timeout: 25000 });
 
   // 1. Verify Eco Memory Engine defaults to 'eco' and switches cleanly to 'ultra' & back
@@ -95,6 +95,7 @@ try {
       mocks: [],
     },
   });
+  openedId = pid;
   const sess = await invoke(page, 'open_profile', { id: pid, mode: 'visible' });
   tracked.add(sess.pid);
 
@@ -215,8 +216,9 @@ try {
   }
   console.log('PASS [6/6] Control API + lumactl CLI & 4 new v4.1.0 MCP tools verified');
 
-  await invoke(page, 'window_close').catch(() => {});
 } finally {
+  if (page && openedId !== undefined) await invoke(page, 'close_profile', { id: openedId }).catch(() => {});
+  if (page) await invoke(page, 'window_close').catch(() => {});
   if (browser) await browser.close().catch(() => {});
   if (child.exitCode === null) child.kill();
   await new Promise((r) => setTimeout(r, 700));

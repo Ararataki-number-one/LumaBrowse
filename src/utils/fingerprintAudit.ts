@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api/client';
 import type {
   DetectedEngine,
   FingerprintConfig,
@@ -74,6 +76,25 @@ export function resolveActiveChromiumMajor(
   return major || null;
 }
 
+// Keep the editor's preview tied to the exact draft that produced it.
+export function useFingerprintPreview(fp: FingerprintConfig) {
+  const [preview, setPreview] = useState<{ source: FingerprintConfig; fixed: FingerprintConfig }>();
+  useEffect(() => {
+    if (!fp.enabled) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void api.generateFingerprint(fp.os, fp, 'coherence').then((fixed) => {
+        if (active) setPreview({ source: fp, fixed });
+      }).catch(() => {});
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [fp]);
+  return preview?.source === fp ? preview.fixed : undefined;
+}
+
 /**
  * Pure consistency auditor for the 46-item anti-detect fingerprint configuration.
  */
@@ -81,7 +102,8 @@ export function auditFingerprintConsistency(
   config: ProfileConfig,
   linkedRoute: RouteView | null,
   detectedEngines: DetectedEngine[] | undefined,
-  hasAnyProxyBound: boolean
+  hasAnyProxyBound: boolean,
+  corrected?: FingerprintConfig
 ): FingerprintConflict[] {
   const fp = config.fingerprint;
   if (!fp.enabled) return [];
@@ -126,13 +148,25 @@ export function auditFingerprintConsistency(
     }
   }
 
+  if (corrected) {
+    const fields = (Object.keys(corrected) as (keyof FingerprintConfig)[]).filter(
+      (k) => JSON.stringify(fp[k]) !== JSON.stringify(corrected[k])
+    );
+    const labels: Partial<Record<keyof FingerprintConfig, string>> = {
+      userAgent: 'UA', platform: '平台', fonts: '字体', webglVendor: '显卡厂商',
+      webglRenderer: '渲染器', cpuCores: 'CPU 核数', deviceMemory: '内存',
+      screenWidth: '屏幕宽度', screenHeight: '屏幕高度', devicePixelRatio: 'DPR', colorDepth: '色深',
+    };
+    if (fields.length) osIssues.push('需校准的参数包括' + fields.map(k => labels[k] || k).join('、'));
+  }
+
   if (osIssues.length > 0) {
     conflicts.push({
       id: 'os-ua-platform-fonts',
       severity: 'error',
-      title: `系统身份 (${fp.os.toUpperCase()}) 与 UA / Platform / 字体存在矛盾`,
+      title: `系统身份 (${fp.os.toUpperCase()}) 与指纹配置存在矛盾`,
       detail: osIssues.join('；'),
-      fixHint: `自动重写为 ${fp.os.toUpperCase()} 一致性 UA、${OS_DEFAULT_PLATFORM[fp.os]} 与原生字体集`,
+      fixHint: `按当前系统修复身份、字体和设备参数`,
     });
   }
 
@@ -218,23 +252,27 @@ export function autoAlignFingerprintConfig(
   config: ProfileConfig,
   linkedRoute: RouteView | null,
   detectedEngines: DetectedEngine[] | undefined,
-  hasAnyProxyBound: boolean
+  hasAnyProxyBound: boolean,
+  corrected?: FingerprintConfig
 ): ProfileConfig {
-  const next = structuredClone(config);
+  const next = structuredClone(corrected ? { ...config, fingerprint: corrected } : config);
   const fp = next.fingerprint;
 
   // Align Chromium major version
   const activeMajor =
     next.runtime === 'chromium' ? resolveActiveChromiumMajor(detectedEngines) : null;
-  if (activeMajor) {
+  if (activeMajor && fp.browserVersion !== activeMajor) {
     fp.browserVersion = activeMajor;
+    fp.userAgent = fp.userAgent.replace(/(Chrome|CriOS)\/\d+\./, (_, brand) => brand + '/' + activeMajor + '.');
   }
 
-  // Align OS -> Platform, UA, Fonts
-  fp.platform = OS_DEFAULT_PLATFORM[fp.os] || 'Win32';
-  fp.userAgent = buildAuthenticUa(fp.os, fp.browserVersion || activeMajor || '148');
-  if (fp.fontsMode === 'custom') {
-    fp.fonts = [...(OS_DEFAULT_FONTS[fp.os] || OS_DEFAULT_FONTS.windows)];
+  // An IPC preview already repaired the conflicting fields. Keep valid custom settings.
+  if (!corrected) {
+    fp.platform = OS_DEFAULT_PLATFORM[fp.os] || 'Win32';
+    fp.userAgent = buildAuthenticUa(fp.os, fp.browserVersion || activeMajor || '148');
+    if (fp.fontsMode === 'custom') {
+      fp.fonts = [...(OS_DEFAULT_FONTS[fp.os] || OS_DEFAULT_FONTS.windows)];
+    }
   }
 
   // Align WebRTC when proxy bound

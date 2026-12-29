@@ -112,9 +112,8 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         }
     } else if !(fp.enabled && !fp.hardware_acceleration) {
         // Native ANGLE D3D11 with disk shader cache enabled = butter-smooth 60/120Hz scrolling.
-        // In eco/ultra prefer low-power iGPU on dual-GPU laptops without affecting WebGL fingerprints.
+        // Leave adapter selection to Windows to avoid forcing a cross-GPU copy on hybrid displays.
         if perf != "balanced" {
-            args.push("--force_low_power_gpu".into());
             args.push("--use-angle=d3d11".into());
         }
         args.push("--enable-gpu-rasterization".into());

@@ -701,17 +701,34 @@ impl TransferKey {
     }
 }
 fn publish_part(part: &Path, dir: &Path, name: &str) -> SyncResult<PathBuf> {
+    // std::fs accepts extended Windows paths, but a raw MoveFileW is otherwise
+    // limited to MAX_PATH. Canonicalize the existing parent, not the future
+    // destination. Keep the caller's path format for UI and persisted records.
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(src: *const u16, dst: *const u16) -> i32;
+    }
+    if part.parent() != Some(dir) || !safe_component(name) {
+        return Err("无效的接收文件路径".into());
+    }
+    reject_link(dir)?;
+    reject_link(part)?;
+    let parent = fs::canonicalize(dir)?;
+    let wide = |leaf: &std::ffi::OsStr| {
+        parent
+            .join(leaf)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let src = wide(part.file_name().ok_or("缺少临时文件名")?);
     for _ in 0..1024 {
         let dest = unique_dest_path(dir, name);
+        let dst = wide(dest.file_name().ok_or("缺少接收文件名")?);
         // MoveFileW never replaces an existing file, including a name won
         // by a different task between the existence check and this call.
-        use std::os::windows::ffi::OsStrExt;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn MoveFileW(src: *const u16, dst: *const u16) -> i32;
-        }
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        let (src, dst) = (wide(part), wide(&dest));
         // SAFETY: both buffers are NUL-terminated and live for the call.
         if unsafe { MoveFileW(src.as_ptr(), dst.as_ptr()) } != 0 {
             return Ok(dest);
@@ -1025,6 +1042,26 @@ mod tests {
         CLOSE_CODE_UNTRUSTED, PairRequest, SyncNode, SyncNodeConfig, client_pair,
     };
     use iroh::endpoint::ConnectionError;
+
+    #[test]
+    fn long_transfer_paths_preserve_existing_files() -> SyncResult<()> {
+        use std::os::windows::ffi::OsStrExt;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = root.join("a".repeat(110)).join("b".repeat(110));
+        fs::create_dir_all(&dir)?;
+        let part = dir.join(format!(".{}.luma.part", "1".repeat(64)));
+        let existing = dir.join("report.bin");
+        assert!(part.as_os_str().encode_wide().count() > 260);
+        fs::write(&existing, b"keep")?;
+        fs::write(&part, b"new")?;
+        let published = publish_part(&part, &dir, "report.bin")?;
+        assert_eq!(published, dir.join("report (1).bin"));
+        assert_eq!(fs::read(published)?, b"new");
+        assert_eq!(fs::read(existing)?, b"keep");
+        assert!(!part.exists());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn sanitize_filename_blocks_traversal_and_windows_reserved_names() {

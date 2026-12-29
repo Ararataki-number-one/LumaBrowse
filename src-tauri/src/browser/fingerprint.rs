@@ -61,6 +61,24 @@ pub fn ui_presets() -> &'static Value {
     &UI
 }
 
+// Snapshot verification reserializes the typed payload before hashing it.
+// Keep the v5.0 integer spelling for whole GiB in both full and compact JSON.
+pub(crate) fn device_memory_json(memory: f64) -> Value {
+    let whole = memory as u16;
+    if f64::from(whole) == memory {
+        whole.into()
+    } else {
+        memory.into()
+    }
+}
+
+fn serialize_device_memory<S: serde::Serializer>(
+    memory: &f64,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    device_memory_json(*memory).serialize(serializer)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FingerprintConfig {
@@ -89,7 +107,8 @@ pub struct FingerprintConfig {
     pub color_depth: u8,
     pub device_pixel_ratio: f64,
     pub cpu_cores: u16,
-    pub device_memory: u16,
+    #[serde(serialize_with = "serialize_device_memory")]
+    pub device_memory: f64,
     pub canvas: String,
     pub webgl_image: String,
     pub webgl_metadata: String,
@@ -144,7 +163,7 @@ impl Default for FingerprintConfig {
             color_depth: 24,
             device_pixel_ratio: 1.0,
             cpu_cores: 8,
-            device_memory: 8,
+            device_memory: 8.0,
             canvas: "noise".into(),
             webgl_image: "noise".into(),
             webgl_metadata: "custom".into(),
@@ -266,7 +285,201 @@ pub fn extract_major_version(raw: &str) -> Option<String> {
     }
 }
 
+const MEMORY: [f64; 6] = [0.25, 0.5, 1., 2., 4., 8.];
+const CPU_CORES: [u16; 10] = [2, 4, 6, 8, 10, 12, 16, 20, 24, 32];
+
+fn platform_for(os: &str) -> &'static str {
+    match os {
+        "macos" => "MacIntel",
+        "android" => "Linux armv8l",
+        "ios" => "iPhone",
+        "linux" => "Linux x86_64",
+        _ => "Win32",
+    }
+}
+
+fn screens_for(os: &str) -> &'static [(u32, u32, f64)] {
+    match os {
+        "ios" => &[
+            (390, 844, 3.),
+            (393, 852, 3.),
+            (430, 932, 3.),
+            (375, 667, 2.),
+        ],
+        "android" => &[(412, 915, 3.), (360, 800, 3.), (384, 854, 2.)],
+        "macos" => &[
+            (1440, 900, 2.),
+            (1680, 1050, 2.),
+            (1512, 982, 2.),
+            (1728, 1117, 2.),
+        ],
+        _ => &[
+            (1920, 1080, 1.),
+            (2560, 1440, 1.),
+            (1536, 864, 1.25),
+            (1440, 900, 1.),
+            (2560, 1440, 1.5),
+            (1920, 1080, 2.),
+        ],
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoherenceIssue {
+    Platform,
+    UserAgent,
+    Gpu,
+    Fonts,
+    Cores,
+    Memory,
+    Screen,
+}
+
+fn gpu_conflict(fp: &FingerprintConfig) -> bool {
+    let vendor = fp.webgl_vendor.trim().to_ascii_lowercase();
+    let renderer = fp.webgl_renderer.trim().to_ascii_lowercase();
+    if vendor.is_empty() || renderer.is_empty() {
+        return true;
+    }
+    let brand = |s: &str| {
+        [
+            &["nvidia", "geforce"][..],
+            &["amd", "radeon"],
+            &["intel"],
+            &["apple"],
+            &["qualcomm", "adreno"],
+            &["arm", "mali"],
+        ]
+        .iter()
+        .position(|keys| keys.iter().any(|k| s.contains(k)))
+    };
+    if let (Some(a), Some(b)) = (brand(&vendor), brand(&renderer))
+        && a != b
+    {
+        return true;
+    }
+    let has = |s: &str| vendor.contains(s) || renderer.contains(s);
+    let d3d = has("direct3d") || has("d3d");
+    let apple = has("apple") || has("metal");
+    let android = has("adreno") || has("qualcomm") || has("mali") || vendor == "arm";
+    match fp.os.as_str() {
+        "windows" => apple || android || has("mesa") || has("radeonsi"),
+        "macos" => d3d || android || has("mesa"),
+        "linux" => d3d || apple || android,
+        "android" => d3d || apple || !android,
+        "ios" => d3d || android || !has("apple gpu"),
+        _ => true,
+    }
+}
+
+pub fn validate_fingerprint_coherence(fp: &FingerprintConfig) -> Vec<CoherenceIssue> {
+    use CoherenceIssue::*;
+    let mut issues = Vec::new();
+    let os = fp.os.as_str();
+    if fp.platform != platform_for(os) {
+        issues.push(Platform);
+    }
+    let ua = fp.user_agent.to_ascii_lowercase();
+    let mobile = ua.contains("mobile");
+    let matches_os = match os {
+        "windows" => ua.contains("windows nt") && !mobile,
+        "macos" => ua.contains("macintosh") && !mobile,
+        "linux" => ua.contains("linux") && !ua.contains("android") && !mobile,
+        "android" => ua.contains("android") && mobile,
+        "ios" => (ua.contains("iphone") || ua.contains("ipad")) && mobile,
+        _ => false,
+    };
+    let major = ["chrome/", "crios/"]
+        .iter()
+        .find_map(|token| ua.split_once(token).and_then(|(_, v)| v.split('.').next()));
+    if !matches_os || major.is_some_and(|v| v != fp.browser_version) {
+        issues.push(UserAgent);
+    }
+    if fp.webgl_metadata == "custom" && gpu_conflict(fp) {
+        issues.push(Gpu);
+    }
+    if fp.fonts_mode == "custom"
+        && (fp.fonts.is_empty()
+            || fp
+                .fonts
+                .iter()
+                .any(|font| match font.trim().to_ascii_lowercase().as_str() {
+                    "segoe ui" | "microsoft yahei" | "consolas" | "tahoma" | "cambria"
+                    | "calibri" => os != "windows",
+                    "sf pro text" | "sf pro display" | "pingfang sc" | "helvetica neue"
+                    | "menlo" | "applegothic" | "hiragino sans" | "san francisco" => {
+                        !matches!(os, "macos" | "ios")
+                    }
+                    "ubuntu" | "ubuntu mono" | "liberation sans" | "dejavu sans" => os != "linux",
+                    "droid sans" => os != "android",
+                    _ => false,
+                }))
+    {
+        issues.push(Fonts);
+    }
+    if !CPU_CORES.contains(&fp.cpu_cores) || (fp.mobile() && fp.cpu_cores > 12) {
+        issues.push(Cores);
+    }
+    if !MEMORY.contains(&fp.device_memory) {
+        issues.push(Memory);
+    }
+    let (w, h, dpr) = (fp.screen_width, fp.screen_height, fp.device_pixel_ratio);
+    let screen_ok = if fp.mobile() {
+        (360..=1024).contains(&w) && (640..=1600).contains(&h) && (2.0..=4.0).contains(&dpr)
+    } else {
+        (800..=7680).contains(&w) && (640..=4320).contains(&h) && (1.0..=4.0).contains(&dpr)
+    };
+    if fp.screen_mode == "custom" && (!screen_ok || !matches!(fp.color_depth, 24 | 30 | 32)) {
+        issues.push(Screen);
+    }
+    issues
+}
+
 impl FingerprintConfig {
+    pub fn mobile(&self) -> bool {
+        matches!(self.os.as_str(), "android" | "ios")
+    }
+
+    pub fn avail_height(&self) -> u32 {
+        let reserved = match self.os.as_str() {
+            "windows" => 40,
+            "macos" => 25,
+            "linux" => 28,
+            _ => 0,
+        };
+        self.screen_height
+            .saturating_sub(reserved.min(self.screen_height / 10))
+    }
+
+    pub fn repair(&mut self, issue: CoherenceIssue) {
+        use CoherenceIssue::*;
+        match issue {
+            Platform => self.platform = platform_for(&self.os).into(),
+            UserAgent => self.user_agent = self.default_user_agent(),
+            Gpu => {
+                if let Some(gpu) = PRESETS.as_ref().and_then(|p| p.gpus.get(&self.os)?.first()) {
+                    self.webgl_vendor = gpu.vendor.clone();
+                    self.webgl_renderer = gpu.renderer.clone();
+                }
+            }
+            Fonts => {
+                if let Some(fonts) = PRESETS.as_ref().and_then(|p| p.font_sets.get(&self.os)) {
+                    self.fonts.clone_from(fonts);
+                }
+            }
+            Cores => self.cpu_cores = if self.os == "ios" { 6 } else { 8 },
+            Memory => self.device_memory = 8.,
+            Screen => {
+                (
+                    self.screen_width,
+                    self.screen_height,
+                    self.device_pixel_ratio,
+                ) = screens_for(&self.os)[0];
+                self.color_depth = 24;
+            }
+        }
+    }
+
     pub fn denies_location(&self) -> bool {
         self.enabled && self.geolocation_mode == "block"
     }
@@ -366,40 +579,18 @@ impl FingerprintConfig {
             self.fonts = fonts.clone();
         }
         if all || scope == "hardware" {
-            let pairs: &[(u16, u16)] = match os {
-                "ios" => &[(6, 4), (6, 8)],
-                "android" => &[(8, 8), (8, 16)],
-                "macos" if self.webgl_vendor.contains("Apple") => {
-                    &[(8, 8), (8, 16), (12, 16), (12, 32)]
-                }
-                _ => &[(4, 8), (8, 8), (8, 16), (12, 16), (16, 32)],
+            let pairs: &[(u16, f64)] = match os {
+                "ios" => &[(6, 4.), (6, 8.)],
+                "android" => &[(8, 4.), (8, 8.)],
+                "macos" if self.webgl_renderer.contains("M2 Pro") => &[(10, 8.), (12, 8.)],
+                "macos" if self.webgl_vendor.contains("Apple") => &[(8, 8.)],
+                "macos" => &[(8, 8.), (12, 8.), (16, 8.)],
+                _ => &[(4, 4.), (4, 8.), (8, 8.), (12, 8.), (16, 8.)],
             };
-            let &(cores, ram) = rng.pick(pairs);
-            if scope != "batch" || self.cpu_cores != 0 {
-                self.cpu_cores = cores;
-            }
-            if scope != "batch" || self.device_memory != 0 {
-                self.device_memory = ram;
-            }
+            (self.cpu_cores, self.device_memory) = *rng.pick(pairs);
         }
         if all || scope == "screen" {
-            let screens: &[(u32, u32, f64)] = match os {
-                "ios" => &[(390, 844, 3.), (393, 852, 3.), (430, 932, 3.)],
-                "android" => &[(412, 915, 2.625), (360, 800, 3.), (384, 854, 2.8125)],
-                "macos" => &[
-                    (1440, 900, 2.),
-                    (1680, 1050, 2.),
-                    (1512, 982, 2.),
-                    (1728, 1117, 2.),
-                ],
-                _ => &[
-                    (1920, 1080, 1.),
-                    (2560, 1440, 1.),
-                    (1536, 864, 1.25),
-                    (1366, 768, 1.),
-                    (1920, 1080, 2.),
-                ],
-            };
+            let screens = screens_for(os);
             (
                 self.screen_width,
                 self.screen_height,
@@ -513,8 +704,9 @@ impl FingerprintConfig {
             || !(640..=4320).contains(&self.screen_height)
             || !matches!(self.color_depth, 24 | 30 | 32)
             || !(1.0..=4.0).contains(&self.device_pixel_ratio)
-            || !matches!(self.cpu_cores, 0 | 2 | 4 | 6 | 8 | 12 | 16 | 24 | 32)
-            || !matches!(self.device_memory, 0 | 2 | 4 | 8 | 16 | 32)
+            || (self.cpu_cores != 0 && !CPU_CORES.contains(&self.cpu_cores))
+            // Keep legacy "system"/physical RAM values editable until explicit audit repair.
+            || (!MEMORY.contains(&self.device_memory) && !matches!(self.device_memory, 0. | 16. | 32.))
         {
             return Err("屏幕或硬件参数超出范围".into());
         }
@@ -551,14 +743,7 @@ impl FingerprintConfig {
     pub fn update_ua(&mut self) {
         if self.user_agent_mode == "auto" || self.user_agent.is_empty() {
             self.user_agent = self.default_user_agent();
-            self.platform = match self.os.as_str() {
-                "macos" => "MacIntel",
-                "android" => "Linux armv8l",
-                "ios" => "iPhone",
-                "linux" => "Linux x86_64",
-                _ => "Win32",
-            }
-            .into();
+            self.platform = platform_for(&self.os).into();
         }
     }
 
@@ -586,6 +771,79 @@ impl FingerprintConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_presets_and_batches_validate_and_reserve_desktop_space() -> Result<()> {
+        let presets = PRESETS.as_ref().ok_or("missing presets")?;
+        for (os, reserve) in [
+            ("windows", 40),
+            ("macos", 25),
+            ("linux", 28),
+            ("android", 0),
+            ("ios", 0),
+        ] {
+            let mut fp = FingerprintConfig::generate(Some(os), None, "all", Some("159"));
+            for gpu in &presets.gpus[os] {
+                fp.webgl_vendor.clone_from(&gpu.vendor);
+                fp.webgl_renderer.clone_from(&gpu.renderer);
+                assert_eq!(
+                    validate_fingerprint_coherence(&fp),
+                    [],
+                    "{os}: {}",
+                    gpu.renderer
+                );
+            }
+            for i in 0..32 {
+                let mut batch = fp.randomize_for_batch(i);
+                batch.normalize()?;
+                assert_eq!(
+                    validate_fingerprint_coherence(&batch),
+                    [],
+                    "{os}: {batch:?}"
+                );
+                assert_eq!(batch.screen_height - batch.avail_height(), reserve);
+                assert_eq!(batch.user_agent.contains("Mobile"), batch.mobile());
+            }
+            fp.screen_height = 12;
+            assert!((1..=12).contains(&fp.avail_height()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cross_dimension_conflicts_are_repairable_without_changing_valid_options() -> Result<()> {
+        use CoherenceIssue::*;
+        let mut fp = FingerprintConfig {
+            os: "macos".into(),
+            cpu_cores: 0,
+            device_memory: 3.,
+            screen_width: 412,
+            fonts: vec!["Microsoft YaHei".into()],
+            ..Default::default()
+        };
+        let issues = validate_fingerprint_coherence(&fp);
+        assert_eq!(
+            issues,
+            [Platform, UserAgent, Gpu, Fonts, Cores, Memory, Screen]
+        );
+        for issue in issues {
+            fp.repair(issue);
+        }
+        assert!(validate_fingerprint_coherence(&fp).is_empty());
+        for memory in MEMORY {
+            fp.device_memory = memory;
+            fp.normalize()?;
+            assert!(validate_fingerprint_coherence(&fp).is_empty());
+        }
+        fp.device_memory = 16.;
+        fp.webgl_vendor = "Google Inc. (NVIDIA)".into();
+        assert_eq!(validate_fingerprint_coherence(&fp), [Gpu, Memory]);
+        fp.webgl_metadata = "real".into();
+        fp.fonts_mode = "real".into();
+        fp.fonts.clear();
+        assert_eq!(validate_fingerprint_coherence(&fp), [Memory]);
+        Ok(())
+    }
 
     #[test]
     fn generates_os_coherent_and_kernel_aligned_fingerprint() {

@@ -1,50 +1,13 @@
 // Packaged, loopback-only privacy and regional settings regression suite.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { withPrivacySession } from './loopback-privacy.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
-const artifacts = fs.realpathSync(path.join(root, 'artifacts'));
-const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const original = fs.realpathSync(process.argv[2] || path.join(artifacts,
-  `release-v${version}/LumaBrowse-v${version}-Windows-x64/LumaBrowse.exe`));
-assert.equal(path.basename(original).toLowerCase(), 'lumabrowse.exe');
-const release = path.join(root, 'src-tauri/target/release');
-const build = path.join(release, 'build/lumabrowse');
-const dirs = [path.join(release, 'deps')];
-if (fs.existsSync(build)) {
-  for (const hash of fs.readdirSync(build)) dirs.push(path.join(build, hash, 'out'));
-}
-const fixture = dirs.filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d)
-  .filter((f) => /^backend_integration-[0-9a-f]+\.exe$/i.test(f))
-  .map((f) => path.join(d, f)))
-  .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
-assert(fixture, 'Run the release Rust integration tests before this suite');
-const html = fs.readFileSync(path.join(import.meta.dirname, 'fixtures/v45-local.html'));
-const dir = fs.mkdtempSync(path.join(artifacts, 'v450-arena-'));
-const data = path.join(dir, 'data');
-const cwd = path.join(dir, 'bin');
-Object.assign(process.env, {
-  LUMA_BACKGROUND_TEST: '1', LUMA_TEST_BACKGROUND: '1', LUMA_KERNELS_DIR: data,
-  LUMA_QA_ROOT: dir, LUMA_DATA_DIR: data, TMP: dir, TEMP: dir,
-});
-const { getFreePort, startForegroundWatcher, invoke, waitForHttp, waitForCondition } =
-  await import('./e2e-v340-phase3-companions-cloud.mjs');
-const watched = new Set();
-const watcher = startForegroundWatcher();
 const received = [];
-const live = new Set();
-let app, manager, page, origin;
-// Both profile browsers use this server as their only upstream HTTP proxy.
-// It never forwards traffic, resolves a remote address, or establishes a tunnel.
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url, origin);
-  if (url.origin !== origin || req.headers.host !== url.host || url.pathname !== '/arena') {
+const html = fs.readFileSync(path.join(import.meta.dirname, 'fixtures/v45-local.html'));
+function serve(req, res, url) {
+  if (url.pathname !== '/arena') {
     res.writeHead(403).end();
     return;
   }
@@ -63,81 +26,21 @@ const server = http.createServer((req, res) => {
       "frame-src 'self' about:; worker-src " + workers,
   });
   res.end(html);
-});
-server.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'));
-
-function ctl(args, input) {
-  const child = spawnSync(path.join(cwd, 'lumactl.exe'), ['--data-dir', data, ...args], {
-    cwd, input, encoding: 'utf8', windowsHide: true, timeout: 35000,
-  });
-  watched.add(child.pid);
-  assert.equal(child.status, 0, child.stderr);
-  return JSON.parse(child.stdout);
 }
 
-function mcp(id) {
-  const params = { name: 'align_profile_geo', arguments: { id } };
-  const msg = { jsonrpc: '2.0', id: 1, method: id ? 'tools/call' : 'tools/list', params };
-  const { result, error } = ctl(['mcp'], JSON.stringify(msg) + '\n');
-  assert(!error, JSON.stringify(error));
-  if (!id) return result.tools;
-  const text = result.content[0].text;
-  return result.isError ? { error: text } : JSON.parse(text);
-}
-
-try {
-  await watcher.ready;
-  fs.mkdirSync(cwd);
-  for (const file of ['LumaBrowse.exe', 'lumactl.exe', 'WebView2Loader.dll']) {
-    fs.copyFileSync(path.join(path.dirname(original), file), path.join(cwd, file));
+await withPrivacySession('v450-arena-', serve, async ({
+  page, invoke, origin, boot, engine, api, get, ctl, open, waitForCondition,
+}) => {
+  function mcp(id) {
+    const params = { name: 'align_profile_geo', arguments: { id } };
+    const msg = { jsonrpc: '2.0', id: 1, method: id ? 'tools/call' : 'tools/list', params };
+    const { result, error } = ctl(['mcp'], JSON.stringify(msg) + '\n');
+    assert(!error, JSON.stringify(error));
+    if (!id) return result.tools;
+    const text = result.content[0].text;
+    return result.isError ? { error: text } : JSON.parse(text);
   }
-  const prep = spawnSync(fixture, ['--exact', 'cached_geo_route_roundtrip'], {
-    cwd, windowsHide: true, encoding: 'utf8', timeout: 30000,
-    env: { ...process.env, LUMA_ARENA_EXPORT: '1' },
-  });
-  watched.add(prep.pid);
-  assert.equal(prep.status, 0, prep.stderr + prep.stdout);
-  assert(fs.existsSync(path.join(data, 'lumabrowse.redb')));
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  origin = 'http://127.0.0.1:' + server.address().port;
-  const managerPort = await getFreePort();
-  const managerUrl = 'http://127.0.0.1:' + managerPort;
-  app = spawn(path.join(cwd, 'LumaBrowse.exe'), [], {
-    cwd, windowsHide: true, stdio: 'ignore',
-    env: { ...process.env, LUMA_TEST_CDP_PORT: String(managerPort),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--proxy-server=' + origin +
-        ' --proxy-bypass-list=tauri.localhost;127.0.0.1 --disable-background-networking' },
-  });
-  watched.add(app.pid);
-  await waitForHttp(managerUrl + '/json/version');
-  manager = await chromium.connectOverCDP(managerUrl);
-  page = manager.contexts()[0].pages()[0];
-  page.setDefaultTimeout(15000);
-  await page.waitForSelector('[data-row-profile-id]');
-  await invoke(page, 'set_active_kernel', { family: 'chromium', kernelId: '__system__' });
-  const boot = await invoke(page, 'get_bootstrap_state', { compact: false });
-  const engine = boot.detectedEngines.find((e) => e.family === 'chromium' && e.available);
-  assert(engine && !engine.isFingerprintPatched, 'System Chromium required for the CDP suite');
-  assert.equal(boot.prefs.autoCheckUpdates, false);
-  assert.equal(boot.prefs.kernelAutoCheckUpdates, false);
-  const port = await getFreePort();
-  await invoke(page, 'set_control_api_enabled', { enabled: true, port });
-  const { token } = JSON.parse(fs.readFileSync(path.join(data, 'control_api.json'), 'utf8'));
-  const request = async (op, body, status = 200) => {
-    const response = await fetch('http://127.0.0.1:' + port + '/api/v1/' + op, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
-    });
-    const value = await response.json();
-    assert.equal(response.status, status, op + ' ' + (value.error || response.status));
-    if (status === 423) assert.equal(response.statusText, 'Locked');
-    return value;
-  };
-  const api = (id, op, ...args) => request('profiles/' + id + '/' + op, ...args);
-  const get = async (id) => (await invoke(page, 'list_profiles')).find((p) => p.id === id);
-  assert.equal((await request('health')).version, version);
+
   const geo = boot.profiles[0].id;
   const before = await get(geo);
   assert(mcp().some((t) => t.name === 'align_profile_geo' && !t.annotations.readOnlyHint));
@@ -195,11 +98,7 @@ try {
     const url = origin + route;
     const prior = received.length;
     if (action === 'open') {
-      const session = await api(id, 'open', { mode: 'headless', urls: ['about:blank'] });
-      live.add(id);
-      watched.add(session.pid);
-      assert.equal(session.mode, 'headless');
-      await waitForHttp('http://127.0.0.1:' + session.cdpPort + '/json/version');
+      await open(id, ['about:blank']);
       await waitForCondition(async () =>
         (await invoke(page, 'list_profile_tabs', { profileId: id })).some((t) => t.url === 'about:blank'),
         15000, 100, 'initial tab');
@@ -226,8 +125,9 @@ try {
   assert.equal(headers.get('accept-language')[0].split(',')[0], 'en-US');
   assert.deepEqual(headers.get('sec-ch-ua-platform'), [JSON.stringify(first.platform)]);
   assert.equal(first.platform, 'Windows');
-  // The GREASE token is deliberately variable. Verify the actual browser
-  // major independently against configuration on both surfaces.
+  assert.deepEqual(headers.get('sec-ch-ua'), [
+    first.brands.map(b => JSON.stringify(b.brand) + ';v=' + JSON.stringify(b.version)).join(', '),
+  ]);
   const major = (await get(a)).config.fingerprint.browserVersion;
   assert.equal(first.brands.find(({ brand }) => brand === 'Chromium')?.version, major);
   assert(headers.get('sec-ch-ua')[0].includes('"Chromium";v="' + major + '"'));
@@ -239,7 +139,7 @@ try {
   assert.equal(first.timezone, 'America/New_York');
   assert.deepEqual(first.locales, ['en-US', 'en-US']);
   assert.deepEqual([first.width, first.height, first.availWidth], [1920, 1080, 1920]);
-  assert(first.availHeight > 0 && first.availHeight <= first.height);
+  assert.equal(first.availHeight, first.height - 40);
   console.log('WebRTC proxy_only', first.rtc);
   assert.equal(first.rtc.leaked, false);
   assert.equal(first.rtc.initial, 'relay');
@@ -250,7 +150,9 @@ try {
   assert.equal(score.liveVerified, true);
   assert.equal(score.checks.reduce((n, c) => n + c.maxScore, 0), 100);
   assert.equal(score.score, score.checks.reduce((n, c) => n + c.score, 0));
-  assert(score.score >= 90, JSON.stringify(score));
+  assert.equal(score.score, 100, JSON.stringify(score));
+  assert.equal(score.grade, 'A+');
+  assert(score.checks.every((item) => item.status === 'pass'), JSON.stringify(score));
   const detail = (report) => report.checks.find((c) => c.id === 'automation-stealth').detail;
   assert.doesNotMatch(detail(score), /未验证.*Worker/);
   console.log('PASS live audit ' + score.score + '/100, ' + detail(score));
@@ -266,6 +168,7 @@ try {
   await visit(a, '/arena?blocked', 'navigate');
   const restricted = await api(a, 'audit');
   assert(restricted.liveVerified);
+  assert(restricted.score < 100);
   assert.match(detail(restricted), /未验证.*Worker/);
   console.log('PASS HTTP and MCP 423, CSP-blocked Worker reported as unavailable');
   const other = await visit(b, '/arena?b', 'open');
@@ -276,26 +179,5 @@ try {
   assert.match(other.canvas, /^[0-9a-f]{64}$/);
   assert.notEqual(other.canvas, first.canvas);
   console.log('PASS deterministic canvas after reload, independent storage and canvas, disabled WebRTC');
-} catch (err) {
-  console.error(err);
-  process.exitCode = 1;
-} finally {
-  for (const id of live) await invoke(page, 'close_profile', { id }).catch(() => {});
-  if (page) await invoke(page, 'window_close').catch(() => {});
-  if (manager) await manager.close().catch(() => {});
-  if (app && app.exitCode === null) {
-    const done = once(app, 'exit');
-    await Promise.race([done, delay(2000)]);
-    if (app.exitCode === null) app.kill();
-    await done;
-  }
-  server.closeAllConnections();
-  server.close();
-  const fg = await watcher.stopAndCount(watched);
-  console.log('Observed foreground activations: ' + fg.count);
-  assert.equal(path.dirname(fs.realpathSync(dir)), artifacts);
-  await delay(900);
-  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  assert.equal(fg.count, 0, JSON.stringify(fg.matches));
-}
-if (!process.exitCode) console.log('ALL PASS: local privacy regression suite');
+});
+console.log('ALL PASS: local privacy regression suite');
