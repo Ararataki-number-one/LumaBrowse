@@ -33,3 +33,5 @@ mod usage;
 pub use commands::command;
 pub use guide::copy_guide;
 pub use types::Radar;
+#[cfg(test)]
+pub(crate) use types::RadarView;

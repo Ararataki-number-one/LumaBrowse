@@ -17,7 +17,7 @@ const ALLOWED: &[&str] = &[
     "GrShaderCache",
 ];
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileCacheSummary {
     pub profile_id: u32,
@@ -27,7 +27,7 @@ pub struct ProfileCacheSummary {
     pub file_count: usize,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheScanReport {
     pub total_reclaimable_bytes: u64,
@@ -36,7 +36,7 @@ pub struct CacheScanReport {
     pub profiles: Vec<ProfileCacheSummary>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheCleanReport {
     pub profiles_scanned: usize,

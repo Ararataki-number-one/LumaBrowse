@@ -10,7 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 
 export const root = fs.realpathSync(path.resolve(import.meta.dirname, '..'));
-export const version = '5.0.0';
+export const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+assert.match(version, /^\d+\.\d+\.\d+$/);
 export const name = 'LumaBrowse-v' + version + '-Windows-x64';
 export const release = path.join(root, 'artifacts', 'release-v' + version);
 export const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');

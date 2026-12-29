@@ -1,7 +1,7 @@
 //! Serializable profile, fleet and geolocation reports shared with the desktop API.
 use serde::Serialize;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeoAlignReport {
     pub profile_id: u32,
@@ -17,7 +17,7 @@ pub struct GeoAlignReport {
     pub changed_fields: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentAuditItem {
     pub id: String,
@@ -31,7 +31,7 @@ pub struct EnvironmentAuditItem {
     pub auto_fixable: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentAuditReport {
     pub audited_at: u64,

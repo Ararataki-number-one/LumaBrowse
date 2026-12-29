@@ -22,18 +22,19 @@ pub(super) struct Process {
     pub sequence: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileMemoryStats {
     pub profile_id: u32,
     pub root_pid: u32,
     pub private_bytes: u64,
     pub working_set_bytes: u64,
+    #[serde(default)]
     pub private_working_set_bytes: u64,
     pub process_count: u32,
 }
 
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryTelemetrySnapshot {
     pub sampled_at: u64,
@@ -42,10 +43,12 @@ pub struct MemoryTelemetrySnapshot {
     pub system_used_percent: u8,
     pub manager_private_bytes: u64,
     pub manager_working_set_bytes: u64,
+    #[serde(default)]
     pub manager_private_working_set_bytes: u64,
     pub manager_process_count: u32,
     pub total_browsers_private_bytes: u64,
     pub total_browsers_working_set_bytes: u64,
+    #[serde(default)]
     pub total_browsers_private_working_set_bytes: u64,
     pub total_browser_processes: u32,
     pub profiles: Vec<ProfileMemoryStats>,

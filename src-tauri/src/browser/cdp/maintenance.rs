@@ -11,7 +11,7 @@ use std::time::Duration;
 
 pub(super) const LIFECYCLE_METHOD: &str = "Page.setWebLifecycleState";
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FreezeTabsReport {
     // Only AppState knows which profile owns the loopback port.

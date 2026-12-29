@@ -12,6 +12,8 @@ pub mod browser;
 pub mod commands;
 pub mod core;
 pub mod extensions;
+#[cfg(test)]
+mod ipc_contracts;
 mod manager_memory;
 pub mod network;
 pub mod plugins;

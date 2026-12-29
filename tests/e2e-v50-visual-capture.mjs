@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isolated, localDirectory, name, release, secret, seed, version } from './v50-fixture.mjs';
+import { hash, isolated, localDirectory, name, release, root, secret, seed, version as candidate } from './v50-fixture.mjs';
 import { inspectLayout } from './v50-layout.mjs';
+
+const prior = process.argv[2] === '--baseline-v53';
+const version = prior ? '5.3.0' : candidate;
+const source = prior ? path.resolve(process.argv[3]) : path.join(release, name);
+assert(source.startsWith(path.join(root, 'artifacts') + path.sep) && fs.realpathSync(source) === source);
+const exeHash = hash(path.join(source, 'LumaBrowse.exe'));
+if (prior) assert.equal(exeHash, 'eb505dfd6cd24a15ff66e0ae7688fc6bf408da6e820105e26225a3de7c66b864');
+else assert(fs.readFileSync(path.join(source, 'SHA256SUMS.txt'), 'utf8').includes(exeHash + '  LumaBrowse.exe'));
+const folder = 'v' + version.replaceAll('.', '') + '-visual';
 
 async function quota({ cmd, getFreePort, origin }) {
   const call = (action, args = {}) => cmd('ai_quota_command', { input: { action, ...args } });
@@ -32,8 +41,9 @@ async function quota({ cmd, getFreePort, origin }) {
 
 const report = await isolated('visual', async ({ cwd, launch }) => {
   const bin = path.join(cwd, 'bin');
-  fs.cpSync(path.join(release, name), bin, { recursive: true });
-  const files = [], failures = [];
+  fs.cpSync(source, bin, { recursive: true });
+  assert.equal(hash(path.join(bin, 'LumaBrowse.exe')), exeHash);
+  const files = [], failures = [], audits = [];
   await launch(path.join(bin, 'LumaBrowse.exe'), version, async ctx => {
     const { page, api, cmd, open, until, errors } = ctx;
     const id = key => page.getByTestId(key);
@@ -66,15 +76,28 @@ const report = await isolated('visual', async ({ cwd, launch }) => {
       await page.evaluate(() => document.fonts.ready);
       await delay(550);
       const audit = await page.evaluate(inspectLayout, { theme: key.split('-').at(-1), required });
+      if (audit.issues.length) {
+        const geometry = await page.evaluate(keys => keys.map(k => {
+          const element = document.querySelector('[data-testid="' + k + '"]');
+          const { top, bottom, height } = element.getBoundingClientRect();
+          return { key: k, top, bottom, height };
+        }), required);
+        console.error('Screen geometry', key, geometry);
+      }
       const file = key + '.png';
       // Rasterize at 2x scale in WebView2. Chromium outputs CSS pixel dimensions.
       const shot = await ctx.cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true,
         captureBeyondViewport: true, clip: { x: 0, y: 0, width: 1440, height: 900, scale: .5 } });
       const bytes = Buffer.from(shot.data, 'base64');
       fs.writeFileSync(path.join(cwd, file), bytes);
+      if (audit.issues.length) {
+        const diagnostic = localDirectory('artifacts', folder, 'diagnostics');
+        fs.copyFileSync(path.join(cwd, file), path.join(diagnostic, file));
+      }
       assert.equal(bytes.readUInt32BE(16), 1440);
       assert.equal(bytes.readUInt32BE(20), 900);
       console.log(key, audit);
+      audits.push({ key, ...audit, sha256: hash(path.join(cwd, file)) });
       files.push(file);
       if (audit.issues.length) failures.push({ key, issues: audit.issues });
       assert.deepEqual(errors, []);
@@ -139,13 +162,29 @@ const report = await isolated('visual', async ({ cwd, launch }) => {
     await nav('kernels');
     await page.getByText(/Servo \(Rust 并行渲染内核\)/).waitFor();
     await capture('10-kernels-warm', 'kernel-inspect-health-btn', 'kernel-repair-storage-btn', 'kernel-health-panel');
+    await nav('accounts');
+    await id('accounts-table').waitFor();
+    await id('account-add-btn').click();
+    await id('account-platform-input').waitFor();
+    await page.keyboard.press('Escape');
+    await id('account-platform-input').waitFor({state: 'hidden'});
+    await page.keyboard.press('Control+k');
+    await id('cmd-palette-input').waitFor();
+    await id('cmd-palette-input').fill('设置');
+    await page.keyboard.press('Escape');
+    await id('command-palette-dialog').waitFor({state:'hidden'});
+    console.log('PASS account editor, command palette and keyboard dismissal');
     await stop();
     await cmd('close_profile', { id: live });
   });
   assert.deepEqual(failures, []);
   assert.equal(files.length, 10);
-  const out = localDirectory('artifacts', 'v500-visual');
+  const out = localDirectory('artifacts', folder);
   for (const file of files) fs.copyFileSync(path.join(cwd, file), path.join(out, file));
-  return { screens: files.length };
+  return { version, exeHash, screens: files.length, audits, consoleErrors: 0 };
 });
+const min = Math.min(...report.audits.map(s => s.minContrast));
+assert(min >= 4.5);
+fs.writeFileSync(path.join(localDirectory('artifacts', folder), 'report.json'), JSON.stringify(report, null, 2) + '\n');
+console.log('Minimum contrast:', min);
 console.log('PASS', report.screens, 'screens, 1440x900 @ DPR 2, zero layout/console errors');

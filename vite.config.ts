@@ -98,7 +98,8 @@ export default defineConfig({
               )
             )
               return 'app-core';
-            if (norm.includes('/src/components/AppShell')) return 'app-core';
+            if (norm.includes('/src/components/AppShell') || norm.includes('/src/components/app-shell/'))
+              return 'app-core';
             if (
               norm.includes('/src/pages/WindowsPage') ||
               (norm.includes('/src/pages/windows/') &&

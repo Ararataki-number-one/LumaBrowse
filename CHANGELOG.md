@@ -2,6 +2,11 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.4.0](docs/releases/v5.4.0.md)
+
+- Split 11 large TypeScript files while retaining routes, shortcuts and test selectors.
+- Added command registration checks and shared JSON snapshots for 10 IPC data structures.
+
 ## [v5.3.0](docs/releases/v5.3.0.md)
 
 - Split 11 large Rust files by responsibility and added build checks for dependencies, file sizes and safety notes.

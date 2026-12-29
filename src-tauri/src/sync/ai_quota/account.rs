@@ -92,7 +92,7 @@ impl AiAccountEntry {
             )
         }
     }
-    pub(super) fn view(&self, local: bool, state: &AppState) -> Value {
+    pub(super) fn view(&self, running: Option<&std::collections::HashSet<u32>>) -> Value {
         let mut v = json!({"id":self.id,"name":self.name,"provider":self.provider,"mode":self.mode,"maskedKey":self.masked(),"profileId":self.profile,"syncUuid":self.uuid,"status":self.status,"remainingPercent":self.remaining,"balanceText":self.balance,"resetAtMs":self.reset,"cooldownUntilMs":self.cooldown,"priority":self.priority,"enabled":self.enabled,"lastCheckedMs":self.checked,"lastError":self.error});
         v["providerRetryUntilMs"] = json!(if self.retry_until > now_ms() {
             self.retry_until
@@ -110,11 +110,11 @@ impl AiAccountEntry {
             v["resetAtMs"] = json!(self.retry_until);
             v["lastError"] = json!("仍需等待服务商重置");
         }
-        if local {
+        if let Some(running) = running {
             v["group"] = json!(self.group);
             v["lowThresholdPercent"] = json!(self.threshold);
             v["windowSec"] = json!(self.window);
-            v["running"] = json!(self.web() && state.running_ids().contains(&self.profile));
+            v["running"] = json!(self.web() && running.contains(&self.profile));
         }
         v
     }

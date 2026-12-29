@@ -13,7 +13,7 @@ use std::{
 
 const EVENT_LIMIT: usize = 40;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiActivityEvent {
     pub id: u64,
@@ -27,7 +27,7 @@ pub struct AiActivityEvent {
     pub severity: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProfileSummary {
     pub profile_id: u32,

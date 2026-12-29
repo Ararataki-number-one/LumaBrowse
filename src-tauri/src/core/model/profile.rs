@@ -39,7 +39,7 @@ pub struct Profile {
     pub phone_handoff_pending: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileView<C = ProfileConfig> {
     pub id: u32,

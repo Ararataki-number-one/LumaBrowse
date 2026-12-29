@@ -1,12 +1,12 @@
 {
-  "version": "5.3.0",
-  "tag": "v5.3.0",
-  "publishedAt": "2026-12-29T20:25:58Z",
-  "notes": "# lulu浏览器 v5.3.0 · Windows x64\n- **窗口关闭更稳妥**　启动浏览器时绑定本次会话的进程句柄。关闭时只等待已绑定的子进程，只有明确等待超时才会尝试终止。旧窗口的退出通知不会接管重开的窗口，隐形窗口的位置记录随会话释放。\n- **限制跨窗口误操作**　调试连接必须与目标窗口的本机端口和标签编号相符。地址不一致时停止派发命令。\n- **桌面端代码拆分**　将 11 个千行 Rust 文件按职责拆分，覆盖命令行、本地 API、浏览器窗口与标签、传输、同步和系统设置。保留 `LumaBrowse.exe`、`lumactl.exe`、原资料目录与升级入口。\n- **自动检查**　构建前检查文件行数、模块归属、依赖环和不安全调用的说明。新增检查还发现窗口命令反向引用应用入口，现已将共用的 WebView2 内存策略移到独立模块。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.3.0/LumaBrowse-v5.3.0-Windows-x64.zip",
-  "sha256": "5022fcf9539c77ccb37cfec83fb4e69beebf687187dcd86c2cf39bef406784b2",
-  "sizeBytes": 13412140,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.3.0/LumaBrowse-v5.3.0-Windows-x64-Setup.exe",
-  "installerSha256": "1cc4431c1ce835d289d53047e7269cfb30e0351c45651b467cd267fb64f34673",
-  "installerSizeBytes": 11101487
+  "version": "5.4.0",
+  "tag": "v5.4.0",
+  "publishedAt": "2026-12-29T21:35:11Z",
+  "notes": "# lulu浏览器 v5.4.0 · Windows x64\n- **前端拆分**　窗口外壳、命令面板、设置、内核管理、账号管理和群控等页面按职责拆分。保持原有导航、快捷键与对外接口，新增文件行数检查。\n- **接口契约**　构建时核对前端实际调用的命令与 Rust 注册表。10 个共享数据结构同时检查公开字段、基础类型、可空性和真实 JSON 序列化结果。偏好设置的本机 API 令牌继续仅供后端使用。\n- **配额面板**　补齐更新时间和账号同步编号的类型声明。刷新时只构建公开字段，避免额外复制整份包含密钥的账号池。\n- **界面维护**　收紧设置卡片的纵向间距，让默认启动页选择框在 1440×900 下更易查看。修复内核页离开后订阅延迟返回时的清理问题，倒计时只更新对应的状态徽标。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.4.0/LumaBrowse-v5.4.0-Windows-x64.zip",
+  "sha256": "c83f9a52044decdd44381af1c46c5a43c65460c89ab731ebaf13d89e11833d4f",
+  "sizeBytes": 13415187,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.4.0/LumaBrowse-v5.4.0-Windows-x64-Setup.exe",
+  "installerSha256": "6985d0316dbfd3aaf0775b541c5c0310c3619cce7d91cc7a1f372664f0f7a043",
+  "installerSizeBytes": 11104692
 }

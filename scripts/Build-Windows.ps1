@@ -55,6 +55,8 @@ try {
     if ($LASTEXITCODE) { throw 'Frontend architecture checks failed' }
     node tests/check-rust-architecture.mjs
     if ($LASTEXITCODE) { throw 'Rust architecture and safety checks failed' }
+    node tests/check-ipc-contracts.mjs
+    if ($LASTEXITCODE) { throw 'IPC command or DTO contract drift' }
     node tests/check-idle-rendering.mjs
     if ($LASTEXITCODE) { throw 'Idle rendering policy failed' }
     node tests/check-v52-ui-lifecycle.mjs

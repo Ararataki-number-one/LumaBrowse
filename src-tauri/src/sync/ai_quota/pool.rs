@@ -1,8 +1,8 @@
 use super::selector::ranked;
 use super::types::Pool;
-use super::types::Radar;
 use super::types::Result;
 use super::types::STORE;
+use super::types::{Radar, RadarView};
 use crate::core::RecoverLock;
 use crate::core::context::AppState;
 use crate::core::model::now_ms;
@@ -127,12 +127,25 @@ impl Radar {
     }
     pub fn view(&self, state: &AppState, local: bool) -> Value {
         let running = self.running();
+        // Capture window state before taking the pool lock. Project only
+        // public fields, without cloning a second pool of account keys.
+        let live = local.then(|| state.running_ids());
         let mut p = self.pool.write().or_recover();
         p.refresh_status();
-        let snapshot = p.clone();
+        let snapshot = RadarView {
+            today_requests: p.usage.requests,
+            today_failovers: p.usage.failovers,
+            today_tokens: p.usage.tokens,
+            gateway_running: running,
+            gateway_port: p.port,
+            strategy: p.strategy.clone(),
+            active_account_id: p.active.clone(),
+            updated_at_ms: p.updated,
+            accounts: p.accounts.iter().map(|a| a.view(live.as_ref())).collect(),
+            recent_switches: p.recent.clone(),
+        };
         drop(p);
-        let p = snapshot;
-        json!({"todayRequests":p.usage.requests,"todayFailovers":p.usage.failovers,"todayTokens":p.usage.tokens,"gatewayRunning":running,"gatewayPort":p.port,"strategy":p.strategy,"activeAccountId":p.active,"updatedAtMs":p.updated,"accounts":p.accounts.iter().map(|a|a.view(local,state)).collect::<Vec<_>>(),"recentSwitches":p.recent})
+        json!(snapshot)
     }
     pub fn stop(&self) {
         if let Some(t) = self.listener.lock().or_recover().take() {

@@ -11,6 +11,25 @@ pub(super) const STORE: &str = "quota_pool.dpapi";
 pub(super) const INVALID: &str = "账号配置无效";
 pub(super) const IO: &str = "无法安全存取账号池";
 pub(super) const NETWORK: &str = "服务暂时不可用";
+
+/// Public quota dashboard. Never serialize Pool or the original account
+/// entries here: they own upstream credentials and the local gateway token.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RadarView {
+    pub today_requests: u64,
+    pub today_failovers: u64,
+    pub today_tokens: u64,
+    pub gateway_running: bool,
+    pub gateway_port: u16,
+    pub strategy: String,
+    pub active_account_id: String,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    pub accounts: Vec<Value>,
+    pub recent_switches: Vec<Value>,
+}
+
 #[derive(Default)]
 pub struct Radar {
     pub(super) probe_client: std::sync::OnceLock<reqwest::Client>,

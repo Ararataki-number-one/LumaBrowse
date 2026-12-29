@@ -15,6 +15,13 @@ for (const key of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }))
   assert(!/^(antd|@ant-design\/)/.test(key), key);
 
 const graph = new Map();
+const entryLimits = new Map([
+  ['api/types.ts', 100], ['store/useAppStore.ts', 400],
+  ['components/AppShell.tsx', 350], ['components/CommandPalette.tsx', 350],
+  ...['PhoneSync', 'Settings', 'Kernels', 'AiQuota', 'Accounts'].map(page => ['pages/' + page + 'Page.tsx', 350]),
+  ['pages/AutomationHubPage.tsx', 300],
+]);
+let longest = 0;
 const norm = (f) => path.resolve(f).replaceAll('\\', '/');
 const sourceRoot = norm('src') + '/';
 for (const rel of fs.readdirSync('src', { recursive: true })) {
@@ -23,6 +30,11 @@ for (const rel of fs.readdirSync('src', { recursive: true })) {
   const source = fs.readFileSync(f, 'utf8');
   assert(!/\.ant-|class(?:Name)?=["']ant-/.test(source), f);
   if (f.endsWith('.css')) continue;
+  const key = f.slice(sourceRoot.length);
+  const rows = source.split('\n').length - Number(source.endsWith('\n'));
+  const limit = entryLimits.get(key) ?? 750;
+  assert(rows <= limit, key + ': ' + rows + ' lines, maximum ' + limit);
+  longest = Math.max(longest, rows);
   const file = ts.createSourceFile(f, source, ts.ScriptTarget.Latest, true);
   const imports = new Set();
   graph.set(f, imports);
@@ -67,4 +79,4 @@ function visit(f, stack = []) {
   complete.add(f);
 }
 for (const f of graph.keys()) visit(f);
-console.log('Strict TS, no AntD, acyclic source imports:', graph.size);
+console.log('Strict TS, no AntD, acyclic source imports:', graph.size, 'largest TS/TSX file:', longest);
