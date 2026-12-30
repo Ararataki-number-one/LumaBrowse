@@ -14,7 +14,6 @@ mod health;
 mod inbox;
 mod profile_access;
 mod quota;
-mod rollcall;
 mod router;
 mod session_io;
 mod tabs;

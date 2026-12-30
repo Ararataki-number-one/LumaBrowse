@@ -1,12 +1,12 @@
 {
-    "version":  "5.6.0",
-    "tag":  "v5.6.0",
-    "publishedAt":  "2026-12-30T03:20:30Z",
-    "notes":  "# lulu浏览器 v5.6.0 — 晚点名自动签到（校内外通用 + 手机电脑加密互通）\n## 核心新增\n1. **原生 Rust 晚点名签到引擎（`src-tauri/src/rollcall/`，零外部进程、零新增依赖）**：\n   - 协议参考 MIT 开源项目 `Mahiroa/fzu-auto-checkin`，完整实现 `init.action` / `currentTimestamp.action` / `check.action` / `clockIn.action`（AES-128-CBC + PKCS7 + 双重百分号编码）、统一身份认证 SSO（AES-ECB）与校外 IP **6 位短信二次验证**（含 `Csrf-Key` / `Csrf-Value` 双提交头）。\n   - 同时支持浏览器 Cookie（请求头 / `cookies.json` / Netscape / 裸 SESSION 值）换票与手动粘贴晚点名 `token`；支持一键从本机已有 `fzu-auto-checkin/server/data` 目录导入配置并转为本机 Windows **DPAPI** 加密落盘。\n2. **交互式免 Key 高德 GCJ-02 地图选点 \u0026 后台自动定时调度**：\n   - 新增懒加载页面「晚点名签到」（首屏 CSS 增量 `+0 B`，严格保持 Wave 3 体积预算）：支持高德公开街道/卫星瓦片（自动降级 OSM 并换算 GCJ-02）、拖动缩放单击落点、校区快捷跳转、4 规则幂等地址文案规范化与面积均匀随机抖动（默认 200 米，围栏外自动重取/回退基准点）。\n   - 支持白天任意时刻「定位预检（不真实打卡）」、「立即签到」、北京时间（UTC+8）多档自动定时调度、离校假期跳过区间，以及可选 Server酱 / PushPlus / Bark / 企业微信通知推送。\n3. **电脑 × 手机（元婴期院士 v4.9.7）Iroh QUIC P2P 加密联动**：\n   - 新增 `/lumapocket/rpc/1` RPC：`rollcall.get_status`、`rollcall.sync_config`（双向加密同步凭据、Token、坐标与调度计划）、`rollcall.trigger`（手机在外可远程触发校内电脑预检或签到）。",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.6.0/LumaBrowse-v5.6.0-Windows-x64.zip",
-    "sha256":  "2df4b0cd5a68c1f617d39f25bba4bf68ef3233b4f9223d9e017a4997b04a765f",
-    "sizeBytes":  13929268,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.6.0/LumaBrowse-v5.6.0-Windows-x64-Setup.exe",
-    "installerSha256":  "412bd2c4fe2b55920bfa82eb70684fe59f05c9a14ae448cf25ea671fb334ca0a",
-    "installerSizeBytes":  11415210
+    "version":  "5.6.1",
+    "tag":  "v5.6.1",
+    "publishedAt":  "2026-12-30T12:45:34Z",
+    "notes":  "# lulu浏览器 v5.6.1 — 晚点名独立运行解耦版\n## 更新内容\n- **电脑端 / 手机端完全独立运行、互不依赖**：移除晚点名模块中对手机端跨设备同步（`rollcall.*` P2P RPC）与联动提示文案的耦合，桌面端 `lulu浏览器` 与手机端 `PocketChat` 各自独立完成统一身份认证、校外 6 位短信二次验证、高德 GCJ-02 地图选点、定位预检与北京时间后台自动定时签到。",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.6.1/LumaBrowse-v5.6.1-Windows-x64.zip",
+    "sha256":  "92b5b350a1512bbbd2bde79792deb38c57d4ccaa98be3d54a9e254592d762eb2",
+    "sizeBytes":  13900584,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.6.1/LumaBrowse-v5.6.1-Windows-x64-Setup.exe",
+    "installerSha256":  "b227b536144580877482a7da95e8b8478669db2073bc4ef21e954ea0f04ff681",
+    "installerSizeBytes":  11391225
 }

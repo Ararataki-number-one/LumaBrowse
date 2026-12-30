@@ -10,7 +10,6 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
 } from 'lucide-react';
 import { rollcallApi, type RollCallStatusSnapshot } from '../api/rollcallClient';
 import { isTauriRuntime } from '../api/client';
@@ -167,7 +166,7 @@ export const RollCallPage: React.FC = () => {
             </Badge>
           </div>
           <p className="text-[12px] text-ink-secondary">
-            原生 Rust 引擎内嵌运行（零外部进程、凭据本机 DPAPI 加密），支持校外 IP 短信二次验证、高德地图选点，并与手机端「元婴期院士」P2P 加密互通。
+            原生 Rust 引擎内嵌运行（零外部进程、凭据本机 DPAPI 加密），电脑端完全独立运行、不依赖手机，支持校外 IP 短信二次验证与高德地图选点。
           </p>
         </div>
 
@@ -225,9 +224,8 @@ export const RollCallPage: React.FC = () => {
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span className="text-[11.5px] text-ink-muted flex items-center gap-1">
-              <Smartphone className="h-3.5 w-3.5" />
-              手机端配对后可一键同步此配置与 Token
+            <span className="text-[11.5px] text-ink-muted">
+              本机独立保存加密凭据，校内外任意网络均可直接完成签到
             </span>
             <div className="flex gap-2">
               <Button size="sm" variant="secondary" onClick={() => void loadStatus()}>

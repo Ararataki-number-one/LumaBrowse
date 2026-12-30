@@ -22,7 +22,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const workbenchView = useAppStore((s) => s.workbenchView);
   const page = useAppStore((s) => s.page);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
-  const version = useAppStore((s) => s.bootstrap?.version ?? '5.6.0');
+  const version = useAppStore((s) => s.bootstrap?.version ?? '5.6.1');
   const detectedEngines = useAppStore((s) => s.bootstrap?.detectedEngines);
   const runningCount = useAppStore((s) => s.bootstrap?.running.length ?? 0);
   const shortcuts = useShellShortcuts();

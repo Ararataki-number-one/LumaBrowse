@@ -2,6 +2,10 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.6.1](docs/releases/v5.6.1.md)
+
+- Decoupled evening roll-call completely from phone sync so desktop `lulu浏览器` and mobile `PocketChat` operate 100% independently with zero cross-device dependency.
+
 ## [v5.6.0](docs/releases/v5.6.0.md)
 
 - Added native Rust evening roll-call check-in engine (on-campus & off-campus SMS 2FA, 4-format Cookie exchange, DPAPI credential encryption, zero-key Amap GCJ-02 map picker, dry-run probe, CST background scheduler, vacation skips, optional push notifications, and local `fzu-auto-checkin` import).

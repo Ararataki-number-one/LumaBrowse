@@ -184,38 +184,6 @@ impl RollCallManager {
         Ok(self.status_snapshot())
     }
 
-    /// Export full decrypted config for encrypted Iroh P2P sync to a trusted paired phone.
-    pub fn export_for_sync(&self) -> RollCallConfig {
-        self.current_config()
-    }
-
-    /// Merge incoming full config received from a trusted paired phone over Iroh P2P.
-    pub fn import_from_sync(
-        &self,
-        mut incoming: RollCallConfig,
-    ) -> Result<RollCallStatusSnapshot, String> {
-        let existing = self.current_config();
-        if incoming.password.is_empty()
-            && !existing.password.is_empty()
-            && incoming.username == existing.username
-        {
-            incoming.password = existing.password;
-        }
-        if incoming.token.is_empty() && !existing.token.is_empty() {
-            incoming.token = existing.token;
-        }
-        if incoming.cookie.is_empty() && !existing.cookie.is_empty() {
-            incoming.cookie = existing.cookie;
-        }
-        incoming.actual_location = normalize_actual_location(&incoming.actual_location);
-        for loc in &mut incoming.locations {
-            loc.actual_location = normalize_actual_location(&loc.actual_location);
-        }
-        incoming.updated_at_ms = now_ms();
-        self.save_and_set_config(incoming)?;
-        Ok(self.status_snapshot())
-    }
-
     pub async fn start_sso(
         &self,
         username_opt: Option<String>,

@@ -236,7 +236,7 @@ fn module_dependencies_are_acyclic() {
         graph.values().map(BTreeSet::len).sum::<usize>()
     );
     assert!(graph.len() > 100);
-    let expected = "pc.control companion.apollo_info ai.quota_status ai.switch_account rollcall.get_status rollcall.sync_config rollcall.trigger env.list env.pull env.push env.handoff_acquire vault.sync download.submit download.status file.offer workbench.sync inbox.send tabs.list";
+    let expected = "pc.control companion.apollo_info ai.quota_status ai.switch_account env.list env.pull env.push env.handoff_acquire vault.sync download.submit download.status file.offer workbench.sync inbox.send tabs.list";
     assert_eq!(
         files["src::sync::rpc::router"].methods,
         expected.split_whitespace().map(str::to_owned).collect()
