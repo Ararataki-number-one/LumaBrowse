@@ -7,6 +7,7 @@ pub mod flagship;
 pub mod kernels;
 pub mod profiles;
 pub mod proxies;
+pub mod rollcall;
 pub mod sync;
 pub mod system;
 pub mod updater;

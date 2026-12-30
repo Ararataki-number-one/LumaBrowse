@@ -15,6 +15,7 @@ use crate::{
     },
     network::proxy_bridge::ProxyBridge,
     plugins::{registry::WorkbenchState, transfer_control::TransferManager},
+    rollcall::RollCallManager,
     sync::runtime::Runtime,
     updater::UpdaterManager,
 };
@@ -92,6 +93,7 @@ pub struct AppState {
     pub ytdlp_install_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub sync: Arc<Runtime<Self>>,
     pub updater: Arc<UpdaterManager>,
+    pub rollcall: Arc<RollCallManager>,
     pub ai_activity: crate::browser::ai_activity::AiActivityTracker,
     pub screencasts: ScreencastManager,
     pub manager_hidden: AtomicBool,

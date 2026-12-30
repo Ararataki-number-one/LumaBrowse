@@ -403,7 +403,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '5.5.0',
+        currentVersion: '5.6.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',
@@ -419,6 +419,56 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         runningProfilesCount: 0,
         lastError: null,
       } as T;
+    case 'rollcall_get_status':
+    case 'rollcall_update_config':
+    case 'rollcall_import_fzu_dir':
+      return {
+        config: {
+          autoEnabled: false,
+          username: '',
+          hasPassword: false,
+          hasToken: false,
+          tokenPreview: '',
+          hasCookie: false,
+          longitude: '119.209433',
+          latitude: '26.046112',
+          actualLocation: '',
+          locations: [],
+          locationJitterM: 200,
+          schedule: {
+            windowStart: '21:30',
+            windowEnd: '23:59',
+            times: ['21:35', '22:15', '23:00'],
+            timeJitterMinutes: 5,
+          },
+          skipRanges: [],
+          notify: {
+            notifyType: 'none',
+            hasServerchanKey: false,
+            hasPushplusToken: false,
+            barkUrlSet: false,
+            wecomWebhookSet: false,
+          },
+          updatedAtMs: MOCK_NOW * 1000,
+        },
+        state: {
+          lastSuccessDate: '',
+          lastAttemptMs: 0,
+          lastRunId: '',
+          lastSlotKey: '',
+          dayCache: null,
+        },
+        running: false,
+        hasCredential: false,
+        hasLocation: true,
+        todayDate: '2026-12-30',
+        todayDone: false,
+        activeVacation: null,
+        pendingSms: null,
+        recentRuns: [],
+      } as T;
+    case 'rollcall_normalize_address':
+      return String(args?.raw ?? '').trim() as T;
     default:
       return undefined as T;
   }

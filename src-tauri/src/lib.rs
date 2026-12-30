@@ -17,6 +17,7 @@ mod ipc_contracts;
 mod manager_memory;
 pub mod network;
 pub mod plugins;
+pub mod rollcall;
 pub mod sync;
 #[cfg(test)]
 mod test_cases;
@@ -383,6 +384,7 @@ pub fn try_run() -> Result<(), StartupError> {
                 }
                 state.start_telemetry(handle.clone());
                 state.start_kernel_maintenance(handle.clone());
+                state.rollcall.start_scheduler();
                 if let Some(pid) = open_profile_on_boot {
                     let st_boot = state.clone();
                     let h_boot = handle.clone();
@@ -736,6 +738,18 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::updater::updater_skip_version,
             commands::updater::updater_install_and_restart,
             commands::updater::updater_open_staged_dir,
+            // Evening Roll-Call Check-in (On-campus & Off-campus)
+            commands::rollcall::rollcall_get_status,
+            commands::rollcall::rollcall_update_config,
+            commands::rollcall::rollcall_sso_start,
+            commands::rollcall::rollcall_sms_send,
+            commands::rollcall::rollcall_sms_verify,
+            commands::rollcall::rollcall_cookie_exchange,
+            commands::rollcall::rollcall_probe,
+            commands::rollcall::rollcall_run_now,
+            commands::rollcall::rollcall_test_notify,
+            commands::rollcall::rollcall_import_fzu_dir,
+            commands::rollcall::rollcall_normalize_address,
         ])
         .build(tauri::generate_context!())
         .map_err(|_| StartupError::Tauri)?

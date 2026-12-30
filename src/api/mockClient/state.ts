@@ -99,7 +99,7 @@ function defaultMockProfileConfig(
 }
 
 export const mockState: BootstrapState = {
-  version: '5.5.0',
+  version: '5.6.0',
   dataDir: 'D:\\Apps\\LumaBrowse-v2',
   backgroundTestMode: false,
   profiles: [
@@ -286,7 +286,7 @@ export const mockState: BootstrapState = {
       id: 1,
       at: MOCK_NOW - 30,
       level: 'info',
-      message: 'lulu浏览器 v5.5.0 预览模式已就绪',
+      message: 'lulu浏览器 v5.6.0 预览模式已就绪',
       detail: 'Mock Fallback Active',
     },
   ],

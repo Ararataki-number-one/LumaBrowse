@@ -17,6 +17,7 @@ export const PAGE_TITLES: Record<NavPage, string> = {
   accounts: '平台账号',
   extensions: '扩展库',
   'ai-quota': 'AI 额度与切号',
+  'roll-call': '晚点名签到',
   'phone-sync': '手机互联',
   kernels: '内核中心',
   api: 'API & AI MCP',

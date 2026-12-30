@@ -2,6 +2,11 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.6.0](docs/releases/v5.6.0.md)
+
+- Added native Rust evening roll-call check-in engine (on-campus & off-campus SMS 2FA, 4-format Cookie exchange, DPAPI credential encryption, zero-key Amap GCJ-02 map picker, dry-run probe, CST background scheduler, vacation skips, optional push notifications, and local `fzu-auto-checkin` import).
+- Added encrypted Iroh P2P RPCs (`rollcall.get_status`, `rollcall.sync_config`, `rollcall.trigger`) for seamless Desktop ⇄ Mobile (`PocketChat v4.9.7`) sync and remote triggering.
+
 ## [v5.5.0](docs/releases/v5.5.0.md)
 
 - Preserved recovery records across partial restores, isolated downloads and verified backup previews before committing.

@@ -26,6 +26,7 @@ use crate::core::vault::Result;
 use crate::network::proxy_bridge::BridgeSnapshot;
 use crate::plugins::registry;
 use crate::plugins::transfers::TransferManager;
+use crate::rollcall::RollCallManager;
 use crate::sync::SyncManager;
 use crate::updater::UpdaterManager;
 use serde::Serialize;
@@ -185,6 +186,7 @@ impl AppState {
             next_id += 1;
         }
         let (recovery_wake, recovery_events) = tokio::sync::mpsc::channel(1);
+        let rollcall = Arc::new(RollCallManager::new(&data_dir));
         let state = Arc::new(Self {
             first_paint: Default::default(),
             telemetry_wake: Arc::default(),
@@ -230,6 +232,7 @@ impl AppState {
             ytdlp_install_cancel: Mutex::new(None),
             sync: Arc::new(SyncManager::new()),
             updater: Arc::new(UpdaterManager::new()),
+            rollcall,
             ai_activity: Default::default(),
             screencasts: screencast::ScreencastManager::new(),
             manager_hidden: AtomicBool::new(false),

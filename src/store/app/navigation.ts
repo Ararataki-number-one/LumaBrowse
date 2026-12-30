@@ -10,6 +10,7 @@ export type NavPage =
   | 'accounts'
   | 'extensions'
   | 'ai-quota'
+  | 'roll-call'
   | 'phone-sync'
   | 'kernels'
   | 'api'
@@ -28,6 +29,7 @@ export const VALID_START_PAGES: StartPageChoice[] = [
   'accounts',
   'extensions',
   'ai-quota',
+  'roll-call',
   'phone-sync',
   'kernels',
   'api',

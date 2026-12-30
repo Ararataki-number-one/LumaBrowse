@@ -13,7 +13,7 @@ const WorkbenchSidebar = lazy(() =>
   import('../WorkbenchSidebar').then((m) => ({ default: m.WorkbenchSidebar }))
 );
 
-const SYS_PAGES: NavPage[] = ['phone-sync', 'ai-quota', 'kernels', 'data', 'api', 'settings'];
+const SYS_PAGES: NavPage[] = ['phone-sync', 'roll-call', 'ai-quota', 'kernels', 'data', 'api', 'settings'];
 const SIDEBAR_SYS_OPEN_KEY = 'luma_sidebar_sys_open_v1';
 
 function loadSidebarSysOpen(): boolean {
@@ -135,6 +135,7 @@ export function SidebarNav({
       statusDot: firstTrustedPeer && syncStatus?.running ? 'success' : undefined,
       statusDotTestId: 'phone-sync-online-dot',
     },
+    { key: 'roll-call', icon: ShieldCheck },
     { key: 'ai-quota', icon: Radar },
     { key: 'kernels', icon: Cpu },
     { key: 'data', icon: Database },

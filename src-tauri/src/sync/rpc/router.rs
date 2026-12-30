@@ -10,6 +10,7 @@ use super::file_offer::handle_file_offer;
 use super::health::health;
 use super::inbox::handle_inbox_send;
 use super::quota::quota_request;
+use super::rollcall::rollcall_request;
 use super::tabs::handle_tabs_list;
 use super::vault::handle_vault_sync;
 use super::workbench::handle_workbench_sync;
@@ -71,6 +72,9 @@ fn dispatcher(
                     Some(result)
                 }
                 "ai.quota_status" | "ai.switch_account" => quota_request(state, req).await,
+                "rollcall.get_status" | "rollcall.sync_config" | "rollcall.trigger" => {
+                    rollcall_request(state, req).await
+                }
                 "tabs.list" => Some(handle_tabs_list(&state, req.id).await),
                 "file.offer" => Some(
                     handle_file_offer(&state, emitter.as_ref(), remote_id, req.id, req.params)
