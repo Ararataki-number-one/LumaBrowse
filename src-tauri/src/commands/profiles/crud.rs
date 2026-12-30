@@ -379,6 +379,14 @@ pub async fn batch_edit_profiles(
 }
 
 #[tauri::command]
+pub async fn parse_fingerprint_preset(
+    raw_text: String,
+    current: FingerprintConfig,
+) -> Result<FingerprintConfig, String> {
+    crate::browser::fingerprint::preset::parse(&raw_text, &current).map_err(err)
+}
+
+#[tauri::command]
 pub async fn generate_fingerprint(
     state: State<'_, Arc<AppState>>,
     os: Option<String>,

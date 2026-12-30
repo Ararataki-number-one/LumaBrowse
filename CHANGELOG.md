@@ -2,6 +2,11 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.5.0](docs/releases/v5.5.0.md)
+
+- Preserved recovery records across partial restores, isolated downloads and verified backup previews before committing.
+- Added regression checks for five parser families and for stale UI updates. See the [desktop code review](docs/reviews/v5.5.0-code-review.md).
+
 ## [v5.4.0](docs/releases/v5.4.0.md)
 
 - Split 11 large TypeScript files while retaining routes, shortcuts and test selectors.

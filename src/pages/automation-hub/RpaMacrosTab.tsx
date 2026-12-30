@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { useState } from 'react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import {
@@ -249,11 +250,11 @@ export function RpaMacrosTab({ active, selectedIds, macros, loadMacros }: RpaMac
                   variant="ghost"
                   aria-label="删除宏"
                   className="text-danger"
-                  onClick={async () => {
+                  onClick={guardAction(async () => {
                     await flagshipApi.deleteMacro(m.id);
                     await loadMacros();
                     toast.success('已删除宏脚本');
-                  }}
+                  })}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>

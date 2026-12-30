@@ -14,10 +14,30 @@ use std::time::{Duration, Instant};
 pub const GEO_URL: &str = "https://ipwho.is/";
 pub const GEO_FALLBACK_URL: &str = "https://ipapi.co/json/";
 pub const IP_URL: &str = "https://api64.ipify.org?format=json";
+const GEO_LIMIT: usize = 32 * 1024;
+const IP_LIMIT: usize = 2048;
+
+async fn probe_bytes(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+    let mut reply = client.get(url).send().await?.error_for_status()?;
+    if !reply.status().is_success() {
+        return Err("探测服务未返回正常响应".into());
+    }
+    if reply.content_length().is_some_and(|n| n > limit as u64) {
+        return Err("返回内容过长".into());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        if chunk.len() > limit - data.len() {
+            return Err("返回内容过长".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
 
 pub use super::geo_policy::*;
 pub fn parse_geo_payload(bytes: &[u8]) -> Result<ProbeResult> {
-    if bytes.len() > 32 * 1024 {
+    if bytes.len() > GEO_LIMIT {
         return Err("返回内容过长".into());
     }
     let v: Value = serde_json::from_slice(bytes)?;
@@ -106,7 +126,7 @@ pub fn parse_geo_payload(bytes: &[u8]) -> Result<ProbeResult> {
 }
 
 pub fn parse_ipapi_payload(bytes: &[u8]) -> Result<ProbeResult> {
-    if bytes.len() > 32 * 1024 {
+    if bytes.len() > GEO_LIMIT {
         return Err("返回内容过长".into());
     }
     let v: Value = serde_json::from_slice(bytes)?;
@@ -174,7 +194,7 @@ pub fn parse_ipapi_payload(bytes: &[u8]) -> Result<ProbeResult> {
 }
 
 pub fn parse_ip_payload(bytes: &[u8]) -> Result<String> {
-    if bytes.len() > 2048 {
+    if bytes.len() > IP_LIMIT {
         return Err("返回内容过长".into());
     }
     let v: Value = serde_json::from_slice(bytes)?;
@@ -205,6 +225,7 @@ pub async fn probe_proxy(proxy_str: &str, timeout_secs: u64) -> ProbeResult {
     };
 
     let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(timeout_secs.min(6)))
         .user_agent("LumaBrowse/3.1");
@@ -238,8 +259,7 @@ pub async fn probe_proxy(proxy_str: &str, timeout_secs: u64) -> ProbeResult {
     };
 
     let geo_res = async {
-        let resp = client.get(GEO_URL).send().await?.error_for_status()?;
-        let bytes = resp.bytes().await?;
+        let bytes = probe_bytes(&client, GEO_URL, GEO_LIMIT).await?;
         parse_geo_payload(&bytes)
     }
     .await;
@@ -248,12 +268,7 @@ pub async fn probe_proxy(proxy_str: &str, timeout_secs: u64) -> ProbeResult {
         Ok(r) => r,
         Err(geo_err) => {
             let ipapi_res = async {
-                let resp = client
-                    .get(GEO_FALLBACK_URL)
-                    .send()
-                    .await?
-                    .error_for_status()?;
-                let bytes = resp.bytes().await?;
+                let bytes = probe_bytes(&client, GEO_FALLBACK_URL, GEO_LIMIT).await?;
                 parse_ipapi_payload(&bytes)
             }
             .await;
@@ -261,8 +276,7 @@ pub async fn probe_proxy(proxy_str: &str, timeout_secs: u64) -> ProbeResult {
                 Ok(r) => r,
                 Err(_) => {
                     let ip_res = async {
-                        let resp = client.get(IP_URL).send().await?.error_for_status()?;
-                        let bytes = resp.bytes().await?;
+                        let bytes = probe_bytes(&client, IP_URL, IP_LIMIT).await?;
                         parse_ip_payload(&bytes)
                     }
                     .await;
@@ -320,6 +334,47 @@ fn sanitize_probe_error(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn probe_caps_streams_even_without_a_length_header() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        for (reply, ok) in [
+            ("200 OK\r\nContent-Length: 4\r\n\r\nabcd", true),
+            ("200 OK\r\nContent-Length: 50000\r\n\r\n", false),
+            (
+                "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n3\r\ncde\r\n0\r\n\r\n",
+                false,
+            ),
+            ("200 OK\r\n\r\nabcde", false),
+            ("302 Found\r\nLocation: /elsewhere\r\n\r\n", false),
+        ] {
+            let listener =
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+            let endpoint = format!("http://{}/", listener.local_addr()?);
+            let local = tokio::spawn(async move {
+                let (mut peer, _) = listener.accept().await?;
+                let _ = peer.read(&mut [0; 2048]).await?;
+                peer.write_all(format!("HTTP/1.1 {reply}").as_bytes()).await
+            });
+            let answer = probe_bytes(&client, &endpoint, 4).await;
+            local.await??;
+            if ok {
+                assert_eq!(answer?, b"abcd");
+            } else {
+                let reason = answer.unwrap_err().to_string();
+                assert!(
+                    matches!(reason.as_str(), "返回内容过长" | "探测服务未返回正常响应"),
+                    "{reason}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_ipwho_and_country_languages() {

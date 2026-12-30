@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRequests } from '../runtime/useRequests';
+import { gridIdentity, selectedSessions, selectedProfiles } from './automation-hub/sessions';
 import { Activity, Moon, ShieldCheck } from 'lucide-react';
 import {
   flagshipApi,
@@ -24,31 +26,46 @@ export const AutomationHubPage: React.FC = () => {
 
   const [tab, setTab] = useState<HubTab>('grid-wall');
 
-  const [tiles, setTiles] = useState<GridWallTile[]>([]);
+  const key = useMemo(() => gridIdentity(running), [running]);
+  const gridReads = useRequests(key, tab);
+  const auditReads = useRequests();
+  const macroReads = useRequests();
+  const [capture, setCapture] = useState<{ key: string; tiles: GridWallTile[] }>();
+  const tiles = capture?.key === key ? capture.tiles : [];
   const [gridBusy, setGridBusy] = useState(false);
-  const refreshingRef = useRef(false);
+  const refreshingRef = useRef<(() => boolean) | null>(null);
   const [autoRefreshGrid, setAutoRefreshGrid] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [selection, select] = useState<ReturnType<typeof selectedSessions> | null>(null);
   const [macros, setMacros] = useState<RpaMacro[]>([]);
   const [fleetAudit, setFleetAudit] = useState<FleetAuditSummary | null>(null);
   const [fleetBusy, setFleetBusy] = useState(false);
   const [hibAllBusy, setHibAllBusy] = useState(false);
 
-  const controllableRunning = running.filter((r) => Boolean(r.cdpPort || r.webdriverPort));
+  const controllableRunning = useMemo(
+    () => running.filter((r) => r.cdpPort || r.webdriverPort),
+    [running]
+  );
+  const selectedIds = selectedProfiles(controllableRunning, selection);
+  const setSelectedIds: React.Dispatch<React.SetStateAction<number[]>> = (next) => {
+    select((old) => selectedSessions(controllableRunning, typeof next === 'function'
+      ? next(selectedProfiles(controllableRunning, old)) : next));
+  };
 
   const loadFleetAudit = useCallback(async () => {
     try {
+      const current = auditReads.begin();
       const rep = await flagshipApi.auditFleet();
-      setFleetAudit(rep);
+      if (current()) setFleetAudit(rep);
     } catch {
       // ignore
     }
-  }, []);
+  }, [auditReads]);
 
   const handleFleetFixAll = useCallback(async () => {
     setFleetBusy(true);
     try {
       const rep = await flagshipApi.fixAllProfiles();
+      auditReads.invalidate();
       setFleetAudit(rep.summary);
       if (rep.fixedProfiles > 0) {
         toast.success(
@@ -63,7 +80,7 @@ export const AutomationHubPage: React.FC = () => {
     } finally {
       setFleetBusy(false);
     }
-  }, [refreshState]);
+  }, [auditReads, refreshState]);
 
   const handleHibernateAll = useCallback(async () => {
     setHibAllBusy(true);
@@ -71,41 +88,45 @@ export const AutomationHubPage: React.FC = () => {
       const items = await flagshipApi.hibernateAll('hub-all');
       toast.success(`已一键休眠 ${items.length} 个运行中窗口并释放内存`);
       void refreshState();
-      setTiles([]);
+      gridReads.invalidate();
+      setGridBusy(false);
+      setCapture(undefined);
     } catch (e) {
       toast.error(String(e));
     } finally {
       setHibAllBusy(false);
     }
-  }, [refreshState]);
+  }, [gridReads, refreshState]);
 
   const refreshGrid = useCallback(async () => {
-    if (running.length === 0) {
-      setTiles([]);
-      return;
-    }
-    if (refreshingRef.current || document.hidden || !document.hasFocus()) return;
-    refreshingRef.current = true;
+    if (!gridReads.active() || tab !== 'grid-wall' || !key) return;
+    if (refreshingRef.current?.() || document.hidden || !document.hasFocus()) return;
+    const current = gridReads.begin();
+    refreshingRef.current = current;
     setGridBusy(true);
     try {
       const list = await flagshipApi.captureGridWall();
-      setTiles(list || []);
+      const sessions = useAppStore.getState().bootstrap?.running ?? [];
+      if (!current() || key !== gridIdentity(sessions)) return;
+      const active = new Map(sessions.map((s) => [s.profileId, s.pid]));
+      setCapture({ key, tiles: (list ?? []).filter((tile) => active.get(tile.profileId) === tile.pid) });
     } catch (e) {
-      toast.error(String(e));
+      if (current()) toast.error(String(e));
     } finally {
-      refreshingRef.current = false;
-      setGridBusy(false);
+      if (refreshingRef.current === current) refreshingRef.current = null;
+      if (current()) setGridBusy(false);
     }
-  }, [running.length]);
+  }, [gridReads, key, tab]);
 
   const loadMacros = useCallback(async () => {
     try {
+      const current = macroReads.begin();
       const list = await flagshipApi.listMacros();
-      setMacros(list || []);
+      if (current()) setMacros(list || []);
     } catch {
       // ignore
     }
-  }, []);
+  }, [macroReads]);
 
   useEffect(() => {
     void loadMacros();
@@ -113,9 +134,13 @@ export const AutomationHubPage: React.FC = () => {
   }, [loadMacros, loadFleetAudit]);
 
   useEffect(() => {
-    if (tab === 'grid-wall') {
-      void refreshGrid();
-    }
+    setCapture(undefined);
+    setGridBusy(false);
+    if (tab !== 'grid-wall') return;
+    void refreshGrid();
+    const resume = () => void refreshGrid();
+    window.addEventListener('focus', resume);
+    return () => window.removeEventListener('focus', resume);
   }, [tab, refreshGrid]);
 
   useEffect(() => {
@@ -124,12 +149,11 @@ export const AutomationHubPage: React.FC = () => {
   }, [autoRefreshGrid, tab, refreshGrid]);
 
   useEffect(() => {
-    const validIds = new Set(controllableRunning.map((r) => r.profileId));
-    setSelectedIds((prev) => {
-      const kept = prev.filter((id) => validIds.has(id));
-      return kept.length > 0 ? kept : controllableRunning.map((r) => r.profileId);
-    });
-  }, [running.length]);
+    // Initialize once. In particular, an explicit empty selection stays empty.
+    if (selection === null && controllableRunning.length) {
+      select(selectedSessions(controllableRunning, controllableRunning.map((s) => s.profileId)));
+    }
+  }, [controllableRunning, selection]);
 
   return (
     <div

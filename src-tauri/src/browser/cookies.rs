@@ -6,6 +6,8 @@ use url::{Host, Url};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 2000;
+const MAX_PENDING: usize = 16 * 1024 * 1024;
+const MAX_PENDING_PLAIN: usize = 11 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +53,11 @@ pub struct ProfileCookiesView {
 fn domain(raw: &str) -> Result<String> {
     let err = "Cookie 域名无效";
     let host = raw.strip_prefix('.').unwrap_or(raw);
-    if host.is_empty() || host.contains('%') || host.chars().any(char::is_control) {
+    if host.is_empty()
+        || host.len() > 1024
+        || host.contains('%')
+        || host.chars().any(char::is_control)
+    {
         return Err(err.into());
     }
     let parsed = Host::parse(host).map_err(|_| err)?;
@@ -100,6 +106,9 @@ fn header_host(input: &str) -> Result<String> {
 
 impl CookieItem {
     pub fn normalize(&mut self) -> Result<()> {
+        if self.name.len().saturating_add(self.value.len()) > 16 * 1024 || self.path.len() > 4096 {
+            return Err("Cookie 名称、值或路径过长".into());
+        }
         if self.name.is_empty()
             || !self
                 .name
@@ -123,6 +132,14 @@ impl CookieItem {
             return Err("Cookie 值或路径无效".into());
         }
         self.domain = domain(&self.domain)?;
+        // Keep the standard session sentinels, reject invalid numeric values
+        // rather than silently making a corrupt cookie a session credential.
+        if self
+            .expires
+            .is_some_and(|v| v != -1. && !(0.0..253_402_300_800.0).contains(&v))
+        {
+            return Err("Cookie 到期时间无效".into());
+        }
         self.expires = self.expires.filter(|v| *v > 0.);
         self.same_site = match self.same_site.to_ascii_lowercase().as_str() {
             "none" | "no_restriction" => "none",
@@ -162,6 +179,9 @@ fn netscape(raw: &str) -> Result<Vec<CookieItem>> {
         if line.trim().is_empty() || (!http_only && line.trim_start().starts_with('#')) {
             continue;
         }
+        if items.len() == MAX_ITEMS {
+            return Err("每批最多 2000 条 Cookie".into());
+        }
         let fields: Vec<_> = line
             .strip_prefix(prefix)
             .unwrap_or(line)
@@ -189,7 +209,19 @@ fn netscape(raw: &str) -> Result<Vec<CookieItem>> {
 }
 
 fn header(raw: &str, default_domain: &str) -> Result<Vec<CookieItem>> {
+    if default_domain.len() > 16 * 1024 {
+        return Err("Cookie 默认域名或网址过长".into());
+    }
     let host = domain(&header_host(default_domain)?)?;
+    if raw
+        .trim_matches(' ')
+        .split_terminator(';')
+        .take(MAX_ITEMS + 1)
+        .count()
+        > MAX_ITEMS
+    {
+        return Err("每批最多 2000 条 Cookie".into());
+    }
     raw.trim_matches(' ')
         .split_terminator(';')
         .map(|pair| {
@@ -211,6 +243,19 @@ fn header(raw: &str, default_domain: &str) -> Result<Vec<CookieItem>> {
         .collect()
 }
 
+fn bounded_items<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<CookieItem>, D::Error> {
+    crate::core::limits::bounded_vec(d, MAX_ITEMS)
+}
+
+fn decode_items(raw: &str) -> serde_json::Result<Vec<CookieItem>> {
+    let mut decoder = serde_json::Deserializer::from_str(raw);
+    let items = bounded_items(&mut decoder)?;
+    decoder.end()?;
+    Ok(items)
+}
+
 pub fn parse(raw: &str, default_domain: &str) -> Result<(String, Vec<CookieItem>)> {
     if raw.len() > MAX_BYTES {
         return Err("Cookie 文本不能超过 2 MB".into());
@@ -219,7 +264,7 @@ pub fn parse(raw: &str, default_domain: &str) -> Result<(String, Vec<CookieItem>
     let (format, mut items) = if raw.trim_start().starts_with('[') {
         (
             "json",
-            serde_json::from_str(raw).map_err(|_| "Cookie JSON 数组格式无效")?,
+            decode_items(raw).map_err(|_| "Cookie JSON 数组格式无效")?,
         )
     } else if raw.contains('\t') || raw.trim_start().starts_with("# Netscape") {
         ("netscape", netscape(raw)?)
@@ -293,10 +338,14 @@ pub fn view_from_items(profile_id: u32, live: bool, items: &[CookieItem]) -> Pro
     }
 }
 
-fn pending_path(data_dir: &Path, profile_id: u32) -> std::path::PathBuf {
-    data_dir
-        .join("pending_cookies")
-        .join(format!("{profile_id}.dpapi"))
+fn pending_path(data_dir: &Path, profile_id: u32) -> Result<std::path::PathBuf> {
+    if profile_id == 0 {
+        return Err("窗口编号无效".into());
+    }
+    crate::core::paths::managed(
+        data_dir,
+        Path::new(&format!("pending_cookies/{profile_id}.dpapi")),
+    )
 }
 
 use crate::core::{
@@ -323,6 +372,7 @@ enum Delivery {
 struct Batch {
     revision: u64,
     state: Delivery,
+    #[serde(deserialize_with = "bounded_items")]
     items: Vec<CookieItem>,
 }
 #[derive(Default, Serialize, Debug)]
@@ -338,15 +388,20 @@ impl Received {
     }
 }
 fn load(path: &Path) -> Result<Batch> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Batch::default()),
-        Err(e) => return Err(e.into()),
+    let Some(bytes) = crate::core::paths::read_optional(path, MAX_PENDING)? else {
+        return Ok(Batch::default());
     };
+    let raw = zeroize::Zeroizing::new(String::from_utf8(bytes)?);
+    if !vault::is_protected(&raw) {
+        return Err("Cookie 暂存文件格式无效".into());
+    }
     let plain = zeroize::Zeroizing::new(vault::unprotect_string(&raw)?);
+    if plain.len() > MAX_PENDING_PLAIN {
+        return Err("Cookie 暂存内容过大".into());
+    }
     let mut batch: Batch = if plain.trim_start().starts_with('[') {
         Batch {
-            items: serde_json::from_str(&plain)?,
+            items: decode_items(&plain)?,
             ..Default::default()
         }
     } else {
@@ -355,15 +410,25 @@ fn load(path: &Path) -> Result<Batch> {
     if batch.state == Delivery::Acknowledged {
         batch.items.clear();
     }
+    for item in &mut batch.items {
+        item.normalize()?;
+    }
     Ok(batch)
 }
 fn encode(b: &Batch) -> Result<Vec<u8>> {
     let plain = zeroize::Zeroizing::new(serde_json::to_string(b)?);
-    Ok(vault::protect_string(&plain)?.into_bytes())
+    if plain.len() > MAX_PENDING_PLAIN {
+        return Err("Cookie 暂存内容过大".into());
+    }
+    let bytes = vault::protect_string(&plain)?.into_bytes();
+    if bytes.len() > MAX_PENDING {
+        return Err("Cookie 暂存文件过大".into());
+    }
+    Ok(bytes)
 }
 /// Caller holds the corresponding queue lock through commit.
 pub(crate) fn prepare(root: &Path, id: u32, items: &[CookieItem]) -> Result<(Vec<u8>, Received)> {
-    let mut b = load(&pending_path(root, id))?;
+    let mut b = load(&pending_path(root, id)?)?;
     let mut result = Received::default();
     for mut item in items.iter().cloned() {
         if item.normalize().is_err() {
@@ -395,13 +460,13 @@ pub fn stage_pending(root: &Path, id: u32, items: &[CookieItem]) -> Result<Recei
     let _locks = lock_queues(std::iter::once(id));
     let (bytes, result) = prepare(root, id, items)?;
     if result.count() > 0 {
-        atomic_write(&pending_path(root, id), &bytes)?;
+        atomic_write(&pending_path(root, id)?, &bytes)?;
     }
     Ok(result)
 }
 pub fn read_pending(root: &Path, id: u32) -> Result<Vec<CookieItem>> {
     let _locks = lock_queues(std::iter::once(id));
-    Ok(load(&pending_path(root, id))?.items)
+    Ok(load(&pending_path(root, id)?)?.items)
 }
 pub fn deliver(
     root: &Path,
@@ -409,7 +474,7 @@ pub fn deliver(
     apply: impl FnOnce(&[CookieItem]) -> Result<usize>,
 ) -> Result<()> {
     let _locks = lock_queues(std::iter::once(id));
-    let path = pending_path(root, id);
+    let path = pending_path(root, id)?;
     let mut b = load(&path)?;
     if b.state == Delivery::Acknowledged {
         fs::remove_file(path)?;
@@ -436,14 +501,70 @@ pub fn deliver(
     fs::remove_file(path)?;
     Ok(())
 }
-pub fn clear_pending(data_dir: &Path, profile_id: u32) {
+pub fn clear_pending(data_dir: &Path, profile_id: u32) -> Result<()> {
     let _locks = lock_queues(std::iter::once(profile_id));
-    let _ = fs::remove_file(pending_path(data_dir, profile_id));
+    match fs::remove_file(pending_path(data_dir, profile_id)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_cookies_reject_corruption_and_preserve_legacy_arrays() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = pending_path(&root, 2)?;
+        let (_, items) = parse("session=test", "fixture.invalid")?;
+        let legacy = to_json(&items);
+        atomic_write(&path, vault::protect_string(&legacy)?.as_bytes())?;
+        assert_eq!(read_pending(&root, 2)?, items);
+        atomic_write(&path, legacy.as_bytes())?;
+        assert!(read_pending(&root, 2).is_err());
+        assert!(stage_pending(&root, 2, &items).is_err());
+        assert_eq!(fs::read_to_string(&path)?, legacy);
+        fs::File::create(&path)?.set_len(MAX_PENDING as u64 + 1)?;
+        assert!(read_pending(&root, 2).is_err());
+        clear_pending(&root, 2)?;
+        clear_pending(&root, 2)?;
+        assert!(pending_path(&root, 0).is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cookie_import_bounds_each_format_and_checks_expiry() -> Result<()> {
+        let host = "fixture.invalid";
+        let (_, items) = parse("k=v", host)?;
+        let mut item = items[0].clone();
+        for expiry in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -2.,
+            253_402_300_800.,
+        ] {
+            item.expires = Some(expiry);
+            assert!(item.normalize().is_err());
+        }
+        for expiry in [-1., 0., 1_735_689_600.75] {
+            item.expires = Some(expiry);
+            item.normalize()?;
+            assert_eq!(item.expires, (expiry > 0.).then_some(expiry));
+        }
+        for count in [MAX_ITEMS, MAX_ITEMS + 1] {
+            let many = vec![item.clone(); count];
+            for raw in [to_json(&many), to_netscape(&many), "k=v;".repeat(count)] {
+                assert_eq!(parse(&raw, host).is_ok(), count == MAX_ITEMS);
+            }
+        }
+        assert!(parse(&format!("{}[]", to_json(&items)), host).is_err());
+        assert!(parse(&"k=v;".repeat(512 * 1024), host).is_err());
+        Ok(())
+    }
 
     #[test]
     fn queue_serializes_imports_and_retries_after_crash() -> Result<()> {
@@ -463,7 +584,7 @@ mod tests {
         changed.name = "k0_1".into();
         let r = stage_pending(&root, 1, &[changed, base[0].clone()])?;
         assert_eq!((r.replaced, r.skipped, r.count()), (1, 1, 1));
-        let path = pending_path(&root, 1);
+        let path = pending_path(&root, 1)?;
         let mut b = load(&path)?;
         b.state = Delivery::Applying;
         atomic_write(&path, &encode(&b)?)?;
@@ -497,7 +618,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("luma-v2-ck-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         stage_pending(&dir, 9, &json_items).unwrap();
-        let disk = fs::read_to_string(pending_path(&dir, 9)).unwrap();
+        let disk = fs::read_to_string(pending_path(&dir, 9).unwrap()).unwrap();
         assert!(!disk.contains("secret1234"));
         assert!(disk.starts_with(vault::PREFIX));
         assert!(deliver(&dir, 9, |_| Err("CDP offline".into())).is_err());

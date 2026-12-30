@@ -31,10 +31,28 @@ impl Head {
                 break;
             }
             remaining -= field.len() + 2;
+            check(headers.len() < 512)?;
             field_parts(&field)?;
             headers.push(field);
         }
         Ok(Self { line, headers })
+    }
+
+    pub(super) fn request_host(&self) -> io::Result<Option<&str>> {
+        let mut host = None;
+        let mut proxy_auth = false;
+        for field in &self.headers {
+            let (name, value) = field_parts(field)?;
+            if name.eq_ignore_ascii_case("host") {
+                check(host.is_none() && !value.is_empty())?;
+                host = Some(std::str::from_utf8(value).map_err(|_| ErrorKind::InvalidData)?);
+            } else if name.eq_ignore_ascii_case("proxy-authorization") {
+                check(!proxy_auth)?;
+                proxy_auth = true;
+            }
+        }
+        check(host.is_some() || self.line.ends_with(" HTTP/1.0"))?;
+        Ok(host)
     }
 
     pub(super) fn body(&self, request: bool) -> io::Result<Body> {
@@ -61,6 +79,7 @@ impl Head {
             check(length.is_none())?;
             Ok(Body::Chunked)
         } else if let Some(n) = length {
+            check(n <= i64::MAX as u64)?;
             Ok(Body::Length(n))
         } else if request {
             Ok(Body::Length(0))
@@ -97,6 +116,7 @@ pub(super) fn field_parts(field: &[u8]) -> io::Result<(&str, &[u8])> {
     Ok((name, value.trim_ascii()))
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Body {
     Length(u64),
     Chunked,

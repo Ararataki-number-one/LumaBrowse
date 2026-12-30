@@ -33,6 +33,12 @@ fn frame(topic: &str, kind: &str, payload: Value) -> Value {
     json!({"eventId":uuid::Uuid::new_v4().to_string(),"topic":topic,"kind":kind,"tsMs":now_ms(),"payload":payload})
 }
 impl EventBus {
+    pub(super) fn forget_peer(&self, id: &EndpointId) {
+        self.recent
+            .lock()
+            .or_recover()
+            .retain(|event| event.peer.as_ref() != Some(id));
+    }
     pub fn publish(&self, peer: Option<EndpointId>, topic: &str, kind: &str, payload: Value) {
         let e = Event {
             peer,
@@ -50,7 +56,7 @@ impl EventBus {
     pub async fn serve(&self, c: Connection, trusted: impl Fn() -> bool) -> SyncResult<()> {
         let id = c.remote_id();
         let (mut send, mut recv) = timeout(Duration::from_secs(10), c.accept_bi()).await??;
-        let hello: Value = timeout(Duration::from_secs(10), read_json_frame(&mut recv)).await??;
+        let hello: Value = read_request(&mut recv, 64 * 1024, Duration::from_secs(10)).await?;
         if !trusted() {
             c.close(CLOSE_CODE_UNTRUSTED.into(), b"untrusted peer");
             return Ok(());

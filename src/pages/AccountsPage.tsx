@@ -1,3 +1,4 @@
+import { guardAction } from '../runtime/actions';
 import React, { useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { PlatformAccountView } from '../api/types';
@@ -67,13 +68,13 @@ export const AccountsPage: React.FC = () => {
             <Button
               variant="danger"
               data-testid="account-delete-confirm-btn"
-              onClick={async () => {
+              onClick={guardAction(async () => {
                 if (!deleteTarget) return;
                 const id = deleteTarget.id;
                 setDeleteTarget(null);
                 await optimisticDeleteAccount(id);
                 toast.success('已删除平台账号');
-              }}
+              })}
             >
               确认删除
             </Button>

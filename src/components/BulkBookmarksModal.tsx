@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import React, { useMemo, useState } from 'react';
 import { Bookmark } from 'lucide-react';
 import { api } from '../api/client';
@@ -24,6 +25,7 @@ export const BulkBookmarksModal: React.FC<BulkBookmarksModalProps> = ({
   onSuccess,
 }) => {
   const [rawText, setRawText] = useState('');
+  const writes = useRequests();
   const [busy, setBusy] = useState(false);
 
   const parsedItems = useMemo(() => {
@@ -61,13 +63,15 @@ export const BulkBookmarksModal: React.FC<BulkBookmarksModalProps> = ({
       toast.warning('请输入至少一条以 http:// 或 https:// 开头的有效书签');
       return;
     }
+    if (busy) return;
+    const current = writes.begin();
     setBusy(true);
     try {
       const updated = await api.batchApplyBookmarks(profileIds, parsedItems);
       await onSuccess();
       toast.success(`已向 ${updated} 个窗口无损下发 ${parsedItems.length} 条书签`);
       setRawText('');
-      onClose();
+      if (current()) onClose();
     } catch (e) {
       toast.error(String(e));
     } finally {

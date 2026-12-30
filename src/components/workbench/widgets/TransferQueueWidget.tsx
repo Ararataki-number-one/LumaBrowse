@@ -1,3 +1,4 @@
+import { reportError } from '../../../runtime/actions';
 import React from 'react';
 import { Cloud, Film, FolderOpen, RefreshCw, Smartphone, X } from 'lucide-react';
 import { cn } from '../../../lib/cn';
@@ -73,7 +74,7 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
                       <button
                         type="button"
                         aria-label="取消下载"
-                        onClick={() => void cancelTransfer(rec.id)}
+                        onClick={() => void cancelTransfer(rec.id).catch(reportError)}
                         className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
                       >
                         <X className="h-3 w-3" />
@@ -83,7 +84,7 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
                       <button
                         type="button"
                         aria-label="打开所在文件夹"
-                        onClick={() => void openTransferLocation(rec.id)}
+                        onClick={() => void openTransferLocation(rec.id).catch(reportError)}
                         className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
                       >
                         <FolderOpen className="h-3 w-3" />
@@ -93,7 +94,7 @@ export const TransferQueueWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wi
                       <button
                         type="button"
                         aria-label="重试下载"
-                        onClick={() => void retryTransfer(rec.id)}
+                        onClick={() => void retryTransfer(rec.id).catch(reportError)}
                         className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
                       >
                         <RefreshCw className="h-3 w-3" />

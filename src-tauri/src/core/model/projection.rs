@@ -16,7 +16,7 @@ impl Library {
         let profiles: Vec<ProfileConfig> = self
             .profiles
             .iter()
-            .filter(|p| !p.archived)
+            .filter(|p| !p.archived && p.trashed == 0)
             .take(MAX_BATCH)
             .map(|p| {
                 let mut c = p.config.clone();
@@ -30,7 +30,11 @@ impl Library {
             format: SETTINGS_FORMAT.into(),
             profiles,
         };
-        Ok(serde_json::to_string_pretty(&bundle)?)
+        let raw = serde_json::to_string_pretty(&bundle)?;
+        if bundle.profiles.is_empty() || raw.len() > 2 * 1024 * 1024 {
+            return Err("没有可导出的窗口，或配置超过 2 MiB 导入上限".into());
+        }
+        Ok(raw)
     }
 
     /// Allowlisted public metadata snapshot for `lumactl.exe` (never contains secrets, notes, URLs, or cookies).

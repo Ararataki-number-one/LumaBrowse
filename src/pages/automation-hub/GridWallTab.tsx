@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { Eye, Monitor, Moon, RefreshCw, Square } from 'lucide-react';
 import { api } from '../../api/client';
 import { flagshipApi, type GridWallTile } from '../../api/flagshipClient';
@@ -131,10 +132,10 @@ export function GridWallTab({
                         size="icon-xs"
                         variant="outline"
                         aria-label="切为可见"
-                        onClick={async () => {
+                        onClick={guardAction(async () => {
                           await api.switchProfileMode(tile.profileId, 'visible');
                           void refreshGrid();
-                        }}
+                        })}
                       >
                         <Monitor className="h-3 w-3" />
                       </Button>
@@ -143,12 +144,12 @@ export function GridWallTab({
                       size="icon-xs"
                       variant="outline"
                       aria-label="休眠释放内存"
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         await flagshipApi.hibernateProfile(tile.profileId, 'grid-wall');
                         await refreshState();
                         void refreshGrid();
                         toast.success(`已休眠「${tile.profileName}」并释放内存`);
-                      }}
+                      })}
                     >
                       <Moon className="h-3 w-3" />
                     </Button>
@@ -157,10 +158,10 @@ export function GridWallTab({
                       variant="ghost"
                       aria-label="关闭窗口"
                       className="text-danger"
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         await api.closeProfile(tile.profileId);
                         void refreshGrid();
-                      }}
+                      })}
                     >
                       <Square className="h-3 w-3" />
                     </Button>

@@ -3,6 +3,7 @@ pub(crate) mod transaction;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) mod context;
 pub(crate) mod integrity;
+pub(crate) mod kernel_jobs;
 pub mod limits;
 pub mod model;
 pub(crate) mod paths;

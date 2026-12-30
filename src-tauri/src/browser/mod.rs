@@ -10,7 +10,10 @@ pub mod engines;
 pub mod env_audit;
 pub mod fingerprint;
 pub mod fingerprint_script;
+#[cfg(test)]
+mod fuzz_imports;
 pub mod hibernation;
+mod loopback;
 pub mod memory;
 pub(crate) mod navigation_service;
 pub mod page_automation;

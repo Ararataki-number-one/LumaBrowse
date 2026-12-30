@@ -39,9 +39,11 @@ export const ToolOrPluginWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wid
   const url = plugin?.entryUrl || widget.toolUrl || '';
   const desc = plugin?.description || widget.toolDesc || '模块化效率卡片，支持隔离窗口直开';
   const targetProfileId = plugin?.defaultProfileId ?? widget.profileId ?? 0;
-  const boundProfile = profiles.find((p) => p.id === targetProfileId);
+  const boundProfile = profiles.find((p) => p.id === targetProfileId && !p.archived && !p.trashed);
+  const unavailable = Boolean((widget.pluginId && !plugin?.enabled) || (targetProfileId && !boundProfile));
 
   const handleOpen = async () => {
+    if (unavailable) return;
     if (!url) {
       toast.info('该本地插件未声明外部网页入口');
       return;
@@ -82,12 +84,12 @@ export const ToolOrPluginWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ wid
         size="xs"
         variant="soft"
         loading={opening}
-        disabled={!url}
+        disabled={!url || unavailable}
         onClick={() => void handleOpen()}
         className="w-full justify-center"
       >
         <ExternalLink className="h-3 w-3" />
-        <span>{url ? '在隔离窗打开' : '本地清单模块'}</span>
+        <span>{unavailable ? '插件或绑定窗口不可用' : url ? '在隔离窗打开' : '本地清单模块'}</span>
       </Button>
     </div>
   );

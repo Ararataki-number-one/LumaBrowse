@@ -34,9 +34,10 @@ export function KernelMaintenance({
     if (!prefs) return;
     setSavingSchedule(true);
     try {
-      await api.savePrefs({ ...prefs, ...patch });
-      await refreshState();
-      toast.success('已保存内核定时更新策略');
+      await useAppStore.getState().savePreferences(patch);
+      const saved = useAppStore.getState().bootstrap?.prefs;
+      if (saved && Object.entries(patch).every(([key, value]) => Reflect.get(saved, key) === value))
+        toast.success('已保存内核定时更新策略');
     } catch (e) {
       toast.error(`保存定时策略失败：${String(e)}`);
     } finally {

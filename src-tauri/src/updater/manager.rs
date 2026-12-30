@@ -1,6 +1,5 @@
-use super::download::download_and_verify_update;
+use super::download::download_for_staging;
 use super::helper::spawn_portable_swap_helper;
-use super::integrity::sha256_file;
 use super::manifest::fetch_update_manifest;
 use super::swap::is_dir_writable;
 use super::types::AppUpdateStatus;
@@ -49,11 +48,83 @@ impl Default for UpdaterInnerState {
     }
 }
 
+impl UpdaterInnerState {
+    pub(super) fn accept_manifest(&mut self, manifest: UpdateManifest, stage_exists: bool) {
+        let same = stage_exists
+            && self.staged_digest.is_some()
+            && self.staged_version.as_ref() == Some(&manifest.version)
+            && self.available_update.as_ref().is_some_and(|old| {
+                old.version == manifest.version
+                    && old.sha256 == manifest.sha256
+                    && old.download_url == manifest.download_url
+                    && old.size_bytes == manifest.size_bytes
+            });
+        if !same {
+            if self.staged_path.is_some() {
+                self.install_on_exit = false;
+            }
+            self.staged_path = None;
+            self.staged_digest = None;
+            self.staged_version = None;
+            self.progress = None;
+        }
+        self.download_state = if same { "ready" } else { "idle" }.into();
+        self.available_update = Some(manifest);
+        self.last_error = None;
+    }
+}
+
 /// Central thread-safe portable auto-updater manager held inside `AppState`.
 pub struct UpdaterManager {
     pub(super) inner: Mutex<UpdaterInnerState>,
     pub(super) active_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub(super) download_lock: tokio::sync::Semaphore,
+}
+
+// Held inside the operation semaphore's lifetime. Dropping an IPC future
+// must retire its cancellation token and leave a usable state for the next call.
+struct Pending<'a>(&'a UpdaterManager);
+
+#[cfg(test)]
+#[tokio::test]
+async fn dropping_pending_operation_retires_token_and_unlocks_state() {
+    let manager = UpdaterManager::new();
+    for stage in ["checking", "downloading", "verifying"] {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut work = Box::pin(async {
+            let _permit = manager.download_lock.try_acquire().unwrap();
+            let _pending = Pending(&manager);
+            manager.inner.lock().unwrap().download_state = stage.into();
+            *manager.active_cancel.lock().unwrap() = Some(token.clone());
+            std::future::pending::<()>().await;
+        });
+        tokio::select! {
+            biased;
+            _ = &mut work => panic!("fixture completed"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(work);
+        assert!(token.load(Ordering::Acquire));
+        assert!(manager.active_cancel.lock().unwrap().is_none());
+        assert_eq!(manager.inner.lock().unwrap().download_state, "idle");
+        assert!(manager.download_lock.try_acquire().is_ok());
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Some(token) = self.0.active_cancel.lock().or_recover().take() {
+            token.store(true, Ordering::Release);
+        }
+        let mut state = self.0.inner.lock().or_recover();
+        if matches!(
+            state.download_state.as_str(),
+            "checking" | "downloading" | "verifying"
+        ) {
+            state.download_state = "idle".into();
+            state.progress = None;
+        }
+    }
 }
 
 impl Default for UpdaterManager {
@@ -180,8 +251,12 @@ impl UpdaterManager {
             .acquire()
             .await
             .map_err(|_| "更新服务不可用")?;
+        let _pending = Pending(self);
         {
             let mut g = self.inner.lock().or_recover();
+            if g.download_state == "installing" {
+                return Err("更新正在安装".into());
+            }
             if g.download_state == "idle" || g.download_state == "error" {
                 g.download_state = "checking".to_owned();
             }
@@ -191,21 +266,12 @@ impl UpdaterManager {
         let res = fetch_update_manifest(manifest_override.as_deref()).await;
         match res {
             Ok(manifest) => {
-                let current = self.inner.lock().or_recover().clone();
-                let same_staged =
-                    current.staged_version.as_deref().is_some_and(|v| {
-                        compare_semver(v, &manifest.version) == CmpOrdering::Equal
-                    }) && current.staged_path.as_ref().is_some_and(|p| p.is_dir());
-                let mut g = self.inner.lock().or_recover();
-                g.available_update = Some(manifest.clone());
-                if g.download_state == "checking" || g.download_state == "error" {
-                    g.download_state = if same_staged {
-                        "ready".to_owned()
-                    } else {
-                        "idle".to_owned()
-                    };
-                }
-                g.last_error = None;
+                let path = self.inner.lock().or_recover().staged_path.clone();
+                let exists = path.is_some_and(|p| p.is_dir());
+                self.inner
+                    .lock()
+                    .or_recover()
+                    .accept_manifest(manifest.clone(), exists);
                 Ok(manifest)
             }
             Err(e) => {
@@ -239,9 +305,9 @@ impl UpdaterManager {
     ) -> Result<PathBuf> {
         let _dl_guard = self
             .download_lock
-            .acquire()
-            .await
-            .map_err(|_| "更新服务不可用")?;
+            .try_acquire()
+            .map_err(|_| "更新任务正在进行")?;
+        let _pending = Pending(self);
         if self.inner.lock().or_recover().download_state == "installing" {
             return Err("更新正在安装".into());
         }
@@ -274,7 +340,7 @@ impl UpdaterManager {
 
         let allow_test_loopback = test_manifest_url_override().is_some();
         let emitter_cb = emitter.clone();
-        let res = download_and_verify_update(
+        let res = download_for_staging(
             data_dir,
             &manifest,
             allow_test_loopback,
@@ -296,14 +362,17 @@ impl UpdaterManager {
         .await;
 
         *self.active_cancel.lock().or_recover() = None;
-
+        let res = res.and_then(|verified| {
+            if cancel.load(Ordering::Acquire) {
+                return Err("CANCELLED".into());
+            }
+            verified.publish()
+        });
         match res {
-            Ok(staged_root) => {
-                let path = staged_root.join("SHA256SUMS.txt");
-                let digest = tokio::task::spawn_blocking(move || sha256_file(&path)).await??;
+            Ok((staged_root, digest, bytes)) => {
                 let done_prog = UpdateDownloadProgress {
-                    downloaded_bytes: manifest.size_bytes,
-                    total_bytes: (manifest.size_bytes > 0).then_some(manifest.size_bytes),
+                    downloaded_bytes: bytes,
+                    total_bytes: Some(bytes),
                     speed_bytes_per_sec: 0,
                     percent: 100,
                     stage: "ready".to_owned(),

@@ -1,3 +1,4 @@
+import { reportError } from '../runtime/actions';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -51,6 +52,15 @@ export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId:
   }, [until, hidden]);
 
   const lastMoveAt = useRef(0);
+  const sourcePid = useRef(session?.pid);
+  useEffect(() => {
+    if (switchingMode) {
+      sourcePid.current = undefined;
+      return;
+    }
+    if (sourcePid.current && sourcePid.current !== session?.pid) closeViewer();
+    else if (session) sourcePid.current = session.pid;
+  }, [session?.pid, switchingMode, closeViewer]);
 
   useEffect(() => {
     if (!observerProfileId) return;
@@ -315,7 +325,7 @@ export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId:
                 variant="outline"
                 aria-label="后退"
                 onClick={() =>
-                  void api.sendScreencastInput(observerProfileId, { type: 'history', delta: -1 })
+                  void api.sendScreencastInput(observerProfileId, { type: 'history', delta: -1 }).catch(reportError)
                 }
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -327,7 +337,7 @@ export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId:
                 variant="outline"
                 aria-label="前进"
                 onClick={() =>
-                  void api.sendScreencastInput(observerProfileId, { type: 'history', delta: 1 })
+                  void api.sendScreencastInput(observerProfileId, { type: 'history', delta: 1 }).catch(reportError)
                 }
               >
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -339,7 +349,7 @@ export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId:
                 variant="outline"
                 aria-label="刷新网页"
                 onClick={() =>
-                  void api.sendScreencastInput(observerProfileId, { type: 'reload' })
+                  void api.sendScreencastInput(observerProfileId, { type: 'reload' }).catch(reportError)
                 }
               >
                 <RefreshCw className="h-3.5 w-3.5" />

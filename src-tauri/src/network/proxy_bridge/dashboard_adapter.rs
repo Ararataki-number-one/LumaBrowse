@@ -1,5 +1,5 @@
+use super::http_head::Body;
 use super::http_head::Head;
-use super::http_head::field_parts;
 use super::state::State;
 use super::system_proxy::is_loopback_host;
 use crate::browser::dashboard;
@@ -9,21 +9,11 @@ use std::io::Write;
 use std::net::TcpStream;
 use url::Url;
 
-pub(super) fn header_host(head: &Head) -> Option<String> {
-    for field in &head.headers {
-        if let Ok((name, value)) = field_parts(field)
-            && name.eq_ignore_ascii_case("host")
-        {
-            return std::str::from_utf8(value).ok().map(str::to_owned);
-        }
-    }
-    None
-}
-
 pub(super) fn host_header_is_own_bridge(host_val: &str, own_port: u16) -> bool {
-    let trimmed = host_val.trim();
-    if let Some((h, p)) = trimmed.rsplit_once(':') {
-        p.parse::<u16>().ok() == Some(own_port) && is_loopback_host(h)
+    if let Some((h, p)) = host_val.rsplit_once(':') {
+        p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().ok() == Some(own_port)
+            && (h.eq_ignore_ascii_case("localhost") || matches!(h, "127.0.0.1" | "[::1]"))
     } else {
         false
     }
@@ -36,7 +26,7 @@ pub(super) fn match_local_dashboard_request(
     head: &Head,
     own_port: u16,
 ) -> Option<(String, String)> {
-    let mut words = head.line.split_ascii_whitespace();
+    let mut words = head.line.split(' ');
     let method = words.next()?;
     let target = words.next()?;
     let version = words.next()?;
@@ -48,18 +38,18 @@ pub(super) fn match_local_dashboard_request(
     }
     let path_and_query = if target.starts_with('/') {
         // Origin-form request directly against 127.0.0.1:<own_port>
-        if let Some(h) = header_host(head)
-            && !host_header_is_own_bridge(&h, own_port)
-        {
-            return None;
-        }
         target.to_owned()
     } else if target.to_ascii_lowercase().starts_with("http://") {
         // Absolute-form proxy request targeting 127.0.0.1:<own_port>/dashboard...
         let url = Url::parse(target).ok()?;
         let host = url.host_str()?;
         let port = url.port().unwrap_or(80);
-        if port != own_port || !is_loopback_host(host) {
+        if port != own_port
+            || !is_loopback_host(host)
+            || url.password().is_some()
+            || !url.username().is_empty()
+            || url.fragment().is_some()
+        {
             return None;
         }
         url[url::Position::BeforePath..].to_owned()
@@ -74,7 +64,9 @@ pub(super) fn match_local_dashboard_request(
     if matches!(
         path_only,
         "/dashboard.html" | "/dashboard/api/info" | "/dashboard/api/probe"
-    ) {
+    ) && host_header_is_own_bridge(head.request_host().ok()??, own_port)
+        && matches!(head.body(true), Ok(Body::Length(0)))
+    {
         Some((method.to_owned(), path_and_query))
     } else {
         None
@@ -82,14 +74,12 @@ pub(super) fn match_local_dashboard_request(
 }
 
 pub(super) fn extract_query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == key
-        {
-            return Some(v);
-        }
-    }
-    None
+    let mut matches = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter_map(|(k, v)| (k == key).then_some(v));
+    let value = matches.next()?;
+    matches.next().is_none().then_some(value)
 }
 
 pub(super) fn write_local_http_response(

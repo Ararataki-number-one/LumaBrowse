@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { ArrowUpCircle, Cpu, LayoutGrid, Moon, Palette, Plus, ShieldCheck, Sun, Zap } from 'lucide-react';
 import { api } from '../../api/client';
 import { flagshipApi } from '../../api/flagshipClient';
@@ -34,10 +35,10 @@ export function appendQuickActions(
     subtitle: '同步切换工作台与 Windows 11 DWM Mica Alt 窗口外观',
     shortcut: 'Ctrl+Shift+D',
     icon: resolvedDark ? <Sun size={14} /> : <Moon size={14} />,
-    run: async () => {
+    run: guardAction(async () => {
       close();
       await setThemeMode(resolvedDark ? 'light' : 'dark');
-    },
+    }),
   });
 
   items.push({
@@ -46,10 +47,10 @@ export function appendQuickActions(
     title: '切换到暖砂纸感主题 (Warm Sand)',
     subtitle: '低蓝光温润米瓷画布 + 暖铜高对比点缀',
     icon: <Palette size={14} />,
-    run: async () => {
+    run: guardAction(async () => {
       close();
       await setThemeMode('warm');
-    },
+    }),
   });
 
   items.push({

@@ -118,6 +118,7 @@ pub async fn sync_remove_trusted_peer(
     let id = EndpointId::from_str(node_id.trim()).map_err(|_| "无效的节点 ID")?;
     let removed = node.remove_trusted_peer(&id).map_err(err)?;
     if removed {
+        state.sync.blob_tickets().revoke_peer(&id.to_string());
         state.log_activity(
             Some(&app),
             "info",

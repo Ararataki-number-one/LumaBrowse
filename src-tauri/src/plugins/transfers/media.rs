@@ -1,8 +1,8 @@
 //! Queue media tasks and relay progress from the external tool.
 
 use super::queue::{
-    next_transfer_id, resolve_save_dir, spawn_transfer_task, update_transfer_in_place,
-    upsert_and_emit,
+    finish_download, next_transfer_id, resolve_save_dir, spawn_transfer_task,
+    update_transfer_in_place, upsert_and_emit,
 };
 use crate::core::{RecoverLock, context::AppState, model::now, vault::Result};
 use crate::network::address::valid;
@@ -117,8 +117,10 @@ pub(crate) fn enqueue_media_for_peer(
         created_at: now(),
         updated_at: now(),
     };
+    let lease = state.transfers.acquire(&id)?;
     let saved = upsert_and_emit(&state, emitter.as_ref(), rec, true);
     spawn_media_download_task(
+        lease,
         emitter,
         state,
         id,
@@ -133,6 +135,7 @@ pub(crate) fn enqueue_media_for_peer(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_media_download_task(
+    lease: crate::plugins::transfer_control::TransferLease,
     emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     id: String,
@@ -142,8 +145,10 @@ pub(super) fn spawn_media_download_task(
     subtitles: bool,
     save_dir: PathBuf,
 ) {
-    let (cancel, child_pid) = state.transfers.register_control(&id);
     spawn_transfer_task(async move {
+        let cancel = lease.cancel.clone();
+        let _lease = lease;
+        let child_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
         update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
             r.status = "running".into();
             r.error.clear();
@@ -189,13 +194,12 @@ pub(super) fn spawn_media_download_task(
         )
         .await;
 
-        state.transfers.unregister_control(&id);
         match res {
             Ok(out_path) => {
                 let final_size = (!out_path.is_empty())
                     .then(|| fs::metadata(&out_path).ok().map(|m| m.len()))
                     .flatten();
-                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
+                finish_download(&state, emitter.as_ref(), &id, |r| {
                     r.status = "completed".into();
                     r.percent = 100.0;
                     if let Some(sz) = final_size {
@@ -215,7 +219,8 @@ pub(super) fn spawn_media_download_task(
                         }
                     }
                     r.error.clear();
-                });
+                })
+                .await;
                 state.log_activity_with_emitter(
                     emitter.as_ref(),
                     "success",

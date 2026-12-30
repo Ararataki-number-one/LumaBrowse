@@ -8,6 +8,7 @@ use zeroize::Zeroize;
 
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
 pub(super) const STORE: &str = "quota_pool.dpapi";
+pub(super) const STORE_LIMIT: usize = 32 * 1024 * 1024;
 pub(super) const INVALID: &str = "账号配置无效";
 pub(super) const IO: &str = "无法安全存取账号池";
 pub(super) const NETWORK: &str = "服务暂时不可用";
@@ -43,6 +44,8 @@ pub struct Radar {
 #[derive(Serialize, Deserialize, Clone)]
 pub(in crate::sync) struct Pool {
     #[serde(skip)]
+    pub(super) storage_unavailable: bool,
+    #[serde(skip)]
     pub(super) pending: u32,
     #[serde(skip)]
     pub(super) scheduled: bool,
@@ -63,6 +66,7 @@ pub(in crate::sync) struct Pool {
 impl Default for Pool {
     fn default() -> Self {
         Self {
+            storage_unavailable: false,
             usage: Usage::default(),
             pending: 0,
             scheduled: false,

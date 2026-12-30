@@ -38,12 +38,20 @@ struct ModeBody {
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OptimizeMemBody {
-    #[serde(default)]
-    profile_id: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
+    profile_id: Option<std::num::NonZeroU32>,
+    #[serde(default, deserialize_with = "present")]
     include_manager: Option<bool>,
+}
+
+// Omission means all windows. Invalid values, including explicit null,
+// must not widen a request to that default.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize, Default)]
@@ -136,7 +144,7 @@ pub(super) fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> 
         ("POST", "/api/v1/memory/optimize" | "/api/v1/telemetry/memory/optimize") => {
             let parsed: OptimizeMemBody = page_options(body)?;
             Ok(OptimizeMemory {
-                profile_id: parsed.profile_id.filter(|&id| id > 0),
+                profile_id: parsed.profile_id.map(std::num::NonZeroU32::get),
                 include_manager: parsed.include_manager.unwrap_or(true),
             })
         }
@@ -161,6 +169,9 @@ pub(super) fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> 
         ("GET", "/api/v1/rpa/macros") => Ok(ListRpaMacros),
         ("POST", "/api/v1/rpa/run") => {
             let parsed: RunRpaBody = serde_json::from_slice(body).map_err(|_| 400u16)?;
+            if !crate::core::limits::valid_target_batch(&parsed.profile_ids) {
+                return Err(400);
+            }
             Ok(RunRpaMacro {
                 macro_id: parsed.macro_id,
                 profile_ids: parsed.profile_ids,
@@ -169,6 +180,9 @@ pub(super) fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> 
         }
         ("POST", "/api/v1/sync-broadcast") => {
             let parsed: SyncBroadcastBody = serde_json::from_slice(body).map_err(|_| 400u16)?;
+            if !crate::core::limits::valid_target_batch(&parsed.profile_ids) {
+                return Err(400);
+            }
             Ok(SyncBroadcast {
                 profile_ids: parsed.profile_ids,
                 action: parsed.action,

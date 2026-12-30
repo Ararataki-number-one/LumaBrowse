@@ -6,7 +6,10 @@ mod bundle;
 mod cookies;
 mod crypto;
 mod export;
+#[cfg(test)]
+mod fuzz;
 mod import;
+mod shape;
 #[cfg(test)]
 mod tests;
 mod types;

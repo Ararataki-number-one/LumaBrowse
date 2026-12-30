@@ -1,4 +1,5 @@
 use super::types::CatalogKernel;
+pub(super) use crate::core::validation::registry_text;
 use crate::core::vault::Result;
 use serde_json::Value;
 use std::fs;
@@ -90,7 +91,7 @@ fn read_windows_system_proxy() -> Option<String> {
             Some(&mut enabled_len),
         )
     };
-    if rc.is_err() || enabled == 0 {
+    if rc.is_err() || enabled_len != size_of::<u32>() as u32 || enabled == 0 {
         return None;
     }
     let mut buf = [0u16; 512];
@@ -108,11 +109,10 @@ fn read_windows_system_proxy() -> Option<String> {
             Some(&mut buf_bytes),
         )
     };
-    if rc2.is_err() || buf_bytes < 2 || !buf_bytes.is_multiple_of(2) {
+    if rc2.is_err() {
         return None;
     }
-    let slice = buf.get(..buf_bytes as usize / 2 - 1)?;
-    let raw = String::from_utf16_lossy(slice).trim().to_owned();
+    let raw = registry_text(&buf, buf_bytes)?.trim().to_owned();
     if raw.is_empty() {
         return None;
     }
@@ -142,6 +142,19 @@ pub(super) fn build_http_client(
 ) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(connect_secs))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            let target = attempt.url();
+            let loopback = matches!(target.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+            if attempt.previous().len() > 5
+                || !target.username().is_empty()
+                || target.password().is_some()
+                || loopback != local
+                || !(target.scheme() == "https" || (local && target.scheme() == "http"))
+            {
+                return attempt.error("内核重定向地址无效");
+            }
+            attempt.follow()
+        }))
         .user_agent("LumaBrowse/2.1");
     if timeout_secs > 0 {
         builder = builder.timeout(Duration::from_secs(timeout_secs));
@@ -162,6 +175,9 @@ pub(super) fn dir_size_bytes(dir: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
+        if crate::extensions::hub::reject_link(&cur).is_err() {
+            continue;
+        }
         let Ok(rd) = fs::read_dir(&cur) else {
             continue;
         };
@@ -186,11 +202,19 @@ async fn fetch_github_release(
     asset_match: impl Fn(&str) -> bool,
 ) -> Option<(String, String, u64, String)> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=8");
-    let resp = client.get(&url).send().await.ok()?;
+    let mut resp = client.get(&url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let releases: Vec<Value> = resp.json().await.ok()?;
+    const MAX_CATALOG: usize = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_CATALOG {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let releases: Vec<Value> = serde_json::from_slice(&bytes).ok()?;
     for json in releases {
         if json["draft"].as_bool() == Some(true) {
             continue;
@@ -219,7 +243,11 @@ async fn fetch_github_release(
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            if asset_match(&name.to_ascii_lowercase()) && dl.starts_with("https://") {
+            if asset_match(&name.to_ascii_lowercase())
+                && dl.starts_with("https://")
+                && sha256.len() == 64
+                && sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 return Some((tag, dl.to_owned(), size, sha256));
             }
         }

@@ -1,3 +1,4 @@
+import { reportError } from '../../runtime/actions';
 import { Activity, CircleGauge, Copy, Network } from 'lucide-react';
 import { api } from '../../api/client';
 import type { RadarView } from '../../api/types';
@@ -6,7 +7,7 @@ import { Guide } from '../PhaseFive';
 import { isProviderBlocked, line, panel, platforms } from './display';
 import type { RadarModel, ShowAccountForm } from './useRadar';
 
-interface OverviewProps extends Omit<RadarModel, 'v'> {
+interface OverviewProps extends Omit<RadarModel, 'v' | 'retry'> {
   v: RadarView;
   show: ShowAccountForm;
 }
@@ -78,7 +79,7 @@ export function OverviewCards({ v, list, ready, now, active, busy, run, show }: 
               size="icon-xs"
               variant="ghost"
               aria-label="复制网关地址"
-              onClick={() => void api.copyToClipboard(url).then(() => toast.success('地址已复制'))}
+              onClick={() => void api.copyToClipboard(url).then(() => toast.success('地址已复制')).catch(reportError)}
             >
               <Copy size={13} />
             </Button>

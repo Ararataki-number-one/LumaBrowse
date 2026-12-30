@@ -140,7 +140,7 @@ pub async fn list_profile_cookies(
             let items = cdp::get_cookies(p).map_err(err)?;
             Ok(cookies::view_from_items(profile_id, true, &items))
         } else {
-            let items = cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default();
+            let items = cookies::read_pending(&state.data_dir, profile_id).map_err(err)?;
             Ok(cookies::view_from_items(profile_id, false, &items))
         }
     })
@@ -235,7 +235,7 @@ pub async fn export_profile_cookies(
         let items = if let Some(p) = port {
             cdp::get_cookies(p).map_err(err)?
         } else {
-            cookies::read_pending(&state.data_dir, profile_id).unwrap_or_default()
+            cookies::read_pending(&state.data_dir, profile_id).map_err(err)?
         };
         let output = match format.as_str() {
             "netscape" => cookies::to_netscape(&items),
@@ -265,7 +265,7 @@ pub async fn clear_profile_cookies(
         if let Some(p) = port {
             cdp::clear_cookies(p).map_err(err)?;
         }
-        cookies::clear_pending(&state.data_dir, profile_id);
+        cookies::clear_pending(&state.data_dir, profile_id).map_err(err)?;
         if let Ok(mut lib) = state.library.write()
             && let Ok(prof) = lib.get_mut(profile_id)
         {
@@ -327,7 +327,7 @@ pub async fn copy_cookies_between_profiles(
         let (source_live, all_items) = if let Some(port) = source_port {
             (true, cdp::get_cookies(port).map_err(err)?)
         } else {
-            let pending = cookies::read_pending(&state.data_dir, source_id).unwrap_or_default();
+            let pending = cookies::read_pending(&state.data_dir, source_id).map_err(err)?;
             if pending.is_empty() {
                 return Err(
                     "源窗口当前未运行且无离线暂存 Cookie；请先打开源窗口（实时读取 CDP）或先导入 Cookie 后再跨窗同步"

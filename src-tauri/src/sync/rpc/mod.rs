@@ -22,6 +22,7 @@ mod tests;
 mod vault;
 mod workbench;
 pub use dto::{DownloadStatusTask, EnvListItem, RemotePeerTab, SyncedTabInfo};
+pub(super) use router::desktop_rpc_handler;
 pub use router::{build_phase1_rpc_handler, build_rpc_handler};
 pub use session_io::{
     apply_cookies_to_profile, harvest_profile_cookies_and_tabs, unpack_env_pull_result,

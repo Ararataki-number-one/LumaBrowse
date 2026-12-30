@@ -228,7 +228,7 @@ pub fn create_profile_from_env_payload(
     config.normalize()?;
 
     let pid = lib.next_id;
-    lib.next_id += 1;
+    lib.next_id = pid.checked_add(1).ok_or("没有可用的窗口编号")?;
     let ts = now();
     let sync_uuid = if uuid::Uuid::parse_str(payload.sync_uuid.trim()).is_ok()
         && lib.find_by_sync_uuid(payload.sync_uuid.trim()).is_none()

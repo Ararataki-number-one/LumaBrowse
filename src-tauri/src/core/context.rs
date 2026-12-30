@@ -54,6 +54,8 @@ pub struct AppState {
     pub(super) recovery_dirty: AtomicBool,
     pub(super) recovery_wake: tokio::sync::mpsc::Sender<()>,
     pub(super) recovery_writer: Gate,
+    pub(super) recovery_action: Gate,
+    pub(crate) backup_preview: Mutex<Option<([u8; 32], Instant)>>,
     #[cfg(test)]
     pub(super) recovery_commits: AtomicU64,
     #[cfg(test)]
@@ -80,7 +82,8 @@ pub struct AppState {
     pub control_server: Mutex<Option<ControlServer>>,
     pub instance_ipc: Mutex<Option<InstanceIpcServer>>,
     pub catalog_cache: Mutex<Option<(u64, Vec<CatalogKernel>)>>,
-    pub kernel_download_cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    pub(crate) kernel_jobs: Arc<super::kernel_jobs::KernelJobs>,
+    pub(super) engine_revision: AtomicU64,
     pub installed_kernels_cache: Mutex<Option<Vec<InstalledKernel>>>,
     pub(super) engine_check: Mutex<Instant>,
     pub detected_engines_cache: Mutex<Option<Vec<DetectedEngine>>>,

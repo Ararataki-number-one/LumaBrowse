@@ -1,3 +1,4 @@
+import { useRequests } from '../../runtime/useRequests';
 import { useMemo, useState } from 'react';
 import { Upload } from 'lucide-react';
 import { api } from '../../api/client';
@@ -15,6 +16,7 @@ export function BatchImportDialog({ batchOpen, setBatchOpen }: BatchImportProps)
   const refreshState = useAppStore((s) => s.refreshAccounts);
   const [batchText, setBatchText] = useState('');
   const [batchImporting, setBatchImporting] = useState(false);
+  const saves = useRequests(batchOpen);
   const batchParsed = useMemo(() => parseAccountBatch(batchText), [batchText]);
 
   const handleBatchImport = async () => {
@@ -22,13 +24,17 @@ export function BatchImportDialog({ batchOpen, setBatchOpen }: BatchImportProps)
       toast.warning('未识别到可导入的有效账号行');
       return;
     }
+    if (batchImporting) return;
+    const current = saves.begin();
     setBatchImporting(true);
     const t0 = performance.now();
     try {
       const created = await api.batchSaveAccounts(batchParsed.valid);
       const elapsed = Math.round(performance.now() - t0);
-      setBatchOpen(false);
-      setBatchText('');
+      if (current()) {
+        setBatchOpen(false);
+        setBatchText('');
+      }
       await refreshState();
       toast.success(
         `单事务批量 DPAPI 加密导入 ${
@@ -92,6 +98,7 @@ export function BatchImportDialog({ batchOpen, setBatchOpen }: BatchImportProps)
           placeholder={
             'Amazon JP,https://sellercentral.amazon.co.jp/,shop01@example.com,Pass#2026,JBSWY3DPEHPK3PXP,1,主力店铺\nTikTok Shop,https://seller.tiktok.com/,ads02@example.com,Pass#2026,,2,美区投放'
           }
+          disabled={batchImporting}
           value={batchText}
           onChange={(e) => setBatchText(e.target.value)}
         />

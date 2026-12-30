@@ -9,6 +9,7 @@ mod desktop;
 mod environment;
 mod manager;
 mod ownership;
+mod pipe_handles;
 mod process;
 mod spawn;
 mod visibility;
@@ -25,6 +26,7 @@ pub use manager::{
 pub(crate) use ownership::BoundBrowser;
 pub use ownership::wait_or_terminate_pid;
 pub use process::BrowserProcess;
+pub(crate) use spawn::{Mode as PipeMode, spawn_with_pipe};
 pub use spawn::{
     spawn_headless_with_env, spawn_no_activate, spawn_no_activate_with_env, spawn_stealth_with_env,
 };

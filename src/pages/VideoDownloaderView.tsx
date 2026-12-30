@@ -1,3 +1,4 @@
+import { reportError } from '../runtime/actions';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -14,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
-import type { ParsedMediaInfo } from '../api/types';
+import { useMediaPreview } from '../components/usePreview';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
 import { useWorkbenchStore } from '../store/useWorkbenchStore';
@@ -42,11 +43,9 @@ export const VideoDownloaderView: React.FC = () => {
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
   const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
-  const [url, setUrl] = useState('');
-  const [profileId, setProfileId] = useState('0');
-  const [parsing, setParsing] = useState(false);
-  const [parsed, setParsed] = useState<ParsedMediaInfo | null>(null);
-  const [selectedFormat, setSelectedFormat] = useState('best');
+  const {
+    url, setUrl, profileId, setProfileId, parsing, parsed, selectedFormat, setSelectedFormat, handleParse,
+  } = useMediaPreview();
   const [installing, setInstalling] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -115,25 +114,6 @@ export const VideoDownloaderView: React.FC = () => {
       }
     } catch (e) {
       toast.error(String(e));
-    }
-  };
-
-  const handleParse = async () => {
-    const clean = url.trim();
-    if (!clean) {
-      toast.warning('请先粘贴视频或音频链接');
-      return;
-    }
-    setParsing(true);
-    try {
-      const info = await api.parseMediaUrl(clean, Number(profileId) || 0);
-      setParsed(info);
-      setSelectedFormat(info.formatOptions[0]?.id ?? 'best');
-      toast.success(`已解析：${info.title}`);
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setParsing(false);
     }
   };
 
@@ -268,7 +248,7 @@ export const VideoDownloaderView: React.FC = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => void handleCancelInstall()}
+                  onClick={() => void handleCancelInstall().catch(reportError)}
                   className="ml-1 inline-flex items-center text-danger hover:underline cursor-pointer"
                 >
                   <X className="h-3 w-3" />

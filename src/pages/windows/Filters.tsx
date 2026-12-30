@@ -9,6 +9,9 @@ import { COLOR_SELECT_OPTIONS, KERNEL_SELECT_OPTIONS } from './options';
 import { SORT_LABELS, SortField } from './preferences';
 import { type WindowsPageModel } from './useWindowsPageModel';
 
+const activeFilterClass =
+  'inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent';
+
 export function Filters({ model }: { model: WindowsPageModel }) {
   const {
     activeProjectFilter,
@@ -250,7 +253,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
             {quickFilter && (
               <span
                 data-testid="active-filter-quick"
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+                className={activeFilterClass}
               >
                 {quickFilter === 'running'
                   ? '状态:运行中'
@@ -274,7 +277,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
             {activeProjectFilter !== null && (
               <span
                 data-testid="active-filter-project"
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+                className={activeFilterClass}
               >
                 项目:{activeProjectFilter || '默认项目'}
                 <button
@@ -290,7 +293,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
             {tagFilter && (
               <span
                 data-testid="active-filter-tag"
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+                className={activeFilterClass}
               >
                 标签:{tagFilter}
                 <button
@@ -306,7 +309,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
             {kernelFilter && (
               <span
                 data-testid="active-filter-kernel"
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+                className={activeFilterClass}
               >
                 内核:{kernelFilter}
                 <button
@@ -322,7 +325,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
             {colorFilter !== null && (
               <span
                 data-testid="active-filter-color"
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+                className={activeFilterClass}
               >
                 色标:{getProfileColorDot(colorFilter).label}
                 <button
@@ -338,7 +341,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
             {search.trim() && (
               <span
                 data-testid="active-filter-search"
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[11px] font-medium text-accent"
+                className={activeFilterClass}
               >
                 搜:{search.trim()}
                 <button

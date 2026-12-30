@@ -74,7 +74,7 @@ pub struct SyncStatusView {
     pub last_error: Option<String>,
 }
 
-type PendingMap = HashMap<String, (PendingPairView, oneshot::Sender<bool>)>;
+pub(super) type PendingMap = HashMap<String, (PendingPairView, oneshot::Sender<bool>)>;
 
 pub struct Runtime<T> {
     pub(crate) group_lock: crate::core::transaction::Gate,
@@ -85,6 +85,8 @@ pub struct Runtime<T> {
     pub(super) readers: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub companions: super::companions::Companions,
     pub cloud: tokio::sync::Mutex<Option<String>>,
+    pub(crate) offline_preview: Mutex<Option<([u8; 32], std::time::Instant)>>,
+    pub(crate) offline_operations: Arc<tokio::sync::Semaphore>,
     pub(super) cloud_operations: tokio::sync::Semaphore,
     pub(super) node: Mutex<Option<Arc<SyncNode>>>,
     pub(super) proxy_pool: Arc<ProxyBridgePool>,

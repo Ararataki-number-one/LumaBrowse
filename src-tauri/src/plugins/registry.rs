@@ -132,6 +132,46 @@ pub struct TransferRecord {
     pub updated_at: u64,
 }
 
+impl TransferRecord {
+    pub(crate) fn owned_download(&self, peer: &str) -> bool {
+        !peer.is_empty()
+            && self.submitted_by == peer
+            && matches!(self.source.as_str(), "video" | "cloud")
+            && crate::network::address::valid(&self.url)
+    }
+
+    pub(crate) fn has_scoped_output(&self) -> bool {
+        let root = std::path::Path::new(&self.save_dir);
+        let file = std::path::Path::new(&self.output_path);
+        if !root.is_absolute()
+            || !file.is_absolute()
+            || crate::core::paths::plain_or_absent(root).is_err()
+            || crate::core::paths::plain_or_absent(file).is_err()
+        {
+            return false;
+        }
+        let Ok(meta) = std::fs::metadata(file) else {
+            return false;
+        };
+        if !meta.is_file()
+            || meta.len() != self.downloaded_bytes
+            || self.total_bytes != Some(meta.len())
+            || meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_none_or(|t| t.as_secs() > self.updated_at)
+        {
+            return false;
+        }
+        let (Ok(root), Ok(file)) = (std::fs::canonicalize(root), std::fs::canonicalize(file))
+        else {
+            return false;
+        };
+        file.starts_with(root)
+    }
+}
+
 impl Default for TransferRecord {
     fn default() -> Self {
         Self {
@@ -175,6 +215,8 @@ fn default_pinned_plugins() -> Vec<String> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WorkbenchState {
+    #[serde(skip)]
+    pub(crate) storage_unavailable: bool,
     pub disabled_plugins: Vec<String>,
     pub pinned_plugins: Vec<String>,
     pub download_dir: String,
@@ -188,6 +230,7 @@ pub struct WorkbenchState {
 impl Default for WorkbenchState {
     fn default() -> Self {
         Self {
+            storage_unavailable: false,
             disabled_plugins: Vec::new(),
             pinned_plugins: default_pinned_plugins(),
             download_dir: String::new(),
@@ -235,13 +278,21 @@ pub fn builtin_plugins() -> Vec<WorkbenchPlugin> {
     ]
 }
 
+const WORKBENCH_LIMIT: usize = 32 * 1024 * 1024;
+
 pub fn load_workbench_state(data_dir: &Path) -> WorkbenchState {
-    let path = data_dir.join(WORKBENCH_STATE_FILE);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return WorkbenchState::default();
+    load_checked(data_dir).unwrap_or_else(|_| WorkbenchState {
+        storage_unavailable: true,
+        ..Default::default()
+    })
+}
+fn load_checked(data_dir: &Path) -> Result<WorkbenchState> {
+    let path = crate::core::paths::managed(data_dir, Path::new(WORKBENCH_STATE_FILE))?;
+    let Some(bytes) = crate::core::paths::read_optional(&path, WORKBENCH_LIMIT)? else {
+        return Ok(WorkbenchState::default());
     };
-    let mut wb: WorkbenchState =
-        serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_default();
+    let raw = std::str::from_utf8(&bytes)?;
+    let mut wb: WorkbenchState = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
     // Normalize any legacy "media" source label and clear stale "running"/"queued" from previous process exit
     for rec in &mut wb.transfer_history {
         if rec.source == "media" {
@@ -260,13 +311,12 @@ pub fn load_workbench_state(data_dir: &Path) -> WorkbenchState {
     if wb.transfer_history.len() > MAX_TRANSFER_HISTORY {
         wb.transfer_history.truncate(MAX_TRANSFER_HISTORY);
     }
-    wb
+    Ok(wb)
 }
 
 pub fn save_workbench_state(data_dir: &Path, wb: &WorkbenchState) -> Result<()> {
-    let path = data_dir.join(WORKBENCH_STATE_FILE);
-    let bytes = serde_json::to_vec_pretty(wb)?;
-    atomic_write(&path, &bytes)
+    let path = crate::core::paths::managed(data_dir, Path::new(WORKBENCH_STATE_FILE))?;
+    atomic_write(&path, &wb.storage_bytes()?)
 }
 
 pub fn default_download_dir(data_dir: &Path) -> PathBuf {
@@ -278,6 +328,17 @@ pub fn default_download_dir(data_dir: &Path) -> PathBuf {
 }
 
 impl WorkbenchState {
+    pub(crate) fn storage_bytes(&self) -> Result<Vec<u8>> {
+        if self.storage_unavailable {
+            return Err("工作台原始数据读取失败，为防止覆盖请先修复文件并重启".into());
+        }
+        let bytes = serde_json::to_vec_pretty(self)?;
+        if bytes.len() > WORKBENCH_LIMIT {
+            return Err("工作台数据超过 32 MiB".into());
+        }
+        Ok(bytes)
+    }
+
     pub fn effective_download_dir(&self, data_dir: &Path) -> PathBuf {
         let trimmed = self.download_dir.trim();
         if !trimmed.is_empty() {
@@ -607,11 +668,9 @@ pub fn load_local_plugin_manifest(input_path: &Path) -> Result<WorkbenchPlugin> 
         return Err("清单文件路径越权（脱离插件根目录）".into());
     }
 
-    let meta = fs::metadata(&manifest_path)?;
-    if meta.len() as usize > MAX_MANIFEST_BYTES {
-        return Err("luma-plugin.json 文件超过 256 KB 限制".into());
-    }
-    let raw = fs::read_to_string(&manifest_path)?;
+    let bytes = crate::core::paths::read_optional(&manifest_path, MAX_MANIFEST_BYTES)?
+        .ok_or("未找到 luma-plugin.json")?;
+    let raw = std::str::from_utf8(&bytes)?;
     let parsed: LocalPluginManifestFile = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("luma-plugin.json 解析失败：{e}"))?;
 

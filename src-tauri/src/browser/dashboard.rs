@@ -112,10 +112,18 @@ impl DashboardServerContext {
 }
 
 pub fn generate_dashboard_token() -> String {
-    let mut raw = [0u8; 16];
-    let _ = getrandom::fill(&mut raw);
+    token_from(|bytes| getrandom::fill(bytes).is_ok())
+}
+
+fn token_from(fill: impl FnOnce(&mut [u8]) -> bool) -> String {
+    let mut raw = zeroize::Zeroizing::new([0u8; 16]);
+    // An empty token is always rejected by verify_token. Do not turn a
+    // failed or partial OS random read into a valid credential.
+    if !fill(&mut raw[..]) {
+        return String::new();
+    }
     let mut out = String::with_capacity(32);
-    for b in raw {
+    for b in raw.iter() {
         use std::fmt::Write;
         let _ = write!(out, "{b:02x}");
     }
@@ -299,6 +307,21 @@ pub use super::dashboard_url::{filter_dashboard_urls, is_dashboard_url};
 mod tests {
     use super::*;
     use crate::core::model::ProfileConfig;
+
+    #[test]
+    fn failed_random_source_disables_dashboard_authentication() {
+        let ctx = DashboardServerContext {
+            token: token_from(|buf| {
+                buf[0] = 1;
+                false
+            }),
+            snapshot: Arc::default(),
+            probe_fn: Arc::new(|| (ProbeResult::default(), None)),
+        };
+        assert!(!ctx.verify_token(""));
+        assert!(!ctx.verify_token(&"0".repeat(32)));
+        assert!(ctx.token.is_empty());
+    }
 
     #[test]
     fn filters_stale_dashboard_urls_while_preserving_user_tabs() {

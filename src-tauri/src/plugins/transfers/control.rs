@@ -43,6 +43,10 @@ pub fn retry_transfer(
         return Ok(existing);
     }
 
+    if existing.url.starts_with("iroh-blob://") {
+        return Err("该任务需要来源设备重新发送文件".into());
+    }
+    let lease = state.transfers.acquire(id)?;
     let save_dir = resolve_save_dir(&state, Some(&existing.save_dir))?;
     let reset = update_transfer_in_place(&state, emitter.as_ref(), id, true, |r| {
         r.status = "queued".into();
@@ -56,6 +60,7 @@ pub fn retry_transfer(
 
     if existing.source == "cloud" {
         spawn_direct_download_task(
+            lease,
             emitter,
             state,
             existing.id,
@@ -68,6 +73,7 @@ pub fn retry_transfer(
         );
     } else {
         spawn_media_download_task(
+            lease,
             emitter,
             state,
             existing.id,

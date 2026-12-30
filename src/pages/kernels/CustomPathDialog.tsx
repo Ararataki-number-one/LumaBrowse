@@ -1,3 +1,4 @@
+import { useRequests } from '../../runtime/useRequests';
 import { api } from '../../api/client';
 import type { EngineFamily } from '../../api/types';
 import { Button, Dialog, Input, toast } from '../../components/ui';
@@ -18,11 +19,13 @@ export function CustomPathDialog({
 }: CustomPathDialogProps) {
   const refreshState = useAppStore((s) => s.refreshState);
 
+  const writes = useRequests(pathModalFamily, customPathVal);
   const handleSaveCustomPath = async () => {
     if (!pathModalFamily) return;
     try {
+      const current = writes.begin();
       await api.setCustomEnginePath(pathModalFamily, customPathVal.trim());
-      onClose();
+      if (current()) onClose();
       await refreshState();
       toast.success('已更新自定义内核可执行文件路径');
     } catch (e) {

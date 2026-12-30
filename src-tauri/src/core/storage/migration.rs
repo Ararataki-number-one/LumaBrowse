@@ -7,7 +7,6 @@ use crate::extensions::hub::ExtensionEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn default_v12_profiles_path() -> Option<PathBuf> {
@@ -71,11 +70,27 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
     if !source_path.is_file() {
         return Err(format!("未找到 v1.2 配置文件：{}", source_path.display()).into());
     }
-    if fs::metadata(source_path)?.len() > 32 * 1024 * 1024 {
-        return Err("v1.2 配置文件过大".into());
+    let bytes = zeroize::Zeroizing::new(
+        crate::core::paths::read_optional(source_path, 32 * 1024 * 1024)?
+            .ok_or("找不到待迁移的文件")?,
+    );
+    let raw: Value = serde_json::from_slice(&bytes).map_err(|_| "无法解析 v1.2 profiles.json")?;
+    drop(bytes);
+    if !raw.is_object()
+        || !["groups", "profiles", "routes", "accounts", "extensions"]
+            .iter()
+            .any(|k| raw[*k].is_array())
+    {
+        return Err("未找到 v1.2 数据列表".into());
     }
-    let raw: Value = serde_json::from_slice(&fs::read(source_path)?)
-        .map_err(|_| "无法解析 v1.2 profiles.json")?;
+    for key in ["groups", "profiles", "routes", "accounts", "extensions"] {
+        if let Some(items) = raw.get(key)
+            && !items.is_null()
+            && !items.is_array()
+        {
+            return Err("v1.2 列表格式错误".into());
+        }
+    }
 
     let mut report = MigrationReport {
         source_path: source_path.display().to_string(),
@@ -99,17 +114,24 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
     }
 
     if let Some(profiles) = raw["profiles"].as_array() {
-        for item in profiles {
-            let old_id = item["id"].as_u64().unwrap_or(0) as u32;
+        let ids = lib.next_profile_ids(profiles.len())?;
+        for (new_id, item) in ids.clone().zip(profiles) {
+            if !item.is_object() {
+                return Err("v1.2 窗口格式无效".into());
+            }
+            let old_id = match item.get("id") {
+                Some(value) => u32::try_from(value.as_u64().ok_or("v1.2 窗口编号无效")?)?,
+                None => 0,
+            };
             let raw_runtime = item["runtime"].as_str().unwrap_or("webview2");
             if raw_runtime == "webview2" {
                 report.migrated_webview2_count += 1;
             }
             let proxy_plain =
                 vault::unprotect_proxy_if_secret(item["proxy"].as_str().unwrap_or_default())
-                    .unwrap_or_default();
+                    .map_err(|_| "无法读取旧版代理凭据，未完成迁移")?;
 
-            let fp = parse_v12_fingerprint(&item["fingerprint"]);
+            let fp = parse_v12_fingerprint(&item["fingerprint"])?;
             let mut cfg = ProfileConfig {
                 fingerprint: fp,
                 runtime: normalize_runtime(raw_runtime),
@@ -144,16 +166,9 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
                 placement: item["placement"].as_str().unwrap_or("default").to_owned(),
                 network_rules: Default::default(),
             };
-            if cfg.normalize().is_err() {
-                cfg.proxy.clear();
-                cfg.home.clear();
-                cfg.pages.clear();
-                let _ = cfg.normalize();
-            }
-            let new_id = lib.next_id;
-            lib.next_id += 1;
-            if old_id > 0 {
-                id_map.insert(old_id, new_id);
+            cfg.normalize()?;
+            if old_id > 0 && id_map.insert(old_id, new_id).is_some() {
+                return Err("旧版窗口编号重复，请先检查源文件".into());
             }
             let mut bookmark_titles = BTreeMap::new();
             if let Some(obj) = item["bookmark_titles"].as_object() {
@@ -185,11 +200,16 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
             });
             report.imported_profiles += 1;
         }
+        lib.next_id = ids.end;
     }
 
-    if let Ok(routes) = serde_json::from_value::<Vec<V12Route>>(raw["routes"].clone()) {
+    if raw["routes"].is_array() {
+        let routes = serde_json::from_value::<Vec<V12Route>>(raw["routes"].clone())
+            .map_err(|_| "旧版代理记录格式错误")?;
         for r in routes {
-            let addr = vault::unprotect_proxy_if_secret(&r.address).unwrap_or_default();
+            let addr =
+                vault::unprotect_proxy_if_secret(&r.address).map_err(|_| "旧版代理凭据无法读取")?;
+            crate::network::address::proxy_arg(&addr)?;
             if !addr.is_empty() && !lib.routes.iter().any(|x| x.address == addr) {
                 lib.routes.push(Route {
                     id: Route::new_id(),
@@ -205,10 +225,13 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
         }
     }
 
-    if let Ok(accounts) = serde_json::from_value::<Vec<V12Account>>(raw["accounts"].clone()) {
+    if raw["accounts"].is_array() {
+        let accounts = serde_json::from_value::<Vec<V12Account>>(raw["accounts"].clone())
+            .map_err(|_| "旧版账号记录格式错误")?;
         for a in accounts {
-            let pw = vault::unprotect_string(&a.password).unwrap_or_default();
-            let totp = vault::unprotect_string(&a.totp_secret).unwrap_or_default();
+            let pw = vault::unprotect_string(&a.password).map_err(|_| "旧版账号凭据无法读取")?;
+            let totp =
+                vault::unprotect_string(&a.totp_secret).map_err(|_| "旧版账号凭据无法读取")?;
             let mut acc = PlatformAccount {
                 id: String::new(),
                 profile_id: id_map.get(&a.profile_id).copied().unwrap_or(0),
@@ -221,14 +244,15 @@ pub fn import_v12_into_library(lib: &mut Library, source_path: &Path) -> Result<
                 updated: if a.updated > 0 { a.updated } else { now() },
                 updated_ms: 0,
             };
-            if acc.normalize().is_ok() {
-                lib.accounts.push(acc);
-                report.imported_accounts += 1;
-            }
+            acc.normalize()?;
+            lib.accounts.push(acc);
+            report.imported_accounts += 1;
         }
     }
 
-    if let Ok(exts) = serde_json::from_value::<Vec<V12Extension>>(raw["extensions"].clone()) {
+    if raw["extensions"].is_array() {
+        let exts = serde_json::from_value::<Vec<V12Extension>>(raw["extensions"].clone())
+            .map_err(|_| "旧版扩展记录格式错误")?;
         for e in exts {
             if !e.id.is_empty() && !lib.extensions.iter().any(|x| x.id == e.id) {
                 lib.extensions.push(ExtensionEntry {
@@ -260,10 +284,10 @@ fn str_vec(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn parse_v12_fingerprint(v: &Value) -> FingerprintConfig {
+fn parse_v12_fingerprint(v: &Value) -> Result<FingerprintConfig> {
     let mut fp = FingerprintConfig::default();
     let Some(obj) = v.as_object() else {
-        return fp;
+        return Ok(fp);
     };
     if let Some(b) = obj.get("enabled").and_then(Value::as_bool) {
         fp.enabled = b;
@@ -314,7 +338,7 @@ fn parse_v12_fingerprint(v: &Value) -> FingerprintConfig {
         fp.geo_longitude = n;
     }
     if let Some(n) = obj.get("geo_accuracy").and_then(Value::as_u64) {
-        fp.geo_accuracy = n as u32;
+        fp.geo_accuracy = n.try_into()?;
     }
     if let Some(s) = obj.get("webrtc").and_then(Value::as_str) {
         fp.webrtc = s.to_owned();
@@ -329,19 +353,19 @@ fn parse_v12_fingerprint(v: &Value) -> FingerprintConfig {
         fp.screen_mode = s.to_owned();
     }
     if let Some(n) = obj.get("screen_width").and_then(Value::as_u64) {
-        fp.screen_width = n as u32;
+        fp.screen_width = n.try_into()?;
     }
     if let Some(n) = obj.get("screen_height").and_then(Value::as_u64) {
-        fp.screen_height = n as u32;
+        fp.screen_height = n.try_into()?;
     }
     if let Some(n) = obj.get("color_depth").and_then(Value::as_u64) {
-        fp.color_depth = n as u8;
+        fp.color_depth = n.try_into()?;
     }
     if let Some(n) = obj.get("device_pixel_ratio").and_then(Value::as_f64) {
         fp.device_pixel_ratio = n;
     }
     if let Some(n) = obj.get("cpu_cores").and_then(Value::as_u64) {
-        fp.cpu_cores = n as u16;
+        fp.cpu_cores = n.try_into()?;
     }
     if let Some(n) = obj.get("device_memory").and_then(Value::as_f64) {
         fp.device_memory = n;
@@ -380,13 +404,13 @@ fn parse_v12_fingerprint(v: &Value) -> FingerprintConfig {
         fp.media_devices = s.to_owned();
     }
     if let Some(n) = obj.get("media_microphones").and_then(Value::as_u64) {
-        fp.media_microphones = n as u8;
+        fp.media_microphones = n.try_into()?;
     }
     if let Some(n) = obj.get("media_cameras").and_then(Value::as_u64) {
-        fp.media_cameras = n as u8;
+        fp.media_cameras = n.try_into()?;
     }
     if let Some(n) = obj.get("media_speakers").and_then(Value::as_u64) {
-        fp.media_speakers = n as u8;
+        fp.media_speakers = n.try_into()?;
     }
     if let Some(s) = obj.get("speech_voices").and_then(Value::as_str) {
         fp.speech_voices = s.to_owned();
@@ -406,5 +430,32 @@ fn parse_v12_fingerprint(v: &Value) -> FingerprintConfig {
     if let Some(s) = obj.get("mac_address").and_then(Value::as_str) {
         fp.mac_address = s.to_owned();
     }
-    fp
+    Ok(fp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn legacy_import_rejects_overflow_and_unreadable_credentials() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root)?;
+        let file = root.join("v12.json");
+        for source in [
+            r#"{"profiles":[{"id":4294967297}]}"#,
+            r#"{"profiles":[{"id":1,"fingerprint":{"color_depth":280}}]}"#,
+            r#"{"profiles":[{"id":1,"proxy":"dpapi:v1:invalid."}]}"#,
+            r#"{"accounts":[{"platform":"example","username":"a","password":"dpapi:v1:invalid."}]}"#,
+            r#"{"profiles":{},"groups":[]}"#,
+        ] {
+            fs::write(&file, source)?;
+            let mut lib = Library::empty();
+            assert!(import_v12_into_library(&mut lib, &file).is_err());
+            assert!(lib.profiles.is_empty() && lib.accounts.is_empty());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

@@ -23,26 +23,18 @@ declare global {
   }
 }
 
+function freshCounters(): LumaPerfCounters {
+  return {
+    tableRenders: 0,
+    rowCellRenders: {},
+    trafficCellRenders: {},
+    bootstrapFetchCalls: 0,
+    optimisticRollbacks: 0,
+  };
+}
+
 export function getPerfCounters(): LumaPerfCounters {
-  if (typeof window === 'undefined') {
-    return {
-      tableRenders: 0,
-      rowCellRenders: {},
-      trafficCellRenders: {},
-      bootstrapFetchCalls: 0,
-      optimisticRollbacks: 0,
-    };
-  }
-  if (!window.__LUMA_PERF__) {
-    window.__LUMA_PERF__ = {
-      tableRenders: 0,
-      rowCellRenders: {},
-      trafficCellRenders: {},
-      bootstrapFetchCalls: 0,
-      optimisticRollbacks: 0,
-    };
-  }
-  return window.__LUMA_PERF__;
+  return typeof window === 'undefined' ? freshCounters() : (window.__LUMA_PERF__ ??= freshCounters());
 }
 
 export function recordRowCellRender(profileId: number) {
@@ -289,6 +281,9 @@ interface MemoActionCellProps {
   lightweight?: boolean;
 }
 
+const closeButtonClass =
+  'inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-danger/30 text-danger hover:bg-danger-soft transition-colors cursor-pointer';
+
 export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
   ({
     profile,
@@ -325,7 +320,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
                 title="彻底删除并释放磁盘缓存"
                 data-testid={`purge-profile-btn-${profile.id}`}
                 onClick={() => onPurgeProfile(profile)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-danger/30 text-danger hover:bg-danger-soft transition-colors cursor-pointer"
+                className={closeButtonClass}
               >
                 <Trash2 className="h-3 w-3" />
               </button>
@@ -356,7 +351,7 @@ export const MemoActionCell: React.FC<MemoActionCellProps> = React.memo(
               title="关闭该运行窗口"
               data-testid={`close-profile-btn-${profile.id}`}
               onClick={() => onCloseProfile(profile)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-danger/30 text-danger hover:bg-danger-soft transition-colors cursor-pointer"
+              className={closeButtonClass}
             >
               <Square className="h-2.5 w-2.5" />
             </button>

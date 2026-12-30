@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { FolderKanban, RefreshCw, Trash2 } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { Button, Dialog, Input, Separator, toast } from '../../components/ui';
@@ -145,14 +146,14 @@ export function ProxyBulkActions({ model }: { model: ProxyModel }) {
             <Button
               variant="danger"
               data-testid="proxy-delete-confirm-btn"
-              onClick={async () => {
+              onClick={guardAction(async () => {
                 if (!deleteTarget) return;
                 const ids = deleteTarget.ids;
                 setDeleteTarget(null);
                 await optimisticDeleteRoutes(ids);
                 setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
                 toast.success('已删除所选代理线路');
-              }}
+              })}
             >
               确认删除
             </Button>

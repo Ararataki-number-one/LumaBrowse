@@ -18,100 +18,149 @@ fn decode_session(bytes: &[u8]) -> Option<LiveSession> {
     }
 }
 
+const LIMIT: usize = 32 * 1024 * 1024;
+
 impl Storage {
     pub fn save_live_session(&self, session: &LiveSession) -> Result<()> {
-        let json_path = self.dir.join("live_session.json");
-        let bytes = if session.windows.is_empty() {
-            vec![]
-        } else {
+        if session.windows.is_empty() {
+            return self.clear_live_session();
+        }
+        let bytes = {
             let json = zeroize::Zeroizing::new(serde_json::to_string(session)?);
+            if json.len() > LIMIT {
+                return Err("会话恢复记录过大".into());
+            }
             serde_json::to_vec(&crate::core::vault::protect_string(&json)?)?
         };
+        if bytes.len() > LIMIT {
+            return Err("会话恢复记录过大".into());
+        }
         let write_txn = self.db.begin_write()?;
-        {
-            let mut table = write_txn.open_table(STATE_TABLE)?;
-            if session.windows.is_empty() {
-                let _ = table.remove(KEY_LIVE_SESSION)?;
-            } else {
-                table.insert(KEY_LIVE_SESSION, bytes.as_slice())?;
-            }
-        }
+        write_txn
+            .open_table(STATE_TABLE)?
+            .insert(KEY_LIVE_SESSION, bytes.as_slice())?;
         write_txn.commit()?;
-        if session.windows.is_empty() {
-            let _ = fs::remove_file(&json_path);
-        } else {
-            let _ = atomic_write(&json_path, &bytes);
-        }
-        Ok(())
+        let path =
+            crate::core::paths::managed(&self.dir, std::path::Path::new("live_session.json"))?;
+        // Propagate mirror failures to the coalescing writer so it can retry.
+        atomic_write(&path, &bytes)
     }
 
     pub fn load_live_session(&self) -> Option<LiveSession> {
         self.load_live_session_checked().0
     }
 
-    /// Loads recovery snapshot while auto-quarantining any corrupted/truncated `live_session.json`
-    /// so startup never panics and the user receives a clear Chinese warning.
+    /// The database commit is authoritative. Do not clear its only healthy
+    /// copy when an interrupted write, permissions or corruption affect JSON.
     pub fn load_live_session_checked(&self) -> (Option<LiveSession>, Option<String>) {
-        let mut corrupt_notice: Option<String> = None;
-        let json_path = self.dir.join("live_session.json");
-        let mut from_disk: Option<LiveSession> = None;
-
-        if crate::core::paths::plain_or_absent(&json_path).is_ok() && json_path.is_file() {
-            match fs::read(&json_path)
-                .ok()
-                .and_then(|raw| decode_session(&raw))
-            {
-                Some(sess) if !sess.windows.is_empty() => {
-                    from_disk = Some(sess);
-                }
-                Some(_) => {
-                    let _ = fs::remove_file(&json_path);
-                }
-                None => {
-                    let corrupt_name = format!("live_session.corrupt.{}.json", now());
-                    let quarantine = self.dir.join(&corrupt_name);
-                    if fs::rename(&json_path, &quarantine).is_err() {
-                        let _ = fs::copy(&json_path, &quarantine);
-                        let _ = fs::remove_file(&json_path);
-                    }
-                    // Also clear stale redb key so corrupt snapshot does not linger
-                    if let Ok(write_txn) = self.db.begin_write() {
-                        if let Ok(mut table) = write_txn.open_table(STATE_TABLE) {
-                            let _ = table.remove(KEY_LIVE_SESSION);
-                        }
-                        let _ = write_txn.commit();
-                    }
-                    corrupt_notice = Some(format!(
-                        "检测到损坏的会话快照 live_session.json，已自动隔离备份为 {corrupt_name}，主控台已正常启动"
-                    ));
-                }
-            }
-        }
-
-        if corrupt_notice.is_some() {
-            return (None, corrupt_notice);
-        }
-
         let from_redb = (|| {
-            let read_txn = self.db.begin_read().ok()?;
-            let table = read_txn.open_table(STATE_TABLE).ok()?;
-            let guard = table.get(KEY_LIVE_SESSION).ok()??;
-            decode_session(guard.value())
+            let tx = self.db.begin_read().ok()?;
+            let table = tx.open_table(STATE_TABLE).ok()?;
+            let row = table.get(KEY_LIVE_SESSION).ok()??;
+            if row.value().len() > LIMIT {
+                return None;
+            }
+            decode_session(row.value()).filter(|s| !s.windows.is_empty())
         })();
-        if let Some(sess) = from_redb.filter(|s| !s.windows.is_empty()) {
-            return (Some(sess), None);
+        let json_path = self.dir.join("live_session.json");
+        let bytes = match crate::core::paths::read_optional(&json_path, LIMIT) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return (from_redb, None),
+            Err(_) => {
+                return (
+                    from_redb,
+                    Some("会话文件无法读取或超过上限，已保留原文件".into()),
+                );
+            }
+        };
+        if let Some(session) = decode_session(&bytes) {
+            return (
+                from_redb.or_else(|| (!session.windows.is_empty()).then_some(session)),
+                None,
+            );
         }
-        (from_disk, None)
+        let name = format!(
+            "live_session.corrupt.{}.{}.json",
+            now(),
+            uuid::Uuid::new_v4()
+        );
+        let quarantine = self.dir.join(&name);
+        let notice = if fs::rename(&json_path, &quarantine).is_ok() {
+            format!("会话文件损坏，已隔离为 {name}")
+        } else {
+            "会话文件损坏且无法隔离，已保留原文件".into()
+        };
+        (from_redb, Some(notice))
     }
 
     pub fn clear_live_session(&self) -> Result<()> {
-        let write_txn = self.db.begin_write()?;
-        {
-            let mut table = write_txn.open_table(STATE_TABLE)?;
-            let _ = table.remove(KEY_LIVE_SESSION)?;
+        // Remove the legacy fallback before clearing the committed copy.
+        // Otherwise a failed delete can resurrect a dismissed session.
+        let path =
+            crate::core::paths::managed(&self.dir, std::path::Path::new("live_session.json"))?;
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
+        let write_txn = self.db.begin_write()?;
+        write_txn
+            .open_table(STATE_TABLE)?
+            .remove(KEY_LIVE_SESSION)?;
         write_txn.commit()?;
-        let _ = fs::remove_file(self.dir.join("live_session.json"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::LiveWindow;
+
+    #[test]
+    fn truncated_or_unreadable_mirror_cannot_erase_committed_recovery() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let db = Storage::open(&root)?;
+        db.load_library()?;
+        let session = LiveSession {
+            at: now(),
+            windows: vec![LiveWindow {
+                id: 1,
+                name: "fixture".into(),
+                tabs: vec!["https://fixture.invalid/?test".into()],
+                active: 0,
+            }],
+        };
+        db.save_live_session(&session)?;
+        let file = root.join("live_session.json");
+        for _ in 0..2 {
+            fs::write(&file, b"{")?;
+            let (loaded, notice) = db.load_live_session_checked();
+            assert_eq!(loaded.as_ref(), Some(&session));
+            assert!(notice.is_some_and(|s| s.contains("live_session.corrupt.")));
+        }
+        assert_eq!(
+            fs::read_dir(&root)?
+                .flatten()
+                .filter(|e| e
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("live_session.corrupt."))
+                .count(),
+            2
+        );
+        fs::create_dir(&file)?;
+        assert!(db.save_live_session(&session).is_err());
+        assert!(db.clear_live_session().is_err());
+        assert_eq!(db.load_live_session_checked().0.as_ref(), Some(&session));
+        fs::remove_dir(&file)?;
+        drop(db);
+        let reopened = Storage::open(&root)?;
+        assert_eq!(reopened.load_live_session().as_ref(), Some(&session));
+        reopened.clear_live_session()?;
+        assert!(reopened.load_live_session().is_none());
+        drop(reopened);
+        fs::remove_dir_all(root)?;
         Ok(())
     }
 }

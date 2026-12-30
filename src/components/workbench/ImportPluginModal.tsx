@@ -1,3 +1,4 @@
+import { useRequests } from '../../runtime/useRequests';
 import React, { useState } from 'react';
 import { FolderOpen, PackagePlus, ShieldCheck } from 'lucide-react';
 import { isTauriRuntime } from '../../api/client';
@@ -18,15 +19,17 @@ export const ImportPluginModal: React.FC<ImportPluginModalProps> = ({ open, onOp
   const [addToCanvas, setAddToCanvas] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const requests = useRequests(open, folderPath);
   const handleBrowseFolder = async () => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() || busy) return;
+    const current = requests.begin();
     try {
       const { open: openDialog } = await import('@tauri-apps/plugin-dialog');
       const selected = await openDialog({
         directory: true,
         title: '选择包含 luma-plugin.json 的本地插件目录',
       });
-      if (typeof selected === 'string' && selected) {
+      if (current() && typeof selected === 'string' && selected) {
         setFolderPath(selected);
       }
     } catch (e) {
@@ -40,10 +43,14 @@ export const ImportPluginModal: React.FC<ImportPluginModalProps> = ({ open, onOp
       toast.warning('请选择或输入包含 luma-plugin.json 的目录路径');
       return;
     }
+    if (busy) return;
+    const current = requests.begin();
+    const board = useWorkbenchCanvasStore.getState().layout.activeBoardId;
     setBusy(true);
     try {
       const imported = await importLocalPlugin(clean);
-      if (addToCanvas) {
+      if (!current()) return;
+      if (addToCanvas && board === useWorkbenchCanvasStore.getState().layout.activeBoardId) {
         addWidget({
           type: 'local-plugin',
           title: imported.name,

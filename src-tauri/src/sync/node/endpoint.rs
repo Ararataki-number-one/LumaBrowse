@@ -94,6 +94,7 @@ impl SyncNode {
         let shared = Arc::new(SyncShared {
             peer_writer: Default::default(),
             peers_changed: Default::default(),
+            revocations: tokio::sync::broadcast::channel(128).0,
             #[cfg(test)]
             accepted_rpc: Mutex::default(),
             device_name: config.device_name,
@@ -209,6 +210,18 @@ impl SyncNode {
     /// Checks whether a given `EndpointId` is currently trusted.
     pub fn is_trusted(&self, id: &EndpointId) -> bool {
         self.shared.is_trusted(id)
+    }
+
+    pub(in crate::sync) async fn wait_for_revocation(&self, peer: EndpointId) {
+        let mut changes = self.shared.revocations.subscribe();
+        if !self.is_trusted(&peer) {
+            return;
+        }
+        while let Ok(id) = changes.recv().await {
+            if id == peer {
+                break;
+            }
+        }
     }
 
     /// Removes a peer from the trusted whitelist and persists the update.

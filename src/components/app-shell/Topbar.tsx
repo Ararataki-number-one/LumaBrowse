@@ -1,3 +1,4 @@
+import { reportError } from '../../runtime/actions';
 import { Suspense, lazy, useState } from 'react';
 import { Bell, Copy, Keyboard, Minus, Palette, PanelLeftOpen, Search, Square, X } from 'lucide-react';
 import { api } from '../../api/client';
@@ -15,6 +16,9 @@ const RunningQuickControl = lazy(() =>
 const AppearancePopover = lazy(() =>
   import('../AppearancePopover').then((m) => ({ default: m.AppearancePopover }))
 );
+
+const topbarButton =
+  'inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer';
 
 const windowButton = 'inline-flex h-full w-10 items-center justify-center text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer';
 
@@ -87,7 +91,7 @@ export function Topbar({
     <header
       data-tauri-drag-region
       onDoubleClick={() => {
-        void api.windowToggleMaximize();
+        void api.windowToggleMaximize().catch(reportError);
       }}
       className="flex h-[44px] shrink-0 items-center justify-between gap-2 pl-2 pr-0 select-none"
     >
@@ -99,7 +103,7 @@ export function Topbar({
               data-testid="sidebar-expand-btn"
               aria-label="展开侧栏"
               onClick={() => setSidebarCollapsed(false)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
+              className={topbarButton}
             >
               <PanelLeftOpen size={15} />
             </button>
@@ -223,7 +227,7 @@ export function Topbar({
             data-testid="topbar-shortcuts-btn"
             aria-label="键盘快捷键速查"
             onClick={() => setShortcutsHelpOpen(true)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
+            className={topbarButton}
           >
             <Keyboard size={14} />
           </button>
@@ -251,7 +255,7 @@ export function Topbar({
           <button
             type="button"
             aria-label="最小化"
-            onClick={() => void api.windowMinimize()}
+            onClick={() => void api.windowMinimize().catch(reportError)}
             className={windowButton}
           >
             <Minus size={13} />
@@ -259,7 +263,7 @@ export function Topbar({
           <button
             type="button"
             aria-label={windowMaximized ? '还原窗口' : '最大化'}
-            onClick={() => void api.windowToggleMaximize()}
+            onClick={() => void api.windowToggleMaximize().catch(reportError)}
             className={windowButton}
           >
             {windowMaximized ? <Copy size={11.5} /> : <Square size={11.5} />}
@@ -268,7 +272,7 @@ export function Topbar({
             type="button"
             aria-label="关闭窗口"
             data-testid="topbar-close-btn"
-            onClick={() => void handleCloseButtonClick()}
+            onClick={() => void handleCloseButtonClick().catch(reportError)}
             className="inline-flex h-full w-10 items-center justify-center text-ink-secondary hover:bg-[#E81123] hover:text-white transition-colors cursor-pointer"
           >
             <X size={14} />

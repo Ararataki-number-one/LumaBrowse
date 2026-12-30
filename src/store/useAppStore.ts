@@ -4,7 +4,8 @@ import type { Preferences } from '../api/types';
 import { warmTable, rememberTable, type TableLoader } from '../runtime/tablePreference';
 import { prewarmTotpCache } from '../runtime/totp';
 import { resolveThemeMode } from '../theme/tokens';
-import { coordinator } from './bootstrap/coordinator';
+import { coordinator, serialWrites } from './bootstrap/coordinator';
+import { reportError } from '../runtime/actions';
 import { share, reconcile } from './bootstrap/reconcile';
 import { useTelemetryStore } from './useTelemetryStore';
 import { applyAppearance, applyThemeAttr } from './app/appearance';
@@ -46,6 +47,7 @@ async function hydrate(loadTable?: TableLoader) {
   }
 }
 
+const persist = serialWrites();
 const full = coordinator<void>(),
   profiles = coordinator<void>(),
   accounts = coordinator<void>();
@@ -146,8 +148,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setPage: (page) => set({ space: 'browser', page }),
 
-  openCreateProfile: () =>
-    set({ space: 'browser', editingProfileId: 0, page: 'create', quickCreateOpen: false }),
+  openCreateProfile: () => get().openEditProfile(0),
 
   openEditProfile: (profileId) =>
     set({ space: 'browser', editingProfileId: profileId, page: 'create', quickCreateOpen: false }),
@@ -197,9 +198,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         : null,
     }));
-    markSelfMutation('appearance');
-    markSelfMutation('theme');
-    await api.setWindowAppearance(mode, reduce).catch(() => api.windowSetTheme(mode).catch(() => {}));
+    await persist(() => {
+      markSelfMutation('appearance');
+      return api.setWindowAppearance(mode, reduce).catch(() => {
+        markSelfMutation('theme');
+        return api.windowSetTheme(mode).catch(reportError);
+      });
+    });
   },
 
   setReduceTransparency: async (reduce) => {
@@ -216,7 +221,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         : null,
     }));
     markSelfMutation('appearance');
-    await api.setWindowAppearance(mode, reduce).catch(() => {});
+    await persist(() => api.setWindowAppearance(mode, reduce)).catch(reportError);
   },
 
   savePreferences: async (patch) => {
@@ -233,13 +238,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     apply(next);
     markSelfMutation('save_prefs');
     try {
-      const saved = await api.savePrefs(next);
+      const saved = await persist(() => api.savePrefs(next));
       if (saved && get().bootstrap?.prefs === next) {
         if (patch.perPage !== undefined) rememberTable(saved.perPage);
         apply(saved);
       }
-    } catch {
-      await get().refreshState();
+    } catch (error) {
+      reportError(error);
+      if (get().bootstrap?.prefs === next) await get().refreshState();
     }
   },
 

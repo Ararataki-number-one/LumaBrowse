@@ -49,12 +49,13 @@ pub(super) fn restore(
         let stats = if include {
             let (response, metadata) =
                 plan_merge(&state.data_dir, &mut next_board, wb).map_err(|_| MERGE)?;
-            plan.files
-                .push(("workbench_sync_state.json".into(), metadata));
-            plan.files.push((
+            plan.add("workbench_sync_state.json".into(), metadata)
+                .map_err(|_| MERGE)?;
+            plan.add(
                 "workbench_state.json".into(),
-                serde_json::to_vec_pretty(&next_board).map_err(|_| MERGE)?,
-            ));
+                next_board.storage_bytes().map_err(|_| MERGE)?,
+            )
+            .map_err(|_| MERGE)?;
             response.stats
         } else {
             Default::default()
@@ -62,8 +63,8 @@ pub(super) fn restore(
         let added = if let Some(entries) = entries {
             let added = ai_quota::plan_pool(&next, &mut next_pool, entries)?;
             if added > 0 {
-                plan.files
-                    .push(("quota_pool.dpapi".into(), next_pool.encoded()?));
+                plan.add("quota_pool.dpapi".into(), next_pool.encoded()?)
+                    .map_err(|_| MERGE)?;
             }
             added
         } else {
@@ -82,8 +83,8 @@ pub(super) fn restore(
             if r.count() != items.len() {
                 return Err("Cookie 容量或格式不符，恢复未提交");
             }
-            plan.files
-                .push((format!("pending_cookies/{pid}.dpapi"), bytes));
+            plan.add(format!("pending_cookies/{pid}.dpapi"), bytes)
+                .map_err(|_| MERGE)?;
         }
         let status = state
             .storage

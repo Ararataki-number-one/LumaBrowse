@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRequests } from '../../runtime/useRequests';
+import { guardAction } from '../../runtime/actions';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, isTauriRuntime } from '../../api/client';
 import type {
   BackupPreview,
@@ -93,26 +95,51 @@ export function useDataPageModel() {
   const [lpenvImportBusy, setLpenvImportBusy] = useState(false);
   const [lpenvImportReport, setLpenvImportReport] = useState<LpenvImportReport | null>(null);
 
+  const storageRequests = useRequests();
+  const integrityRequests = useRequests();
+  const settingsRequests = useRequests(importModalOpen);
+  const restoreRequests = useRequests(backupProfileId, activeTab);
+  const bundleRequests = useRequests();
+  const committing = useRef(false);
+  const bundleCommit = useRef(false);
+  const defaultsChosen = useRef(false);
+  const changeImportText = (text: string) => {
+    settingsRequests.invalidate();
+    setImportPreview([]);
+    setImportText(text);
+  };
+  const updateBundleInput = (set: (value: string) => void) => (value: string) => {
+    if (bundleCommit.current) return;
+    bundleRequests.invalidate();
+    setLpenvPreview(null);
+    setLpenvPreviewBusy(false);
+    setLpenvSelectedUuids([]);
+    setLpenvImportReport(null);
+    set(value);
+  };
+
   const loadStorageUsage = useCallback(async () => {
+    const current = storageRequests.begin();
     setStorageLoading(true);
     try {
       const ticket = checkRevision;
       const rep = await storageRead();
-      if (ticket !== checkRevision) return;
+      if (ticket !== checkRevision || !current()) return;
       setStorageReport(rep || null);
     } catch (e) {
-      toast.error(String(e));
+      if (current()) toast.error(String(e));
     } finally {
-      setStorageLoading(false);
+      if (current()) setStorageLoading(false);
     }
-  }, []);
+  }, [storageRequests]);
 
   const runIntegrityCheck = useCallback(async (silent = false) => {
+    const current = integrityRequests.begin();
     setIntegrityChecking(true);
     try {
       const ticket = checkRevision;
       const rep = await integrityRead();
-      if (ticket !== checkRevision) return;
+      if (ticket !== checkRevision || !current()) return;
       setIntegrityReport(rep || null);
       if (!silent && rep) {
         if (rep.healthy) {
@@ -124,11 +151,11 @@ export function useDataPageModel() {
         }
       }
     } catch (e) {
-      if (!silent) toast.error(String(e));
+      if (current() && !silent) toast.error(String(e));
     } finally {
-      setIntegrityChecking(false);
+      if (current()) setIntegrityChecking(false);
     }
-  }, []);
+  }, [integrityRequests]);
 
   const handleRepairIntegrity = async () => {
     setIntegrityRepairing(true);
@@ -244,14 +271,18 @@ export function useDataPageModel() {
 
   // Initialize .lpenv default export selection to synced profiles (or all active profiles)
   useEffect(() => {
-    if (profiles.length === 0) return;
-    const synced = profiles.filter((p) => p.syncToPhone).map((p) => p.id);
-    setLpenvSelectedIds((prev) =>
-      prev.length ? prev : synced.length > 0 ? synced : profiles.slice(0, 8).map((p) => p.id)
-    );
+    if (!defaultsChosen.current && profiles.length) {
+      defaultsChosen.current = true;
+      const synced = profiles.filter((p) => p.syncToPhone).map((p) => p.id);
+      setLpenvSelectedIds(synced.length ? synced : profiles.slice(0, 8).map((p) => p.id));
+    } else if (defaultsChosen.current) {
+      const active = new Set(profiles.map((p) => p.id));
+      setLpenvSelectedIds((ids) => ids.some((id) => !active.has(id))
+        ? ids.filter((id) => active.has(id)) : ids);
+    }
   }, [profiles]);
 
-  const handleExportLpenv = async (explicitPath?: string) => {
+  const handleExportLpenv = guardAction(async (explicitPath?: string) => {
     if (lpenvSelectedIds.length === 0) {
       toast.warning('请至少选择一个要导出的浏览器环境');
       return;
@@ -298,9 +329,9 @@ export function useDataPageModel() {
     } finally {
       setLpenvExportBusy(false);
     }
-  };
+  });
 
-  const handlePickLpenvFile = async () => {
+  const handlePickLpenvFile = guardAction(async () => {
     if (!isTauriRuntime()) {
       toast.info('桌面运行态下将弹出系统文件选择框选取 .lpenv 加密包');
       return;
@@ -311,11 +342,9 @@ export function useDataPageModel() {
       filters: [{ name: 'LumaPocket Encrypted Bundle', extensions: ['lpenv', 'age'] }],
     });
     if (picked && !Array.isArray(picked)) {
-      setLpenvImportPath(picked);
-      setLpenvPreview(null);
-      setLpenvImportReport(null);
+      updateBundleInput(setLpenvImportPath)(picked);
     }
-  };
+  });
 
   const handlePreviewLpenv = async () => {
     if (!lpenvImportPath.trim()) {
@@ -326,6 +355,9 @@ export function useDataPageModel() {
       toast.warning('请输入解密口令或 X25519 私钥');
       return;
     }
+    if (bundleCommit.current || lpenvPreviewBusy) return;
+    const current = bundleRequests.begin();
+    setLpenvPreview(null);
     setLpenvPreviewBusy(true);
     try {
       const rep = await api.syncPreviewLpenv(
@@ -333,6 +365,7 @@ export function useDataPageModel() {
         lpenvImportPass.trim() || null,
         lpenvImportIdentity.trim() || null
       );
+      if (!current()) return;
       setLpenvPreview(rep);
       setLpenvSelectedUuids(rep.environments.map((e) => e.syncUuid));
       setLpenvImportReport(null);
@@ -340,10 +373,11 @@ export function useDataPageModel() {
         `已解密校验 ${rep.totalEnvironments} 个环境（新增 ${rep.newCount} · 更新 ${rep.updateCount}）`
       );
     } catch (e) {
+      if (!current()) return;
       setLpenvPreview(null);
       toast.error(`解密预览失败：${String(e)}`);
     } finally {
-      setLpenvPreviewBusy(false);
+      if (current()) setLpenvPreviewBusy(false);
     }
   };
 
@@ -352,6 +386,9 @@ export function useDataPageModel() {
       toast.warning('请至少勾选一个要导入的环境');
       return;
     }
+    if (bundleCommit.current || lpenvPreviewBusy) return;
+    bundleCommit.current = true;
+    bundleRequests.invalidate();
     setLpenvImportBusy(true);
     try {
       const rep = await api.syncImportLpenv(
@@ -370,8 +407,11 @@ export function useDataPageModel() {
         `导入完成：新增 ${rep.createdProfiles} 个、更新 ${rep.updatedProfiles} 个环境（Cookie ${rep.cookiesStaged} 条 · 桌面 46 项指纹保持原样）`
       );
     } catch (e) {
-      toast.error(`导入 .lpenv 失败：${String(e)}`);
+      setLpenvPreview(null);
+      setLpenvSelectedUuids([]);
+      toast.error(`导入 .lpenv 失败，请重新预览。\n${String(e)}`);
     } finally {
+      bundleCommit.current = false;
       setLpenvImportBusy(false);
     }
   };
@@ -397,7 +437,7 @@ export function useDataPageModel() {
       setMigrationReport(report || null);
       setV12PathPopover(false);
       await refreshState();
-      toast.success('已完成 v1.2 数据无损迁移');
+      toast.success('已完成 v1.2 数据迁移');
     } catch (e) {
       toast.error(String(e));
     } finally {
@@ -418,7 +458,8 @@ export function useDataPageModel() {
       });
       if (!dest) return;
       const n = await api.exportSettingsJson(dest);
-      toast.success(`已安全导出 ${n} 个窗口配置`);
+      if (n < profiles.length) toast.warning(`本次导出前 ${n} 个窗口，共 ${profiles.length} 个，未导出的配置仍保留在本机`);
+      else toast.success(`已安全导出 ${n} 个窗口配置`);
     } catch (e) {
       toast.error(String(e));
     }
@@ -429,26 +470,36 @@ export function useDataPageModel() {
       toast.warning('请粘贴 JSON / CSV / TSV 文本');
       return;
     }
+    if (committing.current) return;
+    const current = settingsRequests.begin();
     try {
+      setImportPreview([]);
       const parsed = await api.importSettingsPreview(importText.trim());
+      if (!current()) return;
       setImportPreview(parsed || []);
       toast.success(`已解析 ${parsed?.length ?? 0} 条待导入窗口配置`);
     } catch (e) {
-      toast.error(String(e));
+      if (current()) toast.error(String(e));
     }
   };
 
   const handleCommitSettingsImport = async () => {
+    if (committing.current || !importPreview.length) return;
+    committing.current = true;
+    const current = settingsRequests.begin();
     try {
       const ids = await api.importSettingsCommit(importText.trim());
       invalidateChecks();
-      setImportModalOpen(false);
-      setImportText('');
-      setImportPreview([]);
+      if (current()) {
+        setImportModalOpen(false);
+        changeImportText('');
+      }
       await refreshState();
       toast.success(`已导入 ${ids?.length ?? 0} 个浏览器窗口`);
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      committing.current = false;
     }
   };
 
@@ -487,6 +538,7 @@ export function useDataPageModel() {
       return;
     }
     try {
+      const current = restoreRequests.begin();
       let sel = explicitPath;
       if (!sel) {
         const { open } = await import('@tauri-apps/plugin-dialog');
@@ -497,7 +549,9 @@ export function useDataPageModel() {
         if (!picked || Array.isArray(picked)) return;
         sel = picked;
       }
+      if (!current()) return;
       const preview = await api.previewProfileBackup(targetId, sel);
+      if (!current()) return;
       setBackupPathPopover(false);
       setRestorePreview({ profileId: targetId, path: sel, preview });
     } catch (e) {
@@ -513,7 +567,7 @@ export function useDataPageModel() {
     importModalOpen,
     setImportModalOpen,
     importText,
-    setImportText,
+    setImportText: changeImportText,
     importPreview,
     restorePreview,
     setRestorePreview,
@@ -560,13 +614,13 @@ export function useDataPageModel() {
     lpenvManualExportPath,
     setLpenvManualExportPath,
     lpenvImportPath,
-    setLpenvImportPath,
+    setLpenvImportPath: updateBundleInput(setLpenvImportPath),
     lpenvImportPathPopover,
     setLpenvImportPathPopover,
     lpenvImportPass,
-    setLpenvImportPass,
+    setLpenvImportPass: updateBundleInput(setLpenvImportPass),
     lpenvImportIdentity,
-    setLpenvImportIdentity,
+    setLpenvImportIdentity: updateBundleInput(setLpenvImportIdentity),
     lpenvPreviewBusy,
     lpenvPreview,
     lpenvSelectedUuids,

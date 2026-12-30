@@ -121,6 +121,8 @@ export function useWindowFilters({
 
   const handleColReset = useCallback(
     (key: string) => {
+      window.clearTimeout(widthSaveTimer.current ?? undefined);
+      widthSaveTimer.current = null;
       const defW = DEFAULT_COL_WIDTHS[key];
       if (!defW) return;
       setLocalWidths((prev) => {
@@ -133,7 +135,7 @@ export function useWindowFilters({
       void savePreferences({ columnWidths: nextPersisted });
       toast.info('已恢复该列默认宽度');
     },
-    [prefs?.columnWidths, savePreferences]
+    [prefs?.columnWidths, savePreferences, widthSaveTimer]
   );
 
   const todayStartSec = useMemo(() => {

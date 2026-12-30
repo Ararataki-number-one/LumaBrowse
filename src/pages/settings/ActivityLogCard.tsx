@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -24,11 +25,11 @@ export function ActivityLogCard({ activities }: { activities: ActivityEntry[] })
           size="xs"
           variant="outline"
           disabled={activities.length === 0}
-          onClick={async () => {
+          onClick={guardAction(async () => {
             await api.clearActivities();
             await refreshState();
             toast.success('已清空系统日志');
-          }}
+          })}
         >
           <Trash2 className="h-3 w-3" />
           <span>清空日志</span>

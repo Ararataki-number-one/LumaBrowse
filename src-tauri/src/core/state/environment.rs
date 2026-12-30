@@ -119,16 +119,12 @@ impl AppState {
                 (None, Some(id)) => lib.get(id)?.config.clone(),
                 (None, None) => return Err("请提供 profileId 或 config".into()),
             };
-            let p_disp = address::proxy_display(&cfg.proxy);
             let route = if cfg.proxy.is_empty() {
                 None
             } else {
                 lib.routes
                     .iter()
-                    .find(|r| {
-                        r.address == cfg.proxy
-                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
-                    })
+                    .find(|r| address::same_route(&r.address, &cfg.proxy))
                     .cloned()
             };
             (cfg, route)
@@ -159,16 +155,12 @@ impl AppState {
         let (fixed_count, report) = {
             let mut lib = self.library.write().or_recover();
             let p_proxy = lib.get(profile_id)?.config.proxy.clone();
-            let p_disp = address::proxy_display(&p_proxy);
             let linked_route = if p_proxy.is_empty() {
                 None
             } else {
                 lib.routes
                     .iter()
-                    .find(|r| {
-                        r.address == p_proxy
-                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
-                    })
+                    .find(|r| address::same_route(&r.address, &p_proxy))
                     .cloned()
             };
             let p = lib.get_mut(profile_id)?;
@@ -222,11 +214,9 @@ impl AppState {
                 let linked = if p.config.proxy.is_empty() {
                     None
                 } else {
-                    let p_disp = address::proxy_display(&p.config.proxy);
-                    routes.iter().find(|r| {
-                        r.address == p.config.proxy
-                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
-                    })
+                    routes
+                        .iter()
+                        .find(|r| address::same_route(&r.address, &p.config.proxy))
                 };
                 let pre = env_audit::audit_profile_config(&p.config, linked, &detected, None);
                 if pre.fixable_count == 0 {

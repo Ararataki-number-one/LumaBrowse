@@ -1,3 +1,6 @@
+import { inboxTarget } from '../../inboxTarget';
+import { useRequests } from '../../../runtime/useRequests';
+import { reportError } from '../../../runtime/actions';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Copy,
@@ -56,6 +59,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
 
   const trustedPeers = syncStatus?.trustedPeers ?? [];
   const primaryPeer = trustedPeers[0] ?? null;
+  const picker = useRequests(primaryPeer?.nodeId, targetScope, profiles);
 
   const syncedProfiles = useMemo(
     () => profiles.filter((p) => !p.archived && p.trashed === 0 && p.syncToPhone),
@@ -100,6 +104,10 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
       goPhoneSync();
       return;
     }
+    if (!scopeOptions.some((option) => option.value === targetScope)) {
+      toast.warning('目标环境已更改，请重新选择');
+      return;
+    }
     try {
       const res = await sendFileToPeer(filePath, primaryPeer.nodeId, targetScope);
       toast.success(`已向「${formatShortPeerLabel(primaryPeer.name)}」发送隔空快传：${res.fileName}`);
@@ -119,12 +127,14 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
       return;
     }
     try {
+      const current = picker.begin();
       const { open } = await import('@tauri-apps/plugin-dialog');
+      if (!current()) return;
       const selected = await open({
         title: '选择要隔空发送到手机的文件',
         multiple: false,
       });
-      if (!selected || Array.isArray(selected)) return;
+      if (!current() || !selected || Array.isArray(selected)) return;
       await triggerSendPath(selected);
     } catch (e) {
       toast.error(String(e));
@@ -144,10 +154,11 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
   };
 
   const handleOpenInboxUrl = async (item: InboxItem) => {
-    const matchedProfile =
-      item.profileId ??
-      profiles.find((p) => !p.archived && p.trashed === 0 && p.syncUuid === item.scope)?.id ??
-      0;
+    const matchedProfile = inboxTarget(item, profiles);
+    if (matchedProfile === undefined) {
+      toast.warning('原定向环境已不可用，未打开该链接');
+      return;
+    }
     try {
       await api.openWorkbenchPluginUrl(item.content, matchedProfile);
       toast.success(
@@ -333,7 +344,7 @@ export const PhoneLinkWidget: React.FC<{ widget: CanvasWidgetItem }> = ({ widget
                     type="button"
                     aria-label="清除收件箱条目"
                     data-testid={`widget-inbox-dismiss-${item.id}`}
-                    onClick={() => void dismissInboxItem(item.id)}
+                    onClick={() => void dismissInboxItem(item.id).catch(reportError)}
                     className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
                   >
                     <X className="h-3 w-3" />

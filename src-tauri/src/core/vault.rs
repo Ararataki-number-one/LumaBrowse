@@ -22,7 +22,7 @@ fn dpapi_cache() -> &'static Mutex<HashMap<[u8; 32], String>> {
 }
 
 fn cache_put(plain: &str, cipher: &str) {
-    if plain.len() > 8192 {
+    if plain.len() > 8192 || cipher.len() > 16 * 1024 {
         return;
     }
     let key: [u8; 32] = Sha256::digest(plain.as_bytes()).into();
@@ -70,6 +70,35 @@ unsafe extern "system" {
     fn LocalFree(memory: *mut c_void) -> *mut c_void;
 }
 
+// Construct only from a successful Crypt[Un]protectData call with a non-null result.
+struct DpapiOutput(Blob);
+
+impl DpapiOutput {
+    fn copy(&self) -> Result<Vec<u8>> {
+        let len = self.0.len as usize;
+        let mut result = Vec::new();
+        result.try_reserve_exact(len)?;
+        // SAFETY: DPAPI initialized len bytes. The successful reservation also
+        // guarantees Rust can represent this byte count as one allocation.
+        result.extend_from_slice(unsafe { slice::from_raw_parts(self.0.data, len) });
+        Ok(result)
+    }
+}
+
+impl Drop for DpapiOutput {
+    fn drop(&mut self) {
+        let len = self.0.len as usize;
+        // SAFETY: this guard uniquely owns the successful LocalAlloc result.
+        // Zero the initialized region before freeing it, including error exits.
+        unsafe {
+            if len <= isize::MAX as usize {
+                slice::from_raw_parts_mut(self.0.data, len).zeroize();
+            }
+            LocalFree(self.0.data.cast());
+        }
+    }
+}
+
 fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
     fn input(bytes: &[u8]) -> Result<Blob> {
         Ok(Blob {
@@ -113,14 +142,7 @@ fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
     if out.data.is_null() {
         return Err("DPAPI 未返回数据".into());
     }
-    // SAFETY: DPAPI returned a LocalAlloc buffer of out.len bytes; copy then free once.
-    unsafe {
-        let bytes = slice::from_raw_parts_mut(out.data, out.len as usize);
-        let result = bytes.to_vec();
-        bytes.zeroize();
-        LocalFree(out.data.cast());
-        Ok(result)
-    }
+    DpapiOutput(out).copy()
 }
 
 pub fn is_protected(s: &str) -> bool {
@@ -151,7 +173,10 @@ pub fn unprotect_string(stored: &str) -> Result<String> {
     let Some(encoded) = stored.strip_prefix(PREFIX) else {
         return Ok(stored.to_owned());
     };
-    let plain = String::from_utf8(dpapi(&STANDARD.decode(encoded)?, false)?)?;
+    let plain = String::from_utf8(dpapi(&STANDARD.decode(encoded)?, false)?).map_err(|e| {
+        e.into_bytes().zeroize();
+        "DPAPI 数据不是有效文本"
+    })?;
     cache_put(&plain, stored);
     Ok(plain)
 }
@@ -192,6 +217,15 @@ pub fn decrypt_backup_json(raw: &str) -> Result<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_text_dpapi_results_are_rejected_without_returning_bytes() -> Result<()> {
+        let blob = dpapi(&[0xff, 0xfe, 0x80], true)?;
+        let stored = format!("{PREFIX}{}", STANDARD.encode(blob));
+        let error = unprotect_string(&stored).expect_err("invalid UTF-8");
+        assert_eq!(error.to_string(), "DPAPI 数据不是有效文本");
+        Ok(())
+    }
 
     #[test]
     fn malformed_secret_markers_still_get_encrypted() -> Result<()> {

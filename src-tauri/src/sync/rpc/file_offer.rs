@@ -27,8 +27,8 @@ pub(super) async fn handle_file_offer(
         Err(e) => return RpcResponse::err(id, "invalid_params", e.to_string()),
     };
     let ticket_id = parsed.ticket_id.trim().to_owned();
-    if ticket_id.is_empty() {
-        return RpcResponse::err(id, "invalid_params", "ticketId must not be empty");
+    if ticket_id.is_empty() || ticket_id.len() > 1024 || ticket_id.chars().any(char::is_control) {
+        return RpcResponse::err(id, "invalid_params", "Invalid ticketId");
     }
     let expected_sha256 = parsed.sha256.trim().to_ascii_lowercase();
     if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -62,7 +62,11 @@ pub(super) async fn handle_file_offer(
             if !safe_component(&suuid) {
                 return RpcResponse::err(id, "invalid_params", "Invalid targetScope syncUuid");
             }
-            let dir = state.data_dir.join("transfers").join(&suuid);
+            let relative = std::path::Path::new("transfers").join(&suuid);
+            let dir = match crate::core::paths::managed(&state.data_dir, &relative) {
+                Ok(dir) => dir,
+                Err(_) => return RpcResponse::err(id, "io_error", "Unavailable target directory"),
+            };
             (
                 dir,
                 pid,
@@ -72,13 +76,16 @@ pub(super) async fn handle_file_offer(
             )
         };
 
-    if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
-        return RpcResponse::err(id, "io_error", format!("Failed to prepare dest dir: {e}"));
+    if tokio::fs::create_dir_all(&dest_dir).await.is_err() {
+        return RpcResponse::err(id, "io_error", "Failed to prepare dest dir");
     }
 
     let Some(node) = state.sync.current_node() else {
         return RpcResponse::err(id, "node_not_ready", "Desktop sync node is not running");
     };
+    if !node.is_trusted(&remote_id) {
+        return RpcResponse::err(id, "untrusted", "Device is no longer paired");
+    }
 
     let task_id = transfers::next_transfer_id("tr-airdrop");
     let rec = TransferRecord {
@@ -109,7 +116,10 @@ pub(super) async fn handle_file_offer(
         created_at: now(),
         updated_at: now(),
     };
-    let (_, cancel) = transfers::register_external_transfer(state, emitter, rec);
+    let lease = match transfers::acquire_external_transfer(state, emitter, rec) {
+        Ok(lease) => lease,
+        Err(_) => return RpcResponse::err(id, "busy", "Transfer limit reached"),
+    };
 
     let state_bg = state.clone();
     let emitter_bg = emitter.cloned();
@@ -117,18 +127,21 @@ pub(super) async fn handle_file_offer(
     let task_id_bg = task_id.clone();
 
     tokio::spawn(async move {
+        let cancel = lease.cancel.clone();
+        let _lease = lease;
         let peer_addr = node.resolve_peer_addr(remote_id).await;
         let state_prog = state_bg.clone();
         let emitter_prog = emitter_bg.clone();
         let task_id_prog = task_id_bg.clone();
 
-        let res = pull_blob_task(
+        let pull = pull_blob_task(
             node.endpoint(),
             peer_addr,
             &ticket_id,
             &dest_dir,
             &saved_name_bg,
             Some(&expected_sha256),
+            Some(parsed.size_bytes),
             Some(cancel.clone()),
             &task_id_bg,
             |prog| {
@@ -156,10 +169,16 @@ pub(super) async fn handle_file_offer(
                     },
                 );
             },
-        )
-        .await;
-
-        transfers::finish_external_transfer(&state_bg, &task_id_bg);
+        );
+        tokio::pin!(pull);
+        let res = tokio::select! {
+            biased;
+            _ = node.wait_for_revocation(remote_id) => {
+                cancel.store(true, Ordering::Release);
+                pull.await
+            },
+            result = &mut pull => result,
+        };
 
         match res {
             Ok(pull_res) => {

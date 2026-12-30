@@ -9,6 +9,7 @@ export function useShellShortcuts() {
   const shortcuts = useMemo(() => resolveShortcuts(prefsShortcuts), [prefsShortcuts]);
 
   useEffect(() => {
+    let focusTimer: number | undefined;
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.body.dataset.lumaRecordingShortcut === '1') return;
       const editable = isEditableElement(e.target);
@@ -36,7 +37,8 @@ export function useShellShortcuts() {
       } else if (matchesShortcut(e, shortcuts.focusSearch)) {
         e.preventDefault();
         if (page !== 'windows') setPage('windows');
-        window.setTimeout(() => {
+        window.clearTimeout(focusTimer);
+        focusTimer = window.setTimeout(() => {
           const el = document.querySelector<HTMLInputElement>('[data-testid="windows-search-input"]');
           if (el) {
             el.focus();
@@ -61,7 +63,10 @@ export function useShellShortcuts() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [shortcuts]);
 
   return shortcuts;

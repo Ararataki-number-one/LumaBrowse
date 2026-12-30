@@ -170,44 +170,33 @@ pub(super) fn handle_download_status(
     let task_filter = parsed.task_id.trim().to_owned();
     let limit = parsed.limit.unwrap_or(20).clamp(1, 100);
 
+    let peer = remote_id.to_string();
+    let Some(node) = state
+        .sync
+        .current_node()
+        .filter(|n| n.is_trusted(&remote_id))
+    else {
+        return RpcResponse::err(id, "untrusted", "Peer is no longer paired");
+    };
     let records: Vec<TransferRecord> = {
         let Ok(wb) = state.workbench.read() else {
             return RpcResponse::err(id, "internal_error", "workbench lock poisoned");
         };
-        if !task_filter.is_empty() {
-            wb.transfer_history
-                .iter()
-                .filter(|r| r.id == task_filter)
-                .cloned()
-                .collect()
-        } else {
-            wb.transfer_history.iter().take(limit).cloned().collect()
-        }
+        // Filter before limiting. Local history and inbound file offers must
+        // never yield filenames, status rows or download tickets to a peer.
+        wb.transfer_history
+            .iter()
+            .filter(|r| r.owned_download(&peer) && (task_filter.is_empty() || r.id == task_filter))
+            .take(limit)
+            .cloned()
+            .collect()
     };
 
-    let missing: std::collections::HashSet<_> = records
-        .iter()
-        .filter(|r| r.sync_uuid.trim().is_empty() && r.profile_id > 0)
-        .map(|r| r.profile_id)
-        .collect();
-    let profile_uuid_map: std::collections::HashMap<u32, String> = state
-        .library
-        .read()
-        .map(|lib| {
-            lib.profiles
-                .iter()
-                .filter(|p| missing.contains(&p.id))
-                .map(|p| (p.id, p.sync_uuid.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let remote_id_str = remote_id.to_string();
     let ticket_store = state.sync.blob_tickets();
     let mut tasks = Vec::with_capacity(records.len());
 
     for rec in records {
-        if !rec.submitted_by.is_empty() && rec.submitted_by != remote_id_str {
+        if !transfers::scope_enabled(state, &rec) {
             continue;
         }
         let file_name = if !rec.file_name.trim().is_empty() {
@@ -222,22 +211,10 @@ pub(super) fn handle_download_status(
             String::new()
         };
 
-        let sync_uuid = if !rec.sync_uuid.trim().is_empty() {
-            rec.sync_uuid.clone()
-        } else if rec.profile_id > 0 {
-            profile_uuid_map
-                .get(&rec.profile_id)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let sync_uuid = rec.sync_uuid.clone();
 
-        let (blob_ticket_id, sha256) = if rec.status == "completed"
-            && !rec.output_path.trim().is_empty()
-            && Path::new(&rec.output_path).is_file()
-        {
-            match ticket_store.mint_ticket(&remote_id_str, Path::new(&rec.output_path)) {
+        let (blob_ticket_id, sha256) = if rec.status == "completed" && rec.has_scoped_output() {
+            match ticket_store.download_ticket(&rec.id, &peer, Path::new(&rec.output_path)) {
                 Ok(ticket) => (ticket.ticket_id, ticket.sha256),
                 Err(_) => (String::new(), String::new()),
             }
@@ -254,7 +231,7 @@ pub(super) fn handle_download_status(
         tasks.push(DownloadStatusTask {
             task_id: rec.id,
             source,
-            title: rec.title,
+            title: crate::core::validation::public_label(&rec.title).to_owned(),
             status: rec.status,
             percent: rec.percent,
             downloaded_bytes: rec.downloaded_bytes,
@@ -262,12 +239,16 @@ pub(super) fn handle_download_status(
             speed_text: rec.speed_text,
             eta_text: rec.eta_text,
             file_name,
-            error: rec.error,
+            error: crate::core::validation::public_label(&rec.error).to_owned(),
             blob_ticket_id,
             sha256,
             sync_uuid,
         });
     }
 
+    if !node.is_trusted(&remote_id) {
+        ticket_store.revoke_peer(&peer);
+        return RpcResponse::err(id, "untrusted", "Peer is no longer paired");
+    }
     RpcResponse::ok(id, json!({ "tasks": tasks }))
 }

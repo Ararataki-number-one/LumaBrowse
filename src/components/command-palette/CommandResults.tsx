@@ -92,7 +92,7 @@ export function CommandResults({
                       data-remote-sync-uuid={rt ? rt.syncUuid : undefined}
                       onClick={() => void item.run()}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           void item.run();
                         }

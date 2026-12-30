@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { Copy, Edit3, ExternalLink, KeyRound, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { api } from '../../api/client';
 import type { PlatformAccountView } from '../../api/types';
@@ -163,10 +164,10 @@ export function AccountTable({ list, openModal, setBatchOpen, setDeleteTarget }:
                           <Button
                             size="xs"
                             variant="outline"
-                            onClick={async () => {
+                            onClick={guardAction(async () => {
                               await api.copyAccountPassword(a.id);
                               toast.success('密码已通过 Windows DPAPI 安全通道复制到剪贴板');
-                            }}
+                            })}
                           >
                             <Copy className="h-3 w-3" />
                             <span>密码</span>
@@ -177,10 +178,10 @@ export function AccountTable({ list, openModal, setBatchOpen, setDeleteTarget }:
                             size="xs"
                             variant="outline"
                             className="border-accent/35 text-accent hover:bg-accent-soft"
-                            onClick={async () => {
-                              const res = await api.copyAccountTotp(a.id);
-                              toast.success(`已复制 2FA 验证码 ${res.code}`);
-                            }}
+                            onClick={guardAction(async () => {
+                              await api.copyAccountTotp(a.id);
+                              toast.success('已复制 2FA 验证码');
+                            })}
                           >
                             复制 2FA
                           </Button>

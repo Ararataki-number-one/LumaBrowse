@@ -69,9 +69,11 @@ fn configure_chrome(
             call("Target.closeTarget", json!({"targetId":blank["targetId"]}))?;
         }
     }
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut replies, &mut std::io::sink());
-    });
+    std::thread::Builder::new()
+        .name("browser-pipe-drain".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut replies, &mut std::io::sink());
+        })?;
     Ok(ChromeControl(input))
 }
 
@@ -83,17 +85,10 @@ fn chrome_with_pipe(
     background: bool,
     launch_mode: LaunchMode,
 ) -> Result<(BrowserProcess, Option<ChromeControl>)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use std::os::windows::io::{AsHandle, AsRawHandle};
     let (read, input) = std::io::pipe()?;
     let (output, write) = std::io::pipe()?;
     let handles = [read.as_raw_handle(), write.as_raw_handle()];
-    for h in handles {
-        // SAFETY: owned child ends of freshly created pipes, closed immediately after spawn.
-        unsafe {
-            SetHandleInformation(HANDLE(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
-        }
-    }
     flags.push("--remote-debugging-pipe".into());
     flags.push(format!(
         "--remote-debugging-io-pipes={},{}",
@@ -103,22 +98,28 @@ fn chrome_with_pipe(
         flags.push("--enable-unsafe-extension-debugging".into());
     }
     flags.push("about:blank".into());
-    let mut child = match launch_mode {
-        LaunchMode::Headless => win32_layout::spawn_headless_with_env(exe, &flags, true, &[])?,
-        LaunchMode::Stealth => win32_layout::spawn_stealth_with_env(exe, &flags, true, &[])?,
-        LaunchMode::Visible if background => win32_layout::spawn_no_activate(exe, &flags, true)?,
-        LaunchMode::Visible => {
-            let mut command = win32_layout::browser_command(exe);
-            command.args(&flags);
-            BrowserProcess::Std(command.spawn()?)
-        }
+    let mode = match launch_mode {
+        LaunchMode::Headless => win32_layout::PipeMode::Headless,
+        LaunchMode::Stealth => win32_layout::PipeMode::Stealth,
+        LaunchMode::Visible if background => win32_layout::PipeMode::Isolated,
+        LaunchMode::Visible => win32_layout::PipeMode::Visible,
     };
+    let mut child =
+        win32_layout::spawn_with_pipe(exe, &flags, mode, [read.as_handle(), write.as_handle()])?;
     drop((read, write));
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ =
-            tx.send(configure_chrome(input, output, extensions, urls).map_err(|e| e.to_string()));
-    });
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if let Err(error) = std::thread::Builder::new()
+        .name("browser-pipe-setup".into())
+        .spawn(move || {
+            let _ = tx
+                .send(configure_chrome(input, output, extensions, urls).map_err(|e| e.to_string()));
+        })
+    {
+        if child.kill().is_ok() {
+            let _ = child.wait();
+        }
+        return Err(error.into());
+    }
     match rx.recv_timeout(std::time::Duration::from_secs(12)) {
         Ok(Ok(control)) => Ok((child, Some(control))),
         result => {

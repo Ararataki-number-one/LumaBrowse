@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import { useState, useEffect, useRef } from 'react';
 import {
   Network,
@@ -57,14 +58,17 @@ export function Diagnostics() {
   const [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
     [report, set] = useState<LinkReport>();
+  const reads = useRequests();
   async function check(reset: boolean) {
+    const current = reads.begin();
     setBusy(true);
     try {
-      set(await api.diagnostics(reset));
+      const result = await api.diagnostics(reset);
+      if (current()) set(result);
     } catch {
-      toast.error('暂时无法诊断，请稍后再试');
+      if (current()) toast.error('暂时无法诊断，请稍后再试');
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
   const route =
@@ -80,6 +84,7 @@ export function Diagnostics() {
         data-testid="run-diagnostics"
         onClick={() => {
           setOpen(true);
+          set(undefined);
           void check(false);
         }}
       >
@@ -87,7 +92,7 @@ export function Diagnostics() {
         连接诊断
       </Button>
       {open && (
-        <Dialog id="link-diagnostics" title="连接诊断" close={() => setOpen(false)}>
+        <Dialog id="link-diagnostics" title="连接诊断" close={() => { reads.invalidate(); setOpen(false); }}>
           {report ? (
             <div className="space-y-4" data-testid="diagnostic-result">
               <section className="grid grid-cols-3 gap-2 text-xs">

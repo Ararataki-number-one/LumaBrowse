@@ -8,149 +8,16 @@ use crate::browser::{
     page_automation::{self, ClickArgs, EvalArgs, OpenUrlArgs, PageBackend, TypeArgs, WaitArgs},
     webdriver,
 };
-use crate::core::{
-    model::{label, now},
-    vault::Result,
-};
-use serde::{Deserialize, Serialize};
+use crate::core::{clock::now, vault::Result};
 use serde_json::Value;
-use std::{
-    fs::{self, File},
-    path::Path,
-    thread,
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
-const MACROS_FILE: &str = "rpa_macros.json";
+mod storage;
+mod types;
+mod workers;
+pub use storage::{delete_macro, load_macros, save_macro};
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum SyncBroadcastAction {
-    OpenUrl {
-        url: String,
-    },
-    Click {
-        selector: Option<String>,
-        text: Option<String>,
-        x: Option<f64>,
-        y: Option<f64>,
-    },
-    Type {
-        selector: String,
-        text: String,
-        #[serde(rename = "splitLines", default)]
-        split_lines: bool,
-        #[serde(default)]
-        clear: Option<bool>,
-        #[serde(rename = "pressEnter", default)]
-        press_enter: Option<bool>,
-    },
-    Scroll {
-        #[serde(rename = "deltaX", default)]
-        delta_x: f64,
-        #[serde(rename = "deltaY", default)]
-        delta_y: f64,
-    },
-    Reload,
-    History {
-        delta: i32,
-    },
-    NewTab {
-        url: String,
-    },
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncProfileOutcome {
-    pub profile_id: u32,
-    pub ok: bool,
-    pub delay_ms: u64,
-    pub detail: String,
-    pub error: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncBroadcastReport {
-    pub total: usize,
-    pub succeeded: usize,
-    pub failed: usize,
-    pub elapsed_ms: u64,
-    pub outcomes: Vec<SyncProfileOutcome>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum RpaStep {
-    OpenUrl {
-        url: String,
-        #[serde(rename = "waitMs", default)]
-        wait_ms: Option<u64>,
-    },
-    Wait {
-        selector: Option<String>,
-        text: Option<String>,
-        #[serde(rename = "timeoutMs", default)]
-        timeout_ms: Option<u64>,
-    },
-    Click {
-        selector: Option<String>,
-        text: Option<String>,
-        x: Option<f64>,
-        y: Option<f64>,
-    },
-    Type {
-        selector: String,
-        text: String,
-        #[serde(default)]
-        clear: Option<bool>,
-        #[serde(rename = "pressEnter", default)]
-        press_enter: Option<bool>,
-    },
-    Eval {
-        expression: String,
-    },
-    Sleep {
-        ms: u64,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RpaMacro {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub steps: Vec<RpaStep>,
-    #[serde(default)]
-    pub updated_at: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RpaProfileRunOutcome {
-    pub profile_id: u32,
-    pub ok: bool,
-    pub completed_steps: usize,
-    pub total_steps: usize,
-    pub elapsed_ms: u64,
-    pub last_result: Value,
-    pub error: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RpaRunReport {
-    pub macro_id: String,
-    pub macro_name: String,
-    pub total: usize,
-    pub succeeded: usize,
-    pub failed: usize,
-    pub elapsed_ms: u64,
-    pub outcomes: Vec<RpaProfileRunOutcome>,
-}
+pub use types::*;
 
 fn deterministic_jitter(seed: u64, idx: usize) -> (u64, f64, f64) {
     let mut x = seed.wrapping_add((idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -325,41 +192,31 @@ pub fn run_sync_guarded(
     let started = Instant::now();
     let seed = now().wrapping_mul(6364136223846793005);
     let total = targets.len();
-    let mut outcomes: Vec<SyncProfileOutcome> = thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(total);
-        for (idx, (profile_id, backend)) in targets.into_iter().enumerate() {
-            let act_ref = &action;
-            handles.push(scope.spawn(move || {
-                let (delay_ms, dx, dy) = if humanize && idx > 0 {
-                    let (j, ox, oy) = deterministic_jitter(seed, idx);
-                    ((idx as u64).saturating_mul(j).min(1500), ox, oy)
-                } else {
-                    (0, 0.0, 0.0)
-                };
-                if delay_ms > 0 {
-                    thread::sleep(Duration::from_millis(delay_ms));
-                }
-                match check(profile_id)
-                    .and_then(|_| execute_sync_one(&backend, act_ref, idx, dx, dy))
-                {
-                    Ok(detail) => SyncProfileOutcome {
-                        profile_id,
-                        ok: true,
-                        delay_ms,
-                        detail,
-                        error: String::new(),
-                    },
-                    Err(e) => SyncProfileOutcome {
-                        profile_id,
-                        ok: false,
-                        delay_ms,
-                        detail: String::new(),
-                        error: e.to_string(),
-                    },
-                }
-            }));
+    let mut outcomes = workers::run(targets, |idx, (profile_id, backend)| {
+        let (delay_ms, dx, dy) = if humanize && idx > 0 {
+            let (j, ox, oy) = deterministic_jitter(seed, idx);
+            ((idx as u64).saturating_mul(j).min(1500), ox, oy)
+        } else {
+            (0, 0.0, 0.0)
+        };
+        match workers::pause(started, delay_ms, profile_id, check)
+            .and_then(|_| execute_sync_one(&backend, &action, idx, dx, dy))
+        {
+            Ok(detail) => SyncProfileOutcome {
+                profile_id,
+                ok: true,
+                delay_ms,
+                detail,
+                error: String::new(),
+            },
+            Err(e) => SyncProfileOutcome {
+                profile_id,
+                ok: false,
+                delay_ms,
+                detail: String::new(),
+                error: e.to_string(),
+            },
         }
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     outcomes.sort_by_key(|o| o.profile_id);
     let succeeded = outcomes.iter().filter(|o| o.ok).count();
@@ -371,56 +228,6 @@ pub fn run_sync_guarded(
         elapsed_ms: started.elapsed().as_millis() as u64,
         outcomes,
     }
-}
-
-pub fn load_macros(data_dir: &Path) -> Vec<RpaMacro> {
-    let Ok(raw) = fs::read(data_dir.join(MACROS_FILE)) else {
-        return Vec::new();
-    };
-    serde_json::from_slice(&raw).unwrap_or_default()
-}
-
-fn persist_macros(data_dir: &Path, list: &[RpaMacro]) -> Result<()> {
-    fs::create_dir_all(data_dir)?;
-    let tmp = data_dir.join(format!(".{MACROS_FILE}.{}.tmp", std::process::id()));
-    let mut f = File::create(&tmp)?;
-    serde_json::to_writer_pretty(&mut f, list)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, data_dir.join(MACROS_FILE))?;
-    Ok(())
-}
-
-pub fn save_macro(data_dir: &Path, mut item: RpaMacro) -> Result<RpaMacro> {
-    item.name = label(&item.name, 48, true)?;
-    item.description = label(&item.description, 160, false)?;
-    if item.steps.is_empty() || item.steps.len() > 64 {
-        return Err("宏脚本需包含 1～64 个步骤".into());
-    }
-    let ts = now();
-    if item.id.trim().is_empty() {
-        item.id = format!("macro-{ts}");
-    }
-    item.updated_at = ts;
-    let mut list = load_macros(data_dir);
-    list.retain(|m| m.id != item.id);
-    list.insert(0, item.clone());
-    if list.len() > 64 {
-        list.truncate(64);
-    }
-    persist_macros(data_dir, &list)?;
-    Ok(item)
-}
-
-pub fn delete_macro(data_dir: &Path, macro_id: &str) -> Result<bool> {
-    let mut list = load_macros(data_dir);
-    let before = list.len();
-    list.retain(|m| m.id != macro_id);
-    if list.len() != before {
-        persist_macros(data_dir, &list)?;
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 pub fn run_macro_on_targets(
@@ -441,114 +248,120 @@ pub fn run_macro_guarded(
     let total = targets.len();
     let total_steps = item.steps.len();
     let stagger = stagger_ms.min(5000);
-    let mut outcomes: Vec<RpaProfileRunOutcome> = thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(total);
-        for (idx, (profile_id, backend)) in targets.into_iter().enumerate() {
-            let steps = item.steps.clone();
-            handles.push(scope.spawn(move || {
-                let p_start = Instant::now();
-                if stagger > 0 && idx > 0 {
-                    thread::sleep(Duration::from_millis(stagger.saturating_mul(idx as u64)));
-                }
-                let mut completed = 0usize;
-                let mut last_val = Value::Null;
-                for step in steps {
-                    let res = check(profile_id).and_then(|_| match step {
-                        RpaStep::OpenUrl { url, wait_ms } => page_automation::open_url(
-                            &backend,
-                            &OpenUrlArgs {
-                                url,
-                                target_id: None,
-                                wait_ms,
-                            },
-                        ),
-                        RpaStep::Wait {
-                            selector,
-                            text,
-                            timeout_ms,
-                        } => page_automation::wait_for(
-                            &backend,
-                            &WaitArgs {
-                                selector,
-                                text,
-                                timeout_ms,
-                                target_id: None,
-                            },
-                        ),
-                        RpaStep::Click {
-                            selector,
-                            text,
-                            x,
-                            y,
-                        } => page_automation::click(
-                            &backend,
-                            &ClickArgs {
-                                ref_id: None,
-                                selector,
-                                text,
-                                x,
-                                y,
-                                target_id: None,
-                            },
-                        ),
-                        RpaStep::Type {
-                            selector,
-                            text,
-                            clear,
-                            press_enter,
-                        } => page_automation::type_text(
-                            &backend,
-                            &TypeArgs {
-                                selector: Some(selector),
-                                ref_id: None,
-                                text,
-                                clear,
-                                press_enter,
-                                target_id: None,
-                            },
-                        ),
-                        RpaStep::Eval { expression } => page_automation::eval_js(
-                            &backend,
-                            &EvalArgs {
-                                expression,
-                                target_id: None,
-                            },
-                        ),
-                        RpaStep::Sleep { ms } => {
-                            thread::sleep(Duration::from_millis(ms.min(15_000)));
-                            Ok(serde_json::json!({ "sleptMs": ms.min(15_000) }))
-                        }
-                    });
-                    match res {
-                        Ok(v) => {
-                            completed += 1;
-                            last_val = v;
-                        }
-                        Err(e) => {
-                            return RpaProfileRunOutcome {
-                                profile_id,
-                                ok: false,
-                                completed_steps: completed,
-                                total_steps,
-                                elapsed_ms: p_start.elapsed().as_millis() as u64,
-                                last_result: last_val,
-                                error: e.to_string(),
-                            };
-                        }
-                    }
-                }
-                RpaProfileRunOutcome {
-                    profile_id,
-                    ok: true,
-                    completed_steps: completed,
-                    total_steps,
-                    elapsed_ms: p_start.elapsed().as_millis() as u64,
-                    last_result: last_val,
-                    error: String::new(),
-                }
-            }));
+    let mut outcomes = workers::run(targets, |idx, (profile_id, backend)| {
+        let p_start = Instant::now();
+        if let Err(err) = workers::pause(
+            started,
+            stagger.saturating_mul(idx as u64),
+            profile_id,
+            check,
+        ) {
+            return RpaProfileRunOutcome {
+                profile_id,
+                ok: false,
+                completed_steps: 0,
+                total_steps,
+                elapsed_ms: p_start.elapsed().as_millis() as u64,
+                last_result: Value::Null,
+                error: err.to_string(),
+            };
         }
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        let mut completed = 0usize;
+        let mut last_val = Value::Null;
+        for step in &item.steps {
+            let res = check(profile_id).and_then(|_| match step.clone() {
+                RpaStep::OpenUrl { url, wait_ms } => page_automation::open_url(
+                    &backend,
+                    &OpenUrlArgs {
+                        url,
+                        target_id: None,
+                        wait_ms,
+                    },
+                ),
+                RpaStep::Wait {
+                    selector,
+                    text,
+                    timeout_ms,
+                } => page_automation::wait_for(
+                    &backend,
+                    &WaitArgs {
+                        selector,
+                        text,
+                        timeout_ms,
+                        target_id: None,
+                    },
+                ),
+                RpaStep::Click {
+                    selector,
+                    text,
+                    x,
+                    y,
+                } => page_automation::click(
+                    &backend,
+                    &ClickArgs {
+                        ref_id: None,
+                        selector,
+                        text,
+                        x,
+                        y,
+                        target_id: None,
+                    },
+                ),
+                RpaStep::Type {
+                    selector,
+                    text,
+                    clear,
+                    press_enter,
+                } => page_automation::type_text(
+                    &backend,
+                    &TypeArgs {
+                        selector: Some(selector),
+                        ref_id: None,
+                        text,
+                        clear,
+                        press_enter,
+                        target_id: None,
+                    },
+                ),
+                RpaStep::Eval { expression } => page_automation::eval_js(
+                    &backend,
+                    &EvalArgs {
+                        expression,
+                        target_id: None,
+                    },
+                ),
+                RpaStep::Sleep { ms } => {
+                    workers::pause(Instant::now(), ms.min(15_000), profile_id, check)?;
+                    Ok(serde_json::json!({ "sleptMs": ms.min(15_000) }))
+                }
+            });
+            match res {
+                Ok(v) => {
+                    completed += 1;
+                    last_val = v;
+                }
+                Err(e) => {
+                    return RpaProfileRunOutcome {
+                        profile_id,
+                        ok: false,
+                        completed_steps: completed,
+                        total_steps,
+                        elapsed_ms: p_start.elapsed().as_millis() as u64,
+                        last_result: last_val,
+                        error: e.to_string(),
+                    };
+                }
+            }
+        }
+        RpaProfileRunOutcome {
+            profile_id,
+            ok: true,
+            completed_steps: completed,
+            total_steps,
+            elapsed_ms: p_start.elapsed().as_millis() as u64,
+            last_result: last_val,
+            error: String::new(),
+        }
     });
     outcomes.sort_by_key(|o| o.profile_id);
     let succeeded = outcomes.iter().filter(|o| o.ok).count();
@@ -568,7 +381,9 @@ pub fn run_macro_guarded(
 mod tests {
     use super::*;
     use crate::browser::webdriver::tests::spawn_mock_webdriver;
+    use std::fs;
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
     #[test]
     fn synchronizer_broadcast_and_rpa_macro_store_and_run() -> Result<()> {
@@ -632,7 +447,7 @@ mod tests {
                 updated_at: 0,
             },
         )?;
-        assert_eq!(load_macros(&dir).len(), 1);
+        assert_eq!(load_macros(&dir)?.len(), 1);
 
         let run_rep = run_macro_on_targets(
             vec![
@@ -658,7 +473,7 @@ mod tests {
         assert_eq!(run_rep.outcomes[0].completed_steps, 2);
 
         assert!(delete_macro(&dir, &saved.id)?);
-        assert!(load_macros(&dir).is_empty());
+        assert!(load_macros(&dir)?.is_empty());
 
         s1.store(true, Ordering::Release);
         s2.store(true, Ordering::Release);

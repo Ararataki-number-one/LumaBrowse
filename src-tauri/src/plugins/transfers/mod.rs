@@ -8,6 +8,8 @@ mod direct;
 mod http;
 mod media;
 mod queue;
+mod resume;
+pub(crate) use queue::{acquire_external_transfer, scope_enabled};
 #[cfg(test)]
 mod tests;
 

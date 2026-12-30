@@ -7,6 +7,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
+pub(crate) mod preset;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Presets {

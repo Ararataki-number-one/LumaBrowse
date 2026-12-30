@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import { useCloudPreview } from '../../usePreview';
+import { reportError } from '../../../runtime/actions';
+import type React from 'react';
 import { Copy, Download, ExternalLink } from 'lucide-react';
 import { api } from '../../../api/client';
 import type { ParsedCloudLink } from '../../../api/types';
@@ -10,26 +12,7 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
   const startDirectDownload = useWorkbenchStore((s) => s.startDirectDownload);
   const overview = useWorkbenchStore((s) => s.overview);
 
-  const [rawText, setRawText] = useState('');
-  const [parsedLinks, setParsedLinks] = useState<ParsedCloudLink[]>([]);
-  const [parsing, setParsing] = useState(false);
-
-  useEffect(() => {
-    const clean = rawText.trim();
-    if (!clean) {
-      setParsedLinks([]);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setParsing(true);
-      void api
-        .parseCloudLinks(clean)
-        .then((res) => setParsedLinks(res || []))
-        .catch(() => setParsedLinks([]))
-        .finally(() => setParsing(false));
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [rawText]);
+  const { rawText, setRawText, parsedLinks, parsing } = useCloudPreview(180);
 
   const firstLink = parsedLinks[0] ?? null;
 
@@ -107,8 +90,8 @@ export const CloudDriveWidget: React.FC<{ widget: CanvasWidgetItem }> = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    void api.copyToClipboard(firstLink.extractCode);
-                    toast.success(`已复制提取码 ${firstLink.extractCode}`);
+                    void api.copyToClipboard(firstLink.extractCode)
+                      .then(() => toast.success('已复制提取码')).catch(reportError);
                   }}
                   className="inline-flex items-center gap-1 rounded-[5px] bg-canvas border border-hairline px-1.5 py-0.5 font-mono text-[11px] text-ink hover:border-accent cursor-pointer"
                 >

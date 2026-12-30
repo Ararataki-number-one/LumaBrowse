@@ -94,7 +94,7 @@ fn constant_time_eq(expected: &str, actual: &str) -> bool {
 
 pub struct InstanceIpcServer {
     data_dir: PathBuf,
-    port: u16,
+    endpoint: InstanceIpcEndpoint,
     worker: Mutex<Option<IpcWorker>>,
     #[cfg(test)]
     waits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -157,7 +157,7 @@ impl InstanceIpcServer {
             port,
             token: token.to_string(),
         };
-        let path = data_dir.join(IPC_FILE_NAME);
+        let path = crate::core::paths::managed(data_dir, Path::new(IPC_FILE_NAME))?;
         let bytes = Zeroizing::new(serde_json::to_vec(&ep)?);
         // Publish only after registration. The stop signal interrupts both an
         // idle accept and a partial frame without a periodic timer or a fake client.
@@ -227,7 +227,7 @@ impl InstanceIpcServer {
 
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
-            port,
+            endpoint: ep,
             worker: Mutex::new(Some(worker)),
             #[cfg(test)]
             waits,
@@ -235,14 +235,19 @@ impl InstanceIpcServer {
     }
 
     pub fn port(&self) -> u16 {
-        self.port
+        self.endpoint.port
     }
 
     pub fn shutdown(&self) {
         let worker = self.worker.lock().or_recover().take();
         if let Some(worker) = worker {
             worker.shutdown();
-            let _ = fs::remove_file(self.data_dir.join(IPC_FILE_NAME));
+            if let Some(current) = read_endpoint(&self.data_dir)
+                && current.port == self.endpoint.port
+                && constant_time_eq(&current.token, &self.endpoint.token)
+            {
+                let _ = fs::remove_file(self.data_dir.join(IPC_FILE_NAME));
+            }
         }
     }
 }
@@ -253,29 +258,36 @@ impl Drop for InstanceIpcServer {
     }
 }
 
+fn read_endpoint(data_dir: &Path) -> Option<InstanceIpcEndpoint> {
+    let path = crate::core::paths::managed(data_dir, Path::new(IPC_FILE_NAME)).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let mut raw = Zeroizing::new(Vec::with_capacity(2049));
+    if file.take(2049).read_to_end(&mut raw).ok()? > 2048 {
+        return None;
+    }
+    let ep = serde_json::from_slice::<InstanceIpcEndpoint>(&raw).ok()?;
+    if ep.port == 0 || ep.token.len() != 64 || !ep.token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(ep)
+}
+
 /// Attempts to forward an `--open-profile <id>` or bare activation to an already-running
 /// LumaBrowse instance sharing `data_dir`. Returns `true` iff the running instance acknowledged.
 pub fn try_forward_to_running_instance(data_dir: &Path, open_profile: Option<u32>) -> bool {
-    let path = data_dir.join(IPC_FILE_NAME);
-    let Ok(file) = fs::File::open(&path) else {
+    let Some(mut ep) = read_endpoint(data_dir) else {
         return false;
     };
-    let mut raw = Zeroizing::new(Vec::new());
-    if file.take(2049).read_to_end(&mut raw).is_err() || raw.len() > 2048 {
-        return false;
-    }
-    let Ok(mut ep) = serde_json::from_slice::<InstanceIpcEndpoint>(&raw) else {
-        return false;
-    };
-    if ep.port == 0 || ep.token.len() != 64 || !ep.token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
-    }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
     let Ok(mut sock) = TcpStream::connect_timeout(&addr, Duration::from_millis(450)) else {
         return false;
     };
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+    if sock
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .is_err()
+    {
+        return false;
+    }
     let payload = InstanceIpcMessage {
         token: std::mem::take(&mut ep.token),
         open_profile: open_profile.filter(|&id| id > 0),
@@ -409,6 +421,22 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn retiring_ipc_server_does_not_unpublish_its_successor() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let first = InstanceIpcServer::start(&dir, |_| {})?;
+        let next = InstanceIpcServer::start(&dir, |_| {})?;
+        first.shutdown();
+        assert_eq!(
+            read_endpoint(&dir).map(|endpoint| endpoint.port),
+            Some(next.port())
+        );
+        next.shutdown();
+        assert!(!dir.join(IPC_FILE_NAME).exists());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn ipc_idle_and_partial_frame_shutdown_are_interruptible() -> Result<()> {

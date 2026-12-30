@@ -25,7 +25,7 @@ export const PairConfirmModal: React.FC = () => {
     const timer = visibleInterval(() => {
       const rem = calc();
       setRemainingSec(rem);
-      if (rem <= 0) {
+      if (rem <= 0 && useSyncUpdaterStore.getState().activePairRequest?.requestId === req.requestId) {
         setActivePairRequest(null);
       }
     }, 1000);
@@ -35,6 +35,8 @@ export const PairConfirmModal: React.FC = () => {
   if (!req) return null;
 
   const handleDecision = async (approve: boolean) => {
+    if (req.requestId !== useSyncUpdaterStore.getState().activePairRequest?.requestId ||
+        Date.now() >= req.expiresAtSec * 1000 || busy) return;
     setBusy(approve ? 'approve' : 'reject');
     try {
       await respondPairRequest(req.requestId, approve);

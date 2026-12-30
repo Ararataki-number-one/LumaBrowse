@@ -105,10 +105,14 @@ pub(super) fn parse_system_proxy_server(
 
 pub(super) fn is_loopback_host(host: &str) -> bool {
     let clean = host.trim().trim_matches(['[', ']']);
-    if clean.eq_ignore_ascii_case("localhost") || clean == "::1" || clean == "0.0.0.0" {
+    if clean
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case("localhost")
+    {
         return true;
     }
     if let Ok(ip) = clean.parse::<IpAddr>() {
+        let ip = ip.to_canonical();
         return ip.is_loopback() || ip.is_unspecified();
     }
     false
@@ -225,6 +229,7 @@ pub(super) fn resolve_system_proxy_from_config(
 
 #[cfg(windows)]
 pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
+    use crate::core::validation::registry_text;
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
     };
@@ -246,7 +251,7 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
             Some(&mut enabled_len),
         )
     };
-    if rc.is_err() || enabled == 0 {
+    if rc.is_err() || enabled_len as usize != size_of::<u32>() || enabled == 0 {
         return None;
     }
 
@@ -265,11 +270,10 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
             Some(&mut srv_bytes),
         )
     };
-    if rc_srv.is_err() || srv_bytes < 2 || !srv_bytes.is_multiple_of(2) {
+    if rc_srv.is_err() {
         return None;
     }
-    let srv_slice = srv_buf.get(..srv_bytes as usize / 2 - 1)?;
-    let server_raw = String::from_utf16_lossy(srv_slice);
+    let server_raw = Zeroizing::new(registry_text(&srv_buf, srv_bytes)?);
 
     let mut ovr_buf = [0u16; 2048];
     let mut ovr_bytes: u32 = (ovr_buf.len() * 2) as u32;
@@ -286,9 +290,8 @@ pub(super) fn read_windows_system_proxy_raw() -> Option<SystemProxyConfig> {
             Some(&mut ovr_bytes),
         )
     };
-    let override_raw = if rc_ovr.is_ok() && ovr_bytes >= 2 && ovr_bytes.is_multiple_of(2) {
-        let ovr_slice = ovr_buf.get(..ovr_bytes as usize / 2 - 1)?;
-        String::from_utf16_lossy(ovr_slice)
+    let override_raw = if rc_ovr.is_ok() {
+        registry_text(&ovr_buf, ovr_bytes)?
     } else {
         String::new()
     };

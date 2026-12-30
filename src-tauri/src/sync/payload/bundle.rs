@@ -67,17 +67,33 @@ pub fn commit_lpenv_bundle(
     bundle: &LpenvBundle,
     selected_uuids: &[String],
 ) -> SyncResult<(LpenvImportReport, StagedProfileCookies)> {
+    if selected_uuids.len() > crate::core::limits::MAX_PROFILES
+        || selected_uuids.iter().any(|id| id.len() > 128)
+    {
+        return Err("所选环境超出加密包限制".into());
+    }
     let filter: HashSet<String> = selected_uuids
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+    if !selected_uuids.is_empty()
+        && (filter.is_empty()
+            || filter.iter().any(|id| {
+                !bundle
+                    .environments
+                    .iter()
+                    .any(|env| env.sync_uuid.trim().eq_ignore_ascii_case(id))
+            }))
+    {
+        return Err("所选环境不在当前加密包中，请重新预览".into());
+    }
 
     let mut report = LpenvImportReport::default();
     let mut cookies_per_profile: Vec<(u32, Vec<CookieItem>)> = Vec::new();
 
     for env in &bundle.environments {
-        if !filter.is_empty() && !filter.contains(&env.sync_uuid.to_ascii_lowercase()) {
+        if !filter.is_empty() && !filter.contains(&env.sync_uuid.trim().to_ascii_lowercase()) {
             continue;
         }
         if let Some(existing_id) = lib.find_by_sync_uuid(&env.sync_uuid).map(|p| p.id) {

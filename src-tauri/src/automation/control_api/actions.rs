@@ -158,6 +158,19 @@ pub type Reply = std::result::Result<Value, (u16, String)>;
 pub struct ApiRequest {
     pub action: ApiAction,
     pub reply: SyncSender<Reply>,
+    pub(crate) budget: DispatchBudget,
+}
+
+pub(crate) struct DispatchBudget {
+    pub(super) stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) deadline: std::time::Instant,
+}
+
+impl DispatchBudget {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Acquire)
+            || std::time::Instant::now() >= self.deadline
+    }
 }
 
 pub(super) type Parsed<T> = std::result::Result<T, u16>;

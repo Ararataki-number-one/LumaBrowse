@@ -74,7 +74,7 @@ impl BoundBrowser {
         browser.filter(|item| item.running())
     }
 
-    pub(super) fn active(pid: u32) -> Option<Arc<Self>> {
+    pub(crate) fn active(pid: u32) -> Option<Arc<Self>> {
         Self::registered(pid).filter(|item| {
             item.owner
                 .upgrade()

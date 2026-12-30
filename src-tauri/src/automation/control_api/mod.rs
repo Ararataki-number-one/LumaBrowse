@@ -3,6 +3,8 @@
 
 mod actions;
 mod auth;
+#[cfg(test)]
+mod fuzz;
 mod http;
 mod router;
 mod runtime;
@@ -10,6 +12,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use actions::DispatchBudget;
 pub use actions::{ApiAction, ApiRequest, Reply};
 pub use auth::{generate_token, random_bytes, valid_token};
 pub use runtime::{remove_runtime_file, write_runtime_file};

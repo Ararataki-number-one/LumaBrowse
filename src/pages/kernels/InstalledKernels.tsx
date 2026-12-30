@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { useState } from 'react';
 import { AlertTriangle, ArrowUpCircle, CheckCircle2, ShieldCheck, Trash2, Wrench } from 'lucide-react';
 import { api } from '../../api/client';
@@ -157,11 +158,11 @@ export function InstalledKernels({
                     variant="outline"
                     className="border-accent/35 text-accent hover:bg-accent-soft"
                     data-testid={`activate-kernel-${k.id}`}
-                    onClick={async () => {
+                    onClick={guardAction(async () => {
                       await api.setActiveKernel(k.family, k.id);
                       await refreshState();
                       toast.success(`已设为 ${k.family} 默认激活内核`);
-                    }}
+                    })}
                   >
                     设为默认
                   </Button>
@@ -196,12 +197,12 @@ export function InstalledKernels({
                         <Button
                           size="xs"
                           variant="danger"
-                          onClick={async () => {
+                          onClick={guardAction(async () => {
                             setRemoveConfirmId(null);
                             await api.removeInstalledKernel(k.id);
                             await refreshState();
                             toast.success('已删除托管内核');
-                          }}
+                          })}
                         >
                           删除
                         </Button>
@@ -244,13 +245,13 @@ export function InstalledKernels({
                   size="xs"
                   variant="outline"
                   data-testid="activate-kernel-system"
-                  onClick={async () => {
+                  onClick={guardAction(async () => {
                     await api.setActiveKernel('chromium', SYSTEM_KERNEL_ID);
                     await refreshState();
                     toast.success(
                       `已切换默认 Chromium 为本机 ${activeChromium.systemName || 'Chrome'}`
                     );
-                  }}
+                  })}
                 >
                   切换为默认
                 </Button>

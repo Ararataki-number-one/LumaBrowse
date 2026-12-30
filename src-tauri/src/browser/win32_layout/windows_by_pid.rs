@@ -59,13 +59,17 @@ pub fn find_process_windows(pid: u32) -> Vec<isize> {
             {
                 let mut rect = RECT::default();
                 let sized = GetWindowRect(hwnd, &mut rect).is_ok()
-                    && (rect.right - rect.left) >= 120
-                    && (rect.bottom - rect.top) >= 80;
-                if sized {
-                    search.primary.push(hwnd.0 as isize);
+                    && rect.right.saturating_sub(rect.left) >= 120
+                    && rect.bottom.saturating_sub(rect.top) >= 80;
+                let windows = if sized {
+                    &mut search.primary
                 } else {
-                    search.fallback.push(hwnd.0 as isize);
+                    &mut search.fallback
+                };
+                if windows.try_reserve(1).is_err() {
+                    return BOOL(0);
                 }
+                windows.push(hwnd.0 as isize);
             }
         }
         BOOL(1)
@@ -131,6 +135,9 @@ pub fn wait_for_process_windows(pids: &[u32], timeout_ms: u64) -> usize {
 }
 
 pub fn focus_process_window(pid: u32) -> bool {
+    let Some(browser) = BoundBrowser::active(pid) else {
+        return false;
+    };
     if background_test_mode() {
         return !find_process_windows(pid).is_empty();
     }
@@ -138,6 +145,9 @@ pub fn focus_process_window(pid: u32) -> bool {
         return false;
     };
     let hwnd = HWND(raw as _);
+    if !browser.running() || !belongs_to(hwnd, pid) {
+        return false;
+    }
     // SAFETY: The enumerated HWND is borrowed by value. No client memory is passed to other processes.
     unsafe {
         if IsIconic(hwnd).as_bool() {

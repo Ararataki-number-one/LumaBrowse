@@ -1,11 +1,12 @@
 //! WebSocket handshake, frames and numbered command/reply dispatch.
 use super::transport::{MAX_MESSAGE, TIMEOUT, connect_with_timeout, endpoint, headers};
 use crate::automation::control_api::random_bytes;
+use crate::browser::loopback::ReplyReader;
 use crate::core::vault::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, Read, Write},
     net::TcpStream,
     time::{Duration, Instant},
 };
@@ -127,7 +128,7 @@ fn read_frame(reader: &mut impl Read, masked: bool) -> Result<(bool, u8, Vec<u8>
 }
 
 pub(crate) struct Client {
-    pub(super) socket: BufReader<TcpStream>,
+    pub(super) socket: ReplyReader,
     pub(super) id: u32,
 }
 
@@ -137,8 +138,17 @@ impl Client {
     }
 
     pub(crate) fn open_with_timeout(url: &str, timeout: Duration) -> Result<Self> {
+        Self::open_observed(url, timeout, |_| Ok(()))
+    }
+
+    pub(crate) fn open_observed(
+        url: &str,
+        timeout: Duration,
+        observe: impl FnOnce(&TcpStream) -> Result<()>,
+    ) -> Result<Self> {
         let (port, path) = endpoint(url)?;
         let mut socket = connect_with_timeout(port, timeout.min(TIMEOUT))?;
+        observe(socket.get_ref())?;
         let key = STANDARD.encode(random_bytes::<16>()?);
         write!(
             socket.get_mut(),
@@ -166,8 +176,7 @@ impl Client {
             return Err("CDP 请求过大".into());
         }
         self.socket
-            .get_mut()
-            .write_all(&frame(op, data, Some(random_bytes()?)))?;
+            .send_packet(&frame(op, data, Some(random_bytes()?)))?;
         Ok(())
     }
 
@@ -175,10 +184,10 @@ impl Client {
         let mut data = Vec::new();
         let mut fragmented = false;
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or("CDP 超时")?;
-            self.socket.get_ref().set_read_timeout(Some(remaining))?;
+            if Instant::now() >= deadline {
+                return Err("CDP 超时".into());
+            }
+            self.socket.read_until_deadline(deadline);
             let (fin, op, part) = read_frame(&mut self.socket, false)?;
             match op {
                 1 if !fragmented => {}
@@ -206,7 +215,7 @@ impl Client {
     }
 
     pub(crate) fn poll_message(&mut self, wait: Duration) -> Result<Option<Value>> {
-        self.socket.get_ref().set_read_timeout(Some(wait))?;
+        self.socket.read_until_deadline(Instant::now() + wait);
         match self.socket.fill_buf() {
             Ok([]) => Err("CDP 已关闭".into()),
             Ok(_) => self.message(Instant::now() + TIMEOUT).map(Some),
@@ -256,7 +265,10 @@ impl Client {
         method: &str,
         params: Value,
     ) -> Result<()> {
-        self.id += 1;
+        self.id = self
+            .id
+            .checked_add(1)
+            .ok_or("CDP 指令序号已用尽，请重新连接")?;
         let payload = if let Some(sid) = session_id {
             json!({"id":self.id,"sessionId":sid,"method":method,"params":params})
         } else {

@@ -1,13 +1,14 @@
 use super::catalog::dir_size_bytes;
 use super::store::{
-    STORE, Staging, check_id, expected_executables, find_exe, read_manifest, sha256_file,
+    STORE, Staging, check_id, expected_executables, find_exe, read_manifest, sha256_checked,
     write_manifest,
 };
 use super::types::InstalledKernel;
 use crate::core::model::{label, normalize_runtime, now};
 use crate::core::vault::Result;
-use crate::extensions::hub::{extract_zip_safe, managed_base, reject_link, unique_id};
+use crate::extensions::hub::{extract_zip_cancellable, managed_base, reject_link, unique_id};
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,7 @@ pub fn install_from_zip<F: FnMut(u8, &str)>(
         zip_path,
         expected_sha256,
         false,
+        &AtomicBool::new(false),
         on_progress,
     )
 }
@@ -55,6 +57,7 @@ pub(super) fn install_from_zip_inner<F: FnMut(u8, &str)>(
     zip_path: &Path,
     expected_sha256: &str,
     replace_existing: bool,
+    cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<InstalledKernel> {
     let family = normalize_runtime(family);
@@ -64,7 +67,7 @@ pub(super) fn install_from_zip_inner<F: FnMut(u8, &str)>(
     let version = label(version, 128, true)?;
     on_progress(55, "校验 SHA-256");
     let zip_path = zip_path.canonicalize()?;
-    let sha256 = sha256_file(&zip_path)?;
+    let sha256 = sha256_checked(&zip_path, cancel)?;
     if !expected_sha256.is_empty() && !sha256.eq_ignore_ascii_case(expected_sha256) {
         return Err("SHA-256 校验失败".into());
     }
@@ -75,7 +78,7 @@ pub(super) fn install_from_zip_inner<F: FnMut(u8, &str)>(
     }
     on_progress(72, "安全解压内核包");
     let stage = Staging::new(&base)?;
-    extract_zip_safe(&zip_path, &stage.0)?;
+    extract_zip_cancellable(&zip_path, &stage.0, cancel)?;
     let found = find_exe(&stage.0, candidates)?;
     if fs::metadata(&found).map(|m| m.len()).unwrap_or(0) == 0 {
         return Err("安装包中的可执行文件为空".into());
@@ -96,6 +99,13 @@ pub(super) fn install_from_zip_inner<F: FnMut(u8, &str)>(
     on_progress(92, "写入内核清单");
     {
         let _guard = STORE.reserve();
+        // Complete every fallible metadata read before moving the installed directory.
+        let mut items = read_manifest(&base)?;
+        items.retain(|k| !k.id.eq_ignore_ascii_case(id));
+        items.push(item.clone());
+        if cancel.load(Ordering::Acquire) {
+            return Err("下载已取消".into());
+        }
         let mut backup: Option<PathBuf> = None;
         if dest.try_exists()? {
             if !replace_existing {
@@ -106,22 +116,23 @@ pub(super) fn install_from_zip_inner<F: FnMut(u8, &str)>(
             fs::rename(&dest, &bak)?;
             backup = Some(bak);
         }
-        let mut items = read_manifest(&base)?;
-        items.retain(|k| !k.id.eq_ignore_ascii_case(id));
-        items.push(item.clone());
         if let Err(err) = fs::rename(&stage.0, &dest) {
-            if let Some(bak) = backup {
-                let _ = fs::rename(bak, &dest);
+            if let Some(bak) = backup
+                && fs::rename(bak, &dest).is_err()
+            {
+                return Err("内核替换失败，旧目录已保留，需手动恢复".into());
             }
             return Err(err.into());
         }
         if let Err(err) = write_manifest(&base, &items) {
-            let _ = fs::remove_dir_all(&dest);
-            if let Some(bak) = backup {
-                let _ = fs::rename(bak, &dest);
+            if fs::rename(&dest, &stage.0).is_err()
+                || backup.is_some_and(|old| fs::rename(old, &dest).is_err())
+            {
+                return Err("内核清单写入失败，目录需手动恢复".into());
             }
             return Err(err);
         }
+        drop(_guard);
         if let Some(bak) = backup {
             let _ = fs::remove_dir_all(bak);
         }

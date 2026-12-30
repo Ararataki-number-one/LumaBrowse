@@ -305,6 +305,8 @@ export function serializeFingerprintPreset(fp: FingerprintConfig): string {
   const sanitized: FingerprintConfig = structuredClone(fp);
   sanitized.webrtcPublicIp = '';
   sanitized.webrtcLocalIp = '';
+  sanitized.deviceName = '';
+  sanitized.macAddress = '';
   return JSON.stringify(
     {
       format: FINGERPRINT_PRESET_FORMAT,
@@ -314,29 +316,4 @@ export function serializeFingerprintPreset(fp: FingerprintConfig): string {
     null,
     2
   );
-}
-
-export function parseFingerprintPreset(
-  rawText: string,
-  fallback: FingerprintConfig
-): FingerprintConfig {
-  const parsed = JSON.parse(rawText) as Record<string, unknown>;
-  const candidate =
-    parsed && typeof parsed === 'object' && parsed.fingerprint && typeof parsed.fingerprint === 'object'
-      ? (parsed.fingerprint as Partial<FingerprintConfig>)
-      : (parsed as Partial<FingerprintConfig>);
-
-  if (!candidate || typeof candidate !== 'object' || !candidate.os) {
-    throw new Error('无效的指纹预设 JSON：缺少 fingerprint / os 字段');
-  }
-  const validOs = ['windows', 'macos', 'linux', 'android', 'ios'];
-  if (!validOs.includes(String(candidate.os))) {
-    throw new Error(`不支持的操作系统类型：${String(candidate.os)}`);
-  }
-  return {
-    ...structuredClone(fallback),
-    ...candidate,
-    webrtcPublicIp: '',
-    webrtcLocalIp: '',
-  };
 }

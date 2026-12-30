@@ -1,196 +1,208 @@
-use super::archive::extract_update_zip_safe;
-use super::archive::locate_and_verify_extracted_package;
-use super::integrity::sha256_file;
-use super::transport::build_updater_http_client;
-use super::transport::get_following_whitelisted_redirects;
-use super::types::MAX_ZIP_EXTRACTED_BYTES;
-use super::types::UpdateDownloadProgress;
-use super::types::UpdateManifest;
-use crate::core::model::now;
-use crate::core::vault::Result;
-use crate::extensions::hub::safe_component;
+//! Download into an operation-owned staging directory. No temporary path is
+//! shared with a subsequent attempt, even if a blocking verifier is still exiting.
+use super::{
+    archive::{extract_checked, verify_checked},
+    cleanup::ScratchDir,
+    integrity::sha256_checked,
+    manifest::validate_manifest,
+    transport::{build_updater_http_client, get_following_whitelisted_redirects},
+    types::{MAX_ZIP_EXTRACTED_BYTES, UpdateDownloadProgress, UpdateManifest},
+};
+use crate::core::{paths::managed, vault::Result};
 use futures_util::StreamExt;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-use std::time::Instant;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::io::AsyncWriteExt;
 
-pub(super) fn sanitize_version_for_path(version: &str) -> String {
-    let cleaned: String = version
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .take(48)
-        .collect();
-    if cleaned.is_empty() || !safe_component(&cleaned) {
-        format!("update-{}", now())
-    } else {
-        cleaned
+struct CancelOnDrop(Option<Arc<AtomicBool>>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.0 {
+            flag.store(true, Ordering::Release);
+        }
     }
 }
 
-/// Streams the update ZIP, checks cancellation, verifies whole-ZIP SHA-256, safely extracts,
-/// and verifies every file inside `SHA256SUMS.txt`. Cleans up all temporary files on failure/cancel.
+async fn cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+pub(super) struct VerifiedPackage {
+    _scratch: ScratchDir,
+    unpacked: PathBuf,
+    destination: PathBuf,
+    relative: PathBuf,
+    digest: String,
+    bytes: u64,
+}
+
+impl VerifiedPackage {
+    /// Publication is synchronous and happens only after the final cancel gate.
+    pub(super) fn publish(self) -> Result<(PathBuf, String, u64)> {
+        fs::rename(&self.unpacked, &self.destination)?;
+        let root = if self.relative.as_os_str().is_empty() {
+            self.destination
+        } else {
+            self.destination.join(self.relative)
+        };
+        Ok((root, self.digest, self.bytes))
+    }
+}
+
 pub async fn download_and_verify_update<F>(
     data_dir: &Path,
     manifest: &UpdateManifest,
     allow_test_loopback: bool,
     cancel: Arc<AtomicBool>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<PathBuf>
 where
     F: FnMut(UpdateDownloadProgress),
 {
-    use tokio::io::AsyncWriteExt;
-    let staging_root = crate::core::paths::managed(data_dir, Path::new("updates/staging"))?;
-    tokio::fs::create_dir_all(&staging_root).await?;
-
-    let safe_ver = sanitize_version_for_path(&manifest.version);
-    let part_path = staging_root.join(format!("{safe_ver}.zip.part"));
-    let zip_path = staging_root.join(format!("{safe_ver}.zip"));
-    let extract_dir = staging_root.join(format!("extracted-{safe_ver}"));
-
-    let cleanup = || async {
-        let _ = tokio::fs::remove_file(&part_path).await;
-        let _ = tokio::fs::remove_file(&zip_path).await;
-        let _ = tokio::fs::remove_dir_all(&extract_dir).await;
-    };
-    cleanup().await;
-
-    let (client, _bridge) = build_updater_http_client(15, None)?;
-    let resp = match get_following_whitelisted_redirects(
-        &client,
-        &manifest.download_url,
+    let verified = download_for_staging(
+        data_dir,
+        manifest,
         allow_test_loopback,
-        None,
+        cancel.clone(),
+        on_progress,
     )
-    .await
+    .await?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("CANCELLED".into());
+    }
+    verified.publish().map(|(path, _, _)| path)
+}
+
+pub(super) async fn download_for_staging<F>(
+    data_dir: &Path,
+    manifest: &UpdateManifest,
+    allow_test_loopback: bool,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<VerifiedPackage>
+where
+    F: FnMut(UpdateDownloadProgress),
+{
+    let manifest = validate_manifest(manifest.clone(), allow_test_loopback)?;
+    let staging_root = managed(data_dir, Path::new("updates/staging"))?;
+    let name = format!("extracted-{}", manifest.version);
+    let (scratch, temp, destination) = tokio::task::spawn_blocking(move || -> Result<_> {
+        fs::create_dir_all(&staging_root)?;
+        let destination = managed(&staging_root, Path::new(&name))?;
+        if destination.try_exists()? {
+            fs::remove_dir_all(&destination)?;
+        }
+        let temp = staging_root.join(format!(".download-{}", uuid::Uuid::new_v4().simple()));
+        Ok((ScratchDir::create(&temp)?, temp, destination))
+    })
+    .await??;
+    if cancel.load(Ordering::Acquire) {
+        return Err("CANCELLED".into());
+    }
+
+    let zip = temp.join("package.zip.part");
+    let (client, bridge) = build_updater_http_client(15, Some(900))?;
+    let resp = tokio::select! {
+        biased;
+        _ = cancelled(&cancel) => return Err("CANCELLED".into()),
+        response = get_following_whitelisted_redirects(&client, &manifest.download_url, allow_test_loopback, None) => response?,
+    };
+    let expected_len = (manifest.size_bytes > 0).then_some(manifest.size_bytes);
+    let total_bytes = resp.content_length().or(expected_len);
+    if total_bytes.is_some_and(|size| size > MAX_ZIP_EXTRACTED_BYTES)
+        || expected_len.is_some_and(|size| Some(size) != total_bytes)
     {
-        Ok(r) => r,
-        Err(e) => {
-            cleanup().await;
-            return Err(e);
-        }
-    };
+        return Err("下载包尺寸与清单不符或超过安全上限".into());
+    }
 
-    let total_bytes = resp
-        .content_length()
-        .or((manifest.size_bytes > 0).then_some(manifest.size_bytes));
-    let mut out_file = match tokio::fs::File::create_new(&part_path).await {
-        Ok(f) => tokio::io::BufWriter::with_capacity(128 * 1024, f),
-        Err(e) => {
-            cleanup().await;
-            return Err(e.into());
-        }
-    };
-
-    let mut downloaded: u64 = 0;
+    let file = tokio::fs::File::create_new(&zip).await?;
+    let mut out = tokio::io::BufWriter::with_capacity(128 * 1024, file);
+    let mut downloaded = 0u64;
     let started = Instant::now();
-    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_emit = None;
     let mut stream = resp.bytes_stream();
-
-    while let Some(chunk_res) = stream.next().await {
-        if cancel.load(Ordering::Acquire) {
-            drop(out_file);
-            cleanup().await;
-            return Err("CANCELLED".into());
-        }
-        let chunk = match chunk_res {
-            Ok(c) => c,
-            Err(e) => {
-                drop(out_file);
-                cleanup().await;
-                return Err(format!("下载中断：{}", e.without_url()).into());
-            }
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancelled(&cancel) => return Err("CANCELLED".into()),
+            next = tokio::time::timeout(Duration::from_secs(30), stream.next()) =>
+                next.map_err(|_| "更新下载长时间未收到数据")?,
         };
-        if let Err(e) = out_file.write_all(&chunk).await {
-            drop(out_file);
-            cleanup().await;
-            return Err(e.into());
-        }
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if downloaded > MAX_ZIP_EXTRACTED_BYTES {
-            drop(out_file);
-            cleanup().await;
-            return Err("下载体积超过 256 MiB 安全上限，已中止".into());
-        }
-
-        if last_emit.elapsed() >= Duration::from_millis(120) {
-            let elapsed = started.elapsed().as_secs_f64().max(0.05);
-            let speed = (downloaded as f64 / elapsed) as u64;
-            let pct = total_bytes
-                .filter(|&t| t > 0)
-                .map(|t| ((downloaded.saturating_mul(95)) / t).min(95) as u8)
+        let Some(chunk) = next else { break };
+        let data = chunk.map_err(reqwest::Error::without_url)?;
+        downloaded = downloaded
+            .checked_add(data.len() as u64)
+            .filter(|&n| n <= total_bytes.unwrap_or(MAX_ZIP_EXTRACTED_BYTES))
+            .ok_or("实际下载量超出声明或安全上限")?;
+        out.write_all(&data).await?;
+        if last_emit.is_none_or(|at: Instant| at.elapsed() >= Duration::from_millis(120)) {
+            let speed = (downloaded as f64 / started.elapsed().as_secs_f64().max(0.05)) as u64;
+            let percent = total_bytes
+                .filter(|&n| n > 0)
+                .map(|n| (downloaded * 95 / n).min(95) as u8)
                 .unwrap_or(0);
             on_progress(UpdateDownloadProgress {
                 downloaded_bytes: downloaded,
                 total_bytes,
                 speed_bytes_per_sec: speed,
-                percent: pct,
+                percent,
                 stage: "downloading".to_owned(),
             });
-            last_emit = Instant::now();
+            last_emit = Some(Instant::now());
         }
     }
-
+    drop(stream);
+    drop(client);
+    drop(bridge);
+    if downloaded == 0 || total_bytes.is_some_and(|n| n != downloaded) {
+        return Err("更新包未完整下载".into());
+    }
+    out.flush().await?;
+    drop(out);
     if cancel.load(Ordering::Acquire) {
-        drop(out_file);
-        cleanup().await;
         return Err("CANCELLED".into());
     }
-    if let Err(e) = out_file.flush().await {
-        drop(out_file);
-        cleanup().await;
-        return Err(e.into());
-    }
-    drop(out_file);
-
-    if let Err(e) = tokio::fs::rename(&part_path, &zip_path).await {
-        cleanup().await;
-        return Err(e.into());
-    }
-
-    // Verification Stage 1: Whole ZIP SHA-256
     on_progress(UpdateDownloadProgress {
         downloaded_bytes: downloaded,
-        total_bytes: total_bytes.or(Some(downloaded)),
+        total_bytes: Some(downloaded),
         speed_bytes_per_sec: 0,
         percent: 96,
         stage: "verifying".to_owned(),
     });
 
-    let zip = zip_path.clone();
-    let dir = extract_dir.clone();
-    let expected = manifest.sha256.clone();
-    let verification = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-        if !sha256_file(&zip)?.eq_ignore_ascii_case(&expected) {
+    // Move scratch ownership into the worker. Dropping the parent future must
+    // never remove a directory while that worker is still using its files.
+    let mut cancel_on_drop = CancelOnDrop(Some(cancel.clone()));
+    let result = tokio::task::spawn_blocking(move || -> Result<VerifiedPackage> {
+        if !sha256_checked(&zip, &cancel)?.eq_ignore_ascii_case(&manifest.sha256) {
             return Err("安装包整包 SHA-256 校验不匹配，已自动删除异常文件".into());
         }
+        let unpacked = temp.join("unpacked");
+        extract_checked(&zip, &unpacked, &cancel)?;
+        let (package, digest) = verify_checked(&unpacked, &cancel)?;
+        let relative = package.strip_prefix(&unpacked)?.to_path_buf();
         if cancel.load(Ordering::Acquire) {
             return Err("CANCELLED".into());
         }
-        extract_update_zip_safe(&zip, &dir)?;
-        let package = locate_and_verify_extracted_package(&dir)?;
-        if cancel.load(Ordering::Acquire) {
-            return Err("CANCELLED".into());
-        }
-        Ok(package)
+        Ok(VerifiedPackage {
+            _scratch: scratch,
+            unpacked,
+            destination,
+            relative,
+            digest,
+            bytes: downloaded,
+        })
     })
     .await;
-    match verification {
-        Ok(Ok(package)) => {
-            let _ = tokio::fs::remove_file(&zip_path).await;
-            Ok(package)
-        }
-        Ok(Err(e)) => {
-            cleanup().await;
-            Err(e)
-        }
-        Err(e) => {
-            cleanup().await;
-            Err(e.into())
-        }
-    }
+    cancel_on_drop.0 = None;
+    result?
 }

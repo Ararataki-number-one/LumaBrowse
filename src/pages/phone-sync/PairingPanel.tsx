@@ -21,10 +21,12 @@ function PairingCountdown({ expiresAtSec }: { expiresAtSec: number }) {
   const [pairRemainingSec, setPairRemainingSec] = useState(0);
 
   useEffect(() => {
+    let notified = false;
     const update = () => {
       const rem = Math.max(0, expiresAtSec - Math.floor(Date.now() / 1000));
       setPairRemainingSec(rem);
-      if (rem === 0) {
+      if (rem === 0 && !notified) {
+        notified = true;
         void refreshSyncStatus();
       }
     };

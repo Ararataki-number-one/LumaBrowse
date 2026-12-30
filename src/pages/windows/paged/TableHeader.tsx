@@ -24,11 +24,15 @@ const ResizableTh: React.FC<ResizableThProps> = ({
 }) => {
   const startX = useRef(0);
   const startW = useRef(0);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  React.useEffect(() => () => dragCleanup.current?.(), []);
   const [dragging, setDragging] = useState(false);
 
   const onMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    dragCleanup.current?.();
+    const cursor = document.body.style.cursor;
     startX.current = e.clientX;
     startW.current = width;
     let latestW = width;
@@ -41,16 +45,23 @@ const ResizableTh: React.FC<ResizableThProps> = ({
       onColResize(colKey, latestW, false);
       onGuideChange(ev.clientX);
     };
-    const onUp = () => {
+    const endDrag = () => {
+      dragCleanup.current = null;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      document.body.style.cursor = '';
-      setDragging(false);
+      window.removeEventListener('blur', onUp);
+      document.body.style.cursor = cursor;
       onGuideChange(null);
+    };
+    const onUp = () => {
+      endDrag();
+      setDragging(false);
       if (latestW !== startW.current) {
         onColResize(colKey, latestW, true);
       }
     };
+    dragCleanup.current = endDrag;
+    window.addEventListener('blur', onUp);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -81,6 +92,9 @@ const ResizableTh: React.FC<ResizableThProps> = ({
     </th>
   );
 };
+
+const fixedHeaderClass =
+  'px-2 py-2 text-left text-[11.5px] font-semibold text-ink-secondary whitespace-nowrap';
 
 export function TableHeader({ model }: { model: Props }) {
   const {
@@ -143,7 +157,7 @@ export function TableHeader({ model }: { model: Props }) {
         {compactView && (
           <th
             style={{ width: 276 }}
-            className="px-2 py-2 text-left text-[11.5px] font-semibold text-ink-secondary whitespace-nowrap"
+            className={fixedHeaderClass}
           >
             代理与地区
           </th>
@@ -205,7 +219,7 @@ export function TableHeader({ model }: { model: Props }) {
         )}
         <th
           style={{ width: colWidths.other }}
-          className="px-2 py-2 text-left text-[11.5px] font-semibold text-ink-secondary whitespace-nowrap"
+          className={fixedHeaderClass}
         >
           其他
         </th>

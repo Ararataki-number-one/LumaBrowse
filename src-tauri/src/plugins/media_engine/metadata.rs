@@ -155,10 +155,10 @@ async fn fetch_thumbnail_data_uri(bridge_url: &str, thumb_url: &str) -> String {
     if !mime.starts_with("image/") {
         return String::new();
     }
-    let Ok(bytes) = resp.bytes().await else {
+    let Ok(bytes) = crate::sync::bounded::http(resp, MAX_THUMBNAIL_BYTES).await else {
         return String::new();
     };
-    if bytes.is_empty() || bytes.len() > MAX_THUMBNAIL_BYTES {
+    if bytes.is_empty() {
         return String::new();
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -200,9 +200,12 @@ pub async fn parse_media_url(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = tokio::time::timeout(Duration::from_secs(45), cmd.output())
-        .await
-        .map_err(|_| "解析链接超时（45 秒），请检查所选隔离环境的网络与代理线路")??;
+    let output = tokio::time::timeout(
+        Duration::from_secs(45),
+        crate::sync::bounded::output(&mut cmd, 8 * 1024 * 1024),
+    )
+    .await
+    .map_err(|_| "解析链接超时（45 秒），请检查所选隔离环境的网络与代理线路")??;
 
     // Immediately drop RAII cookie file before processing output
     drop(temp_cookies);

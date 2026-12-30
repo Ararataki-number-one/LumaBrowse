@@ -21,18 +21,19 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
     proxyPreviewLabel,
     hasErrorConflict,
   } = model;
-  const [deepAudit, setDeepAudit] = useState<EnvironmentAuditReport | null>(null);
+  const [audit, setAudit] = useState<{ draft: typeof config; report: EnvironmentAuditReport }>();
+  const deepAudit = audit?.draft === config ? audit.report : null;
   const [auditing, setAuditing] = useState(false);
 
-  const handleRunDeepAudit = async () => {
+  const handleRunDeepAudit = async (draft = config) => {
     setAuditing(true);
     try {
       const report = await api.auditProfileEnvironment(
         editingProfileId > 0 ? editingProfileId : null,
-        config,
+        draft,
         editingProfileId > 0
       );
-      setDeepAudit(report);
+      setAudit({ draft, report });
       toast.info(`环境防关联体检得分：${report.score}/100 (${report.grade})`);
     } catch (e) {
       toast.error(String(e));
@@ -180,8 +181,7 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
                     size="xs"
                     variant="primary"
                     onClick={() => {
-                      handleAutoAlignConflicts();
-                      void handleRunDeepAudit();
+                      void handleRunDeepAudit(handleAutoAlignConflicts());
                     }}
                   >
                     修复 {deepAudit.fixableCount} 项

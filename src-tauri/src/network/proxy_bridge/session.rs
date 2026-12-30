@@ -1,6 +1,7 @@
 use super::connect::connect;
 use super::dashboard_adapter::match_local_dashboard_request;
 use super::dashboard_adapter::serve_local_dashboard;
+use super::deadline::HeaderReader;
 use super::http_body::response;
 use super::http_body::send;
 use super::http_head::Body;
@@ -30,22 +31,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::thread;
 use std::time::Duration;
 
-struct HeaderReader<'a> {
-    stream: &'a TcpStream,
-    deadline: Option<std::time::Instant>,
-}
-impl io::Read for HeaderReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if let Some(until) = self.deadline {
-            let left = until
-                .checked_duration_since(std::time::Instant::now())
-                .ok_or(ErrorKind::TimedOut)?;
-            self.stream.set_read_timeout(Some(left))?;
-        }
-        self.stream.read(buf)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct FailContext {
     pub(super) host: String,
@@ -60,22 +45,18 @@ pub(super) fn serve(
     fail_ctx: &mut FailContext,
     session: Session,
 ) -> io::Result<()> {
-    client.set_read_timeout(Some(Duration::from_secs(15)))?;
     client.set_write_timeout(Some(TIMEOUT))?;
-    let mut input = BufReader::new(HeaderReader {
-        stream: client,
-        deadline: Some(std::time::Instant::now() + Duration::from_secs(15)),
-    });
+    let mut input = BufReader::new(HeaderReader::new(client, Duration::from_secs(15)));
     if input.fill_buf()?.is_empty() {
         return Ok(());
     }
     let head = Head::read(&mut input)?;
-    input.get_mut().deadline = None;
-    client.set_read_timeout(Some(Duration::from_secs(15)))?;
+    input.get_mut().finish(Duration::from_secs(15))?;
     if let Some((method, path_and_query)) = match_local_dashboard_request(&head, state.port) {
         return serve_local_dashboard(client, state, &method, &path_and_query, replied);
     }
     let request = Request::parse(head)?;
+    request.check_destination(state.port)?;
     let route = state.route.lock().or_recover().clone();
     let rules = state.rules.lock().or_recover().clone();
     let is_connect = request.method == "CONNECT";
@@ -154,7 +135,7 @@ pub(super) fn serve(
         (req_host.clone(), request.authority.clone())
     };
 
-    let body = request.head.body(true)?;
+    let body = request.body;
 
     // In Direct mode, automatically follow Windows System Proxy (with 2s cache, bypass & self-loop guards).
     // When a profile binds an explicit proxy (Http/Socks5), NEVER consult or fall back to system proxy!
@@ -198,7 +179,7 @@ pub(super) fn serve(
         socks_connect(&remote, credentials.as_ref(), &target_host, request.port)?;
     }
     let server = remote.as_ref();
-    let mut output = BufReader::new(server);
+    let mut output = BufReader::new(HeaderReader::new(server, TIMEOUT));
     let t = &state.traffic;
     if is_connect {
         if matches!(upstream, Upstream::Http { .. }) {
@@ -216,6 +197,7 @@ pub(super) fn serve(
         return transfer_tunnel(session, remote);
     }
 
+    output.get_mut().finish(TIMEOUT)?;
     send(server, &request.forward_head(upstream)?, &t.up)?;
     let is_head = request.method == "HEAD";
     if matches!(body, Body::Length(0)) {

@@ -1,5 +1,7 @@
 import { createPreloader } from './runtime/routePreloader';
 import { watchHiddenCleanup } from './runtime/hiddenCleanup';
+import { observe } from './runtime/lifecycle';
+import { reportError } from './runtime/actions';
 import { api } from './api/client';
 import { watchTotp } from './runtime/totp';
 import React, { Suspense, lazy, useEffect } from 'react';
@@ -217,10 +219,12 @@ export const App: React.FC = () => {
   const init = useAppStore((s) => s.init);
 
   useEffect(() => {
-    let cleanup: (() => void) | undefined;
-    let wbCleanup: (() => void) | undefined;
-    let syncCleanup: (() => void) | undefined;
     let disposed = false;
+    const cleanups: (() => void)[] = [];
+    const keep = (stop: () => void) => {
+      if (disposed) stop();
+      else cleanups.push(stop);
+    };
     let preloader: ReturnType<typeof createPreloader> | undefined;
     const unwatch = watchTotp();
     let idleTimer: number | undefined;
@@ -250,34 +254,25 @@ export const App: React.FC = () => {
         }
       }, 8000);
     };
-    let offVisibility: (() => void) | undefined;
+    let frame = 0;
+    let painted: number | undefined;
+    let fallback: number | undefined;
     let silentUpdateTimer: number | undefined;
     void init().then((fn) => {
       if (disposed) {
         fn();
         return;
       }
-      cleanup = fn;
-      void api.onManagerBackground(visibility).then((off) => {
-        if (disposed) off();
-        else offVisibility = off;
-      });
-      void useWorkbenchStore
-        .getState()
-        .subscribeEvents()
-        .then((fn) => {
-          if (disposed) fn();
-          else wbCleanup = fn;
-        });
+      keep(fn);
+      keep(observe(api.onManagerBackground, visibility));
+      void useWorkbenchStore.getState().subscribeEvents().then(keep).catch(reportError);
       void useSyncUpdaterStore
         .getState()
         .subscribeEvents(() => {
           void useAppStore.getState().refreshProfiles();
         })
-        .then((fn) => {
-          if (disposed) fn();
-          else syncCleanup = fn;
-        });
+        .then(keep)
+        .catch(reportError);
 
       let started = false;
       const afterPaint = () => {
@@ -289,7 +284,7 @@ export const App: React.FC = () => {
           .getState()
           .refreshUpdateStatus()
           .then((st) => {
-            if (st?.justUpdatedFrom && !useSyncUpdaterStore.getState().justUpdatedToastShown) {
+            if (!disposed && st?.justUpdatedFrom && !useSyncUpdaterStore.getState().justUpdatedToastShown) {
               useSyncUpdaterStore.getState().markJustUpdatedToastShown();
               toast.success(`已成功更新至 v${st.currentVersion}`);
             }
@@ -323,20 +318,22 @@ export const App: React.FC = () => {
           }
         }, 6000);
       };
-      requestAnimationFrame(() => window.setTimeout(afterPaint, 0));
-      window.setTimeout(afterPaint, 1000);
+      frame = requestAnimationFrame(() => { painted = window.setTimeout(afterPaint, 0); });
+      fallback = window.setTimeout(afterPaint, 1000);
+    }).catch((error) => {
+      if (!disposed) reportError(error);
     });
     return () => {
       disposed = true;
       preloader?.dispose();
-      offVisibility?.();
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(painted);
+      window.clearTimeout(fallback);
       hiddenCleanup.dispose();
       window.clearTimeout(idleTimer);
       unwatch();
       if (silentUpdateTimer !== undefined) window.clearTimeout(silentUpdateTimer);
-      cleanup?.();
-      wbCleanup?.();
-      syncCleanup?.();
+      cleanups.forEach((stop) => stop());
     };
   }, [init]);
 

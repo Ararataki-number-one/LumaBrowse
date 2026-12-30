@@ -1,11 +1,20 @@
 //! Offline reads of the sanitized public snapshot, subject to API opt-in.
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 
 pub(crate) fn query_snapshot(dir: &Path, action: &str) -> Result<Value, String> {
     let path = dir.join("public_snapshot.json");
-    let raw = fs::read_to_string(path).map_err(|_| "请先运行 LumaBrowse v2")?;
-    let snap: Value = serde_json::from_str(&raw).map_err(|_| "无法读取本机配置快照")?;
+    const MAX_SNAPSHOT: usize = 32 * 1024 * 1024;
+    let mut raw = Vec::new();
+    fs::File::open(path)
+        .map_err(|_| "请先运行 LumaBrowse v2")?
+        .take(MAX_SNAPSHOT as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "无法读取本机配置快照")?;
+    if raw.len() > MAX_SNAPSHOT {
+        return Err("本机配置快照过大".into());
+    }
+    let snap: Value = serde_json::from_slice(&raw).map_err(|_| "无法读取本机配置快照")?;
     if snap["apiEnabled"] != true {
         return Err("请在「API & AI MCP」中启用本地控制与自动化接口".into());
     }

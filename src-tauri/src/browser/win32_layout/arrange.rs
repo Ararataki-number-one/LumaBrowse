@@ -1,7 +1,8 @@
 //! Primary monitor work area and browser window placement.
 use super::{
     desktop::{OFFSCREEN, background_test_mode, ensure_background_desktop_info},
-    windows_by_pid::find_process_windows,
+    ownership::BoundBrowser,
+    windows_by_pid::{belongs_to, find_process_windows},
 };
 use windows::Win32::{
     Foundation::{HWND, RECT},
@@ -38,7 +39,7 @@ pub fn primary_work_area() -> RECT {
 
 /// Arranges running browser process windows in `grid`, `cascade`, or `split` layout.
 pub fn arrange_process_windows(pids: &[u32], mode: &str) -> usize {
-    if pids.is_empty() {
+    if pids.is_empty() || pids.len() > i32::MAX as usize {
         return 0;
     }
     let bg = background_test_mode();
@@ -56,32 +57,35 @@ pub fn arrange_process_windows(pids: &[u32], mode: &str) -> usize {
     } else {
         work.top
     };
-    let area_w = (work.right - work.left).max(800);
-    let area_h = (work.bottom - work.top).max(600);
+    let area_w = work.right.saturating_sub(work.left).max(800);
+    let area_h = work.bottom.saturating_sub(work.top).max(600);
     let n = pids.len();
     let mut moved = 0usize;
 
     for (idx, &pid) in pids.iter().enumerate() {
+        let Some(browser) = BoundBrowser::active(pid) else {
+            continue;
+        };
         let Some(raw) = find_process_windows(pid).into_iter().next() else {
             continue;
         };
         let (x, y, w, h) = match mode {
             "vertical" => {
                 let w = area_w / n as i32;
-                (origin_x + idx as i32 * w, origin_y, w, area_h)
+                (origin_x.saturating_add(idx as i32 * w), origin_y, w, area_h)
             }
             "split" => {
                 // Side-by-side vertical split columns (up to 4 columns if wide enough)
                 let max_cols = (area_w / 460).clamp(2, 4) as usize;
                 let cols = n.min(max_cols).max(1) as i32;
-                let rows = ((n as i32) + cols - 1) / cols;
+                let rows = n.div_ceil(cols as usize) as i32;
                 let col = (idx as i32) % cols;
                 let row = (idx as i32) / cols;
                 let cell_w = area_w / cols;
                 let cell_h = area_h / rows.max(1);
                 (
-                    origin_x + col * cell_w,
-                    origin_y + row * cell_h,
+                    origin_x.saturating_add(col * cell_w),
+                    origin_y.saturating_add(row * cell_h),
                     cell_w,
                     cell_h,
                 )
@@ -91,25 +95,33 @@ pub fn arrange_process_windows(pids: &[u32], mode: &str) -> usize {
                 let w = ((area_w as f64) * 0.72) as i32;
                 let h = ((area_h as f64) * 0.78) as i32;
                 let offset = (idx as i32 % 8) * step;
-                (origin_x + offset, origin_y + offset, w, h)
+                (
+                    origin_x.saturating_add(offset),
+                    origin_y.saturating_add(offset),
+                    w,
+                    h,
+                )
             }
             _ => {
                 // grid
                 let cols = (n as f64).sqrt().ceil() as i32;
-                let rows = ((n as i32) + cols - 1) / cols.max(1);
+                let rows = n.div_ceil(cols.max(1) as usize) as i32;
                 let col = (idx as i32) % cols.max(1);
                 let row = (idx as i32) / cols.max(1);
                 let cell_w = area_w / cols.max(1);
                 let cell_h = area_h / rows.max(1);
                 (
-                    origin_x + col * cell_w,
-                    origin_y + row * cell_h,
+                    origin_x.saturating_add(col * cell_w),
+                    origin_y.saturating_add(row * cell_h),
                     cell_w,
                     cell_h,
                 )
             }
         };
         let hwnd = HWND(raw as _);
+        if !browser.running() || !belongs_to(hwnd, pid) {
+            continue;
+        }
         let flags = if bg {
             SWP_NOACTIVATE | SWP_NOZORDER
         } else {

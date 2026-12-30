@@ -1,3 +1,5 @@
+import { useRequests } from '../runtime/useRequests';
+import { guardAction } from '../runtime/actions';
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -63,6 +65,8 @@ export const ProjectsPage: React.FC = () => {
     return { counts, totalErr };
   }, [profiles, routes]);
 
+  const creates = useRequests(createOpen, newName);
+  const renames = useRequests(renameTarget?.name, renameVal);
   const handleCreate = async () => {
     const trimmed = newName.trim();
     if (!trimmed) {
@@ -70,9 +74,12 @@ export const ProjectsPage: React.FC = () => {
       return;
     }
     try {
+      const current = creates.begin();
       await api.saveProject(trimmed);
-      setCreateOpen(false);
-      setNewName('');
+      if (current()) {
+        setCreateOpen(false);
+        setNewName('');
+      }
       await refreshState();
       toast.success(`已创建项目「${trimmed}」`);
     } catch (e) {
@@ -88,8 +95,9 @@ export const ProjectsPage: React.FC = () => {
       return;
     }
     try {
+      const current = renames.begin();
       await api.renameProject(renameTarget.name, trimmed);
-      setRenameTarget(null);
+      if (current()) setRenameTarget(null);
       await refreshState();
       toast.success(`已重命名为「${trimmed}」`);
     } catch (e) {
@@ -173,10 +181,10 @@ export const ProjectsPage: React.FC = () => {
                     <button
                       type="button"
                       aria-label="收藏项目"
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         await api.toggleFavoriteProject(pr.name);
                         await refreshState();
-                      }}
+                      })}
                       className={cn(
                         'inline-flex h-6 w-6 items-center justify-center rounded-[6px] hover:bg-hover cursor-pointer transition-colors',
                         pr.favorite ? 'text-warning' : 'text-ink-muted hover:text-warning'
@@ -230,12 +238,12 @@ export const ProjectsPage: React.FC = () => {
                                 <Button
                                   size="xs"
                                   variant="danger"
-                                  onClick={async () => {
+                                  onClick={guardAction(async () => {
                                     setDeleteConfirmName(null);
                                     await api.deleteProject(pr.name);
                                     await refreshState();
                                     toast.success(`已删除项目「${pr.label}」`);
-                                  }}
+                                  })}
                                 >
                                   确认删除
                                 </Button>
@@ -272,12 +280,12 @@ export const ProjectsPage: React.FC = () => {
                     aria-label="默认排列布局"
                     className="w-[120px]"
                     value={pr.layout}
-                    onValueChange={async (layout) => {
+                    onValueChange={guardAction(async (layout) => {
                       if (!layout) return;
                       await api.setProjectLayout(pr.name, layout as LayoutMode);
                       await refreshState();
                       toast.success('已更新默认排列方式');
-                    }}
+                    })}
                     options={LAYOUT_OPTIONS}
                   />
                 </div>
@@ -317,10 +325,10 @@ export const ProjectsPage: React.FC = () => {
                       size="xs"
                       variant="outline"
                       disabled={pr.running === 0}
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         const n = await api.arrangeWindows(pr.layout, undefined, pr.name);
                         toast.success(`已按 ${pr.layout} 排列 ${n} 个窗口`);
-                      }}
+                      })}
                     >
                       <LayoutGrid className="h-3 w-3" />
                       <span>排列</span>

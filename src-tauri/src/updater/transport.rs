@@ -23,7 +23,9 @@ pub(crate) fn build_updater_http_client(
     // Route through short-lived ProxyBridge::start("") so production automatically follows
     // Windows System Proxy while loopback 127.0.0.1 requests bypass system proxy cleanly!
     let bridge = ProxyBridge::start("")?;
-    let proxy = reqwest::Proxy::all(bridge.local_url())?;
+    let local_url = bridge.local_url();
+    let guard = BridgeGuard(Some(bridge));
+    let proxy = reqwest::Proxy::all(local_url)?;
     let mut builder = reqwest::Client::builder()
         .proxy(proxy)
         .redirect(reqwest::redirect::Policy::none())
@@ -33,7 +35,7 @@ pub(crate) fn build_updater_http_client(
         builder = builder.timeout(Duration::from_secs(secs));
     }
     let client = builder.build()?;
-    Ok((client, BridgeGuard(Some(bridge))))
+    Ok((client, guard))
 }
 
 pub(super) async fn get_following_whitelisted_redirects(
@@ -56,6 +58,7 @@ pub(super) async fn get_following_whitelisted_redirects(
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .ok_or("更新重定向响应缺少 Location")?;
+            super::policy::validate_raw_path(loc)?;
             let next = current.join(loc).map_err(|_| "更新重定向目标地址无效")?;
             current = validate_update_url(next.as_str(), allow_test_loopback)?;
             continue;

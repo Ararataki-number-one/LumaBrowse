@@ -244,6 +244,7 @@ pub(super) fn now_unix_ms() -> i64 {
 pub(super) struct SyncShared {
     pub(super) peer_writer: crate::core::transaction::Gate,
     pub(super) peers_changed: tokio::sync::Notify,
+    pub(super) revocations: tokio::sync::broadcast::Sender<EndpointId>,
     #[cfg(test)]
     pub(super) accepted_rpc: Mutex<Vec<Connection>>,
     pub(super) events: Arc<crate::sync::event_bus::EventBus>,

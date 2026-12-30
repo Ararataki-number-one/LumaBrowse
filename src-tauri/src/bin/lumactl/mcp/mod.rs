@@ -8,7 +8,7 @@ use dispatch::call_tool;
 use schema::list_tools;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::Path,
 };
 
@@ -38,14 +38,45 @@ fn handle_rpc(dir: &Path, req: Value) -> Option<Value> {
 }
 
 pub(super) fn serve_mcp(dir: &Path) -> io::Result<()> {
-    let stdin = io::stdin();
-    let mut out = io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let s = line?;
-        if s.trim().is_empty() {
+    serve_frames(dir, io::stdin().lock(), io::stdout().lock())
+}
+
+const MAX_FRAME: usize = 1024 * 1024;
+fn serve_frames(dir: &Path, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+    loop {
+        let mut line = zeroize::Zeroizing::new(Vec::new());
+        if input
+            .by_ref()
+            .take(MAX_FRAME as u64 + 2)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            return Ok(());
+        }
+        let terminated = line.last() == Some(&b'\n');
+        if terminated {
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+        }
+        if line.len() > MAX_FRAME {
+            // Drain only this frame. Its suffix must not become a second RPC.
+            if !terminated {
+                input.skip_until(b'\n')?;
+            }
+            writeln!(
+                out,
+                "{}",
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}})
+            )?;
+            out.flush()?;
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&s) {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_slice::<Value>(&line) {
             Ok(v) => handle_rpc(dir, v),
             Err(_) => Some(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
@@ -56,5 +87,4 @@ pub(super) fn serve_mcp(dir: &Path) -> io::Result<()> {
             out.flush()?;
         }
     }
-    Ok(())
 }

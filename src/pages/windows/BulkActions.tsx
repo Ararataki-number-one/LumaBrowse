@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import {
   Activity,
   Bookmark,
@@ -57,10 +58,10 @@ export function BulkActions({ model }: { model: WindowsPageModel }) {
               <Button
                 size="xs"
                 variant="primary"
-                onClick={async () => {
+                onClick={guardAction(async () => {
                   await optimisticRestoreProfiles(selectedProfileIds);
                   toast.success('已批量恢复所选窗口');
-                }}
+                })}
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>批量恢复</span>

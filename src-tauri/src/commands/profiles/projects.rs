@@ -290,7 +290,6 @@ pub async fn dismiss_recovery(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        *state.recovery.lock().or_recover() = None;
         state.replace_live_recovery_snapshot().map_err(err)?;
         state.emit_state_changed(Some(&app), "dismiss_recovery");
         Ok(())
@@ -306,24 +305,7 @@ pub async fn restore_recovery_session(
 ) -> Result<Vec<u32>, String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let rec = state.recovery.lock().or_recover().take();
-        state.replace_live_recovery_snapshot().map_err(err)?;
-        let mut opened = Vec::new();
-        if let Some(session) = rec {
-            for win in session.windows {
-                let urls = if win.tabs.is_empty() {
-                    None
-                } else {
-                    Some(win.tabs)
-                };
-                if state
-                    .open_profile_with_urls(Some(&app), win.id, urls)
-                    .is_ok()
-                {
-                    opened.push(win.id);
-                }
-            }
-        }
+        let opened = state.restore_pending(&app).map_err(err)?;
         state.emit_state_changed(Some(&app), "restore_recovery");
         Ok(opened)
     })

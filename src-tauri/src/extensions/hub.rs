@@ -6,15 +6,15 @@ use crate::core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read},
     os::windows::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-const MAX_ZIP_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub(crate) const MAX_ZIP_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_ZIP_FILES: usize = 60_000;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -136,47 +136,96 @@ pub fn parse_crx_zip_offset(bytes: &[u8]) -> Result<usize> {
         .ok_or_else(|| "CRX 未包含有效 ZIP".into())
 }
 
+pub(crate) const MAX_ARCHIVE_DEPTH: usize = 32;
+
+// Values distinguish explicit directories from files. A sorted prefix lookup
+// catches a file replacing an implicit parent without retaining every prefix.
+#[derive(Default)]
+pub(crate) struct ArchiveNames<const LIMIT: usize>(BTreeMap<String, bool>);
+
+impl<const LIMIT: usize> ArchiveNames<LIMIT> {
+    pub(crate) fn zip(&mut self, raw: &[u8], decoded: &str, directory: bool) -> Result<()> {
+        if std::str::from_utf8(raw).ok() != Some(decoded) || decoded.ends_with('/') != directory {
+            return Err("压缩包路径编码或类型不一致".into());
+        }
+        self.register(decoded.strip_suffix('/').unwrap_or(decoded), directory)
+    }
+
+    pub(crate) fn file(&mut self, name: &str) -> Result<()> {
+        self.register(name, false)
+    }
+
+    fn register(&mut self, name: &str, directory: bool) -> Result<()> {
+        if self.0.len() >= LIMIT
+            || name.len() > 1024
+            || name.split('/').count() > MAX_ARCHIVE_DEPTH
+            || !name
+                .split('/')
+                .all(|part| safe_component(part) && part.encode_utf16().count() <= 255)
+        {
+            return Err("压缩包包含非法路径组件或条目数量超限".into());
+        }
+        let key = name.to_uppercase();
+        if self.0.contains_key(&key) {
+            return Err("压缩包存在大小写冲突的重复条目".into());
+        }
+        if key
+            .match_indices('/')
+            .any(|(end, _)| self.0.get(&key[..end]) == Some(&false))
+        {
+            return Err("压缩包文件与目录冲突".into());
+        }
+        if !directory {
+            let prefix = format!("{key}/");
+            if self
+                .0
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(next, _)| next.starts_with(&prefix))
+            {
+                return Err("压缩包目录与文件冲突".into());
+            }
+        }
+        self.0.insert(key, directory);
+        Ok(())
+    }
+}
+
 /// Pure-Rust ZipSlip-safe archive extractor (rejects traversal, symlinks, Windows reserved names,
 /// duplicate case-insensitive paths, and zip bombs).
 pub fn extract_zip_safe(zip_path: &Path, dest: &Path) -> Result<()> {
+    extract_zip_cancellable(zip_path, dest, &AtomicBool::new(false))
+}
+
+pub(crate) fn extract_zip_cancellable(
+    zip_path: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    reject_link(zip_path)?;
     let file = File::open(zip_path)?;
+    if file.metadata()?.len() > MAX_ZIP_BYTES {
+        return Err("ZIP 文件体积超过安全上限".into());
+    }
     let mut archive = zip::ZipArchive::new(file).map_err(|_| "无效的 ZIP 压缩包")?;
     if archive.is_empty() || archive.len() > MAX_ZIP_FILES {
         return Err("ZIP 条目数量无效或过多".into());
     }
 
     // Pass 1: validate every entry before writing anything to disk.
-    let mut seen = HashSet::new();
+    let mut seen = ArchiveNames::<MAX_ZIP_FILES>::default();
     let mut total_uncompressed = 0u64;
     for i in 0..archive.len() {
+        if cancel.load(Ordering::Acquire) {
+            return Err("下载已取消".into());
+        }
         let entry = archive.by_index(i).map_err(|_| "无法读取 ZIP 条目")?;
-        if entry.is_symlink() {
+        if entry.is_symlink() || (entry.is_dir() && entry.size() != 0) {
             return Err("ZIP 包含不支持的符号链接".into());
         }
-        let raw_name = entry.name();
-        if raw_name.contains('\\') || raw_name.starts_with('/') {
-            return Err("ZIP 包含不安全路径".into());
-        }
-        let trimmed = raw_name.trim_end_matches('/');
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some(enclosed) = entry.enclosed_name() else {
+        seen.zip(entry.name_raw(), entry.name(), entry.is_dir())?;
+        if entry.enclosed_name().is_none() {
             return Err("ZIP 存在目录穿越路径".into());
-        };
-        for comp in enclosed.components() {
-            match comp {
-                Component::Normal(os) => {
-                    let s = os.to_str().ok_or("ZIP 路径包含非 UTF-8 字符")?;
-                    if !safe_component(s) {
-                        return Err("ZIP 文件名不安全".into());
-                    }
-                }
-                _ => return Err("ZIP 包含不安全路径组件".into()),
-            }
-        }
-        if !seen.insert(trimmed.to_ascii_lowercase()) {
-            return Err("ZIP 存在大小写冲突的重复条目".into());
         }
         total_uncompressed = total_uncompressed
             .checked_add(entry.size())
@@ -193,12 +242,17 @@ pub fn extract_zip_safe(zip_path: &Path, dest: &Path) -> Result<()> {
         return Err("解压目录必须为空".into());
     }
     let canon_dest = dest.canonicalize()?;
+    let mut remaining = total_uncompressed;
+    let mut buf = [0u8; 64 * 1024];
     for i in 0..archive.len() {
+        if cancel.load(Ordering::Acquire) {
+            return Err("下载已取消".into());
+        }
         let mut entry = archive.by_index(i)?;
         let Some(rel) = entry.enclosed_name() else {
             return Err("ZIP 存在目录穿越路径".into());
         };
-        let target = canon_dest.join(rel);
+        let target = crate::core::paths::managed(&canon_dest, &rel)?;
         if entry.is_dir() {
             fs::create_dir_all(&target)?;
         } else {
@@ -206,8 +260,46 @@ pub fn extract_zip_safe(zip_path: &Path, dest: &Path) -> Result<()> {
                 fs::create_dir_all(parent)?;
             }
             let mut out = File::create_new(&target)?;
-            io::copy(&mut entry, &mut out)?;
+            let declared = entry.size();
+            copy_entry(
+                &mut entry,
+                &mut out,
+                declared,
+                &mut remaining,
+                cancel,
+                &mut buf,
+            )?;
         }
+    }
+    Ok(())
+}
+
+fn copy_entry(
+    source: &mut impl Read,
+    dest: &mut impl io::Write,
+    mut expected: u64,
+    remaining: &mut u64,
+    cancel: &AtomicBool,
+    buf: &mut [u8],
+) -> Result<()> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("下载已取消".into());
+        }
+        let size = source.read(buf)?;
+        if size == 0 {
+            break;
+        }
+        expected = expected
+            .checked_sub(size as u64)
+            .ok_or("ZIP 实际解压体积超过声明值")?;
+        *remaining = remaining
+            .checked_sub(size as u64)
+            .ok_or("ZIP 实际解压总量超限")?;
+        dest.write_all(&buf[..size])?;
+    }
+    if expected != 0 {
+        return Err("ZIP 条目解压不完整".into());
     }
     Ok(())
 }
@@ -282,6 +374,10 @@ pub fn import_crx(root: &Path, crx_path: &Path, group: &str) -> Result<Extension
         let _ = fs::remove_file(tmp);
         return Err(e.into());
     }
+    if let Err(error) = fs::create_dir(&dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
     let result = (|| {
         extract_zip_safe(&tmp, &dest)?;
         entry(id, &dest, group, "crx", inspect_unpacked(&dest)?)
@@ -317,6 +413,90 @@ pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn crx_offsets_must_point_at_the_zip_signature() -> Result<()> {
+        for version in [2u32, 3] {
+            let mut header = b"Cr24".to_vec();
+            header.extend(version.to_le_bytes());
+            header.extend(3u32.to_le_bytes());
+            if version == 2 {
+                header.extend(1u32.to_le_bytes());
+            }
+            header.extend([1, 2, 3]);
+            if version == 2 {
+                header.push(4);
+            }
+            let expected = header.len();
+            header.extend(b"PK\x03\x04");
+            assert_eq!(parse_crx_zip_offset(&header)?, expected);
+            for n in 0..header.len() {
+                assert!(parse_crx_zip_offset(&header[..n]).is_err());
+            }
+            header[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(parse_crx_zip_offset(&header).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zip_preflight_rejects_aliases_and_file_directory_conflicts() -> Result<()> {
+        let root = std::env::temp_dir().join(unique_id("zip-preflight"));
+        fs::create_dir(&root)?;
+        let zip = root.join("archive.zip");
+        let out = root.join("out");
+        for (a, b) in [
+            ("a", "a/b"),
+            ("a/b", "a"),
+            ("a/B", "a/b"),
+            ("a", "a//b"),
+            ("a", "a/./b"),
+            ("a", "com1.txt"),
+        ] {
+            make_zip_files(&zip, &[(a, b"a"), (b, b"b")])?;
+            assert!(extract_zip_safe(&zip, &out).is_err());
+            assert!(!out.exists());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn zip_copy_checks_cancellation_and_real_bytes_before_write() {
+        let aborted = AtomicBool::new(false);
+        for (declared, mut budget) in [(2, 3), (3, 2), (4, 4)] {
+            let mut bytes = Vec::new();
+            assert!(
+                copy_entry(
+                    &mut &b"abc"[..],
+                    &mut bytes,
+                    declared,
+                    &mut budget,
+                    &aborted,
+                    &mut [0; 4]
+                )
+                .is_err()
+            );
+            if declared <= 3 {
+                assert!(bytes.is_empty());
+            }
+        }
+        aborted.store(true, Ordering::Release);
+        let mut bytes = Vec::new();
+        let mut budget = 3;
+        assert!(
+            copy_entry(
+                &mut &b"abc"[..],
+                &mut bytes,
+                3,
+                &mut budget,
+                &aborted,
+                &mut [0; 4]
+            )
+            .is_err()
+        );
+        assert!(bytes.is_empty());
+    }
 
     pub(crate) fn make_zip_files(path: &Path, files: &[(&str, &[u8])]) -> Result<()> {
         let f = File::create(path)?;

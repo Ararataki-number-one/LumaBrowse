@@ -1,8 +1,8 @@
 use super::catalog::dir_size_bytes;
 use super::install::is_fingerprint_patched_id;
 use super::store::{
-    STORE, check_id, expected_executables, list_installed, list_installed_with_shared,
-    read_manifest, verify_installed, write_manifest,
+    STORE, installed_paths, list_installed_with_shared, read_manifest, verify_installed,
+    write_manifest,
 };
 use super::types::{
     CatalogKernel, InstalledKernel, KernelHealthItem, KernelMaintenanceReport,
@@ -19,17 +19,19 @@ use std::io::Read;
 use std::path::Path;
 
 pub fn is_valid_pe_executable(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
+    pe_header(path).unwrap_or(false)
+}
+
+// A sharing violation or access error is not evidence of a corrupt executable.
+fn pe_header(path: &Path) -> std::io::Result<bool> {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.len() < 2 {
-        return false;
+        return Ok(false);
     }
     let mut magic = [0u8; 2];
-    file.read_exact(&mut magic).is_ok() && magic == *b"MZ"
+    file.read_exact(&mut magic)?;
+    Ok(magic == *b"MZ")
 }
 
 fn parse_version_core(v: &str) -> (Vec<u64>, bool, String) {
@@ -95,12 +97,16 @@ fn match_catalog_for_kernel<'a>(
     }
 }
 
-fn is_orphan_engine_entry(name: &str) -> bool {
+fn is_orphan_engine_entry(name: &str, is_dir: bool) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with(".staging")
-        || lower.starts_with(".removed")
-        || lower.ends_with(".part")
-        || lower.ends_with(".tmp")
+    if lower.starts_with(".removed") {
+        return false;
+    }
+    if is_dir {
+        lower.starts_with(".staging-")
+    } else {
+        lower.ends_with(".part") || lower.ends_with(".tmp")
+    }
 }
 
 pub fn inspect_kernels_health(
@@ -117,7 +123,7 @@ pub fn inspect_kernels_health(
     {
         for entry in rd.flatten() {
             let fname = entry.file_name().to_string_lossy().into_owned();
-            if is_orphan_engine_entry(&fname) {
+            if is_orphan_engine_entry(&fname, entry.file_type().is_ok_and(|kind| kind.is_dir())) {
                 orphan_temp_count += 1;
                 let p = entry.path();
                 let sz = entry
@@ -145,50 +151,30 @@ pub fn inspect_kernels_health(
     let mut healthy_ids = std::collections::HashSet::new();
     for k in raw_manifest {
         let mut issues = Vec::new();
-        if check_id(&k.id).is_err() {
-            issues.push("内核编号不合法".into());
-        }
-        let dir = base.join(&k.id);
-        let exe = Path::new(&k.executable);
-        if !dir.is_dir() {
-            issues.push("内核安装目录已缺失".into());
-        } else if reject_link(&dir).is_err() {
-            issues.push("内核目录指向了不受信任的符号链接".into());
-        }
-        if !exe.is_file() {
-            issues.push("主程序可执行文件缺失".into());
-        } else {
-            let meta_len = fs::metadata(exe).map(|m| m.len()).unwrap_or(0);
-            if meta_len == 0 {
-                issues.push("主程序文件为空（0 字节，可能下载中断或被杀软清空）".into());
-            } else if !is_valid_pe_executable(exe) {
-                issues.push("主程序 PE 文件头校验异常（文件已损坏，建议重装维修）".into());
+        let disk_size = match installed_paths(&base, &k) {
+            Err(_) => {
+                issues.push("内核编号、主程序名称或托管目录无效".into());
+                k.disk_size_bytes
             }
-            if let Ok(cands) = expected_executables(&k.family) {
-                let name_ok = exe
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| cands.iter().any(|c| n.eq_ignore_ascii_case(c)));
-                if !name_ok {
-                    issues.push("主程序文件名与内核家族不匹配".into());
+            Ok((dir, exe)) => {
+                if !dir.is_dir() {
+                    issues.push("内核安装目录已缺失".into());
+                } else if !exe.is_file() {
+                    issues.push("主程序可执行文件缺失".into());
+                } else if fs::metadata(&exe).is_ok_and(|m| m.len() == 0) {
+                    issues.push("主程序文件为空（0 字节，可能下载中断或被杀软清空）".into());
+                } else if !is_valid_pe_executable(&exe) {
+                    issues.push("主程序 PE 文件头校验异常（文件已损坏，建议重装维修）".into());
                 }
-            } else {
-                issues.push("未知的内核家族标识".into());
+                if dir.is_dir() {
+                    dir_size_bytes(&dir)
+                } else {
+                    k.disk_size_bytes
+                }
             }
-            if let (Ok(exe_c), Ok(dir_c)) = (exe.canonicalize(), dir.canonicalize())
-                && !exe_c.starts_with(&dir_c)
-            {
-                issues.push("主程序路径越出托管目录范围".into());
-            }
-        }
-
+        };
         let matched = match_catalog_for_kernel(&k, catalog);
         let update_available = matched.is_some_and(|c| version_is_newer(&c.version, &k.version));
-        let disk_size = if dir.is_dir() {
-            dir_size_bytes(&dir)
-        } else {
-            k.disk_size_bytes
-        };
         let fam = normalize_runtime(&k.family);
         let active = active_kernels.get(&fam).is_some_and(|id| id == &k.id);
         let healthy = issues.is_empty();
@@ -252,77 +238,85 @@ pub fn repair_kernel_storage(
     let mut reclaimed_bytes = 0u64;
     let mut pruned_manifest_entries = 0usize;
 
+    let mut kept = Vec::new();
     {
         let _guard = STORE.reserve();
-        if base.is_dir() && reject_link(&base).is_ok() {
-            if let Ok(rd) = fs::read_dir(&base) {
-                for entry in rd.flatten() {
-                    let fname = entry.file_name().to_string_lossy().into_owned();
-                    if !is_orphan_engine_entry(&fname) {
-                        continue;
-                    }
-                    if skip_staging && fname.to_ascii_lowercase().starts_with(".staging") {
-                        continue;
-                    }
-                    let path = entry.path();
-                    if reject_link(&path).is_err() {
-                        continue;
-                    }
-                    let is_dir = entry.metadata().map(|m| m.is_dir()).unwrap_or(false);
-                    let sz = if is_dir {
-                        dir_size_bytes(&path)
-                    } else {
-                        entry.metadata().map(|m| m.len()).unwrap_or(0)
-                    };
-                    let ok = if is_dir {
-                        fs::remove_dir_all(&path).is_ok()
-                    } else {
-                        fs::remove_file(&path).is_ok()
-                    };
-                    if ok {
-                        removed_orphan_entries += 1;
-                        reclaimed_bytes = reclaimed_bytes.saturating_add(sz);
-                    }
-                }
-            }
-
-            let manifest = read_manifest(&base).unwrap_or_default();
-            let mut kept = Vec::with_capacity(manifest.len());
+        if base.try_exists()? {
+            reject_link(&base)?;
+            // Validate the entire manifest before touching staging, active
+            // references or the only copy of an installed kernel.
+            let manifest = read_manifest(&base)?;
+            let mut ids = std::collections::HashSet::with_capacity(manifest.len());
+            let mut broken = Vec::new();
             for item in manifest {
-                let valid = verify_installed(&base, &item).unwrap_or(false)
-                    && is_valid_pe_executable(Path::new(&item.executable));
-                if valid {
+                if !ids.insert(item.id.to_ascii_lowercase()) {
+                    return Err("内核清单含重复编号，已保留原目录".into());
+                }
+                let (dir, exe) = installed_paths(&base, &item)?;
+                if verify_installed(&base, &item)? && pe_header(&exe)? {
                     kept.push(item);
                 } else {
                     pruned_manifest_entries += 1;
-                    if check_id(&item.id).is_ok() {
-                        let dir = base.join(&item.id);
-                        if dir.is_dir()
-                            && reject_link(&dir).is_ok()
-                            && dir
-                                .canonicalize()
-                                .ok()
-                                .and_then(|p| p.parent().map(Path::to_path_buf))
-                                == base.canonicalize().ok()
-                        {
-                            let sz = dir_size_bytes(&dir);
-                            if fs::remove_dir_all(&dir).is_ok() {
-                                reclaimed_bytes = reclaimed_bytes.saturating_add(sz);
-                            }
-                        }
+                    if dir.try_exists()? {
+                        broken.push(dir);
                     }
                 }
             }
             if pruned_manifest_entries > 0 {
                 write_manifest(&base, &kept)?;
             }
+            for dir in broken {
+                // Preserve the prior installation for manual recovery, even if
+                // antivirus temporarily removed an executable from this folder.
+                if reject_link(&dir).is_ok() && dir.is_dir() {
+                    let backup = base.join(crate::extensions::hub::unique_id(".removed-repair"));
+                    let _ = fs::rename(dir, backup);
+                }
+            }
+            if !skip_staging {
+                for entry in fs::read_dir(&base)?.flatten() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    let Ok(kind) = entry.file_type() else {
+                        continue;
+                    };
+                    if !is_orphan_engine_entry(&fname, kind.is_dir())
+                        || ids.contains(&fname.to_ascii_lowercase())
+                    {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if reject_link(&path).is_err() {
+                        continue;
+                    }
+                    let sz = if kind.is_dir() {
+                        dir_size_bytes(&path)
+                    } else {
+                        entry.metadata().map(|m| m.len()).unwrap_or(0)
+                    };
+                    let removed = if kind.is_dir() {
+                        fs::remove_dir_all(path)
+                    } else {
+                        fs::remove_file(path)
+                    };
+                    if removed.is_ok() {
+                        removed_orphan_entries += 1;
+                        reclaimed_bytes = reclaimed_bytes.saturating_add(sz);
+                    }
+                }
+            }
         }
     }
-
-    let healthy_all: Vec<InstalledKernel> = list_installed_with_shared(root)
-        .into_iter()
-        .filter(|k| is_valid_pe_executable(Path::new(&k.executable)))
-        .collect();
+    let remaining_installed = kept.len();
+    let mut healthy_all = kept;
+    for kernel in list_installed_with_shared(root) {
+        if !healthy_all
+            .iter()
+            .any(|k| k.id.eq_ignore_ascii_case(&kernel.id))
+            && is_valid_pe_executable(Path::new(&kernel.executable))
+        {
+            healthy_all.push(kernel);
+        }
+    }
     let mut cleared_active_families = Vec::new();
     let fams: Vec<(String, String)> = active_kernels
         .iter()
@@ -345,7 +339,6 @@ pub fn repair_kernel_storage(
         }
     }
 
-    let remaining_installed = list_installed(root).len();
     Ok(KernelStorageRepairReport {
         removed_orphan_entries,
         reclaimed_bytes,

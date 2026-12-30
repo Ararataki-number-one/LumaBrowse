@@ -148,6 +148,59 @@ fn shutdown_wakes_idle_and_saturated_listener() {
     }
 }
 
+#[tokio::test]
+async fn dispatch_deadline_retains_capacity_until_worker_returns() {
+    use super::http::dispatch_bounded;
+    use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+    use tokio::sync::Semaphore;
+    let workers = Arc::new(Semaphore::new(1));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (release, wait) = mpsc::sync_channel(1);
+    let wait = Mutex::new(wait);
+    let (observed, result) = mpsc::sync_channel(1);
+    let blocked = Arc::new(move |req: super::ApiRequest| {
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(4));
+        let _ = observed.send(req.budget.cancelled());
+    });
+    let response = dispatch_bounded(
+        ApiAction::Health,
+        stop.clone(),
+        blocked,
+        workers.clone(),
+        Duration::from_millis(350),
+    )
+    .await;
+    assert!(matches!(response, Err(504)));
+    assert_eq!(workers.available_permits(), 0);
+    let response = dispatch_bounded(
+        ApiAction::Health,
+        stop.clone(),
+        Arc::new(|_| unreachable!()),
+        workers.clone(),
+        TIMEOUT,
+    )
+    .await;
+    assert!(matches!(response, Err(503)));
+    release.send(()).unwrap();
+    assert!(result.recv_timeout(Duration::from_secs(2)).unwrap());
+    let permit = tokio::time::timeout(Duration::from_secs(2), workers.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(permit);
+    let response = dispatch_bounded(
+        ApiAction::Health,
+        stop,
+        Arc::new(|req| {
+            let _ = req.reply.send(Ok(json!({"ok":true})));
+        }),
+        workers,
+        TIMEOUT,
+    )
+    .await;
+    assert!(matches!(response, Ok(Ok(_))));
+}
+
 #[test]
 fn enforces_host_origin_bearer_and_rotation() {
     let srv = ControlServer::start(0, "tok1".into(), |r| {

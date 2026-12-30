@@ -12,10 +12,7 @@ use crate::core::{
 };
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
@@ -60,13 +57,8 @@ pub async fn install_kernel_from_catalog(
     state: State<'_, Arc<AppState>>,
     kernel: CatalogKernel,
 ) -> Result<InstalledKernel, String> {
-    let cancel_token = Arc::new(AtomicBool::new(false));
-    {
-        let mut map = state.kernel_download_cancels.lock().or_recover();
-        if let Some(prev) = map.insert(kernel.id.clone(), cancel_token.clone()) {
-            prev.store(true, Ordering::Release);
-        }
-    }
+    let download = state.kernel_jobs.start(&kernel.id).map_err(err)?;
+    let cancel_token = &download.flag;
     let app_clone = app.clone();
     let kid = kernel.id.clone();
     let result = engine_manager::install_from_url_async(
@@ -91,12 +83,6 @@ pub async fn install_kernel_from_catalog(
         },
     )
     .await;
-
-    state
-        .kernel_download_cancels
-        .lock()
-        .or_recover()
-        .remove(&kernel.id);
 
     let installed = result.map_err(|e| {
         let msg = e.to_string();
@@ -139,8 +125,11 @@ pub async fn install_kernel_from_catalog(
         }
     }
     let writer = state.inner().clone();
-    let _ = tokio::task::spawn_blocking(move || writer.persist()).await;
     state.invalidate_engine_cache();
+    tokio::task::spawn_blocking(move || writer.persist())
+        .await
+        .map_err(err)?
+        .map_err(err)?;
     state.emit_state_changed(Some(&app), "install_kernel");
     state.log_activity(
         Some(&app),
@@ -156,16 +145,7 @@ pub fn cancel_kernel_download(
     state: State<'_, Arc<AppState>>,
     kernel_id: String,
 ) -> Result<bool, String> {
-    if let Some(flag) = state
-        .kernel_download_cancels
-        .lock()
-        .or_recover()
-        .get(&kernel_id)
-    {
-        flag.store(true, Ordering::Release);
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(state.kernel_jobs.cancel(&kernel_id))
 }
 
 #[tauri::command]
@@ -199,7 +179,9 @@ pub async fn install_kernel_from_zip(
     );
     let data_dir = state.data_dir.clone();
     let zip = PathBuf::from(zip_path);
+    let maintenance = state.kernel_jobs.maintain().map_err(err)?;
     let installed = tokio::task::spawn_blocking(move || {
+        let _maintenance = maintenance;
         engine_manager::install_from_zip(
             &data_dir,
             &fam,
@@ -228,6 +210,7 @@ pub async fn remove_installed_kernel(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _maintenance = state.kernel_jobs.maintain().map_err(err)?;
         engine_manager::remove_installed(&state.data_dir, &kernel_id).map_err(err)?;
         {
             let mut lib = state.library.write().or_recover();
@@ -345,13 +328,8 @@ pub async fn repair_or_update_kernel(
             "当前有正在运行的 {fam} 窗口，请先关闭该内核窗口后再执行更新或重装维修"
         ));
     }
-    let cancel_token = Arc::new(AtomicBool::new(false));
-    {
-        let mut map = state.kernel_download_cancels.lock().or_recover();
-        if let Some(prev) = map.insert(kernel.id.clone(), cancel_token.clone()) {
-            prev.store(true, Ordering::Release);
-        }
-    }
+    let download = state.kernel_jobs.start(&kernel.id).map_err(err)?;
+    let cancel_token = &download.flag;
     let app_clone = app.clone();
     let kid = kernel.id.clone();
     let result = engine_manager::replace_or_install_from_url_async(
@@ -376,12 +354,6 @@ pub async fn repair_or_update_kernel(
         },
     )
     .await;
-
-    state
-        .kernel_download_cancels
-        .lock()
-        .or_recover()
-        .remove(&kernel.id);
 
     let installed = result.map_err(|e| {
         let msg = e.to_string();
@@ -411,8 +383,11 @@ pub async fn repair_or_update_kernel(
             .insert(installed.family.clone(), installed.id.clone());
     }
     let writer = state.inner().clone();
-    let _ = tokio::task::spawn_blocking(move || writer.persist()).await;
     state.invalidate_engine_cache();
+    tokio::task::spawn_blocking(move || writer.persist())
+        .await
+        .map_err(err)?
+        .map_err(err)?;
     state.emit_state_changed(Some(&app), "repair_or_update_kernel");
     let catalog = state
         .catalog_cache

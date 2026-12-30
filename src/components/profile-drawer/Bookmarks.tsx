@@ -1,3 +1,5 @@
+import { useRequests } from '../../runtime/useRequests';
+import { guardAction } from '../../runtime/actions';
 import { useCallback, useEffect, useState } from 'react';
 import { Bookmark, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -11,28 +13,36 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
   const inspectorProfileId = profile.id;
   const refreshState = useAppStore((s) => s.refreshState);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
-  const [bmLoading, setBmLoading] = useState(false);
+  const [bmLoading, setBmLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const reads = useRequests(inspectorProfileId);
   const [bmTitle, setBmTitle] = useState('');
   const [bmUrl, setBmUrl] = useState('');
   const [bmSaving, setBmSaving] = useState(false);
   const loadBookmarks = useCallback(async () => {
     if (!inspectorProfileId) return;
+    const current = reads.begin();
     setBmLoading(true);
     try {
       const list = await api.listProfileBookmarks(inspectorProfileId);
+      if (!current()) return;
       setBookmarks(list || []);
-    } catch {
-      setBookmarks([]);
+      setLoadFailed(false);
+    } catch (e) {
+      if (!current()) return;
+      setLoadFailed(true);
+      toast.error(String(e));
     } finally {
-      setBmLoading(false);
+      if (current()) setBmLoading(false);
     }
-  }, [inspectorProfileId]);
+  }, [inspectorProfileId, reads]);
 
   useEffect(() => {
     void loadBookmarks();
   }, [loadBookmarks]);
 
   const handleAddBookmark = async () => {
+    if (bmLoading || bmSaving || loadFailed) return;
     const rawUrl = bmUrl.trim();
     if (!rawUrl) {
       toast.warning('请输入书签网址（https:// 或 http:// 开头）');
@@ -47,8 +57,8 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
     try {
       const saved = await api.saveProfileBookmarks(profile.id, nextItems);
       setBookmarks(saved || nextItems);
-      setBmTitle('');
-      setBmUrl('');
+      setBmTitle((value) => value === bmTitle ? '' : value);
+      setBmUrl((value) => value === bmUrl ? '' : value);
       await refreshState();
       toast.success('已保存书签（下次启动 Chromium 自动同步至书签栏）');
     } catch (e) {
@@ -105,6 +115,7 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
           variant="primary"
           data-testid="drawer-bm-add-btn"
           loading={bmSaving}
+          disabled={bmLoading || loadFailed}
           onClick={() => void handleAddBookmark()}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -116,6 +127,8 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
         <div className="rounded-[9px] bg-subtle border border-hairline py-6 text-center text-[12px] text-ink-muted">
           正在读取书签列表...
         </div>
+      ) : loadFailed ? (
+        <Button size="sm" onClick={() => void loadBookmarks()}>重新读取书签</Button>
       ) : bookmarks.length === 0 ? (
         <LumaEmptyState
           compact
@@ -147,10 +160,10 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
                       size="icon-xs"
                       variant="ghost"
                       aria-label={`打开书签 ${bm.title}`}
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         await api.createProfileTab(profile.id, bm.url);
                         toast.success(`已在窗口中打开「${bm.title}」`);
-                      }}
+                      })}
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </Button>

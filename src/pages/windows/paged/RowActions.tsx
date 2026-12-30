@@ -1,3 +1,4 @@
+import { guardAction } from '../../../runtime/actions';
 import {
   Copy,
   CopyPlus,
@@ -40,10 +41,10 @@ export function renderRowActions(row: RowProps, pyClass: string, matchedRoute: R
             key: 'restore',
             label: '恢复窗口',
             icon: <RotateCcw size={13} />,
-            onClick: async () => {
+            onClick: guardAction(async () => {
               await optimisticRestoreProfiles([p.id]);
               toast.success('已恢复窗口');
-            },
+            }),
           },
           {
             key: 'purge',
@@ -64,11 +65,11 @@ export function renderRowActions(row: RowProps, pyClass: string, matchedRoute: R
             key: 'clone',
             label: '复制为新窗口',
             icon: <Copy size={13} />,
-            onClick: async () => {
+            onClick: guardAction(async () => {
               const cloned = await api.cloneProfile(p.id);
               await refreshState();
               toast.success(`已复制创建「${cloned.config.name}」`);
-            },
+            }),
           },
           {
             key: 'batch-clone',

@@ -2,7 +2,7 @@
 
 use super::http::execute_direct_download;
 use super::queue::{
-    emit_transfer, next_transfer_id, resolve_save_dir, spawn_transfer_task,
+    emit_transfer, finish_download, next_transfer_id, resolve_save_dir, spawn_transfer_task,
     update_transfer_in_place, upsert_and_emit,
 };
 use crate::core::{RecoverLock, context::AppState, model::now, vault::Result};
@@ -122,8 +122,10 @@ pub(crate) fn enqueue_direct_for_peer(
         updated_at: now(),
     };
 
+    let lease = state.transfers.acquire(&id)?;
     let saved = upsert_and_emit(&state, emitter.as_ref(), rec, true);
     spawn_direct_download_task(
+        lease,
         emitter,
         state,
         id,
@@ -139,6 +141,7 @@ pub(crate) fn enqueue_direct_for_peer(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_direct_download_task(
+    lease: crate::plugins::transfer_control::TransferLease,
     emitter: Option<SyncEventEmitter>,
     state: Arc<AppState>,
     id: String,
@@ -149,8 +152,9 @@ pub(super) fn spawn_direct_download_task(
     referer: String,
     user_agent: String,
 ) {
-    let (cancel, _) = state.transfers.register_control(&id);
     spawn_transfer_task(async move {
+        let cancel = lease.cancel.clone();
+        let _lease = lease;
         let emitter_for_emit = emitter.clone();
         let res = execute_direct_download(
             &state,
@@ -165,11 +169,10 @@ pub(super) fn spawn_direct_download_task(
             |rec| emit_transfer(emitter_for_emit.as_ref(), rec),
         )
         .await;
-        state.transfers.unregister_control(&id);
 
         match res {
             Ok((output_path, final_bytes)) => {
-                update_transfer_in_place(&state, emitter.as_ref(), &id, true, |r| {
+                finish_download(&state, emitter.as_ref(), &id, |r| {
                     r.status = "completed".into();
                     r.percent = 100.0;
                     r.downloaded_bytes = final_bytes;
@@ -184,7 +187,8 @@ pub(super) fn spawn_direct_download_task(
                         r.file_name = name.to_owned();
                     }
                     r.error.clear();
-                });
+                })
+                .await;
                 state.log_activity_with_emitter(
                     emitter.as_ref(),
                     "success",

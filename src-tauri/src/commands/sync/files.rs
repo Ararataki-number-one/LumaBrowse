@@ -50,6 +50,10 @@ pub async fn sync_send_file_to_peer(
     .await
     .map_err(|e| e.to_string())?
     .map_err(err)?;
+    if !node.is_trusted(&peer_id) {
+        state.sync.blob_tickets().revoke_peer(&peer_id.to_string());
+        return Err("目标设备已取消配对".into());
+    }
 
     let req = RpcRequest {
         id: format!("pc-offer-{}", uuid::Uuid::new_v4()),

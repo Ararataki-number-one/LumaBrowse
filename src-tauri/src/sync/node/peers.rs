@@ -55,8 +55,8 @@ pub fn save_secret_key_dpapi(path: &Path, secret_key: &SecretKey) -> SyncResult<
 ///
 /// Rejects any file whose `encryptedSecretKey` is missing the `dpapi:v1:` prefix.
 pub fn load_secret_key_dpapi(path: &Path) -> SyncResult<SecretKey> {
-    let raw = std::fs::read_to_string(path)?;
-    let stored: StoredIdentity = serde_json::from_str(&raw)?;
+    let raw = crate::core::paths::read_optional(path, 64 * 1024)?.ok_or("missing identity")?;
+    let stored: StoredIdentity = serde_json::from_slice(&raw)?;
     if !vault::is_protected(&stored.encrypted_secret_key) {
         return Err("refusing to load unencrypted sync identity secret key".into());
     }
@@ -182,11 +182,10 @@ pub(crate) fn should_start_transport(data_dir: &Path) -> bool {
 }
 
 pub(super) fn load_trusted_peers(path: &Path) -> SyncResult<HashMap<EndpointId, TrustedPeer>> {
-    if !path.exists() {
+    let Some(raw) = crate::core::paths::read_optional(path, 4 * 1024 * 1024)? else {
         return Ok(HashMap::new());
-    }
-    let raw = std::fs::read_to_string(path)?;
-    let stored: StoredPeers = serde_json::from_str(&raw)?;
+    };
+    let stored: StoredPeers = serde_json::from_slice(&raw)?;
     let mut map = HashMap::with_capacity(stored.peers.len());
     for peer in stored.peers {
         if let Ok(id) = EndpointId::from_str(&peer.node_id) {
@@ -204,6 +203,9 @@ fn save_trusted_peers(path: &Path, peers: &HashMap<EndpointId, TrustedPeer>) -> 
         peers: list,
     };
     let json = serde_json::to_vec_pretty(&stored)?;
+    if json.len() > 4 * 1024 * 1024 {
+        return Err("peer history exceeds local limit".into());
+    }
     crate::core::storage::atomic_write(path, &json)
 }
 
@@ -247,6 +249,8 @@ impl SyncShared {
             .trusted_peers
             .write()
             .map_err(|_| "peer registry unavailable")? = next;
+        let _ = self.revocations.send(*id);
+        self.events.forget_peer(id);
         self.peers_changed.notify_one();
         Ok(true)
     }

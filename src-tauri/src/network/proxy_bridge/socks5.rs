@@ -1,4 +1,5 @@
 use super::connect::check;
+use super::{deadline::HeaderReader, limits::TIMEOUT};
 use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -13,23 +14,25 @@ pub(super) fn socks_connect(
     host: &str,
     port: u16,
 ) -> io::Result<()> {
+    let mut reader = HeaderReader::new(socket, TIMEOUT);
     socket.write_all(if credentials.is_some() {
         &[5, 2, 0, 2]
     } else {
         &[5, 1, 0]
     })?;
     let mut reply = [0; 2];
-    socket.read_exact(&mut reply)?;
+    reader.read_exact(&mut reply)?;
     match (reply, credentials) {
         ([5, 0], _) => {}
         ([5, 2], Some((user, pass))) => {
+            check((1..=255).contains(&user.len()) && (1..=255).contains(&pass.len()))?;
             let mut auth = Zeroizing::new(Vec::with_capacity(user.len() + pass.len() + 3));
             auth.extend_from_slice(&[1, user.len() as u8]);
             auth.extend_from_slice(user.as_bytes());
             auth.push(pass.len() as u8);
             auth.extend_from_slice(pass.as_bytes());
             socket.write_all(&auth)?;
-            socket.read_exact(&mut reply)?;
+            reader.read_exact(&mut reply)?;
             if reply != [1, 0] {
                 return Err(ErrorKind::PermissionDenied.into());
             }
@@ -55,6 +58,11 @@ pub(super) fn socks_connect(
     }
     request.extend(port.to_be_bytes());
     socket.write_all(&request)?;
+    read_reply(&mut reader)?;
+    reader.finish(TIMEOUT)
+}
+
+pub(super) fn read_reply(socket: &mut impl Read) -> io::Result<()> {
     let mut head = [0; 4];
     socket.read_exact(&mut head)?;
     check(head[..3] == [5, 0, 0])?;

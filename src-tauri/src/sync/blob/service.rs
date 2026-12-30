@@ -1,6 +1,6 @@
 //! Serve authenticated QUIC connections, checking tickets before streaming.
 
-use super::files::validate_regular_file;
+use super::files::{validate_regular_file, verify_on_worker};
 use super::protocol::{
     BLOB_CHUNK_BYTES, BLOB_IO_TIMEOUT, BlobPullRequest, BlobPullResponse, read_bounded_json,
 };
@@ -40,9 +40,14 @@ impl BlobService {
                 continue;
             };
             let svc = self.clone();
+            let transport = conn.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                svc.handle_stream(remote_id, send, recv).await;
+                tokio::select! {
+                    biased;
+                    _ = transport.closed() => (),
+                    _ = svc.handle_stream(remote_id, send, recv) => (),
+                }
             });
         }
     }
@@ -93,7 +98,7 @@ impl BlobService {
         };
 
         // Re-validate canonical regular non-symlink file on disk before streaming!
-        let (canon, current_size, _) = match validate_regular_file(&ticket.file_path) {
+        let (_, current_size, _) = match validate_regular_file(&ticket.file_path) {
             Ok(v) if v.0 == ticket.file_path => v,
             Ok(_) => {
                 let _ = write_json_frame(
@@ -104,10 +109,10 @@ impl BlobService {
                 let _ = send.finish();
                 return;
             }
-            Err(e) => {
+            Err(_) => {
                 let _ = write_json_frame(
                     &mut send,
-                    &BlobPullResponse::err("file_unavailable", e.to_string()),
+                    &BlobPullResponse::err("file_unavailable", "Blob file unavailable"),
                 )
                 .await;
                 let _ = send.finish();
@@ -144,18 +149,21 @@ impl BlobService {
             return;
         }
 
-        let mut file = match tokio::fs::File::open(&canon).await {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = write_json_frame(
-                    &mut send,
-                    &BlobPullResponse::err("file_unavailable", e.to_string()),
-                )
-                .await;
-                let _ = send.finish();
-                return;
-            }
-        };
+        let store = self.store.clone();
+        let copy = ticket.clone();
+        let mut file =
+            match verify_on_worker(move |stopped| store.open_ticket_file(&copy, stopped)).await {
+                Ok(f) => tokio::fs::File::from_std(f),
+                _ => {
+                    let _ = write_json_frame(
+                        &mut send,
+                        &BlobPullResponse::err("file_changed", "Blob file changed or unavailable"),
+                    )
+                    .await;
+                    let _ = send.finish();
+                    return;
+                }
+            };
 
         if req.offset > 0
             && let Err(e) = file.seek(SeekFrom::Start(req.offset)).await

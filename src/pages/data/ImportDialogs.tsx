@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { invalidateChecks } from './useDataPageModel';
 import React from 'react';
 import { api } from '../../api/client';
@@ -76,14 +77,17 @@ export function ImportDialogs({ model }: { model: DataPageModel }) {
             </Button>
             <Button
               variant="primary"
-              onClick={async () => {
+              onClick={guardAction(async () => {
                 if (!restorePreview) return;
-                await api.restoreProfileBackup(restorePreview.profileId, restorePreview.path);
+                try {
+                  await api.restoreProfileBackup(restorePreview.profileId, restorePreview.path);
+                } finally {
+                  setRestorePreview((current) => current === restorePreview ? null : current);
+                }
                 invalidateChecks();
-                setRestorePreview(null);
                 await refreshState();
                 toast.success('已按备份文件恢复窗口配置');
-              }}
+              })}
             >
               确认覆盖恢复
             </Button>

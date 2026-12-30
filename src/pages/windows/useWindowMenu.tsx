@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import {
   ArrowRightLeft,
   Copy,
@@ -37,7 +38,6 @@ export function useWindowMenu(
     setInspectorProfileId,
     openEditProfile,
     refreshState,
-    optimisticRestoreProfiles,
     statusTab,
     colorPopoverId,
     focusedProfileId,
@@ -78,6 +78,7 @@ export function useWindowMenu(
     handleOpenWithMode,
     handleSwitchMode,
     handleObserveAi,
+    handleCloseProfile,
     handleRestoreSingleProfile,
     handleCopySanitized,
     handleTogglePhoneSync,
@@ -98,10 +99,7 @@ export function useWindowMenu(
           key: 'restore',
           label: '恢复窗口',
           icon: <RotateCcw size={13.5} />,
-          run: async () => {
-            await optimisticRestoreProfiles([p.id]);
-            toast.success(`已恢复窗口「${p.config.name}」`);
-          },
+          run: () => handleRestoreSingleProfile(p),
         },
         {
           key: 'purge',
@@ -178,10 +176,7 @@ export function useWindowMenu(
         label: '关闭运行窗口',
         danger: true,
         icon: <Square size={12.5} />,
-        run: async () => {
-          await api.closeProfile(p.id);
-          toast.success(`已关闭 ${p.config.name}`);
-        },
+        run: () => handleCloseProfile(p),
       });
     }
     items.push(
@@ -235,11 +230,11 @@ export function useWindowMenu(
         key: 'clone',
         label: '快速单克隆',
         icon: <Copy size={13.5} />,
-        run: async () => {
+        run: guardAction(async () => {
           const cloned = await api.cloneProfile(p.id);
           await refreshState();
           toast.success(`已克隆创建「${cloned.config.name}」`);
-        },
+        }),
       },
       {
         key: 'cookie-transfer',
@@ -335,7 +330,8 @@ export function useWindowMenu(
     handleTogglePhoneSync,
     lookupRoute,
     openEditProfile,
-    optimisticRestoreProfiles,
+    handleCloseProfile,
+    handleRestoreSingleProfile,
     profiles,
     refreshState,
     requestDeleteProfiles,
@@ -378,7 +374,7 @@ export function useWindowMenu(
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.body.dataset.lumaRecordingShortcut === '1') return;
+      if (e.defaultPrevented || document.body.dataset.lumaRecordingShortcut === '1') return;
       if (isEditableElement(e.target)) return;
       if (
         ctxMenu ||
@@ -403,6 +399,7 @@ export function useWindowMenu(
       if (
         st.page !== 'windows' ||
         st.commandPaletteOpen ||
+        st.observerProfileId !== null ||
         st.shortcutsHelpOpen ||
         st.closeGuardOpen ||
         st.inspectorProfileId !== null ||

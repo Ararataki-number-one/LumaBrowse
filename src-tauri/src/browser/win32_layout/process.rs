@@ -1,10 +1,10 @@
 //! Ownership and wait semantics for native and standard-library browser children.
 use std::process::Child;
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, STILL_ACTIVE, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
-        GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        TerminateProcess, WaitForSingleObject,
+        GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, TerminateProcess,
+        WaitForSingleObject,
     },
 };
 
@@ -12,13 +12,13 @@ pub(super) fn process_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    // SAFETY: OpenProcess grants query rights only. We close its handle after the synchronous PID query.
+    // SAFETY: OpenProcess grants synchronize rights only. The temporary
+    // handle is closed after the zero-duration wait, including on failure.
     unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
             return false;
         };
-        let mut code = 0u32;
-        let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
         let _ = CloseHandle(handle);
         alive
     }
@@ -44,17 +44,18 @@ impl BrowserProcess {
                 .try_wait()
                 .map(|o| o.map(|s| s.code().unwrap_or(0) as u32)),
             Self::Win32 { handle, .. } => {
+                let process = HANDLE(*handle as _);
+                // SAFETY: the wait borrows this owned handle only for this call.
+                match unsafe { WaitForSingleObject(process, 0) } {
+                    WAIT_TIMEOUT => return Ok(None),
+                    WAIT_OBJECT_0 => {}
+                    _ => return Err(std::io::Error::last_os_error()),
+                }
                 let mut code = 0u32;
-                // SAFETY: The borrowed process handle stays owned by this variant while Win32 writes the local exit code.
-                let ok = unsafe { GetExitCodeProcess(HANDLE(*handle as _), &mut code).is_ok() };
-                if !ok {
-                    return Ok(Some(0));
-                }
-                if code == STILL_ACTIVE.0 as u32 {
-                    Ok(None)
-                } else {
-                    Ok(Some(code))
-                }
+                // SAFETY: this process has signalled and code is a writable local.
+                // An actual exit status of 259 is not a live process here.
+                unsafe { GetExitCodeProcess(process, &mut code) }.map_err(std::io::Error::other)?;
+                Ok(Some(code))
             }
         }
     }
@@ -63,8 +64,15 @@ impl BrowserProcess {
         match self {
             Self::Std(c) => c.kill(),
             Self::Win32 { handle, .. } => {
-                // SAFETY: the owned process handle is valid until Drop.
-                unsafe { TerminateProcess(HANDLE(*handle as _), 1) }.map_err(std::io::Error::other)
+                let process = HANDLE(*handle as _);
+                // SAFETY: the same owned process handle spans the wait and termination.
+                unsafe {
+                    match WaitForSingleObject(process, 0) {
+                        WAIT_OBJECT_0 => Ok(()),
+                        WAIT_TIMEOUT => TerminateProcess(process, 1).map_err(std::io::Error::other),
+                        _ => Err(std::io::Error::last_os_error()),
+                    }
+                }
             }
         }
     }
@@ -88,6 +96,7 @@ impl Drop for BrowserProcess {
     fn drop(&mut self) {
         if let Self::Win32 { handle, .. } = self
             && *handle != 0
+            && *handle != -1
         {
             // SAFETY: This variant owns the original CreateProcess handle. Drop closes it exactly once.
             unsafe {

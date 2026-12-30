@@ -25,9 +25,26 @@ use crate::sync::node::{
     PairConfirmHook, PairingSession, PendingPairRequest, SyncNode, SyncNodeConfig, SyncResult,
 };
 use crate::sync::proxy_tunnel::{ProxyBridgePool, ProxyTunnelService};
-use crate::sync::rpc::build_rpc_handler;
+use crate::sync::rpc::desktop_rpc_handler;
 
 const PAIR_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct Starting<'a>(&'a AtomicBool);
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct PendingConfirmation<'a> {
+    requests: &'a Mutex<super::runtime::PendingMap>,
+    id: &'a str,
+}
+impl Drop for PendingConfirmation<'_> {
+    fn drop(&mut self) {
+        self.requests.lock().or_recover().remove(self.id);
+    }
+}
 pub use super::runtime::{
     ActivePairingView, InboxItem, MAX_INBOX_ITEMS, PendingPairView, SyncStatusView,
 };
@@ -80,6 +97,8 @@ impl SyncManager {
             ai: Default::default(),
             auto_cloud: Default::default(),
             cloud: Default::default(),
+            offline_preview: Default::default(),
+            offline_operations: Arc::new(tokio::sync::Semaphore::new(1)),
             cloud_operations: tokio::sync::Semaphore::new(1),
             node: Mutex::new(None),
             proxy_pool: Arc::new(ProxyBridgePool::new()),
@@ -165,6 +184,7 @@ impl SyncManager {
         }
 
         self.starting.store(true, Ordering::SeqCst);
+        let starting = Starting(&self.starting);
         let storage_dir = state.data_dir.join("sync");
         let device_name = resolve_desktop_device_name(&state);
         let local_only = local_only_override.unwrap_or_else(win32_layout::background_test_mode);
@@ -180,9 +200,9 @@ impl SyncManager {
 
         cfg.events = self.events.clone();
         cfg.pair_confirm = Some(self.build_interactive_pair_hook(emitter.clone()));
-        cfg.rpc_handler = Some(build_rpc_handler(state.clone(), emitter.clone()));
+        cfg.rpc_handler = Some(desktop_rpc_handler(&state, emitter.clone()));
 
-        let tunnel_svc = ProxyTunnelService::from_app_state(state.clone(), self.proxy_pool.clone());
+        let tunnel_svc = ProxyTunnelService::for_desktop(&state, self.proxy_pool.clone());
         cfg.proxy_handler = Some(Arc::new(move |remote_id, conn| {
             let svc = tunnel_svc.clone();
             Box::pin(async move { svc.handle_connection(remote_id, conn).await })
@@ -195,7 +215,7 @@ impl SyncManager {
         }));
 
         let start_res = SyncNode::start(cfg).await;
-        self.starting.store(false, Ordering::SeqCst);
+        drop(starting);
 
         match start_res {
             Ok(node) => {
@@ -250,6 +270,10 @@ impl SyncManager {
                     };
                     map.insert(request_id.clone(), (view.clone(), tx));
                 }
+                let pending = PendingConfirmation {
+                    requests: &pending_pairs,
+                    id: &request_id,
+                };
                 if let Some(ref emit) = emitter {
                     if let Ok(v) = serde_json::to_value(&view) {
                         emit("sync-pair-request", v);
@@ -266,9 +290,7 @@ impl SyncManager {
                     .and_then(|res| res.ok())
                     .unwrap_or(false);
 
-                if let Ok(mut map) = pending_pairs.lock() {
-                    map.remove(&request_id);
-                }
+                drop(pending);
                 if let Some(ref emit) = emitter {
                     emit(
                         "sync-state-changed",
@@ -410,6 +432,7 @@ impl SyncManager {
 
     /// Async graceful shutdown: awaits Iroh endpoint close so all handles release deterministically.
     pub async fn stop(&self) {
+        let _startup = self.start_lock.lock().await;
         if let Ok(mut pending) = self.pending_pairs.lock() {
             for (_, (_, tx)) in pending.drain() {
                 let _ = tx.send(false);
@@ -463,16 +486,4 @@ impl SyncManager {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn qr_svg_renders_valid_vector_markup() -> SyncResult<()> {
-        let svg =
-            render_qr_svg("lumapocket://pair/v2?node=abc&code=12345678901234567890123456789012")?;
-        assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"));
-        assert!(svg.contains("<svg") && svg.contains("</svg>"));
-        assert!(svg.contains("<path"));
-        Ok(())
-    }
-}
+mod tests;

@@ -1,3 +1,4 @@
+import { reportError } from '../runtime/actions';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -382,7 +383,7 @@ export const WorkbenchPluginsView: React.FC = () => {
                       size="sm"
                       aria-label={`启用${p.name}`}
                       checked={p.enabled}
-                      onCheckedChange={(v) => void setPluginEnabled(p.id, v)}
+                      onCheckedChange={(v) => void setPluginEnabled(p.id, v).catch(reportError)}
                     />
                   </div>
                   <div className="flex items-center justify-between gap-1.5 border-t border-hairline pt-2">
@@ -425,7 +426,7 @@ export const WorkbenchPluginsView: React.FC = () => {
                         onClick={() =>
                           void removePlugin(p.id).then(() =>
                             toast.info(`已移除「${p.name}」`)
-                          )
+                          ).catch(reportError)
                         }
                       >
                         <Trash2 className="h-3.5 w-3.5 text-danger" />

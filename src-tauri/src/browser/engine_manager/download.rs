@@ -4,15 +4,23 @@ use super::store::{Staging, check_id, expected_executables};
 use super::types::{CatalogKernel, DownloadProgress, InstalledKernel};
 use crate::core::model::normalize_runtime;
 use crate::core::vault::Result;
-use crate::extensions::hub::managed_base;
+use crate::extensions::hub::{MAX_ZIP_BYTES, managed_base};
 use futures_util::StreamExt;
 use std::fs;
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::{fs::File, io::AsyncWriteExt};
+
+struct CancelVerifier(Option<Arc<AtomicBool>>);
+impl Drop for CancelVerifier {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.0 {
+            flag.store(true, Ordering::Release);
+        }
+    }
+}
 
 /// Async streaming download via pure-Rust `reqwest` with real-time speed/ETA and instant cancellation.
 pub async fn install_from_url_async<F>(
@@ -55,7 +63,10 @@ where
     expected_executables(&family)?;
     let parsed = url::Url::parse(&item.url)?;
     let local = matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
-    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && local) {
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || (parsed.scheme() != "https" && !(parsed.scheme() == "http" && local))
+    {
         return Err("内核下载需要 HTTPS 地址".into());
     }
     if cancel.load(Ordering::Acquire) {
@@ -70,18 +81,24 @@ where
         speed_bytes_per_sec: 0,
         eta_seconds: None,
     });
-    let client = build_http_client(0, 20, local)?;
+    let client = build_http_client(1800, 20, local)?;
     let resp = tokio::select! {
-        r = client.get(parsed).send() => r?.error_for_status()?,
+        r = tokio::time::timeout(Duration::from_secs(30),client.get(parsed).send()) =>
+            r.map_err(|_|"内核下载响应超时")?.and_then(reqwest::Response::error_for_status)
+                .map_err(reqwest::Error::without_url)?,
         _ = wait_cancelled(&cancel) => return Err("下载已取消".into()),
     };
     let total = resp.content_length();
+    if total.is_some_and(|n| n > MAX_ZIP_BYTES) {
+        return Err("内核压缩包体积超限".into());
+    }
 
     let base = managed_base(root, "engines")?;
     let temp = Staging::new(&base)?;
     let part_path = temp.0.join("package.zip.part");
     let zip_path = temp.0.join("package.zip");
-    let mut out = File::create_new(&part_path)?;
+    let mut out =
+        tokio::io::BufWriter::with_capacity(128 * 1024, File::create_new(&part_path).await?);
     let mut stream = resp.bytes_stream();
     let mut downloaded = 0u64;
     let mut last_pct = 2u8;
@@ -90,7 +107,8 @@ where
 
     loop {
         let next_chunk = tokio::select! {
-            c = stream.next() => c,
+            c = tokio::time::timeout(Duration::from_secs(30),stream.next()) =>
+                c.map_err(|_|"内核下载长时间未收到数据")?,
             _ = wait_cancelled(&cancel) => {
                 drop(out);
                 let _ = fs::remove_file(&part_path);
@@ -105,9 +123,12 @@ where
             let _ = fs::remove_file(&part_path);
             return Err("下载已取消".into());
         }
-        let bytes = chunk?;
-        out.write_all(&bytes)?;
-        downloaded += bytes.len() as u64;
+        let bytes = chunk.map_err(reqwest::Error::without_url)?;
+        downloaded = downloaded
+            .checked_add(bytes.len() as u64)
+            .filter(|n| *n <= total.unwrap_or(MAX_ZIP_BYTES))
+            .ok_or("内核下载超出声明或安全上限")?;
+        out.write_all(&bytes).await?;
 
         let pct = match total {
             Some(t) if t > 0 => (5 + ((downloaded.saturating_mul(48)) / t).min(48)) as u8,
@@ -129,7 +150,10 @@ where
             });
         }
     }
-    out.flush()?;
+    if total.is_some_and(|n| n != downloaded) {
+        return Err("内核下载未完成".into());
+    }
+    out.flush().await?;
     drop(out);
     if cancel.load(Ordering::Acquire) {
         let _ = fs::remove_file(&part_path);
@@ -150,7 +174,9 @@ where
     });
 
     // Run CPU-bound SHA-256 + unzip on blocking pool
-    let installed = tokio::task::spawn_blocking(move || {
+    let mut guard = CancelVerifier(Some(cancel.clone()));
+    let result = tokio::task::spawn_blocking(move || {
+        let _owned = temp;
         install_from_zip_inner(
             &root_owned,
             &item_owned.family,
@@ -160,13 +186,15 @@ where
             &zip_owned,
             &item_owned.sha256,
             replace_existing,
+            &cancel,
             |_, _| {},
         )
     })
-    .await
-    .map_err(|_| "内核安装任务中断")??;
+    .await;
+    guard.0 = None;
+    let installed = result.map_err(|_| "内核安装任务中断")??;
 
-    // `temp` Staging drops here, removing package.zip immediately
+    // The blocking worker released its staging files before returning.
     on_progress(DownloadProgress {
         percent: 100,
         stage: "安装完成",

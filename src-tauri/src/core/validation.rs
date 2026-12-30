@@ -1,4 +1,18 @@
 use crate::core::Result;
+
+/// Decode the exact byte count returned by RegGetValueW, including the NUL.
+/// Reject malformed data instead of silently truncating an endpoint.
+pub(crate) fn registry_text(buf: &[u16], bytes: u32) -> Option<String> {
+    if !bytes.is_multiple_of(2) {
+        return None;
+    }
+    let (nul, text) = buf.get(..bytes as usize / 2)?.split_last()?;
+    if *nul != 0 || text.contains(&0) {
+        return None;
+    }
+    String::from_utf16(text).ok()
+}
+
 pub fn label(raw: &str, max: usize, required: bool) -> Result<String> {
     let s = raw.trim();
     if (required && s.is_empty())

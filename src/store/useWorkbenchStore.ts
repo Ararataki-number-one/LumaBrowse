@@ -1,3 +1,4 @@
+import { observe } from '../runtime/lifecycle';
 import { coordinator } from './bootstrap/coordinator';
 const overviewSlot = coordinator<WorkbenchOverview | null>();
 import { create } from 'zustand';
@@ -86,6 +87,30 @@ function upsertTransferList(
   return [rec, ...list].slice(0, 100);
 }
 
+function updateOverview(change: (current: WorkbenchOverview) => Partial<WorkbenchOverview>) {
+  useWorkbenchStore.setState((state) => state.overview
+    ? { overview: { ...state.overview, ...change(state.overview) } } : state);
+}
+
+function recordTransfer(rec: TransferRecord, allowRegress = false) {
+  updateOverview((current) => ({
+    transfers: upsertTransferList(current.transfers, rec, allowRegress),
+  }));
+}
+
+async function updatePlugins(save: () => Promise<WorkbenchPluginView[]>) {
+  markSelfMutation('workbench_plugins');
+  const before = useWorkbenchStore.getState().overview?.plugins;
+  const plugins = await save();
+  if (!plugins) return;
+  if (before !== useWorkbenchStore.getState().overview?.plugins) {
+    await useWorkbenchStore.getState().loadOverview(true);
+    return;
+  }
+  syncBootstrapPlugins(plugins);
+  updateOverview(() => ({ plugins }));
+}
+
 export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   overview: null,
   loading: false,
@@ -94,24 +119,14 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   transferDrawerOpen: false,
 
   subscribeEvents: async () => {
-    const un1 = await api.onWorkbenchTransferUpdated((rec) => {
-      set((state) => {
-        if (!state.overview) return state;
-        return {
-          overview: {
-            ...state.overview,
-            transfers: upsertTransferList(state.overview.transfers, rec),
-          },
-        };
-      });
-    });
-    const un2 = await api.onWorkbenchToolProgress((ev) => {
+    const un1 = observe(api.onWorkbenchTransferUpdated, (rec) => recordTransfer(rec, true));
+    const un2 = observe(api.onWorkbenchToolProgress, (ev) => {
       set({ toolProgress: ev.done ? null : ev });
       if (ev.done) {
         void get().refreshMediaEngine();
       }
     });
-    const un3 = await api.onStateChanged((payload) => {
+    const un3 = observe(api.onStateChanged, (payload) => {
       if (payload?.reason?.startsWith('workbench_')) {
         void get().loadOverview(true);
       }
@@ -125,33 +140,39 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   loadOverview: (silent = false, forceCanvasSync = false) =>
     overviewSlot(async (valid) => {
-      const initialTransfers = get().overview?.transfers;
+      const base = get().overview;
+      const layout = useWorkbenchCanvasStore.getState().layout;
       if (!silent) set({ loading: true, error: null });
       try {
         const data = await api.getWorkbenchState();
         if (!valid()) return get().overview;
-        if (data && initialTransfers !== get().overview?.transfers)
-          data.transfers = get().overview?.transfers ?? data.transfers;
         if (data) {
+          const current = get().overview;
+          if (current !== base && current) {
+            for (const field of [
+              'transfers', 'plugins', 'cloudDriveProfiles', 'cloudBookmarks', 'downloadDir', 'mediaEngine',
+            ] as const) {
+              if (base?.[field] !== current[field]) Object.assign(data, { [field]: current[field] });
+            }
+          }
           syncBootstrapPlugins(data.plugins);
-          useWorkbenchCanvasStore.getState().hydrateFromBackend(data.canvasLayout, forceCanvasSync);
+          const canvas = useWorkbenchCanvasStore.getState();
+          if (canvas.layout === layout) canvas.hydrateFromBackend(data.canvasLayout, forceCanvasSync);
           set({ overview: data, loading: false, error: null });
         }
         return data ?? null;
       } catch (e) {
-        set({ loading: false, error: String(e) });
+        if (valid()) set({ loading: false, error: String(e) });
         return null;
       }
     }),
 
   refreshMediaEngine: async () => {
+    const previous = get().overview?.mediaEngine;
     try {
       const status = await api.detectMediaEngine();
-      if (status) {
-        set((state) =>
-          state.overview ? { overview: { ...state.overview, mediaEngine: status } } : state
-        );
-      }
+      if (status && previous === get().overview?.mediaEngine)
+        updateOverview(() => ({ mediaEngine: status }));
       return status ?? null;
     } catch {
       return null;
@@ -165,23 +186,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
   },
 
-  setPluginEnabled: async (pluginId, enabled) => {
-    markSelfMutation('workbench_plugins');
-    const plugins = await api.setWorkbenchPluginEnabled(pluginId, enabled);
-    if (plugins) {
-      syncBootstrapPlugins(plugins);
-      set((state) => (state.overview ? { overview: { ...state.overview, plugins } } : state));
-    }
-  },
+  setPluginEnabled: (pluginId, enabled) => updatePlugins(() => api.setWorkbenchPluginEnabled(pluginId, enabled)),
 
-  setPluginPinned: async (pluginId, pinned) => {
-    markSelfMutation('workbench_plugins');
-    const plugins = await api.setWorkbenchPluginPinned(pluginId, pinned);
-    if (plugins) {
-      syncBootstrapPlugins(plugins);
-      set((state) => (state.overview ? { overview: { ...state.overview, plugins } } : state));
-    }
-  },
+  setPluginPinned: (pluginId, pinned) => updatePlugins(() => api.setWorkbenchPluginPinned(pluginId, pinned)),
 
   saveCustomPlugin: async (input) => {
     markSelfMutation('workbench_plugins');
@@ -197,29 +204,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     return view;
   },
 
-  removePlugin: async (pluginId) => {
-    markSelfMutation('workbench_plugins');
-    const plugins = await api.removeWorkbenchPlugin(pluginId);
-    if (plugins) {
-      syncBootstrapPlugins(plugins);
-      set((state) => (state.overview ? { overview: { ...state.overview, plugins } } : state));
-    }
-  },
+  removePlugin: (pluginId) => updatePlugins(() => api.removeWorkbenchPlugin(pluginId)),
 
   setDownloadDir: async (dir) => {
     markSelfMutation('workbench_download_dir');
     const nextDir = await api.setWorkbenchDownloadDir(dir);
-    set((state) =>
-      state.overview
-        ? {
-            overview: {
-              ...state.overview,
-              downloadDir: nextDir,
-              mediaEngine: { ...state.overview.mediaEngine, downloadDir: nextDir },
-            },
-          }
-        : state
-    );
+    updateOverview((current) => ({
+      downloadDir: nextDir,
+      mediaEngine: { ...current.mediaEngine, downloadDir: nextDir },
+    }));
     return nextDir;
   },
 
@@ -238,47 +231,27 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   deleteCloudBookmark: async (id) => {
     markSelfMutation('workbench_bookmarks');
-    const list = await api.deleteCloudBookmark(id);
-    set((state) =>
-      state.overview ? { overview: { ...state.overview, cloudBookmarks: list } } : state
-    );
+    await api.deleteCloudBookmark(id);
+    updateOverview((current) => ({ cloudBookmarks: current.cloudBookmarks.filter((b) => b.id !== id) }));
   },
 
   setCloudDriveProfile: async (providerId, profileId) => {
     markSelfMutation('workbench_drive_profiles');
+    const before = get().overview?.cloudDriveProfiles;
     const map = await api.setCloudDriveProfile(providerId, profileId);
-    set((state) =>
-      state.overview ? { overview: { ...state.overview, cloudDriveProfiles: map } } : state
-    );
+    if (before === get().overview?.cloudDriveProfiles) updateOverview(() => ({ cloudDriveProfiles: map }));
+    else await get().loadOverview(true);
   },
 
   startMediaDownload: async (input) => {
     const rec = await api.startMediaDownload(input);
-    set((state) =>
-      state.overview
-        ? {
-            overview: {
-              ...state.overview,
-              transfers: upsertTransferList(state.overview.transfers, rec, false),
-            },
-          }
-        : state
-    );
+    recordTransfer(rec);
     return rec;
   },
 
   startDirectDownload: async (input) => {
     const rec = await api.startDirectDownload(input);
-    set((state) =>
-      state.overview
-        ? {
-            overview: {
-              ...state.overview,
-              transfers: upsertTransferList(state.overview.transfers, rec, false),
-            },
-          }
-        : state
-    );
+    recordTransfer(rec);
     return rec;
   },
 
@@ -287,49 +260,25 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   retryTransfer: async (id) => {
+    const previous = get().overview?.transfers.find((row) => row.id === id);
     const rec = await api.retryTransfer(id);
-    set((state) =>
-      state.overview
-        ? {
-            overview: {
-              ...state.overview,
-              transfers: upsertTransferList(state.overview.transfers, rec),
-            },
-          }
-        : state
-    );
+    recordTransfer(rec, previous === get().overview?.transfers.find((row) => row.id === id));
   },
 
   removeTransfer: async (id) => {
     markSelfMutation('workbench_transfers');
     await api.removeTransfer(id);
-    set((state) =>
-      state.overview
-        ? {
-            overview: {
-              ...state.overview,
-              transfers: state.overview.transfers.filter((t) => t.id !== id),
-            },
-          }
-        : state
-    );
+    updateOverview(({ transfers }) => ({ transfers: transfers.filter((t) => t.id !== id) }));
   },
 
   clearFinishedTransfers: async () => {
     markSelfMutation('workbench_transfers');
+    const before = get().overview?.transfers;
     const count = await api.clearFinishedTransfers();
-    set((state) =>
-      state.overview
-        ? {
-            overview: {
-              ...state.overview,
-              transfers: state.overview.transfers.filter(
-                (t) => t.status === 'running' || t.status === 'queued'
-              ),
-            },
-          }
-        : state
-    );
+    if (before !== get().overview?.transfers) await get().loadOverview(true);
+    else updateOverview(({ transfers }) => ({
+      transfers: transfers.filter((t) => t.status === 'running' || t.status === 'queued'),
+    }));
     return count;
   },
 

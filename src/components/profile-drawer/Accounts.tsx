@@ -1,3 +1,6 @@
+import { delayedPreview } from '../delayedPreview';
+import { useRequests } from '../../runtime/useRequests';
+import { guardAction } from '../../runtime/actions';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeft, Copy, ExternalLink, KeyRound, Layers, RefreshCw, Trash2 } from 'lucide-react';
 import { api, isTauriRuntime } from '../../api/client';
@@ -25,25 +28,25 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
   const [cookiePreviewErr, setCookiePreviewErr] = useState<string>('');
   const [clearCookiesConfirmOpen, setClearCookiesConfirmOpen] = useState(false);
 
+  const cookieReads = useRequests(inspectorProfileId, runningSession?.pid);
+  const imports = useRequests(cookieModalOpen, inspectorProfileId);
+  const [importing, setImporting] = useState(false);
   useEffect(() => {
-    if (!cookieModalOpen || !inspectorProfileId || !cookieRawText.trim()) {
-      setCookiePreview(null);
-      setCookiePreviewErr('');
+    setCookiePreview(null);
+    setCookiePreviewErr('');
+    if (!cookieModalOpen) {
+      setCookieRawText('');
+      setCookieDomain('');
+      setImporting(false);
       return;
     }
-    const t = window.setTimeout(() => {
-      void api
-        .previewImportCookies(inspectorProfileId, cookieRawText.trim(), cookieDomain.trim())
-        .then((res) => {
-          setCookiePreview(res || null);
-          setCookiePreviewErr('');
-        })
-        .catch((err) => {
-          setCookiePreview(null);
-          setCookiePreviewErr(String(err));
-        });
-    }, 180);
-    return () => window.clearTimeout(t);
+    if (!inspectorProfileId || !cookieRawText.trim()) return;
+    return delayedPreview(
+      180,
+      () => api.previewImportCookies(inspectorProfileId, cookieRawText.trim(), cookieDomain.trim()),
+      (value) => setCookiePreview(value ?? null),
+      (error) => setCookiePreviewErr(String(error))
+    );
   }, [cookieDomain, cookieModalOpen, cookieRawText, inspectorProfileId]);
 
   const linkedAccounts = useMemo(
@@ -52,17 +55,18 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
   );
 
   const loadCookies = useCallback(async () => {
-    if (!inspectorProfileId) return;
+    if (!inspectorProfileId || !cookieReads.active()) return;
+    const current = cookieReads.begin();
     setCookiesLoading(true);
     try {
       const res = await api.listProfileCookies(inspectorProfileId);
-      setCookies(res || null);
+      if (current()) setCookies(res || null);
     } catch (e) {
-      toast.error(`读取 Cookie 失败：${String(e)}`);
+      if (current()) toast.error(`读取 Cookie 失败：${String(e)}`);
     } finally {
-      setCookiesLoading(false);
+      if (current()) setCookiesLoading(false);
     }
-  }, [inspectorProfileId]);
+  }, [inspectorProfileId, cookieReads]);
 
   useEffect(() => {
     void loadCookies();
@@ -74,15 +78,16 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
       toast.warning('请粘贴 JSON、Netscape 或 Cookie Header 文本');
       return;
     }
+    if (importing) return;
+    const current = imports.begin();
+    setImporting(true);
     try {
       const count = await api.importProfileCookies(
         profile.id,
         cookieRawText.trim(),
         cookieDomain.trim()
       );
-      setCookieModalOpen(false);
-      setCookieRawText('');
-      setCookieDomain('');
+      if (current()) setCookieModalOpen(false);
       await loadCookies();
       toast.success(
         runningSession
@@ -91,6 +96,8 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
       );
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      if (current()) setImporting(false);
     }
   };
 
@@ -223,10 +230,10 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
                           size="sm"
                           variant="primary"
                           data-testid={`drawer-copy-2fa-${acc.id}`}
-                          onClick={async () => {
-                            const res = await api.copyAccountTotp(acc.id);
-                            toast.success(`2FA 验证码 ${res.code} 已复制`);
-                          }}
+                          onClick={guardAction(async () => {
+                            await api.copyAccountTotp(acc.id);
+                            toast.success('2FA 验证码已复制');
+                          })}
                         >
                           <Copy className="h-3.5 w-3.5" />
                           <span>复制 2FA</span>
@@ -256,10 +263,10 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
                         <Button
                           size="xs"
                           variant="outline"
-                          onClick={async () => {
+                          onClick={guardAction(async () => {
                             await api.copyAccountPassword(acc.id);
                             toast.success('密码已通过安全通道复制到剪贴板');
-                          }}
+                          })}
                         >
                           <Copy className="h-3 w-3" />
                           <span>复制密码</span>
@@ -429,7 +436,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
             <Button variant="outline" onClick={() => setCookieModalOpen(false)}>
               取消
             </Button>
-            <Button variant="primary" onClick={() => void handleImportCookies()}>
+            <Button variant="primary" loading={importing} onClick={() => void handleImportCookies()}>
               {cookiePreview ? `确认导入 (${cookiePreview.count} 条)` : '确认导入'}
             </Button>
           </>
@@ -439,6 +446,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
           <Input
             data-testid="cookie-import-domain-input"
             placeholder="默认域名（仅导入 Cookie Header 如 a=1; b=2 时需要，例如 .amazon.com）"
+            disabled={importing}
             value={cookieDomain}
             onChange={(e) => setCookieDomain(e.target.value)}
           />
@@ -446,6 +454,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
             rows={7}
             data-testid="cookie-import-textarea"
             placeholder="粘贴 JSON 数组、Netscape cookies.txt 或 Cookie Header 字符串..."
+            disabled={importing}
             value={cookieRawText}
             onChange={(e) => setCookieRawText(e.target.value)}
           />

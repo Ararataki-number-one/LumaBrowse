@@ -1,12 +1,12 @@
 {
-  "version": "5.4.0",
-  "tag": "v5.4.0",
-  "publishedAt": "2026-12-29T21:35:11Z",
-  "notes": "# lulu浏览器 v5.4.0 · Windows x64\n- **前端拆分**　窗口外壳、命令面板、设置、内核管理、账号管理和群控等页面按职责拆分。保持原有导航、快捷键与对外接口，新增文件行数检查。\n- **接口契约**　构建时核对前端实际调用的命令与 Rust 注册表。10 个共享数据结构同时检查公开字段、基础类型、可空性和真实 JSON 序列化结果。偏好设置的本机 API 令牌继续仅供后端使用。\n- **配额面板**　补齐更新时间和账号同步编号的类型声明。刷新时只构建公开字段，避免额外复制整份包含密钥的账号池。\n- **界面维护**　收紧设置卡片的纵向间距，让默认启动页选择框在 1440×900 下更易查看。修复内核页离开后订阅延迟返回时的清理问题，倒计时只更新对应的状态徽标。",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.4.0/LumaBrowse-v5.4.0-Windows-x64.zip",
-  "sha256": "c83f9a52044decdd44381af1c46c5a43c65460c89ab731ebaf13d89e11833d4f",
-  "sizeBytes": 13415187,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.4.0/LumaBrowse-v5.4.0-Windows-x64-Setup.exe",
-  "installerSha256": "6985d0316dbfd3aaf0775b541c5c0310c3619cce7d91cc7a1f372664f0f7a043",
-  "installerSizeBytes": 11104692
+  "version": "5.5.0",
+  "tag": "v5.5.0",
+  "publishedAt": "2026-12-30T00:11:57Z",
+  "notes": "# lulu浏览器 v5.5.0 · Windows x64\n- **恢复与导入**　休眠记录先写盘，再关闭对应窗口。会话文件损坏时保留数据库中的有效副本。恢复中未能打开的窗口仍可重试。备份与离线环境包的确认绑定到预览内容，文件更换、超过 15 分钟或提交失败后请重新预览。\n- **隐私与窗口隔离**　导入指纹预设时检查字段、类型、数值范围和文件大小。预设不传递设备名称、MAC 或 WebRTC IP。测速保留用户拒绝定位的选择。同一地址使用不同凭据时，不再共用代理地理信息。\n- **任务与更新**　取消下载时主动释放连接和暂存资源。续传会核对文件归属、强 ETag 和分段范围，无法确认时完整重下。缺少原始内容摘要的历史代下任务仅可查询状态。损坏的旧内核目录保留供恢复，可能继续占用磁盘。\n- **本机控制与界面**　控制接口切换端口失败时保留原服务。批量操作限制重复目标，超时任务继续占用并发名额直到退出。修复切换窗口、账号和页面时旧结果回写及事件解绑问题。\n- **发布检查**　构建新增五类解析器的固定种子测试，以及订阅、错误处理和过期回执检查。安装包与便携包沿用原有数据目录。",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.5.0/LumaBrowse-v5.5.0-Windows-x64.zip",
+  "sha256": "90bb7bcf49c7b2a9b082cd7a9fdf6c337414836f23ae73acc58bb673af5e838b",
+  "sizeBytes": 13528337,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.5.0/LumaBrowse-v5.5.0-Windows-x64-Setup.exe",
+  "installerSha256": "3ce66f17c8a68968c295b3ebe980b793125c1b72009dee64389082bbc2264c59",
+  "installerSizeBytes": 11199698
 }

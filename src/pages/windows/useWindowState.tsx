@@ -36,20 +36,13 @@ export function useWindowState() {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const selectedProfileIds = useAppStore((s) => s.selectedProfileIds);
   const activeProjectFilter = useAppStore((s) => s.activeProjectFilter);
-  const setSelectedProfileIds = useAppStore((s) => s.setSelectedProfileIds);
-  const setInspectorProfileId = useAppStore((s) => s.setInspectorProfileId);
-  const openCreateProfile = useAppStore((s) => s.openCreateProfile);
-  const openQuickCreate = useAppStore((s) => s.openQuickCreate);
-  const openEditProfile = useAppStore((s) => s.openEditProfile);
-  const setPage = useAppStore((s) => s.setPage);
-  const setActiveProjectFilter = useAppStore((s) => s.setActiveProjectFilter);
-  const savePreferences = useAppStore((s) => s.savePreferences);
-  const refreshState = useAppStore((s) => s.refreshState);
-  const refreshProfiles = useAppStore((s) => s.refreshProfiles);
-  const optimisticInlineUpdate = useAppStore((s) => s.optimisticInlineUpdate);
-  const optimisticReorderProfiles = useAppStore((s) => s.optimisticReorderProfiles);
-  const optimisticTrashProfiles = useAppStore((s) => s.optimisticTrashProfiles);
-  const optimisticRestoreProfiles = useAppStore((s) => s.optimisticRestoreProfiles);
+  // These actions are created once with the store. Only live fields need subscriptions.
+  const {
+    setSelectedProfileIds, setInspectorProfileId, openCreateProfile, openQuickCreate,
+    openEditProfile, setPage, setActiveProjectFilter, savePreferences, refreshState,
+    refreshProfiles, optimisticInlineUpdate, optimisticReorderProfiles,
+    optimisticTrashProfiles, optimisticRestoreProfiles,
+  } = useAppStore.getState();
   const anyDialogOpen = useAnyDialogOpen();
 
   const isWarm = resolvedTheme === 'warm';
@@ -149,6 +142,7 @@ export function useWindowState() {
   const [guideLeft, setGuideLeft] = useState<number | null>(null);
   const [localWidths, setLocalWidths] = useState<Record<string, number>>({});
   const widthSaveTimer = useRef<number | null>(null);
+  useEffect(() => () => window.clearTimeout(widthSaveTimer.current ?? undefined), []);
 
   useEffect(() => {
     const el = tableWrapRef.current;
@@ -171,7 +165,11 @@ export function useWindowState() {
     )
       return;
     performance.mark('table-dom');
-    requestAnimationFrame(() => performance.mark('table-frame'));
+    const id = requestAnimationFrame(() => performance.mark('table-frame'));
+    return () => {
+      cancelAnimationFrame(id);
+      if (!performance.getEntriesByName('table-frame').length) performance.clearMarks('table-dom');
+    };
   }, []);
   return {
     bootstrap,

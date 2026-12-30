@@ -340,8 +340,8 @@ pub async fn sync_broadcast_action(
     action: SyncBroadcastAction,
     humanize: Option<bool>,
 ) -> Result<SyncBroadcastReport, String> {
-    if profile_ids.is_empty() {
-        return Err("请至少选择 1 个运行中窗口作为群控目标".into());
+    if !crate::core::limits::valid_target_batch(&profile_ids) {
+        return Err("群控目标须为 1～100 个不同的运行中窗口".into());
     }
     let st = state.inner().clone();
     let use_humanize = humanize.unwrap_or(true);
@@ -384,6 +384,7 @@ pub async fn list_rpa_macros(state: State<'_, Arc<AppState>>) -> Result<Vec<RpaM
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || rpa::load_macros(&state.data_dir))
         .await
+        .map_err(err)?
         .map_err(err)
 }
 
@@ -417,12 +418,13 @@ pub async fn run_rpa_macro(
     profile_ids: Vec<u32>,
     stagger_ms: Option<u64>,
 ) -> Result<RpaRunReport, String> {
-    if profile_ids.is_empty() {
-        return Err("请选择至少 1 个运行中窗口执行宏脚本".into());
+    if !crate::core::limits::valid_target_batch(&profile_ids) {
+        return Err("请为宏选择 1～100 个不同的运行中窗口".into());
     }
     let st = state.inner().clone();
     let report = tokio::task::spawn_blocking(move || {
         let found = rpa::load_macros(&st.data_dir)
+            .map_err(err)?
             .into_iter()
             .find(|m| m.id == macro_id)
             .ok_or("找不到指定的 RPA 宏脚本")?;

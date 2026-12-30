@@ -4,6 +4,7 @@
 //! `--headless=new` and `Stealth` background profiles) over loopback RFC 6455 WebSocket to the
 //! Tauri UI, while forwarding optional mouse, wheel, keyboard, text, and navigation actions
 //! without ever restarting the browser or disrupting AI automation sessions.
+mod stop;
 use crate::browser::{
     cdp::{self, CdpTarget, Client},
     webdriver,
@@ -17,12 +18,12 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
     },
     thread,
     time::{Duration, Instant},
 };
+use stop::StopSignal;
 use tauri::{AppHandle, Emitter};
 
 #[derive(Clone, Debug, Serialize)]
@@ -104,23 +105,18 @@ pub enum ScreencastInput {
     Stop,
 }
 
-fn select_target(port: u16, target_id: Option<&str>) -> Result<CdpTarget> {
-    let targets = cdp::list_page_targets(port)?;
-    if let Some(wanted) = target_id.filter(|s| !s.trim().is_empty())
-        && let Some(found) = targets.iter().find(|t| t.id == wanted)
-    {
-        return Ok(found.clone());
-    }
-    if let Some(visible) = targets
-        .iter()
-        .find(|t| cdp::is_user_visible_tab_url(&t.url))
-    {
-        return Ok(visible.clone());
-    }
+fn requested_target(targets: Vec<CdpTarget>, target_id: Option<&str>) -> Result<CdpTarget> {
+    let requested = target_id.filter(|id| !id.trim().is_empty());
     targets
         .into_iter()
-        .next()
-        .ok_or_else(|| "当前窗口没有可观察的网页标签".into())
+        .find(|target| {
+            cdp::is_user_visible_tab_url(&target.url) && requested.is_none_or(|id| id == target.id)
+        })
+        .ok_or_else(|| "指定网页标签已关闭或无法观察".into())
+}
+
+fn select_target(port: u16, target_id: Option<&str>) -> Result<CdpTarget> {
+    requested_target(cdp::list_page_targets(port)?, target_id)
 }
 
 /// One-shot JPEG screenshot capture over local loopback CDP (works for Headless, Stealth, and Visible).
@@ -164,7 +160,7 @@ pub fn capture_webdriver_screenshot(
     target_id: Option<&str>,
 ) -> Result<PageScreenshot> {
     if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
-        let _ = webdriver::switch_window(port, session_id, tid);
+        webdriver::switch_window(port, session_id, tid)?;
     }
     let data = webdriver::screenshot_png_base64(port, session_id, Duration::from_secs(6))?;
     let url = webdriver::get_url(port, session_id, Duration::from_secs(2)).unwrap_or_default();
@@ -385,13 +381,13 @@ impl FrameCadence {
 }
 
 struct ActiveScreencast {
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     tx: SyncSender<ScreencastInput>,
 }
 
 impl Drop for ActiveScreencast {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.cancel();
         let _ = self.tx.try_send(ScreencastInput::Stop);
     }
 }
@@ -403,12 +399,12 @@ type Streams = Mutex<BTreeMap<u32, ActiveScreencast>>;
 struct StreamGuard {
     sessions: std::sync::Weak<Streams>,
     profile_id: u32,
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
 }
 
 impl StreamGuard {
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Acquire)
+        self.stop.stopped()
     }
 }
 
@@ -420,7 +416,9 @@ impl Drop for StreamGuard {
                 .get(&self.profile_id)
                 .is_some_and(|s| Arc::ptr_eq(&s.stop, &self.stop))
             {
-                map.remove(&self.profile_id);
+                let retired = map.remove(&self.profile_id);
+                drop(map);
+                drop(retired);
             }
         }
     }
@@ -438,14 +436,15 @@ impl ScreencastManager {
 
     fn reserve(&self, profile_id: u32) -> (StreamGuard, mpsc::Receiver<ScreencastInput>) {
         let (tx, rx) = mpsc::sync_channel(256);
-        let stop = Arc::new(AtomicBool::new(false));
-        self.sessions.lock().or_recover().insert(
+        let stop = Arc::new(StopSignal::default());
+        let previous = self.sessions.lock().or_recover().insert(
             profile_id,
             ActiveScreencast {
                 stop: stop.clone(),
                 tx,
             },
         );
+        drop(previous);
         (
             StreamGuard {
                 sessions: Arc::downgrade(&self.sessions),
@@ -470,8 +469,12 @@ impl ScreencastManager {
         let (stream, rx) = self.reserve(profile_id);
 
         let target = select_target(port, target_id)?;
-        let mut client = Client::open(&target.ws_url)?;
-        let _ = client.call("Page.enable", json!({}));
+        stream.stop.check()?;
+        let mut client = Client::open_observed(&target.ws_url, Duration::from_secs(5), |socket| {
+            stream.stop.watch(socket)
+        })?;
+        client.call("Page.enable", json!({}))?;
+        stream.stop.check()?;
 
         // Immediate initial frame so static/idle pages display with zero delay.
         let initial_frame = client
@@ -489,6 +492,7 @@ impl ScreencastManager {
         let max_w = max_width.clamp(320, 1920);
         let max_h = max_height.clamp(240, 1200);
         let q = quality.clamp(35, 92);
+        stream.stop.check()?;
         client.call(
             "Page.startScreencast",
             json!({
@@ -522,9 +526,11 @@ impl ScreencastManager {
                 let mut cadence = FrameCadence::new();
                 while !stream.stopped() {
                     let mut should_stop = false;
-                    while !stream.stopped()
-                        && let Ok(cmd) = rx.try_recv()
-                    {
+                    // Bound each batch so continuous mouse motion cannot starve frame ACKs.
+                    for cmd in rx.try_iter().take(32) {
+                        if stream.stopped() {
+                            break;
+                        }
                         cadence.last_activity_at = Instant::now();
                         match dispatch_input(&mut client, cmd) {
                             Ok(true) | Err(_) => {
@@ -619,14 +625,18 @@ impl ScreencastManager {
     ) -> Result<ScreencastSessionInfo> {
         let (stream, rx) = self.reserve(profile_id);
         if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
-            let _ = webdriver::switch_window(port, &session_id, tid);
+            webdriver::switch_window(port, &session_id, tid)?;
         }
+        stream.stop.check()?;
         let initial_frame =
             webdriver::screenshot_png_base64(port, &session_id, Duration::from_secs(4)).ok();
+        stream.stop.check()?;
         let cur_url =
             webdriver::get_url(port, &session_id, Duration::from_secs(2)).unwrap_or_default();
+        stream.stop.check()?;
         let cur_title =
             webdriver::get_title(port, &session_id, Duration::from_secs(2)).unwrap_or_default();
+        stream.stop.check()?;
         let handle = webdriver::current_handle(port, &session_id, Duration::from_secs(2))
             .unwrap_or_else(|_| "servo-main".into());
 
@@ -727,6 +737,30 @@ impl ScreencastManager {
     }
 
     pub fn send_input(&self, profile_id: u32, input: ScreencastInput) -> Result<()> {
+        // A bounded number of messages also needs a per-message byte budget.
+        let bounded = match &input {
+            ScreencastInput::InsertText { text } => text.len() <= 4096,
+            ScreencastInput::Navigate { url } => url.len() <= crate::network::address::MAX_URL,
+            ScreencastInput::Key {
+                event_type,
+                key,
+                code,
+                text,
+                ..
+            } => {
+                event_type.len() <= 32
+                    && key.len() <= 64
+                    && code.as_ref().is_none_or(|s| s.len() <= 64)
+                    && text.as_ref().is_none_or(|s| s.len() <= 64)
+            }
+            ScreencastInput::Mouse {
+                event_type, button, ..
+            } => event_type.len() <= 32 && button.as_ref().is_none_or(|s| s.len() <= 16),
+            _ => true,
+        };
+        if !bounded {
+            return Err("实时观察输入内容过长".into());
+        }
         let tx = self
             .sessions
             .lock()
@@ -742,21 +776,48 @@ impl ScreencastManager {
     }
 
     pub fn stop(&self, profile_id: u32) -> bool {
-        self.sessions
-            .lock()
-            .or_recover()
-            .remove(&profile_id)
-            .is_some()
+        let retired = self.sessions.lock().or_recover().remove(&profile_id);
+        retired.is_some()
     }
 
     pub fn stop_all(&self) {
-        self.sessions.lock().or_recover().clear();
+        let retired = std::mem::take(&mut *self.sessions.lock().or_recover());
+        drop(retired);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_target_cannot_fall_back_to_an_unrelated_tab() {
+        let page = CdpTarget {
+            id: "live".into(),
+            title: String::new(),
+            url: "https://example.test/".into(),
+            ws_url: String::new(),
+        };
+        assert!(requested_target(vec![page.clone()], Some("closed")).is_err());
+        assert!(requested_target(vec![page], Some("live")).is_ok());
+    }
+
+    #[test]
+    fn oversized_input_never_enters_the_worker_queue() {
+        let manager = ScreencastManager::new();
+        let (_worker, rx) = manager.reserve(1);
+        assert!(
+            manager
+                .send_input(
+                    1,
+                    ScreencastInput::InsertText {
+                        text: "x".repeat(4097)
+                    }
+                )
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn fnv_frame_heartbeat_and_activity() {

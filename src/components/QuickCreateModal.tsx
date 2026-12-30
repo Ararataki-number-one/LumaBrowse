@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -113,8 +114,10 @@ export const QuickCreateModal: React.FC = () => {
     [routes]
   );
 
+  const requests = useRequests(open);
   const fastestRoute = healthyRoutes[0] ?? null;
 
+  // Live route health may change while the user types. Seed the form only on open.
   useEffect(() => {
     if (!open) return;
     setName('');
@@ -122,7 +125,7 @@ export const QuickCreateModal: React.FC = () => {
     setPresetId('amazon');
     setProxyStrategy(fastestRoute ? 'fastest' : 'direct');
     setSelectedRouteId(fastestRoute?.id ?? routes[0]?.id ?? '');
-  }, [fastestRoute, open, routes]);
+  }, [open]);
 
   const projectOptions = useMemo(() => {
     const base = [{ value: '__default__', label: '默认项目' }];
@@ -146,13 +149,21 @@ export const QuickCreateModal: React.FC = () => {
   );
 
   const handleSubmit = async (openAfter: boolean) => {
-    if (!prefs) return;
+    if (!prefs || submitting) return;
+    const chosenRouteId = proxyStrategy === 'fastest' ? fastestRoute?.id
+      : proxyStrategy === 'specific' ? selectedRouteId : '';
+    if (proxyStrategy !== 'direct' && !routes.some((r) => r.id === chosenRouteId)) {
+      toast.warning('所选代理已不可用，请重新选择线路或切换为直连');
+      return;
+    }
+    const current = requests.begin();
     const preset = SCENE_PRESETS.find((p) => p.id === presetId) ?? SCENE_PRESETS[0];
     setSubmitting(openAfter ? 'open' : 'create');
     try {
       const cr = bootstrap?.detectedEngines.find((e) => e.family === 'chromium' && e.available);
       const major = cr?.version?.split('.')[0] || undefined;
       const baseFp = await api.generateFingerprint(preset.os, undefined, 'all', major);
+      if (!current()) return;
       const nextIndex = profiles.length + 1;
       const finalName = name.trim() || `${preset.title} ${String(nextIndex).padStart(2, '0')}`;
       const chosenGroup = project === '__default__' ? '' : project;
@@ -181,18 +192,13 @@ export const QuickCreateModal: React.FC = () => {
       );
 
       const createdProfileId = saved?.[0];
-      const chosenRouteId =
-        proxyStrategy === 'fastest'
-          ? fastestRoute?.id
-          : proxyStrategy === 'specific'
-            ? selectedRouteId
-            : '';
 
       if (createdProfileId && chosenRouteId) {
         await api.assignProxiesToProfiles([createdProfileId], [chosenRouteId], false, true);
       }
 
       await refreshState();
+      if (!current()) return;
       setQuickCreateOpen(false);
       setPage('windows');
 

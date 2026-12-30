@@ -37,6 +37,12 @@ pub fn valid(s: &str) -> bool {
     web_url(s).is_ok()
 }
 
+/// Never infer route identity from a display label. Two credentials on
+/// one endpoint can select different exits with unrelated metadata.
+pub(crate) fn same_route(bound: &str, selected: &str) -> bool {
+    !bound.is_empty() && bound == selected
+}
+
 const PROXY_ERROR: &str =
     "代理格式为 http://[用户名:密码@]主机:端口 或 socks5://[用户名:密码@]主机:端口";
 

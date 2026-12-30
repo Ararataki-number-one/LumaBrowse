@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { tauriInvoke, tauriListen } from './transport';
+export { isTauriRuntime, type UnlistenFn } from './transport';
 import type {
   ActivePairingView,
   ActivityEntry,
@@ -105,30 +105,6 @@ import type {
   WorkbenchSyncResponse,
   WorkbenchToolProgressEvent,
 } from './types';
-
-export type UnlistenFn = () => void;
-
-export function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauriRuntime()) {
-    const { mockInvoke } = await import('./mockClient');
-    return mockInvoke<T>(cmd, args);
-  }
-  return invoke<T>(cmd, args);
-}
-
-async function tauriListen<T>(
-  event: string,
-  handler: (payload: T) => void
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-  return listen<T>(event, (ev) => handler(ev.payload));
-}
 
 import type { AdbDevice, CompanionStatus, CloudSyncConfigView, CloudDiff, RemoteControlEvent } from './types';
 
@@ -289,6 +265,8 @@ export const api = {
     tauriInvoke<void>('reorder_profiles', { orderedIds }),
   batchEditProfiles: (payload: BatchProfileEditPayload) =>
     tauriInvoke<number>('batch_edit_profiles', { payload }),
+  parseFingerprintPreset: (rawText: string, current: FingerprintConfig) =>
+    tauriInvoke<FingerprintConfig>('parse_fingerprint_preset', { rawText, current }),
   generateFingerprint: (
     os?: FingerprintConfig['os'],
     current?: FingerprintConfig,

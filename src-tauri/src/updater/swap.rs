@@ -1,29 +1,28 @@
 use super::archive::collect_relative_files;
 use super::archive::locate_and_verify_extracted_package;
 use super::integrity::sha256_file;
+use crate::core::paths::{managed, plain_or_absent};
 use crate::core::vault::Result;
+use crate::extensions::hub::reject_link;
 use serde_json::Value;
 use serde_json::json;
 use std::fs;
 use std::fs::File;
-use std::fs::OpenOptions;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 
 /// Probes whether `dir` is writable by the current Windows user (for portable hot-swap vs manual fallback).
 pub fn is_dir_writable(dir: &Path) -> bool {
-    if !dir.is_dir() {
+    if reject_link(dir).is_err() || !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".luma-write-probe-{}.tmp", std::process::id()));
-    let ok = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&probe)
-        .is_ok();
-    let _ = fs::remove_file(&probe);
-    ok
+    let probe = dir.join(format!(".luma-write-probe-{}.tmp", uuid::Uuid::new_v4()));
+    let Ok(file) = File::create_new(&probe) else {
+        return false;
+    };
+    drop(file);
+    fs::remove_file(probe).is_ok()
 }
 
 pub(super) fn backup_path_for(target: &Path) -> PathBuf {
@@ -49,8 +48,14 @@ where
     if !install_dir.is_dir() || !staged_root.is_dir() {
         return Err("安装目录或暂存目录不存在".into());
     }
-    if staged_root.join("SHA256SUMS.txt").is_file() {
-        locate_and_verify_extracted_package(staged_root)?;
+    reject_link(install_dir)?;
+    if locate_and_verify_extracted_package(staged_root)? != staged_root {
+        return Err("暂存目录必须指向已验证的安装包根目录".into());
+    }
+    let install = install_dir.canonicalize()?;
+    let stage = staged_root.canonicalize()?;
+    if install.starts_with(&stage) || stage.starts_with(&install) {
+        return Err("安装目录和暂存目录不能重叠".into());
     }
 
     let mut rel_files = Vec::new();
@@ -60,17 +65,31 @@ where
         return Err("暂存目录为空，拒绝覆盖安装".into());
     }
 
-    let receipt = install_dir.join(".luma-install-transaction.json");
+    let receipt = managed(install_dir, Path::new(".luma-install-transaction.json"))?;
     if receipt.try_exists()? {
-        let prior: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+        let mut bytes = Vec::new();
+        File::open(&receipt)?
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("recovery_required".into());
+        }
+        let prior: Value = serde_json::from_slice(&bytes)?;
         if !matches!(prior["status"].as_str(), Some("installed" | "rolled_back")) {
             return Err("recovery_required".into());
         }
     }
     let mut rows = Vec::new();
     for rel in &rel_files {
-        let dest = install_dir.join(rel);
-        if dest == receipt || backup_path_for(&dest).try_exists()? {
+        let dest = managed(install_dir, rel)?;
+        let backup = backup_path_for(&dest);
+        plain_or_absent(&backup)?;
+        if dest.as_os_str().eq_ignore_ascii_case(receipt.as_os_str())
+            || rel
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("old"))
+            || backup.try_exists()?
+        {
             return Err("存在同名旧备份，已取消更新".into());
         }
         let old = if dest.try_exists()? {
@@ -90,7 +109,7 @@ where
     let mut backups = Vec::new();
     let apply = (|| -> Result<()> {
         for (i, rel) in rel_files.iter().enumerate() {
-            let dest = install_dir.join(rel);
+            let dest = managed(install_dir, rel)?;
             if rows[i]["oldSha256"].is_string() {
                 let bak = backup_path_for(&dest);
                 fs::rename(&dest, &bak)?;
@@ -101,13 +120,13 @@ where
         }
         for (i, rel) in rel_files.iter().enumerate() {
             before_install_file(rel)?;
-            let dest = install_dir.join(rel);
+            let dest = managed(install_dir, rel)?;
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
             let mut file = File::create_new(&dest)?;
             rows[i]["state"] = json!("placing");
-            std::io::copy(&mut File::open(staged_root.join(rel))?, &mut file)?;
+            std::io::copy(&mut File::open(managed(staged_root, rel)?)?, &mut file)?;
             file.sync_all()?;
             drop(file);
             if rows[i]["newSha256"] != sha256_file(&dest)? {
@@ -124,12 +143,22 @@ where
             let dest = install_dir.join(rel);
             let bak = backup_path_for(&dest);
             let valid = (|| -> Result<bool> {
+                managed(install_dir, rel)?;
+                plain_or_absent(&bak)?;
                 if let Some(old) = row["oldSha256"].as_str() {
                     if backups.contains(&bak) {
                         if sha256_file(&bak)? != old {
                             return Ok(false);
                         }
-                        fs::copy(&bak, &dest)?;
+                        // A newly appeared file or link is not ours to overwrite.
+                        if matches!(row["state"].as_str(), Some("placing" | "placed"))
+                            && dest.try_exists()?
+                        {
+                            fs::remove_file(&dest)?;
+                        }
+                        let mut original = File::create_new(&dest)?;
+                        std::io::copy(&mut File::open(&bak)?, &mut original)?;
+                        original.sync_all()?;
                     }
                     Ok(sha256_file(&dest)? == old)
                 } else {

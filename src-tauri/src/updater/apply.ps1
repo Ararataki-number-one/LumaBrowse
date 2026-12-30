@@ -21,10 +21,13 @@ function Assert-Physical([string]$file) {
  if (([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Link rejected' }
 }
 function Read-Digest([string]$file) {
+ Assert-Physical $file
  $sha=[System.Security.Cryptography.SHA256]::Create()
- $s=[IO.File]::OpenRead($file)
- try { [BitConverter]::ToString($sha.ComputeHash($s)).Replace('-','') }
- finally { $s.Dispose();$sha.Dispose() }
+ try {
+  $s=[IO.File]::OpenRead($file)
+  try { [BitConverter]::ToString($sha.ComputeHash($s)).Replace('-','') }
+  finally { $s.Dispose() }
+ } finally { $sha.Dispose() }
 }
 $journal=Join-Path $PSScriptRoot 'install-transaction.json'
 $marker=Join-Path $PSScriptRoot 'last-install-status.txt'
@@ -37,6 +40,8 @@ function Save-Transaction([string]$status) {
  if([IO.File]::Exists($journal)){[IO.File]::Replace($temp,$journal,$temp+".prev");[IO.File]::Delete($temp+".prev")}else{[IO.File]::Move($temp,$journal)}
 }
 if([IO.File]::Exists($journal)){
+ Assert-Physical $journal
+ if ((Get-Item -LiteralPath $journal -Force).Length -gt 8MB) { throw 'Oversized transaction' }
  $last=[IO.File]::ReadAllText($journal)|ConvertFrom-Json
  if($last.status -notin @('installed','rolled_back')){
   # Interrupted helpers never authorize a new swap until every original
@@ -59,6 +64,7 @@ try {
  Assert-Physical $installRoot
  $sums = Join-Path $stagedRoot 'SHA256SUMS.txt'
  Assert-Physical $sums
+ if ((Get-Item -LiteralPath $sums -Force).Length -gt 512KB) { throw 'Oversized manifest' }
  if ((Read-Digest $sums) -ne $ExpectedManifest) { throw 'Manifest mismatch' }
  $expected = @{'SHA256SUMS.txt'=$ExpectedManifest}
  foreach($line in [IO.File]::ReadAllLines($sums)) {
@@ -120,7 +126,12 @@ try {
    try{
     $item=$rows | Where-Object {$_.Dest -eq $target} | Select-Object -First 1
     if((Read-Digest ($target+'.old')) -ne $item.Old){continue}
-    [IO.File]::Copy($target+'.old',$target,$true)
+    if([IO.File]::Exists($target)){
+      Assert-Physical $target
+      if(!$placed.Contains($target)){continue}
+      [IO.File]::Delete($target)
+    }
+    [IO.File]::Copy($target+'.old',$target,$false)
    }catch{}
   }
   foreach($row in $rows){

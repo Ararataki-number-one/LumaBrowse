@@ -10,6 +10,36 @@ use crate::browser::fingerprint::FingerprintConfig;
 use crate::core::model::{Library, Profile, new_sync_uuid, now_ms};
 use crate::network::address::proxy_parts;
 
+/// Stop collecting environment DTOs as soon as their serialized payloads
+/// alone exceed the shared JSON limit. The final writer still accounts for
+/// the envelope, separators, vault and optional workbench contents.
+pub(crate) struct EnvironmentBudget(usize);
+
+impl Default for EnvironmentBudget {
+    fn default() -> Self {
+        Self(super::types::MAX_LPENV_RAW_JSON_BYTES)
+    }
+}
+
+impl EnvironmentBudget {
+    pub(crate) fn account(&mut self, env: &SyncedEnvPayload) -> serde_json::Result<()> {
+        serde_json::to_writer(self, env)
+    }
+}
+
+impl std::io::Write for EnvironmentBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Extracts `GeoHint` for a profile by checking its bound `Route` (if any) and fingerprint timezone.
 pub fn profile_geo_hint(lib: &Library, profile: &Profile) -> Option<GeoHint> {
     if !profile.config.proxy.is_empty()

@@ -6,9 +6,10 @@ import type { RadarModel } from './useRadar';
 interface StrategyProps {
   v: RadarView;
   run: RadarModel['run'];
+  busy: boolean;
 }
 
-export function StrategyPanel({ v, run }: StrategyProps) {
+export function StrategyPanel({ v, run, busy }: StrategyProps) {
   return (
     <section className="grid gap-3 grid-cols-[1fr_1.3fr]">
       <div className={panel + ' space-y-3'}>
@@ -24,6 +25,7 @@ export function StrategyPanel({ v, run }: StrategyProps) {
               key={strategy}
               size="sm"
               aria-pressed={strategy === v.strategy}
+              disabled={busy}
               variant={strategy === v.strategy ? 'soft' : 'outline'}
               onClick={() => void run('set_strategy', { strategy })}
             >

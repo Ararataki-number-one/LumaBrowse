@@ -49,7 +49,8 @@ impl NetworkRulesConfig {
                 continue;
             }
             if trimmed.len() > 253
-                || trimmed.contains(['/', '\\', ' ', '\r', '\n', ':'])
+                || trimmed.contains(['/', '\\', ' ', ':'])
+                || trimmed.contains(char::is_control)
                 || clean_blocks.len() >= 128
             {
                 continue;
@@ -68,8 +69,10 @@ impl NetworkRulesConfig {
                 || target.is_empty()
                 || host.len() > 253
                 || target.len() > 253
-                || host.contains(['/', '\\', ' ', '\r', '\n', ':'])
-                || target.contains(['/', '\\', ' ', '\r', '\n'])
+                || host.contains(['/', '\\', ' ', ':'])
+                || host.contains(char::is_control)
+                || target.contains(['/', '\\', ' ', '@', '#', '?'])
+                || target.contains(char::is_control)
                 || clean_hosts.len() >= 64
             {
                 continue;
@@ -93,17 +96,13 @@ impl NetworkRulesConfig {
             } else {
                 200
             };
-            let ct = m.content_type.trim().replace(['\r', '\n'], "");
-            let content_type = if ct.is_empty() {
+            let ct = m.content_type.trim();
+            let content_type = if ct.is_empty() || ct.len() > 256 || ct.contains(char::is_control) {
                 default_mock_content_type()
             } else {
-                ct
+                ct.to_owned()
             };
-            let body = if m.body.len() > 65_536 {
-                m.body.chars().take(65_536).collect()
-            } else {
-                m.body.clone()
-            };
+            let body = m.body[..m.body.floor_char_boundary(65_536)].to_owned();
             clean_mocks.push(MockRule {
                 url_pattern: pat,
                 status,
@@ -123,5 +122,32 @@ impl NetworkRulesConfig {
                 || self.hosts.iter().any(|h| h.enabled)
                 || self.mocks.iter().any(|m| m.enabled)
                 || self.capture_requests)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mock_limits_count_utf8_bytes_and_drop_control_fields() -> Result<()> {
+        let mut rules = NetworkRulesConfig {
+            hosts: vec![HostMappingRule {
+                host: "fixture.invalid".into(),
+                target: "host\0name".into(),
+                enabled: true,
+            }],
+            mocks: vec![MockRule {
+                url_pattern: "fixture".into(),
+                content_type: "text/plain\0bad".into(),
+                body: "测".repeat(66_000),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        rules.normalize()?;
+        assert!(rules.hosts.is_empty());
+        assert_eq!(rules.mocks[0].body.len(), 65535);
+        assert_eq!(rules.mocks[0].content_type, default_mock_content_type());
+        Ok(())
     }
 }

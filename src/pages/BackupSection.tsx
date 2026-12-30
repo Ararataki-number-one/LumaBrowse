@@ -396,6 +396,7 @@ export default function BackupSection({
                   size="sm"
                   variant="outline"
                   data-testid="lpenv-pick-file-btn"
+                  disabled={lpenvImportBusy}
                   onClick={() => void handlePickLpenvFile()}
                 >
                   选择文件
@@ -415,6 +416,7 @@ export default function BackupSection({
                         size="sm"
                         containerClassName="flex-1"
                         data-testid="lpenv-import-path-input"
+                        disabled={lpenvImportBusy}
                         placeholder="粘贴 .lpenv 文件路径..."
                         value={lpenvImportPath}
                         onChange={(e) => setLpenvImportPath(e.target.value)}
@@ -438,6 +440,7 @@ export default function BackupSection({
                 size="sm"
                 type="password"
                 data-testid="lpenv-import-passphrase"
+                disabled={lpenvImportBusy}
                 leading={<Lock className="h-3.5 w-3.5" />}
                 placeholder="输入解密口令..."
                 value={lpenvImportPass}
@@ -454,6 +457,7 @@ export default function BackupSection({
                 type="password"
                 containerClassName="flex-1 min-w-[240px] max-w-[420px]"
                 data-testid="lpenv-import-identity"
+                disabled={lpenvImportBusy}
                 placeholder="可选：X25519 私钥（AGE-SECRET-KEY-1...）"
                 value={lpenvImportIdentity}
                 onChange={(e) => setLpenvImportIdentity(e.target.value)}
@@ -462,6 +466,7 @@ export default function BackupSection({
                 size="sm"
                 variant={lpenvPreview ? 'outline' : 'soft'}
                 data-testid="lpenv-preview-btn"
+                disabled={lpenvImportBusy}
                 loading={lpenvPreviewBusy}
                 onClick={() => void handlePreviewLpenv()}
               >

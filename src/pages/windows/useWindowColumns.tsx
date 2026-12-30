@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { useCallback, useMemo } from 'react';
 import { api } from '../../api/client';
 import { cn } from '../../lib/cn';
@@ -40,10 +41,10 @@ export function useWindowColumns(
       key: 'close-all',
       danger: true,
       label: '一键关闭全部运行窗口',
-      onClick: async () => {
+      onClick: guardAction(async () => {
         const n = await api.closeAllProfiles();
         toast.success(`已关闭 ${n} 个窗口`);
-      },
+      }),
     },
   ];
 

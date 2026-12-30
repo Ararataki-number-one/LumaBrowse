@@ -8,28 +8,46 @@ use super::types::{
 #[cfg(test)]
 use crate::core::RecoverLock;
 
-use crate::sync::framing::{CLOSE_CODE_UNTRUSTED, read_frame, read_json_frame, write_json_frame};
+use crate::sync::framing::{
+    CLOSE_CODE_UNTRUSTED, MAX_RPC_FRAME_BYTES, read_request, write_json_frame,
+};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::Semaphore, time::timeout};
+const INPUT_WAIT: Duration = Duration::from_secs(20);
+const PAIR_FRAME_BYTES: usize = 64 * 1024;
 
 pub(super) async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>) {
+    static CONNECTIONS: Semaphore = Semaphore::const_new(192);
+    static PAIRS: Semaphore = Semaphore::const_new(8);
     let host_id = endpoint.id();
     while let Some(incoming) = endpoint.accept().await {
+        let Ok(slot) = CONNECTIONS.try_acquire() else {
+            continue;
+        };
         let shared = shared.clone();
         let ep = endpoint.clone();
         tokio::spawn(async move {
-            let Ok(conn) = incoming.await else {
+            let _slot = slot;
+            let Ok(Ok(conn)) = timeout(INPUT_WAIT, incoming).await else {
                 return;
             };
             let remote_id = conn.remote_id();
             let alpn = conn.alpn().to_vec();
 
             if alpn.as_slice() == ALPN_PAIR {
+                let Ok(_pair) = PAIRS.try_acquire() else {
+                    conn.close(1u32.into(), b"busy");
+                    return;
+                };
                 handle_pair_connection(ep, conn, host_id, shared).await;
                 return;
             }
 
+            // Subscribe before checking the durable trust table, so removal
+            // cannot fall in the gap between authorization and connection use.
+            let mut revoked = shared.revocations.subscribe();
             // Defense in depth: verify trust again even though TrustGateHook already enforced it.
             if !shared.is_trusted(&remote_id) {
                 conn.close(CLOSE_CODE_UNTRUSTED.into(), b"untrusted peer");
@@ -40,35 +58,51 @@ pub(super) async fn run_accept_loop(endpoint: Endpoint, shared: Arc<SyncShared>)
                 collect_observed_peer_addrs(&ep, &conn, remote_id, None, &[]).await;
             shared.touch_peer_seen_with_addrs(&remote_id, observed_relay, observed_addrs);
 
-            match alpn.as_slice() {
-                ALPN_EVENTS => {
-                    let _ = shared
-                        .events
-                        .serve(conn, || shared.is_trusted(&remote_id))
-                        .await;
-                }
-                ALPN_RPC => {
-                    #[cfg(test)]
-                    shared.accepted_rpc.lock().or_recover().push(conn.clone());
-                    handle_rpc_connection(conn, host_id, remote_id, shared).await
-                }
-                ALPN_PROXY => {
-                    if let Some(handler) = &shared.proxy_handler {
-                        (handler)(remote_id, conn).await;
-                    } else {
-                        handle_proxy_connection(conn, remote_id).await;
+            let retained = conn.clone();
+            let serve = async move {
+                match alpn.as_slice() {
+                    ALPN_EVENTS => {
+                        let _ = shared
+                            .events
+                            .serve(conn, || shared.is_trusted(&remote_id))
+                            .await;
+                    }
+                    ALPN_RPC => {
+                        #[cfg(test)]
+                        shared.accepted_rpc.lock().or_recover().push(conn.clone());
+                        handle_rpc_connection(conn, host_id, remote_id, shared).await
+                    }
+                    ALPN_PROXY => {
+                        if let Some(handler) = &shared.proxy_handler {
+                            (handler)(remote_id, conn).await;
+                        } else {
+                            handle_proxy_connection(conn, remote_id).await;
+                        }
+                    }
+                    ALPN_BLOB => {
+                        if let Some(handler) = &shared.blob_handler {
+                            (handler)(remote_id, conn).await;
+                        } else {
+                            handle_blob_unconfigured(conn, remote_id).await;
+                        }
+                    }
+                    _ => {
+                        conn.close(CLOSE_CODE_UNSUPPORTED_ALPN.into(), b"unsupported alpn");
                     }
                 }
-                ALPN_BLOB => {
-                    if let Some(handler) = &shared.blob_handler {
-                        (handler)(remote_id, conn).await;
-                    } else {
-                        handle_blob_unconfigured(conn, remote_id).await;
+            };
+            let lost_trust = async {
+                while let Ok(id) = revoked.recv().await {
+                    if id == remote_id {
+                        break;
                     }
                 }
-                _ => {
-                    conn.close(CLOSE_CODE_UNSUPPORTED_ALPN.into(), b"unsupported alpn");
-                }
+            };
+            // Fail closed when the bounded revocation queue reports lag.
+            tokio::select! {
+                biased;
+                _=lost_trust=>retained.close(CLOSE_CODE_UNTRUSTED.into(), b"device removed"),
+                _=serve=>{}
             }
         });
     }
@@ -81,11 +115,11 @@ async fn handle_pair_connection(
     shared: Arc<SyncShared>,
 ) {
     let remote_id = conn.remote_id();
-    let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+    let Ok(Ok((mut send, mut recv))) = timeout(INPUT_WAIT, conn.accept_bi()).await else {
         return;
     };
 
-    let req: PairRequest = match read_json_frame(&mut recv).await {
+    let req: PairRequest = match read_request(&mut recv, PAIR_FRAME_BYTES, INPUT_WAIT).await {
         Ok(r) => r,
         Err(err) => {
             let _ = write_json_frame(
@@ -148,7 +182,7 @@ async fn handle_pair_connection(
         )
         .await;
         let _ = send.finish();
-        conn.closed().await;
+        let _ = timeout(Duration::from_secs(6), conn.closed()).await;
         return;
     }
 
@@ -158,7 +192,9 @@ async fn handle_pair_connection(
         platform: req.platform.clone(),
     };
     let approved = match &shared.pair_confirm {
-        Some(hook) => (hook)(pending).await,
+        Some(hook) => timeout(Duration::from_secs(65), (hook)(pending))
+            .await
+            .unwrap_or(false),
         None => false, // Fail-closed if no confirmation hook is installed.
     };
 
@@ -177,7 +213,7 @@ async fn handle_pair_connection(
         )
         .await;
         let _ = send.finish();
-        conn.closed().await;
+        let _ = timeout(Duration::from_secs(6), conn.closed()).await;
         return;
     }
 
@@ -215,7 +251,7 @@ async fn handle_pair_connection(
         )
         .await;
         let _ = send.finish();
-        conn.closed().await;
+        let _ = timeout(Duration::from_secs(6), conn.closed()).await;
         return;
     }
 
@@ -253,7 +289,7 @@ async fn handle_pair_connection(
         )
         .await;
         let _ = send.finish();
-        conn.closed().await;
+        let _ = timeout(Duration::from_secs(6), conn.closed()).await;
         return;
     }
 
@@ -268,7 +304,7 @@ async fn handle_pair_connection(
     )
     .await;
     let _ = send.finish();
-    conn.closed().await;
+    let _ = timeout(Duration::from_secs(6), conn.closed()).await;
 }
 
 async fn handle_rpc_connection(
@@ -277,18 +313,26 @@ async fn handle_rpc_connection(
     remote_id: EndpointId,
     shared: Arc<SyncShared>,
 ) {
-    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+    static RPC_STREAMS: Semaphore = Semaphore::const_new(64);
+    while let Ok(Ok((mut send, mut recv))) =
+        timeout(Duration::from_secs(180), conn.accept_bi()).await
+    {
+        let Ok(permit) = RPC_STREAMS.try_acquire() else {
+            continue;
+        };
         let shared = shared.clone();
         tokio::spawn(async move {
-            let req: RpcRequest = match read_json_frame(&mut recv).await {
-                Ok(r) => r,
-                Err(err) => {
-                    let resp = RpcResponse::err("", "invalid_frame", err.to_string());
-                    let _ = write_json_frame(&mut send, &resp).await;
-                    let _ = send.finish();
-                    return;
-                }
-            };
+            let _permit = permit;
+            let req: RpcRequest =
+                match read_request(&mut recv, MAX_RPC_FRAME_BYTES, INPUT_WAIT).await {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let resp = RpcResponse::err("", "invalid_frame", err.to_string());
+                        let _ = write_json_frame(&mut send, &resp).await;
+                        let _ = send.finish();
+                        return;
+                    }
+                };
 
             if !shared.is_trusted(&remote_id) {
                 return;
@@ -322,8 +366,8 @@ async fn handle_rpc_connection(
 
 async fn handle_proxy_connection(conn: Connection, _remote_id: EndpointId) {
     // Fallback when no ProxyTunnelService is attached.
-    if let Ok((mut send, mut recv)) = conn.accept_bi().await {
-        let _ = read_frame(&mut recv).await;
+    if let Ok(Ok((mut send, mut recv))) = timeout(INPUT_WAIT, conn.accept_bi()).await {
+        let _ = read_request::<_, serde_json::Value>(&mut recv, PAIR_FRAME_BYTES, INPUT_WAIT).await;
         let _ = write_json_frame(
             &mut send,
             &serde_json::json!({
@@ -335,12 +379,12 @@ async fn handle_proxy_connection(conn: Connection, _remote_id: EndpointId) {
         .await;
         let _ = send.finish();
     }
-    conn.closed().await;
+    let _ = timeout(Duration::from_secs(6), conn.closed()).await;
 }
 
 async fn handle_blob_unconfigured(conn: Connection, _remote_id: EndpointId) {
-    if let Ok((mut send, mut recv)) = conn.accept_bi().await {
-        let _ = read_frame(&mut recv).await;
+    if let Ok(Ok((mut send, mut recv))) = timeout(INPUT_WAIT, conn.accept_bi()).await {
+        let _ = read_request::<_, serde_json::Value>(&mut recv, PAIR_FRAME_BYTES, INPUT_WAIT).await;
         let _ = write_json_frame(
             &mut send,
             &serde_json::json!({
@@ -352,5 +396,5 @@ async fn handle_blob_unconfigured(conn: Connection, _remote_id: EndpointId) {
         .await;
         let _ = send.finish();
     }
-    conn.closed().await;
+    let _ = timeout(Duration::from_secs(6), conn.closed()).await;
 }

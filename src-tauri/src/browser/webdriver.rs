@@ -4,57 +4,15 @@
 //! live tab listing/switching/creation, PNG screenshots, live polling observer,
 //! interactive mouse/wheel/keyboard/text takeover, and MCP direct webpage control.
 use crate::browser::cdp::CdpTarget;
+use crate::browser::loopback::ReplyReader;
 use crate::core::vault::Result;
 use crate::network::address::valid;
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpStream},
-    time::Duration,
-};
+use std::time::Duration;
 
-const MAX_BODY: usize = 16 * 1024 * 1024;
+mod response;
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
-
-fn connect(port: u16, timeout: Duration) -> Result<BufReader<TcpStream>> {
-    if port == 0 {
-        return Err("WebDriver 端口无效".into());
-    }
-    let s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(timeout))?;
-    s.set_nodelay(true)?;
-    Ok(BufReader::new(s))
-}
-
-fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            break;
-        }
-        let hex = line.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(hex, 16).map_err(|_| "WebDriver 分块编码无效")?;
-        if chunk_len == 0 {
-            // Drain trailing CRLF
-            line.clear();
-            let _ = reader.read_line(&mut line);
-            break;
-        }
-        if out.len().saturating_add(chunk_len) > MAX_BODY {
-            return Err("WebDriver 响应体过大".into());
-        }
-        let start = out.len();
-        out.resize(start + chunk_len, 0);
-        reader.read_exact(&mut out[start..])?;
-        let mut crlf = [0u8; 2];
-        reader.read_exact(&mut crlf)?;
-    }
-    Ok(out)
-}
 
 fn request_with_timeout(
     port: u16,
@@ -63,7 +21,16 @@ fn request_with_timeout(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<(u16, Value)> {
-    let mut reader = connect(port, timeout)?;
+    if port == 0
+        || path.len() > 1024
+        || !path.starts_with("/session")
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+        || path.contains(['?', '#', '\\', '%'])
+        || path.split('/').any(|s| matches!(s, "." | ".."))
+    {
+        return Err("WebDriver 会话路径无效".into());
+    }
+    let mut reader = ReplyReader::connect(port, timeout)?;
     let payload = match body {
         Some(v) => serde_json::to_vec(v)?,
         None => Vec::new(),
@@ -72,68 +39,14 @@ fn request_with_timeout(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         payload.len()
     );
-    reader.get_mut().write_all(req_head.as_bytes())?;
-    if !payload.is_empty() {
-        reader.get_mut().write_all(&payload)?;
-    }
-    reader.get_mut().flush()?;
-
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line)?;
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or("WebDriver HTTP 响应状态行无效")?;
-
-    let mut content_length: Option<usize> = None;
-    let mut chunked = false;
-    loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 || line == "\r\n" || line == "\n" {
-            break;
-        }
-        if let Some((name, val)) = line.trim_end_matches(['\r', '\n']).split_once(':') {
-            let lower = name.trim().to_ascii_lowercase();
-            let v = val.trim();
-            if lower == "content-length" {
-                content_length = v.parse::<usize>().ok();
-            } else if lower == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
-                chunked = true;
-            }
-        }
-    }
-
-    let raw = if chunked {
-        read_chunked(&mut reader)?
-    } else if let Some(len) = content_length {
-        if len > MAX_BODY {
-            return Err("WebDriver 响应体过大".into());
-        }
-        let mut buf = vec![0u8; len];
-        reader.read_exact(&mut buf)?;
-        buf
-    } else {
-        let mut buf = Vec::new();
-        reader.take(MAX_BODY as u64 + 1).read_to_end(&mut buf)?;
-        if buf.len() > MAX_BODY {
-            return Err("WebDriver 响应体过大".into());
-        }
-        buf
-    };
-
-    let json_val = if raw.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
-    };
-    Ok((status, json_val))
+    reader.send_packet(req_head.as_bytes())?;
+    reader.send_packet(&payload)?;
+    response::read_response(&mut reader)
 }
 
-fn check_wd_reply(status: u16, body: Value, op: &str) -> Result<Value> {
+fn check_wd_reply(status: u16, mut body: Value, op: &str) -> Result<Value> {
     if (200..300).contains(&status) {
-        return Ok(body.get("value").cloned().unwrap_or(body));
+        return Ok(body.get_mut("value").map(Value::take).unwrap_or(body));
     }
     let msg = body
         .pointer("/value/message")
@@ -154,7 +67,13 @@ pub fn create_session(port: u16, timeout: Duration) -> Result<String> {
     let val = check_wd_reply(status, body, "create_session")?;
     val.get("sessionId")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 512
+                && !matches!(*s, "." | "..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        })
         .map(str::to_owned)
         .ok_or_else(|| "Servo WebDriver 未返回有效 sessionId".into())
 }
@@ -311,22 +230,17 @@ pub fn new_tab(port: u16, session_id: &str, url: &str) -> Result<CdpTarget> {
     let handle = val
         .get("handle")
         .and_then(Value::as_str)
-        .unwrap_or_default()
+        .filter(|v| !v.is_empty())
+        .ok_or("Servo WebDriver 未返回新标签页句柄")?
         .to_owned();
-    if !handle.is_empty() {
-        switch_window(port, session_id, &handle)?;
-    }
+    switch_window(port, session_id, &handle)?;
     if !url.trim().is_empty() && url.trim() != "about:blank" {
         navigate(port, session_id, url)?;
     }
     let title = get_title(port, session_id, Duration::from_secs(2)).unwrap_or_default();
     let cur_url = get_url(port, session_id, Duration::from_secs(2)).unwrap_or_else(|_| url.into());
     Ok(CdpTarget {
-        id: if handle.is_empty() {
-            "servo-main".into()
-        } else {
-            handle
-        },
+        id: handle,
         title,
         url: cur_url,
         ws_url: format!("http://127.0.0.1:{port}/session/{session_id}"),
@@ -335,7 +249,7 @@ pub fn new_tab(port: u16, session_id: &str, url: &str) -> Result<CdpTarget> {
 
 pub fn close_tab(port: u16, session_id: &str, handle: &str) -> Result<()> {
     if !handle.is_empty() {
-        let _ = switch_window(port, session_id, handle);
+        switch_window(port, session_id, handle)?;
     }
     let (st, body) = request_with_timeout(
         port,
@@ -587,7 +501,8 @@ pub fn insert_text(port: u16, session_id: &str, text: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},

@@ -18,12 +18,23 @@ pub(super) const FLUSH_DELAY: Duration = Duration::from_secs(2);
 
 impl Pool {
     pub(in crate::sync) fn encoded(&self) -> Result<Vec<u8>> {
+        if self.storage_unavailable {
+            return Err(IO);
+        }
         let data = Zeroizing::new(serde_json::to_string(self).map_err(|_| IO)?);
+        if data.len() > super::types::STORE_LIMIT {
+            return Err(IO);
+        }
         let secret = vault::protect_string(&data).map_err(|_| IO)?;
+        if secret.len() > super::types::STORE_LIMIT {
+            return Err(IO);
+        }
         Ok(secret.into_bytes())
     }
     pub(super) fn save(&mut self, root: &std::path::Path) -> Result<()> {
-        atomic_write(&root.join(STORE), &self.encoded()?).map_err(|_| IO)?;
+        let path =
+            crate::core::paths::managed(root, std::path::Path::new(STORE)).map_err(|_| IO)?;
+        atomic_write(&path, &self.encoded()?).map_err(|_| IO)?;
         self.pending = 0;
         Ok(())
     }

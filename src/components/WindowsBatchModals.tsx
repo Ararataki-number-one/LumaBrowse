@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import React, { useMemo, useState } from 'react';
 import { Globe, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { api } from '../api/client';
@@ -31,6 +32,7 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
   );
   const [distinctAssign, setDistinctAssign] = useState(true);
   const [syncGeoAssign, setSyncGeoAssign] = useState(true);
+  const writes = useRequests();
   const [busy, setBusy] = useState(false);
 
   const healthyCount = routes.filter((r) => !r.lastError).length;
@@ -65,6 +67,8 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
       toast.warning('请选择至少一条代理线路');
       return;
     }
+    if (busy) return;
+    const current = writes.begin();
     setBusy(true);
     try {
       if (profileIds.length === 1 && isSingleRunning) {
@@ -93,7 +97,7 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
             : `已为 ${n} 个窗口分配代理线路`
         );
       }
-      onClose();
+      if (current()) onClose();
       await onSuccess();
     } catch (e) {
       toast.error(String(e));
@@ -269,6 +273,7 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
   const [batchTagMode, setBatchTagMode] = useState<TagPatchMode>('append');
   const [batchRuntime, setBatchRuntime] = useState<EngineFamily | null>(null);
   const [batchReroll, setBatchReroll] = useState(false);
+  const writes = useRequests();
   const [busy, setBusy] = useState(false);
 
   const addTag = (raw: string) => {
@@ -280,6 +285,8 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
 
   const handleSubmit = async () => {
     if (profileIds.length === 0) return;
+    if (busy) return;
+    const current = writes.begin();
     setBusy(true);
     try {
       const n = await api.batchEditProfiles({
@@ -290,7 +297,7 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
         runtime: batchRuntime ?? null,
         rerollFingerprint: batchReroll,
       });
-      onClose();
+      if (current()) onClose();
       await onSuccess();
       toast.success(`已批量更新 ${n} 个窗口配置`);
     } catch (e) {

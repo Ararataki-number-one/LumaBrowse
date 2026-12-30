@@ -1,0 +1,492 @@
+{
+  "test": "Windows x64, packaged desktop, isolated eco-mode data. Unchanged benchmark script across both versions. One headed profile on a non-activating desktop, WebView2 dashboard visible, 5s settle. CPU includes the manager and its WebView2 children, measured as a percentage of one logical core. GPU arrays list only matching 3D engine counters. Missing counters do not imply zero adapter activity.",
+  "benchJs": "19eef09d5b5c051bfb1573030db0685ede9f16ef6a2a2b437c1ff30f3d28f66c",
+  "meter": "4f44045c2d4903af943cd3ef09feea45d6b14c6e9720756cff5a301182e9d066",
+  "versionHashes": {
+    "5.4.0": "b9dd1cfd7f03595f7764d63be4610412ac5175d83300bcc3cbfe6c965c72c83c",
+    "5.5.0": "e15d7c3c1351c2e3f17ea3a674a45699c4505f3365230685085abba034ab9583"
+  },
+  "originalRuns": {
+    "5.4.0": [
+      {
+        "version": "5.4.0",
+        "coldStartMs": 2218,
+        "managerPrivateWorkingSetMiB": 145.61,
+        "managerPrivateCommitMiB": 315.14,
+        "visibleLaunchMs": 1117,
+        "visiblePrivateWorkingSetMiB": 153.32,
+        "parallelHeadlessPrivateWorkingSetMiB": 537.03,
+        "cpuPct": 1.9333,
+        "cpuMs": 78.125,
+        "elapsedMs": 4041,
+        "cpuMsByRole": {
+          "browser": 15.625,
+          "gpu": 0,
+          "main": 0,
+          "network": 15.625,
+          "renderer": 46.875,
+          "utility": 0
+        },
+        "gpu3D": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "percent": 0.02,
+            "counters": 1,
+            "spanMs": 4118.1
+          }
+        ],
+        "idleAnimations": 0,
+        "foregroundActivations": 0
+      },
+      {
+        "version": "5.4.0",
+        "coldStartMs": 2022,
+        "managerPrivateWorkingSetMiB": 149.23,
+        "managerPrivateCommitMiB": 323.2,
+        "visibleLaunchMs": 1152,
+        "visiblePrivateWorkingSetMiB": 152.96,
+        "parallelHeadlessPrivateWorkingSetMiB": 550.26,
+        "cpuPct": 1.1551,
+        "cpuMs": 46.875,
+        "elapsedMs": 4058.05,
+        "cpuMsByRole": {
+          "browser": 31.25,
+          "gpu": 0,
+          "main": 0,
+          "network": 0,
+          "renderer": 15.625,
+          "utility": 0
+        },
+        "gpu3D": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "percent": 0.043,
+            "counters": 1,
+            "spanMs": 4144
+          }
+        ],
+        "idleAnimations": 0,
+        "foregroundActivations": 0
+      },
+      {
+        "version": "5.4.0",
+        "coldStartMs": 2202,
+        "managerPrivateWorkingSetMiB": 146.73,
+        "managerPrivateCommitMiB": 324.51,
+        "visibleLaunchMs": 1102,
+        "visiblePrivateWorkingSetMiB": 156.47,
+        "parallelHeadlessPrivateWorkingSetMiB": 560.59,
+        "cpuPct": 0.7713,
+        "cpuMs": 31.25,
+        "elapsedMs": 4051.46,
+        "cpuMsByRole": {
+          "browser": 15.625,
+          "gpu": 0,
+          "main": 15.625,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        "gpu3D": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "percent": 0.031,
+            "counters": 1,
+            "spanMs": 4133.5
+          }
+        ],
+        "idleAnimations": 0,
+        "foregroundActivations": 0
+      }
+    ],
+    "5.5.0": [
+      {
+        "version": "5.5.0",
+        "coldStartMs": 2073,
+        "managerPrivateWorkingSetMiB": 146.68,
+        "managerPrivateCommitMiB": 323.46,
+        "visibleLaunchMs": 1195,
+        "visiblePrivateWorkingSetMiB": 152.26,
+        "parallelHeadlessPrivateWorkingSetMiB": 543.78,
+        "cpuPct": 1.9267,
+        "cpuMs": 78.125,
+        "elapsedMs": 4054.93,
+        "cpuMsByRole": {
+          "browser": 31.25,
+          "gpu": 0,
+          "main": 46.875,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        "gpu3D": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "percent": 0,
+            "counters": 1,
+            "spanMs": 4130.6
+          }
+        ],
+        "idleAnimations": 0,
+        "foregroundActivations": 0
+      },
+      {
+        "version": "5.5.0",
+        "coldStartMs": 2090,
+        "managerPrivateWorkingSetMiB": 145.91,
+        "managerPrivateCommitMiB": 317.75,
+        "visibleLaunchMs": 1030,
+        "visiblePrivateWorkingSetMiB": 156.89,
+        "parallelHeadlessPrivateWorkingSetMiB": 558.48,
+        "cpuPct": 4.2379,
+        "cpuMs": 171.875,
+        "elapsedMs": 4055.7,
+        "cpuMsByRole": {
+          "browser": 125,
+          "gpu": 31.25,
+          "main": 15.625,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        "gpu3D": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "percent": 0.015,
+            "counters": 1,
+            "spanMs": 4131.1
+          }
+        ],
+        "idleAnimations": 0,
+        "foregroundActivations": 0
+      },
+      {
+        "version": "5.5.0",
+        "coldStartMs": 1992,
+        "managerPrivateWorkingSetMiB": 146.01,
+        "managerPrivateCommitMiB": 318.3,
+        "visibleLaunchMs": 1035,
+        "visiblePrivateWorkingSetMiB": 154.11,
+        "parallelHeadlessPrivateWorkingSetMiB": 545.26,
+        "cpuPct": 3.862,
+        "cpuMs": 156.25,
+        "elapsedMs": 4045.82,
+        "cpuMsByRole": {
+          "browser": 125,
+          "gpu": 15.625,
+          "main": 15.625,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        "gpu3D": [
+          {
+            "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+            "percent": 0.008,
+            "counters": 1,
+            "spanMs": 4152.6
+          }
+        ],
+        "idleAnimations": 0,
+        "foregroundActivations": 0
+      }
+    ]
+  },
+  "alternating": [
+    {
+      "version": "5.4.0",
+      "coldStartMs": 2039,
+      "managerPrivateWorkingSetMiB": 146.03,
+      "managerPrivateCommitMiB": 318.73,
+      "visibleLaunchMs": 1055,
+      "visiblePrivateWorkingSetMiB": 152.21,
+      "parallelHeadlessPrivateWorkingSetMiB": 547,
+      "cpuPct": 0.7712,
+      "cpuMs": 31.25,
+      "elapsedMs": 4052.04,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 0,
+        "main": 31.25,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "gpu3D": [
+        {
+          "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+          "percent": 0.008,
+          "counters": 1,
+          "spanMs": 4155.5
+        }
+      ],
+      "idleAnimations": 0,
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.5.0",
+      "coldStartMs": 2073,
+      "managerPrivateWorkingSetMiB": 149.24,
+      "managerPrivateCommitMiB": 318.86,
+      "visibleLaunchMs": 1106,
+      "visiblePrivateWorkingSetMiB": 153.23,
+      "parallelHeadlessPrivateWorkingSetMiB": 549.25,
+      "cpuPct": 2.3191,
+      "cpuMs": 93.75,
+      "elapsedMs": 4042.51,
+      "cpuMsByRole": {
+        "browser": 31.25,
+        "gpu": 0,
+        "main": 62.5,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "gpu3D": [
+        {
+          "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+          "percent": 0.016,
+          "counters": 1,
+          "spanMs": 4122.6
+        }
+      ],
+      "idleAnimations": 0,
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.5.0",
+      "coldStartMs": 2110,
+      "managerPrivateWorkingSetMiB": 147.02,
+      "managerPrivateCommitMiB": 319.78,
+      "visibleLaunchMs": 1019,
+      "visiblePrivateWorkingSetMiB": 154.79,
+      "parallelHeadlessPrivateWorkingSetMiB": 542.88,
+      "cpuPct": 2.3159,
+      "cpuMs": 93.75,
+      "elapsedMs": 4048.1,
+      "cpuMsByRole": {
+        "browser": 31.25,
+        "gpu": 46.875,
+        "main": 15.625,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "gpu3D": [
+        {
+          "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+          "percent": 0.009,
+          "counters": 1,
+          "spanMs": 4160.4
+        }
+      ],
+      "idleAnimations": 0,
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.4.0",
+      "coldStartMs": 2244,
+      "managerPrivateWorkingSetMiB": 145.84,
+      "managerPrivateCommitMiB": 315.84,
+      "visibleLaunchMs": 1084,
+      "visiblePrivateWorkingSetMiB": 156.02,
+      "parallelHeadlessPrivateWorkingSetMiB": 550.47,
+      "cpuPct": 1.1576,
+      "cpuMs": 46.875,
+      "elapsedMs": 4049.35,
+      "cpuMsByRole": {
+        "browser": 31.25,
+        "gpu": 0,
+        "main": 15.625,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "gpu3D": [
+        {
+          "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+          "percent": 0.01,
+          "counters": 1,
+          "spanMs": 4150.6
+        }
+      ],
+      "idleAnimations": 0,
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.4.0",
+      "coldStartMs": 2092,
+      "managerPrivateWorkingSetMiB": 146.02,
+      "managerPrivateCommitMiB": 318.82,
+      "visibleLaunchMs": 1031,
+      "visiblePrivateWorkingSetMiB": 152.15,
+      "parallelHeadlessPrivateWorkingSetMiB": 546.17,
+      "cpuPct": 0.7721,
+      "cpuMs": 31.25,
+      "elapsedMs": 4047.21,
+      "cpuMsByRole": {
+        "browser": 15.625,
+        "gpu": 0,
+        "main": 15.625,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "gpu3D": [
+        {
+          "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+          "percent": 0.008,
+          "counters": 1,
+          "spanMs": 4130.7
+        }
+      ],
+      "idleAnimations": 0,
+      "foregroundActivations": 0
+    },
+    {
+      "version": "5.5.0",
+      "coldStartMs": 2175,
+      "managerPrivateWorkingSetMiB": 149.8,
+      "managerPrivateCommitMiB": 322.84,
+      "visibleLaunchMs": 1138,
+      "visiblePrivateWorkingSetMiB": 155.54,
+      "parallelHeadlessPrivateWorkingSetMiB": 541.21,
+      "cpuPct": 1.9363,
+      "cpuMs": 78.125,
+      "elapsedMs": 4034.84,
+      "cpuMsByRole": {
+        "browser": 62.5,
+        "gpu": 15.625,
+        "main": 0,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "gpu3D": [
+        {
+          "adapter": "NVIDIA GeForce RTX 5060 Laptop GPU",
+          "percent": 0.014,
+          "counters": 1,
+          "spanMs": 4151.7
+        }
+      ],
+      "idleAnimations": 0,
+      "foregroundActivations": 0
+    }
+  ],
+  "summary": {
+    "5.4.0": {
+      "count": 3,
+      "cpuPct": [
+        0.7712,
+        1.1576,
+        0.7721
+      ],
+      "medianCpuPct": 0.7721,
+      "maxCpuPct": 1.1576,
+      "medianColdStartMs": 2092,
+      "medianManagerPrivateWorkingSetMiB": 146.02,
+      "medianManagerPrivateCommitMiB": 318.73,
+      "medianParallelHeadlessPrivateWorkingSetMiB": 547,
+      "cpuMsByRole": [
+        {
+          "browser": 0,
+          "gpu": 0,
+          "main": 31.25,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        {
+          "browser": 31.25,
+          "gpu": 0,
+          "main": 15.625,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        {
+          "browser": 15.625,
+          "gpu": 0,
+          "main": 15.625,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        }
+      ],
+      "foregroundActivations": 0
+    },
+    "5.5.0": {
+      "count": 3,
+      "cpuPct": [
+        2.3191,
+        2.3159,
+        1.9363
+      ],
+      "medianCpuPct": 2.3159,
+      "maxCpuPct": 2.3191,
+      "medianColdStartMs": 2110,
+      "medianManagerPrivateWorkingSetMiB": 149.24,
+      "medianManagerPrivateCommitMiB": 319.78,
+      "medianParallelHeadlessPrivateWorkingSetMiB": 542.88,
+      "cpuMsByRole": [
+        {
+          "browser": 31.25,
+          "gpu": 0,
+          "main": 62.5,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        {
+          "browser": 31.25,
+          "gpu": 46.875,
+          "main": 15.625,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        },
+        {
+          "browser": 62.5,
+          "gpu": 15.625,
+          "main": 0,
+          "network": 0,
+          "renderer": 0,
+          "utility": 0
+        }
+      ],
+      "foregroundActivations": 0
+    }
+  },
+  "fiveWindows": {
+    "version": "5.5.0",
+    "exeSha256": "e15d7c3c1351c2e3f17ea3a674a45699c4505f3365230685085abba034ab9583",
+    "concurrentWindows": 5,
+    "manager": {
+      "privateWSMiB": 150.21,
+      "heapUsedMiB": 8.22,
+      "nodes": 577,
+      "scripts": 6,
+      "secondary": []
+    },
+    "allReadyMs": 2355,
+    "totalPrivateWSMiB": 931.07,
+    "memoryIpc": {
+      "count": 21,
+      "p50Ms": 11.1,
+      "p95Ms": 14.1,
+      "maxMs": 19.7
+    },
+    "detailApi": {
+      "count": 120,
+      "p50Ms": 16.98,
+      "p95Ms": 19.2,
+      "maxMs": 20.95
+    },
+    "handles": {
+      "before": 621,
+      "after": 621,
+      "delta": 0
+    }
+  }
+}

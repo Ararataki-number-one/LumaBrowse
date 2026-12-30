@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import { api } from '../../../api/client';
-import type { ParsedMediaInfo } from '../../../api/types';
+import { useMediaPreview } from '../../usePreview';
 import { cn } from '../../../lib/cn';
 import { useAppStore } from '../../../store/useAppStore';
 import { useWorkbenchStore } from '../../../store/useWorkbenchStore';
@@ -17,11 +17,9 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
   const refreshMediaEngine = useWorkbenchStore((s) => s.refreshMediaEngine);
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
 
-  const [url, setUrl] = useState('');
-  const [profileId, setProfileId] = useState('0');
-  const [parsing, setParsing] = useState(false);
-  const [parsed, setParsed] = useState<ParsedMediaInfo | null>(null);
-  const [selectedFormat, setSelectedFormat] = useState('best');
+  const {
+    url, setUrl, profileId, setProfileId, parsing, parsed, selectedFormat, setSelectedFormat, handleParse,
+  } = useMediaPreview(true);
   const [installing, setInstalling] = useState(false);
 
   const engine = overview?.mediaEngine;
@@ -40,25 +38,6 @@ export const VideoDownloaderWidget: React.FC<{ widget: CanvasWidgetItem }> = () 
     ],
     [activeProfiles]
   );
-
-  const handleParse = async () => {
-    const clean = url.trim();
-    if (!clean) {
-      toast.warning('请先粘贴视频或音频链接');
-      return;
-    }
-    setParsing(true);
-    try {
-      const info = await api.parseMediaUrl(clean, Number(profileId) || 0);
-      setParsed(info);
-      setSelectedFormat(info.formatOptions[0]?.id ?? 'best');
-      toast.success(`解析成功：${info.title}`);
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setParsing(false);
-    }
-  };
 
   const handleQuickDownload = async () => {
     const clean = (parsed?.url || url).trim();

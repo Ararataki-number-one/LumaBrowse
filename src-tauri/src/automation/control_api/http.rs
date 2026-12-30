@@ -1,7 +1,7 @@
 //! HTTP framing, origin and bearer checks, request dispatch and response encoding.
 
 use super::{
-    actions::{ApiAction, ApiRequest, Parsed},
+    actions::{ApiAction, ApiRequest, DispatchBudget, Parsed, Reply},
     auth::Token,
     router::route,
 };
@@ -16,14 +16,61 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    sync::Semaphore,
     time::timeout,
 };
 use zeroize::Zeroizing;
 
-const HEADER_LIMIT: usize = 16 * 1024;
-const BODY_LIMIT: usize = 256 * 1024;
+pub(super) const HEADER_LIMIT: usize = 16 * 1024;
+pub(super) const BODY_LIMIT: usize = 256 * 1024;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
+
+// Dropping a spawn_blocking handle cannot stop work already executing. Hold
+// the capacity permit in that work until it really exits, even on a 504.
+pub(super) async fn dispatch_bounded(
+    action: ApiAction,
+    stop: Arc<AtomicBool>,
+    dispatch: Arc<dyn Fn(ApiRequest) + Send + Sync>,
+    workers: Arc<Semaphore>,
+    limit: Duration,
+) -> Parsed<Reply> {
+    let permit = workers.try_acquire_owned().map_err(|_| 503u16)?;
+    let deadline = Instant::now() + limit;
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let budget = DispatchBudget {
+            stop: stop.clone(),
+            deadline,
+        };
+        if budget.cancelled() {
+            return Err(503u16);
+        }
+        let (reply, rx) = mpsc::sync_channel(1);
+        dispatch(ApiRequest {
+            action,
+            reply,
+            budget,
+        });
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Err(503);
+            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(504u16)?;
+            match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok(response) => return Ok(response),
+                Err(RecvTimeoutError::Disconnected) => return Err(503),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    });
+    tokio::time::timeout_at(deadline.into(), task)
+        .await
+        .map_err(|_| 504u16)?
+        .map_err(|_| 503u16)?
+}
 
 pub(super) async fn serve(
     mut socket: tokio::net::TcpStream,
@@ -31,6 +78,7 @@ pub(super) async fn serve(
     key: Arc<Token>,
     stop: Arc<AtomicBool>,
     dispatch: Arc<dyn Fn(ApiRequest) + Send + Sync>,
+    workers: Arc<Semaphore>,
 ) -> Result<()> {
     let action = timeout(TIMEOUT, read_action(&mut socket, port, &key))
         .await
@@ -38,24 +86,7 @@ pub(super) async fn serve(
     let result = match action {
         Err(code) => Err(code),
         Ok(action) => {
-            tokio::task::spawn_blocking(move || {
-                if stop.load(Ordering::Acquire) {
-                    return Err(503u16);
-                }
-                let (reply, rx) = mpsc::sync_channel(1);
-                dispatch(ApiRequest { action, reply });
-                let deadline = Instant::now() + Duration::from_secs(30);
-                loop {
-                    match rx.recv_timeout(Duration::from_millis(50)) {
-                        Ok(response) => return Ok(response),
-                        Err(RecvTimeoutError::Disconnected) => return Err(503),
-                        Err(_) if stop.load(Ordering::Acquire) => return Err(503),
-                        Err(_) if Instant::now() >= deadline => return Err(504),
-                        Err(_) => {}
-                    }
-                }
-            })
-            .await?
+            dispatch_bounded(action, stop, dispatch, workers, Duration::from_secs(30)).await
         }
     };
     let (status, value) = match result {
@@ -105,12 +136,12 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-async fn read_action(
-    socket: &mut tokio::net::TcpStream,
+pub(super) async fn read_action(
+    socket: &mut (impl AsyncRead + Unpin),
     port: u16,
     key: &Token,
 ) -> Parsed<ApiAction> {
-    async fn read(socket: &mut tokio::net::TcpStream, buf: &mut [u8]) -> Parsed<usize> {
+    async fn read(socket: &mut (impl AsyncRead + Unpin), buf: &mut [u8]) -> Parsed<usize> {
         match socket.read(buf).await {
             Ok(0) => Err(400),
             Ok(n) => Ok(n),
@@ -140,6 +171,17 @@ async fn read_action(
     ) else {
         return Err(400);
     };
+    // The local API has only literal ASCII routes and numeric IDs. Never
+    // normalize ambiguous encodings into a different resource or action.
+    if !method.bytes().all(|b| b.is_ascii_uppercase())
+        || method.is_empty()
+        || !path.starts_with('/')
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-_".contains(&b))
+    {
+        return Err(400);
+    }
     let (mut host, mut auth, mut length) = (None, None, None);
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(400u16)?;
@@ -147,7 +189,7 @@ async fn read_action(
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || value.contains(['\r', '\n', '\0'])
+            || value.chars().any(|ch| ch.is_control() && ch != '\t')
         {
             return Err(400);
         }
@@ -191,11 +233,15 @@ async fn read_action(
     if length > BODY_LIMIT {
         return Err(413);
     }
-    let mut body = Zeroizing::new(Vec::with_capacity(length));
-    body.extend_from_slice(&buf[end + 4..used]);
-    if body.len() > length {
+    if method == "GET" && length != 0 {
         return Err(400);
     }
+    let prefix = &buf[end + 4..used];
+    if prefix.len() > length {
+        return Err(400);
+    }
+    let mut body = Zeroizing::new(Vec::with_capacity(length));
+    body.extend_from_slice(prefix);
     let mut offset = body.len();
     body.resize(length, 0);
     while offset < length {

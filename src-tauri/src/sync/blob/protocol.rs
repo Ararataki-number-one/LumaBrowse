@@ -10,6 +10,7 @@ pub const BLOB_CHUNK_BYTES: usize = 64 * 1024;
 
 const MAX_BLOB_HEADER_BYTES: usize = 64 * 1024;
 pub(super) const BLOB_IO_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const BLOB_VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Client request header frame on `/lumapocket/blob/1`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,8 +92,21 @@ impl BlobPullResponse {
 pub(super) async fn read_bounded_json<T: for<'de> Deserialize<'de>>(
     recv: &mut RecvStream,
 ) -> SyncResult<T> {
+    read_header(recv, BLOB_IO_TIMEOUT).await
+}
+
+pub(super) async fn read_response(recv: &mut RecvStream) -> SyncResult<BlobPullResponse> {
+    // A serving peer can verify the locked file before sending its first
+    // byte. Request headers and response bodies retain the short I/O limit.
+    read_header(recv, BLOB_IO_TIMEOUT + BLOB_VERIFY_TIMEOUT).await
+}
+
+async fn read_header<T: for<'de> Deserialize<'de>>(
+    recv: &mut RecvStream,
+    first_byte_deadline: Duration,
+) -> SyncResult<T> {
     let mut len_buf = [0u8; 4];
-    tokio::time::timeout(BLOB_IO_TIMEOUT, recv.read_exact(&mut len_buf))
+    tokio::time::timeout(first_byte_deadline, recv.read_exact(&mut len_buf))
         .await
         .map_err(|_| "blob header read timed out")??;
     let len = u32::from_be_bytes(len_buf) as usize;

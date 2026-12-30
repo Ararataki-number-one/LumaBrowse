@@ -1,8 +1,9 @@
-use super::http::execute_direct_download;
+use super::{http::execute_direct_download, resume::Partial};
 use crate::core::{
     context::AppState,
     model::{ProfileConfig, now},
 };
+use crate::plugins::registry::TransferRecord;
 use std::{
     fs,
     io::{Read, Write},
@@ -24,6 +25,52 @@ fn test_state(tag: &str) -> (Arc<AppState>, PathBuf) {
     (state, dir)
 }
 
+#[test]
+fn remote_downloads_require_owner_scope_and_a_local_output() -> crate::core::Result<()> {
+    let (state, root) = test_state("owned");
+    let dir = root.join("saved");
+    fs::create_dir_all(&dir)?;
+    let file = dir.join("file.dat");
+    fs::write(&file, b"test")?;
+    let mut record = TransferRecord {
+        source: "cloud".into(),
+        url: "https://example.org/file".into(),
+        save_dir: dir.display().to_string(),
+        output_path: file.display().to_string(),
+        downloaded_bytes: 4,
+        total_bytes: Some(4),
+        updated_at: now(),
+        ..Default::default()
+    };
+    assert!(!record.owned_download("remote"));
+    record.submitted_by = "remote".into();
+    assert!(record.owned_download("remote"));
+    assert!(!record.owned_download("other"));
+    assert!(record.has_scoped_output());
+    record.updated_at = 0;
+    assert!(!record.has_scoped_output());
+    record.updated_at = now();
+    fs::write(&file, b"other bytes")?;
+    assert!(!record.has_scoped_output());
+    record.output_path = root.join("lumabrowse.redb").display().to_string();
+    assert!(!record.has_scoped_output());
+    record.url = "iroh-blob://remote/ticket".into();
+    assert!(!record.owned_download("remote"));
+    {
+        let mut library = state.library.write().unwrap();
+        let profile = &mut library.profiles[0];
+        profile.sync_to_phone = true;
+        record.profile_id = profile.id;
+        record.sync_uuid = profile.sync_uuid.clone();
+    }
+    assert!(super::scope_enabled(&state, &record));
+    state.library.write().unwrap().profiles[0].sync_to_phone = false;
+    assert!(!super::scope_enabled(&state, &record));
+    drop(state);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 fn spawn_range_http_server(payload: Vec<u8>) -> (u16, Arc<AtomicBool>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -31,7 +78,7 @@ fn spawn_range_http_server(payload: Vec<u8>) -> (u16, Arc<AtomicBool>) {
     let saw_range_srv = saw_range.clone();
 
     thread::spawn(move || {
-        for stream_res in listener.incoming().take(4) {
+        for stream_res in listener.incoming().take(2) {
             let Ok(mut stream) = stream_res else {
                 break;
             };
@@ -59,7 +106,7 @@ fn spawn_range_http_server(payload: Vec<u8>) -> (u16, Arc<AtomicBool>) {
             {
                 let slice = &payload[start..];
                 let head = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                     slice.len(),
                     start,
                     payload.len() - 1,
@@ -69,7 +116,7 @@ fn spawn_range_http_server(payload: Vec<u8>) -> (u16, Arc<AtomicBool>) {
                 let _ = stream.write_all(slice);
             } else {
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                     payload.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
@@ -112,8 +159,17 @@ async fn direct_download_normal_and_range_resume_byte_exact() {
 
     // 2. HTTP Range resume with pre-existing .luma.part holding first half
     let half = payload.len() / 2;
-    let part_path = save_dir.join("resumed.bin.luma.part");
-    fs::write(&part_path, &payload[..half]).unwrap();
+    let foreign = save_dir.join("resumed.bin.luma.part");
+    fs::write(&foreign, b"foreign user content").unwrap();
+    let partial = Partial::new(&save_dir, "t-resume", 0, &url);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::ETAG, "\"fixture-v1\"".parse().unwrap());
+    partial
+        .open(&headers, &url, Some(payload.len() as u64), 0, false)
+        .unwrap()
+        .write_all(&payload[..half])
+        .unwrap();
+    let part_path = partial.path.clone();
     let cancel2 = Arc::new(AtomicBool::new(false));
     let (out2, bytes2) = execute_direct_download(
         &state,
@@ -136,6 +192,7 @@ async fn direct_download_normal_and_range_resume_byte_exact() {
     assert_eq!(bytes2 as usize, payload.len());
     assert_eq!(fs::read(&out2).unwrap(), payload);
     assert!(!part_path.exists(), ".luma.part must be renamed cleanly");
+    assert_eq!(fs::read(&foreign).unwrap(), b"foreign user content");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -189,7 +246,7 @@ async fn direct_download_cancel_removes_part_file() {
     assert!(res.is_err());
     assert_eq!(res.unwrap_err().to_string(), "CANCELLED");
     assert!(
-        !save_dir.join("slow.bin.luma.part").exists(),
+        !Partial::new(&save_dir, "t-cancel", 0, &url).path.exists(),
         "cancelled download MUST delete .luma.part"
     );
     assert!(!save_dir.join("slow.bin").exists());

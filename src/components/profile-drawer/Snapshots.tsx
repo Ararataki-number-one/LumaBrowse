@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useRequests } from '../../runtime/useRequests';
+import { guardAction } from '../../runtime/actions';
+import { useCallback, useEffect, useState } from 'react';
 import { flagshipApi, type ProfileSnapshotMeta } from '../../api/flagshipClient';
 import { useAppStore } from '../../store/useAppStore';
 import { Button, Input, toast } from '../ui';
@@ -11,15 +13,18 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
   const [snapLabel, setSnapLabel] = useState('');
   const [snapBusy, setSnapBusy] = useState(false);
 
-  useEffect(() => {
-    if (!inspectorProfileId) return;
-    let active = true;
-    void flagshipApi
-      .listSnapshots(inspectorProfileId)
-      .then((list) => { if (active) setSnapshots(list || []); })
-      .catch(() => { if (active) setSnapshots([]); });
-    return () => { active = false; };
-  }, [inspectorProfileId, profile.syncRevision]);
+  const reads = useRequests(inspectorProfileId);
+  const refresh = useCallback(async () => {
+    if (!inspectorProfileId || !reads.active()) return;
+    const current = reads.begin();
+    try {
+      const list = await flagshipApi.listSnapshots(inspectorProfileId);
+      if (current()) setSnapshots(list ?? []);
+    } catch (e) {
+      if (current()) toast.error(String(e));
+    }
+  }, [inspectorProfileId, reads]);
+  useEffect(() => { void refresh(); }, [refresh, profile.syncRevision]);
 
   return (
     <div
@@ -51,8 +56,9 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
                   profile.id,
                   snapLabel.trim() || '环境基线快照'
                 );
-                setSnapLabel('');
-                setSnapshots((prev) => [meta, ...prev]);
+                setSnapLabel((value) => value === snapLabel ? '' : value);
+                setSnapshots((prev) => [meta, ...prev.filter((x) => x.id !== meta.id)]);
+                void refresh();
                 toast.success(`已创建快照「${meta.label}」`);
               } catch (e) {
                 toast.error(String(e));
@@ -96,10 +102,11 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
                 type="button"
                 aria-label="删除快照"
                 className="text-danger hover:underline cursor-pointer"
-                onClick={async () => {
+                onClick={guardAction(async () => {
                   await flagshipApi.deleteSnapshot(profile.id, sn.id);
                   setSnapshots((prev) => prev.filter((x) => x.id !== sn.id));
-                }}
+                  void refresh();
+                })}
               >
                 ×
               </button>

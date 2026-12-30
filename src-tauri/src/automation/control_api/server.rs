@@ -70,20 +70,23 @@ impl ControlServer {
                         return;
                     }
                     let dispatch = Arc::new(dispatch);
+                    const CLIENTS: usize = 8;
+                    let workers = Arc::new(tokio::sync::Semaphore::new(CLIENTS));
                     let mut tasks = tokio::task::JoinSet::<()>::new();
                     while !stopping.load(Ordering::Acquire) {
                         tokio::select! {
                             _ = wake.notified() => break,
                             _ = tasks.join_next(), if !tasks.is_empty() => {}
-                            accepted = listener.accept(), if tasks.len() < 8 => {
+                            accepted = listener.accept(), if tasks.len() < CLIENTS => {
                                 let Ok((stream, _)) = accepted else {
                                     tokio::time::sleep(Duration::from_millis(50)).await;
                                     continue;
                                 };
                                 let (key, stop, dispatch) =
                                     (key.clone(), stopping.clone(), dispatch.clone());
+                                let workers = workers.clone();
                                 tasks.spawn(async move {
-                                    let _ = serve(stream, port, key, stop, dispatch).await;
+                                    let _ = serve(stream, port, key, stop, dispatch, workers).await;
                                 });
                             }
                         }

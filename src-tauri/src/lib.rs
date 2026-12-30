@@ -18,6 +18,8 @@ mod manager_memory;
 pub mod network;
 pub mod plugins;
 pub mod sync;
+#[cfg(test)]
+mod test_cases;
 pub mod updater;
 
 use crate::browser::win32_layout;
@@ -90,12 +92,19 @@ fn setup_system_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()
                 }
             }
             "tray_close_all" => {
-                let _ = state_menu.close_all_profiles(Some(app_handle));
+                let state = state_menu.clone();
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    state.close_all_profiles(Some(&handle))
+                });
             }
-            "tray_quit" => {
-                state_menu.force_quit.store(true, Ordering::SeqCst);
-                state_menu.shutdown_all();
-                app_handle.exit(0);
+            "tray_quit" if !state_menu.force_quit.swap(true, Ordering::SeqCst) => {
+                let state = state_menu.clone();
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    state.shutdown_all();
+                    handle.exit(0);
+                });
             }
             _ => {}
         })
@@ -409,10 +418,9 @@ pub fn try_run() -> Result<(), StartupError> {
                         let running_count = state_for_exit.running_ids().len();
                         if close_behavior == "tray" {
                             api.prevent_close();
-                            if let Some(web) = win.get_webview_window("main") {
+                            if win.hide().is_ok() && let Some(web) = win.get_webview_window("main") {
                                 webview_memory(&web, true);
                             }
-                            let _ = win.hide();
                         } else if close_behavior == "ask" && running_count > 0 {
                             api.prevent_close();
                             let _ = win.emit(
@@ -434,17 +442,18 @@ pub fn try_run() -> Result<(), StartupError> {
                         .manager_focused
                         .store(*focused, Ordering::Release);
                     state_for_exit.wake_browser_workers();
-                    let epoch = state_for_exit.focus_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+                    let epoch = state_for_exit.focus_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                     if *focused {
                         if let Some(web) = win.get_webview_window("main") {
                             webview_memory_target_only(&web, false);
                         }
                     } else if !win32_layout::background_test_mode() {
-                        let st_idle = state_for_exit.inner().clone();
+                        let st_idle = Arc::downgrade(state_for_exit.inner());
                         let app_idle = win.app_handle().clone();
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                            if st_idle.focus_epoch.load(Ordering::Acquire) == epoch
+                            if let Some(st_idle) = st_idle.upgrade()
+                                && st_idle.focus_epoch.load(Ordering::Acquire) == epoch
                                 && !st_idle.manager_focused.load(Ordering::Acquire)
                                 && !st_idle.force_quit.load(Ordering::Acquire)
                                 && let Some(web) = app_idle.get_webview_window("main")
@@ -523,6 +532,7 @@ pub fn try_run() -> Result<(), StartupError> {
             commands::profiles::reorder_profiles,
             commands::profiles::batch_edit_profiles,
             commands::profiles::generate_fingerprint,
+            commands::profiles::parse_fingerprint_preset,
             commands::profiles::open_profile,
             commands::profiles::switch_profile_mode,
             commands::profiles::get_memory_telemetry,

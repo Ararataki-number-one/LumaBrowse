@@ -14,6 +14,21 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 
 impl Library {
+    pub(crate) fn next_profile_ids(&self, count: usize) -> Result<std::ops::Range<u32>> {
+        if count > MAX_PROFILES.saturating_sub(self.profiles.len()) {
+            return Err(format!("最多支持 {MAX_PROFILES} 个窗口").into());
+        }
+        let end = self
+            .next_id
+            .checked_add(u32::try_from(count)?)
+            .ok_or("没有可用的窗口编号")?;
+        let ids = self.next_id..end;
+        if self.next_id == 0 || self.profiles.iter().any(|p| ids.contains(&p.id)) {
+            return Err("窗口编号冲突，请检查本地数据".into());
+        }
+        Ok(ids)
+    }
+
     pub fn get(&self, id: u32) -> Result<&Profile> {
         self.profiles
             .iter()
@@ -100,9 +115,7 @@ impl Library {
         if !(1..=MAX_CREATE_BATCH).contains(&count) {
             return Err("单次最多批量创建 500 个窗口".into());
         }
-        if self.profiles.len() + count > MAX_PROFILES {
-            return Err(format!("最多支持 {MAX_PROFILES} 个窗口").into());
-        }
+        let ids = self.next_profile_ids(count)?;
         if config.proxy == KEEP_PROXY_SENTINEL {
             config.proxy.clear();
         }
@@ -111,15 +124,13 @@ impl Library {
         let group = config.group.clone();
         let ts = now();
         let mut created_ids = Vec::with_capacity(count);
-        for i in 0..count {
+        for (i, pid) in ids.clone().enumerate() {
             let mut item = config.clone();
             if count > 1 {
                 let prefix: String = base_name.chars().take(34).collect();
                 item.name = format!("{prefix} {:02}", i + 1);
                 item.fingerprint = config.fingerprint.randomize_for_batch(i);
             }
-            let pid = self.next_id;
-            self.next_id += 1;
             self.profiles.push(Profile {
                 id: pid,
                 config: item,
@@ -135,6 +146,7 @@ impl Library {
             });
             created_ids.push(pid);
         }
+        self.next_id = ids.end;
         self.ensure_group(&group);
         Ok(created_ids)
     }
@@ -159,8 +171,9 @@ impl Library {
             "noise",
             None,
         );
-        let pid = self.next_id;
-        self.next_id += 1;
+        let ids = self.next_profile_ids(1)?;
+        let pid = ids.start;
+        self.next_id = ids.end;
         let ts = now();
         let cloned = Profile {
             id: pid,
@@ -200,9 +213,10 @@ impl Library {
         if !(1..=100).contains(&count) {
             return Err("单次批量衍生克隆数量范围为 1～100 个".into());
         }
-        if self.profiles.len() + count > MAX_PROFILES {
-            return Err(format!("最多支持 {MAX_PROFILES} 个窗口").into());
-        }
+        let ids = self.next_profile_ids(count)?;
+        start_index
+            .checked_add((count - 1) as u32)
+            .ok_or("名称序号超出范围")?;
         let src = self.get(source_id)?.clone();
         let raw_prefix = if name_prefix.trim().is_empty() {
             src.config.name.clone()
@@ -284,7 +298,7 @@ impl Library {
 
         let ts = now();
         let mut created = Vec::with_capacity(count);
-        for (i, maybe_route) in assigned_routes.into_iter().enumerate() {
+        for (i, (pid, maybe_route)) in ids.clone().zip(assigned_routes).enumerate() {
             let mut config = src.config.clone();
             config.name = format!("{prefix} {:02}", start_index.saturating_add(i as u32));
 
@@ -339,8 +353,6 @@ impl Library {
             }
 
             config.normalize()?;
-            let pid = self.next_id;
-            self.next_id += 1;
             let derived = Profile {
                 id: pid,
                 config,
@@ -357,10 +369,10 @@ impl Library {
                 phone_handoff_pending: false,
                 ..Default::default()
             };
-            self.profiles.push(derived.clone());
             created.push(derived);
         }
-
+        self.next_id = ids.end;
+        self.profiles.extend(created.iter().cloned());
         let src_group = src.config.group.clone();
         self.ensure_group(&src_group);
         Ok(created)

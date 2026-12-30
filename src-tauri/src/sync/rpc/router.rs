@@ -28,10 +28,34 @@ pub fn build_rpc_handler(
     state: Arc<AppState>,
     emitter: Option<SyncEventEmitter>,
 ) -> RpcMethodHandler {
+    dispatcher(move || Some(state.clone()), emitter)
+}
+
+/// The application's own node is already owned by AppState. Take a strong
+/// reference only while an individual request is actually executing.
+pub(in crate::sync) fn desktop_rpc_handler(
+    state: &Arc<AppState>,
+    emitter: Option<SyncEventEmitter>,
+) -> RpcMethodHandler {
+    let owner = Arc::downgrade(state);
+    dispatcher(move || owner.upgrade(), emitter)
+}
+
+fn dispatcher(
+    resolve: impl Fn() -> Option<Arc<AppState>> + Send + Sync + 'static,
+    emitter: Option<SyncEventEmitter>,
+) -> RpcMethodHandler {
     Arc::new(move |remote_id: EndpointId, req: RpcRequest| {
-        let state = state.clone();
+        let state = resolve();
         let emitter = emitter.clone();
         Box::pin(async move {
+            let Some(state) = state else {
+                return Some(RpcResponse::err(
+                    req.id,
+                    "unavailable",
+                    "Desktop is closing",
+                ));
+            };
             match req.method.as_str() {
                 "pc.control" if req.params["action"] == "health_check" => {
                     Some(health(&state, req.id, req.params).await)
@@ -47,13 +71,6 @@ pub fn build_rpc_handler(
                     Some(result)
                 }
                 "ai.quota_status" | "ai.switch_account" => quota_request(state, req).await,
-                "download.submit" => Some(handle_download_submit(
-                    &state,
-                    emitter.as_ref(),
-                    remote_id,
-                    req.id,
-                    req.params,
-                )),
                 "tabs.list" => Some(handle_tabs_list(&state, req.id).await),
                 "file.offer" => Some(
                     handle_file_offer(&state, emitter.as_ref(), remote_id, req.id, req.params)
@@ -94,6 +111,9 @@ pub(super) fn dispatch_rpc_blocking(
             state, emitter, req.id, req.params,
         )),
         "vault.sync" => Some(handle_vault_sync(state, emitter, req.id, req.params)),
+        "download.submit" => Some(handle_download_submit(
+            state, emitter, remote_id, req.id, req.params,
+        )),
         "download.status" => Some(handle_download_status(state, remote_id, req.id, req.params)),
         "workbench.sync" => Some(handle_workbench_sync(state, emitter, req.id, req.params)),
         "inbox.send" => Some(handle_inbox_send(

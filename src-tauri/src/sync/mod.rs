@@ -4,6 +4,7 @@ pub(crate) mod emitter;
 pub use emitter::SyncEventEmitter;
 pub mod ai_quota;
 pub mod blob;
+pub(crate) mod bounded;
 mod bridge_pool;
 pub mod cloud_sync;
 pub mod companions;

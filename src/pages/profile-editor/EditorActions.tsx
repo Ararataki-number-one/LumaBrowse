@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { ArrowLeft, BookmarkPlus, Copy, Download, Play, Save } from 'lucide-react';
 import { api } from '../../api/client';
 import { Button, Dialog, Input, Textarea, toast } from '../../components/ui';
@@ -114,10 +115,10 @@ export function EditorActions({ model }: { model: ProfileEditorPageModel }) {
               <Button
                 variant="outline"
                 data-testid="fp-preset-copy-btn"
-                onClick={async () => {
+                onClick={guardAction(async () => {
                   await api.copyToClipboard(presetJsonText);
                   toast.success('已复制脱敏指纹预设 JSON 到剪贴板');
-                }}
+                })}
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>复制 JSON</span>

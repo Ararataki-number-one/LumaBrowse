@@ -19,7 +19,20 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "camelCase")]
 pub struct Bundle {
     pub format: String,
+    #[serde(deserialize_with = "read_profiles")]
     pub profiles: Vec<ProfileConfig>,
+}
+
+fn read_profiles<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> std::result::Result<Vec<ProfileConfig>, D::Error> {
+    crate::core::limits::bounded_vec(reader, MAX_BATCH)
+}
+
+fn read_bookmarks<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    crate::core::limits::bounded_vec(reader, 1000)
 }
 
 impl Bundle {
@@ -65,6 +78,7 @@ pub struct ProfileBackup {
 #[serde(rename_all = "camelCase")]
 pub struct BackupProfile {
     pub config: ProfileConfig,
+    #[serde(deserialize_with = "read_bookmarks")]
     pub bookmarks: Vec<String>,
     #[serde(default)]
     pub bookmark_titles: BTreeMap<String, String>,
@@ -125,11 +139,18 @@ impl ProfileBackup {
             .map_err(|_| "不是有效的 LumaBrowse 窗口备份")?;
         if !matches!(backup.format.as_str(), BACKUP_FORMAT | BACKUP_FORMAT_V1)
             || backup.profile.color > 7
+            || !backup.profile.config.proxy.is_empty()
+            || backup.profile.bookmark_titles.len() > 1000
             || backup.profile.bookmarks.len() > 1000
             || backup.profile.bookmarks.iter().any(|u| !valid(u))
         {
-            return Err("窗口备份版本、颜色或收藏无效".into());
+            return Err("窗口备份版本、颜色、代理设置或收藏无效".into());
         }
+        let allowed: std::collections::HashSet<_> = backup.profile.bookmarks.iter().collect();
+        backup
+            .profile
+            .bookmark_titles
+            .retain(|url, _| allowed.contains(url));
         backup.profile.config.normalize()?;
         backup.profile.config.clear_local_bindings();
         backup.profile.config.fingerprint.clear_ips();

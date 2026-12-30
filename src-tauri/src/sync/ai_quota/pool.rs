@@ -34,12 +34,31 @@ impl Radar {
     }
 
     pub fn init(&self, state: &AppState) {
-        if let Ok(raw) = std::fs::read_to_string(state.data_dir.join(STORE))
-            && vault::is_protected(&raw)
-            && let Ok(data) = vault::unprotect_string(&raw).map(Zeroizing::new)
-            && let Ok(pool) = serde_json::from_str(&data)
-        {
-            *self.pool.write().or_recover() = pool
+        let load = || -> crate::core::Result<Option<Pool>> {
+            let path = crate::core::paths::managed(&state.data_dir, std::path::Path::new(STORE))?;
+            let Some(bytes) = crate::core::paths::read_optional(&path, super::types::STORE_LIMIT)?
+            else {
+                return Ok(None);
+            };
+            let raw = std::str::from_utf8(&bytes)?;
+            if !vault::is_protected(raw) {
+                return Err("账号池格式无效".into());
+            }
+            let data = Zeroizing::new(vault::unprotect_string(raw)?);
+            Ok(Some(serde_json::from_str(&data)?))
+        };
+        match load() {
+            Ok(Some(pool)) => *self.pool.write().or_recover() = pool,
+            Ok(None) => {}
+            Err(_) => {
+                self.pool.write().or_recover().storage_unavailable = true;
+                state.log_activity(
+                    None,
+                    "warn",
+                    "配额账号池无法读取，已保护原文件",
+                    "请检查 quota_pool.dpapi 和当前 Windows 用户后重启",
+                );
+            }
         }
     }
     pub fn set_emitter(&self, e: SyncEventEmitter) {

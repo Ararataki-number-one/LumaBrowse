@@ -1,21 +1,16 @@
 //! Bounded HTTP discovery and endpoint checks shared by CDP callers.
-use crate::core::vault::Result;
+use crate::{browser::loopback::ReplyReader, core::vault::Result};
 use serde_json::Value;
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpStream},
+    io::{BufRead, Read, Write},
     time::Duration,
 };
 
 pub(super) const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) fn connect_with_timeout(port: u16, timeout: Duration) -> Result<BufReader<TcpStream>> {
-    let s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(timeout))?;
-    s.set_nodelay(true)?;
-    Ok(BufReader::new(s))
+pub(super) fn connect_with_timeout(port: u16, timeout: Duration) -> Result<ReplyReader> {
+    Ok(ReplyReader::connect(port, timeout)?)
 }
 
 pub(super) fn headers(reader: &mut impl BufRead, status: &str) -> Result<Vec<(String, String)>> {
@@ -49,7 +44,12 @@ pub(super) fn discover_with_timeout(port: u16, path: &str, timeout: Duration) ->
     )?;
     let fields = headers(&mut s, "200")?;
     let mut data = Vec::new();
-    if let Some((_, length)) = fields.iter().find(|(name, _)| name == "content-length") {
+    let mut lengths = fields.iter().filter(|(name, _)| name == "content-length");
+    let size = lengths.next();
+    if lengths.next().is_some() || fields.iter().any(|(name, _)| name == "transfer-encoding") {
+        return Err("CDP 响应长度不明确".into());
+    }
+    if let Some((_, length)) = size {
         let n = length.parse::<usize>()?;
         if n > MAX_MESSAGE {
             return Err("CDP 响应过大".into());

@@ -1,9 +1,12 @@
+import { observe } from '../runtime/lifecycle';
 import { coordinator } from './bootstrap/coordinator';
 const refreshSyncStatusSlot = coordinator<SyncStatusView | null>();
+const remoteTabsSlot = coordinator<RemotePeerTab[]>();
 const refreshInboxSlot = coordinator<InboxItem[]>();
 const refreshUpdateStatusSlot = coordinator<AppUpdateStatus | null>();
+let checkId = 0;
 import { create } from 'zustand';
-import { api, type UnlistenFn } from '../api/client';
+import { api } from '../api/client';
 import type {
   ActivePairingView,
   AppUpdateStatus,
@@ -99,11 +102,11 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
       }, 90);
     };
 
-    const unlisteners: UnlistenFn[] = await Promise.all([
-      api.onQuota(({ kind, payload }) => {
+    const unlisteners = [
+      observe(api.onQuota, ({ kind, payload }) => {
         if (kind === 'account_switched') toast.info('AI 主账号已切换', payload.toName);
       }),
-      api.onPeerEvent(({ topic, nodeId }) => {
+      observe(api.onPeerEvent, ({ topic, nodeId }) => {
         scheduleSyncRefresh();
         if (topic === 'workbench' && !get().syncingWorkbench)
           void get()
@@ -112,28 +115,19 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
         if (topic === 'env') onProfilesDirty?.();
         if (topic === 'inbox') void get().refreshInbox();
       }),
-      api.onSyncPairRequest((req) => {
+      observe(api.onSyncPairRequest, (req) => {
         set({ activePairRequest: req });
         scheduleSyncRefresh();
       }),
-      api.onSyncStateChanged((ev) => {
+      observe(api.onSyncStateChanged, (ev) => {
         scheduleSyncRefresh();
         const reason = ev?.reason || '';
-        if (
-          onProfilesDirty &&
-          (reason === 'profile_pulled' ||
-            reason === 'profile_pushed' ||
-            reason === 'lpenv_imported' ||
-            reason === 'handoff_dismissed' ||
-            reason === 'env_pushed' ||
-            reason === 'handoff_acquired' ||
-            reason === 'sync_env_push' ||
-            reason === 'sync_handoff_acquire')
-        ) {
-          onProfilesDirty();
-        }
+        if ([
+          'profile_pulled', 'profile_pushed', 'lpenv_imported', 'handoff_dismissed',
+          'env_pushed', 'handoff_acquired', 'sync_env_push', 'sync_handoff_acquire',
+        ].includes(reason)) onProfilesDirty?.();
       }),
-      api.onSyncInboxReceived((item) => {
+      observe(api.onSyncInboxReceived, (item) => {
         if (!item?.id) return;
         set((state) => ({
           inboxItems: [item, ...state.inboxItems.filter((x) => x.id !== item.id)].slice(0, 50),
@@ -154,19 +148,19 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
           toast.info(`收到手机剪贴板雷达 · ${safePreview}`, undefined, 3000);
         }
       }),
-      api.onSyncInboxUpdated(() => {
+      observe(api.onSyncInboxUpdated, () => {
         void get().refreshInbox();
       }),
-      api.onSyncWorkbenchUpdated(() => {
+      observe(api.onSyncWorkbenchUpdated, () => {
         void useWorkbenchStore.getState().loadOverview(true, true);
       }),
-      api.onSyncFileReceived((ev) => {
+      observe(api.onSyncFileReceived, (ev) => {
         if (ev?.fileName) {
           toast.success(`已收到手机隔空快传文件：${ev.fileName}`, undefined, 3200);
         }
         void useWorkbenchStore.getState().loadOverview(true, false);
       }),
-      api.onAppUpdateProgress((prog: UpdateDownloadProgress) => {
+      observe(api.onAppUpdateProgress, (prog: UpdateDownloadProgress) => {
         set((state) => {
           const cur = state.updateStatus;
           if (!cur) return state;
@@ -194,7 +188,7 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
           void get().refreshUpdateStatus();
         }
       }),
-    ]);
+    ];
 
     return () => {
       if (syncRefreshTimer !== null) window.clearTimeout(syncRefreshTimer);
@@ -205,6 +199,7 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
   refreshSyncStatus: (passive = false) =>
     refreshSyncStatusSlot(async (valid) => {
       const base = get().syncStatus;
+      const request = get().activePairRequest;
       set({ syncLoading: true });
       try {
         const status = await api.syncGetStatus(passive);
@@ -217,7 +212,7 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
           set((state) => ({
             syncStatus: status,
             syncLoading: false,
-            activePairRequest:
+            activePairRequest: request !== state.activePairRequest ? state.activePairRequest :
               state.activePairRequest &&
               status.pendingPairRequests.some((r) => r.requestId === state.activePairRequest?.requestId)
                 ? state.activePairRequest
@@ -275,9 +270,11 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     }),
 
   dismissInboxItem: async (id) => {
+    const initial = get().inboxItems;
     const removed = await api.syncDismissInboxItem(id);
     if (id === '*') {
-      set({ inboxItems: [] });
+      if (initial === get().inboxItems) set({ inboxItems: [] });
+      else await get().refreshInbox();
     } else if (removed) {
       set((state) => ({ inboxItems: state.inboxItems.filter((x) => x.id !== id) }));
     }
@@ -308,18 +305,18 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     }
   },
 
-  fetchRemoteTabs: async () => {
+  fetchRemoteTabs: () => remoteTabsSlot(async (valid) => {
     set({ remoteTabsLoading: true });
     try {
       const tabs = await api.syncFetchRemoteTabs();
       const list = Array.isArray(tabs) ? tabs : [];
-      set({ remoteTabs: list, remoteTabsLoading: false });
+      if (valid()) set({ remoteTabs: list, remoteTabsLoading: false });
       return list;
     } catch {
-      set({ remoteTabs: [], remoteTabsLoading: false });
+      if (valid()) set({ remoteTabs: [], remoteTabsLoading: false });
       return [];
     }
-  },
+  }),
 
   refreshUpdateStatus: () =>
     refreshUpdateStatusSlot(async (valid) => {
@@ -337,9 +334,16 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
     }),
 
   checkForUpdates: async (silent = false) => {
+    const ticket = ++checkId;
+    const before = get().updateStatus;
     set({ updateChecking: true, ...(silent ? {} : { updateError: null }) });
     try {
       const status = await api.updaterCheckNow();
+      if (ticket !== checkId) return get().updateStatus;
+      if (before !== get().updateStatus) {
+        set({ updateChecking: false });
+        return get().refreshUpdateStatus();
+      }
       set({
         updateStatus: status ?? get().updateStatus,
         updateChecking: false,
@@ -347,6 +351,7 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
       });
       return status ?? null;
     } catch (e) {
+      if (ticket !== checkId) return get().updateStatus;
       const msg = String(e);
       set({
         updateChecking: false,
@@ -359,10 +364,10 @@ export const useSyncUpdaterStore = create<SyncUpdaterStoreState>((set, get) => (
 
   startUpdateDownload: async () => {
     set({ updateError: null });
+    const before = get().updateStatus;
     const status = await api.updaterDownloadUpdate();
-    if (status) {
-      set({ updateStatus: status });
-    }
+    if (before !== get().updateStatus) return get().refreshUpdateStatus();
+    if (status) set({ updateStatus: status });
     return status ?? null;
   },
 

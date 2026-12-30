@@ -61,6 +61,10 @@ try {
     if ($LASTEXITCODE) { throw 'Idle rendering policy failed' }
     node tests/check-v52-ui-lifecycle.mjs
     if ($LASTEXITCODE) { throw 'UI lifecycle tests failed' }
+    foreach ($check in @('actions', 'lifecycle', 'state')) {
+        node "tests/check-v55-ui-$check.mjs"
+        if ($LASTEXITCODE) { throw "UI regression checks failed for $check" }
+    }
     node tests/perf-bundle-budget.mjs
     if ($LASTEXITCODE) { throw 'Bundle budget failed' }
 
@@ -78,6 +82,7 @@ try {
             Write-Host '==> Running cargo test --release...'
             cargo test --release
             if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+            & (Join-Path $PSScriptRoot 'Test-ParserCases.ps1')
         }
 
         Write-Host '==> Building release binaries (lumabrowse + lumactl)...'

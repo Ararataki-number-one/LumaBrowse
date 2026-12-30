@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import { Smartphone } from 'lucide-react';
 import { api } from '../../api/client';
 
@@ -37,11 +38,13 @@ export function Notices({ model }: { model: WindowsPageModel }) {
               size="xs"
               variant="primary"
               data-testid="recovery-restore-btn"
-              onClick={async () => {
+              onClick={guardAction(async () => {
                 const ids = await api.restoreRecoverySession();
                 await refreshState();
-                toast.success(`已恢复 ${ids.length} 个窗口会话及标签页`);
-              }}
+                if (ids.length < bootstrap.recovery!.windows.length)
+                  toast.warning(`已恢复 ${ids.length} 个窗口，未完成的记录已保留`);
+                else toast.success(`已恢复 ${ids.length} 个窗口会话及标签页`);
+              })}
             >
               一键恢复会话
             </Button>
@@ -49,11 +52,11 @@ export function Notices({ model }: { model: WindowsPageModel }) {
               size="xs"
               variant="outline"
               data-testid="recovery-dismiss-btn"
-              onClick={async () => {
+              onClick={guardAction(async () => {
                 await api.dismissRecovery();
                 await refreshState();
                 toast.info('已清理上次恢复快照');
-              }}
+              })}
             >
               忽略
             </Button>

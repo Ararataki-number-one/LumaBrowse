@@ -29,6 +29,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return structuredClone(mockState.prefs) as T;
     case 'list_profiles':
       return structuredClone(mockState.profiles) as T;
+    case 'parse_fingerprint_preset':
+      throw new Error('请在桌面客户端校验并导入指纹预设');
     case 'generate_fingerprint':
       if (args?.scope === 'coherence') return structuredClone(args.current) as T;
       return defaultMockFingerprint((args?.os as FingerprintConfig['os']) || 'windows') as T;
@@ -401,7 +403,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '5.4.0',
+        currentVersion: '5.5.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

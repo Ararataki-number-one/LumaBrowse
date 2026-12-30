@@ -32,6 +32,29 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 #[test]
+fn unreadable_optional_stores_never_get_replaced_with_defaults() -> crate::sync::node::SyncResult<()>
+{
+    use std::fs;
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&root)?;
+    let quota = root.join(STORE);
+    let board = root.join("workbench_state.json");
+    fs::write(&quota, b"invalid-local-data")?;
+    fs::write(&board, b"{")?;
+    let state = AppState::init(root.clone(), root.clone())?;
+    assert!(state.workbench.read().or_recover().storage_unavailable);
+    assert!(state.persist_workbench().is_err());
+    let mut pool = state.sync.ai.pool.read().or_recover().clone();
+    assert!(pool.storage_unavailable);
+    assert!(pool.save(&root).is_err());
+    assert_eq!(fs::read(&quota)?, b"invalid-local-data");
+    assert_eq!(fs::read(&board)?, b"{");
+    drop(state);
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
 fn metrics_batch_threshold_timer_and_shutdown() -> crate::sync::node::SyncResult<()> {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let state = AppState::init(root.clone(), root.clone())?;

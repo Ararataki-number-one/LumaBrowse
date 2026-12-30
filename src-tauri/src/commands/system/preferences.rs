@@ -26,6 +26,10 @@ pub async fn save_prefs(
         let mut lib = state.library.write().or_recover();
         // Preserve secrets that never round-trip through DOM
         prefs.api_token = lib.prefs.api_token.clone();
+        // The API command owns these fields. A delayed theme or layout save
+        // must not silently re-enable a listener on the next app launch.
+        prefs.api_enabled = lib.prefs.api_enabled;
+        prefs.api_port = lib.prefs.api_port;
         if prefs.quick.proxy == KEEP_PROXY_SENTINEL {
             prefs.quick.proxy = lib.prefs.quick.proxy.clone();
         }

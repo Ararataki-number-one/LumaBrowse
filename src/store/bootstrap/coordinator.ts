@@ -2,8 +2,9 @@
 export function coordinator<T>() {
   let generation = 0;
   let active: Promise<T> | undefined;
-  let latest: (valid: () => boolean) => Promise<T>;
-  return (read: typeof latest) => {
+  type Task = (valid: () => boolean) => Promise<T>;
+  let latest: Task | undefined;
+  return (read: Task) => {
     generation++;
     latest = read;
     if (!active)
@@ -11,10 +12,11 @@ export function coordinator<T>() {
         try {
           for (;;) {
             const ticket = generation;
-            const value = await latest(() => ticket === generation);
+            const value = await (latest ?? read)(() => ticket === generation);
             if (ticket === generation) return value;
           }
         } finally {
+          latest = undefined;
           active = undefined;
         }
       });
@@ -37,4 +39,14 @@ export function singleFlight<T>(read: () => Promise<T>) {
       task = undefined;
     },
   });
+}
+
+// Unlike reads, writes must all reach native storage in user intent order.
+export function serialWrites() {
+  let tail = Promise.resolve();
+  return <T>(save: () => Promise<T>) => {
+    const next = tail.then(save);
+    tail = next.then(() => {}, () => {});
+    return next;
+  };
 }

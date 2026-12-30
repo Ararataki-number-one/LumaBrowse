@@ -6,7 +6,6 @@ use crate::sync::runtime::{BackupProgress, CloudState};
 use serde::Serialize;
 use serde_json::json;
 use std::{
-    fs,
     path::Path,
     sync::{Arc, Mutex, Weak, atomic::Ordering::SeqCst},
 };
@@ -58,7 +57,8 @@ impl AutoCloud {
 
     pub fn init(&self, state: &Arc<AppState>) {
         let _ = self.owner.set(Arc::downgrade(state));
-        if let Ok(raw) = fs::read(state.data_dir.join(PROGRESS))
+        if let Ok(path) = crate::core::paths::managed(&state.data_dir, Path::new(PROGRESS))
+            && let Ok(Some(raw)) = crate::core::paths::read_optional(&path, 1024 * 1024)
             && let Ok(saved) = serde_json::from_slice(&raw)
         {
             *self.progress.lock().or_recover() = saved;

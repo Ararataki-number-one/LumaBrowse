@@ -5,6 +5,27 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn excessive_mcp_frame_is_drained_without_losing_the_next_request() -> std::io::Result<()> {
+    const PING: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
+    let mut input = vec![b' '; super::MAX_FRAME + 4];
+    input.extend(PING);
+    input.extend(b"\r\n\xff\n");
+    input.extend(PING);
+    let mut output = vec![];
+    super::serve_frames(std::path::Path::new("."), input.as_slice(), &mut output)?;
+    let rows: Vec<serde_json::Value> = output
+        .split(|&b| b == b'\n')
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::from_slice(s).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["error"]["code"], -32600);
+    assert_eq!(rows[1]["error"]["code"], -32700);
+    assert_eq!(rows[2]["id"], 7);
+    Ok(())
+}
+
+#[test]
 fn mcp_initialize_and_offline_tools() {
     let dir = std::env::temp_dir().join(format!("luma-v2-ctl-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

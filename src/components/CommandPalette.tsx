@@ -23,7 +23,7 @@ export const CommandPalette: React.FC = () => {
   const runningCount = bootstrap?.running.length ?? 0;
   const {
     inputRef, liveTabs, tabsLoading, remoteTabs, remoteTabsLoading, handleCloseLiveTab,
-  } = usePaletteTabs(commandPaletteOpen, runningCount);
+  } = usePaletteTabs(commandPaletteOpen, bootstrap?.running);
 
   const close = useCallback(() => {
     setCommandPaletteOpen(false);
@@ -59,6 +59,7 @@ export const CommandPalette: React.FC = () => {
         e.preventDefault();
         setActiveIdx((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
       } else if (e.key === 'Enter') {
+        if (e.target instanceof Element && e.target.closest('[data-cmd-idx],button')) return;
         const target = filtered[activeIdx] || filtered[0];
         if (target) {
           e.preventDefault();

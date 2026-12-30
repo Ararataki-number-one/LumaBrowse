@@ -6,7 +6,7 @@ use super::types::{
 use crate::sync::node::SyncResult;
 use age::secrecy::SecretString;
 use flate2::Compression;
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use flate2::write::GzEncoder;
 use std::io::{Read, Write};
 use std::str::FromStr;
@@ -40,9 +40,13 @@ pub(in crate::sync) fn bundle_bytes(
     Ok(out.1)
 }
 pub fn read_bundle(path: &str) -> SyncResult<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_LPENV_BYTES as u64 {
+        return Err("lpenv_ciphertext_limit".into());
+    }
     let mut out = Vec::new();
-    std::fs::File::open(path)?
-        .take(MAX_LPENV_BYTES as u64 + 1)
+    file.take(MAX_LPENV_BYTES as u64 + 1)
         .read_to_end(&mut out)?;
     if out.len() > MAX_LPENV_BYTES {
         return Err("lpenv_ciphertext_limit".into());
@@ -181,26 +185,43 @@ pub fn decrypt_lpenv_bundle(
             .take(MAX_LPENV_GZIP_BYTES as u64 + 1)
             .read_to_end(&mut compressed)?;
     }
-    if compressed.len() > MAX_LPENV_GZIP_BYTES {
+    decode_payload(&compressed)
+}
+
+pub(super) fn decode_payload(compressed: &[u8]) -> SyncResult<LpenvBundle> {
+    if compressed.is_empty() || compressed.len() > MAX_LPENV_GZIP_BYTES {
         return Err("lpenv_gzip_limit: 超过 32 MiB".into());
     }
 
-    let gz = GzDecoder::new(compressed.as_slice());
+    let mut gz = GzDecoder::new(compressed);
     let mut json_bytes = zeroize::Zeroizing::new(Vec::new());
-    gz.take(MAX_LPENV_RAW_JSON_BYTES as u64 + 1)
+    (&mut gz)
+        .take(MAX_LPENV_RAW_JSON_BYTES as u64 + 1)
         .read_to_end(&mut json_bytes)?;
+    if !gz.into_inner().is_empty() {
+        return Err(".lpenv 压缩包包含多余数据".into());
+    }
+    parse_bundle_json(&json_bytes)
+}
+
+pub(super) fn parse_bundle_json(json_bytes: &[u8]) -> SyncResult<LpenvBundle> {
     if json_bytes.len() > MAX_LPENV_RAW_JSON_BYTES {
         return Err("lpenv_json_limit: 超过 32 MiB".into());
     }
-
-    let mut bundle: LpenvBundle =
-        serde_json::from_slice(&json_bytes).map_err(|e| format!(".lpenv JSON 格式无效：{e}"))?;
+    super::shape::check(json_bytes)?;
+    let mut bundle: LpenvBundle = serde_json::from_slice(json_bytes)
+        .map_err(|e| format!(".lpenv JSON 字段无效（行 {}，列 {}）", e.line(), e.column()))?;
     if bundle.schema != BUNDLE_SCHEMA_V2 {
-        return Err(format!("不支持的 .lpenv 版本：{}", bundle.schema).into());
+        return Err("不支持的 .lpenv 版本".into());
     }
+    let mut seen = std::collections::HashSet::with_capacity(bundle.environments.len());
     for env in &mut bundle.environments {
         if env.schema != ENV_SCHEMA_V2 {
-            return Err(format!("不支持的环境载荷版本：{}", env.schema).into());
+            return Err("不支持的环境载荷版本".into());
+        }
+        let id = uuid::Uuid::parse_str(env.sync_uuid.trim()).map_err(|_| "无效的环境标识")?;
+        if !seen.insert(id) {
+            return Err("加密包包含重复的环境标识".into());
         }
         env.cookies = normalize_synced_cookies(std::mem::take(&mut env.cookies));
     }

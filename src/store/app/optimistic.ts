@@ -18,6 +18,25 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
     set((state) => state.bootstrap ? { bootstrap: transform(state.bootstrap) } : state);
   }
 
+  // A later edit or event may already have replaced this collection.
+  // Never roll unrelated rows back to the snapshot of a failed operation.
+  function rollback<K extends 'profiles' | 'routes' | 'accounts'>(
+    key: K, before: BootstrapState[K] | undefined, selected?: number[]
+  ) {
+    const applied = get().bootstrap?.[key];
+    const selection = get().selectedProfileIds;
+    return () => {
+      bumpRollbackCounter();
+      if (!before) return;
+      if (get().bootstrap?.[key] !== applied) {
+        void get().refreshState();
+        return;
+      }
+      update((b) => ({ ...b, [key]: before }));
+      if (selected && get().selectedProfileIds === selection) set({ selectedProfileIds: selected });
+    };
+  }
+
   async function archive(ids: number[], trash: boolean) {
     const targets = new Set(ids);
     const { bootstrap, selectedProfileIds } = get();
@@ -35,17 +54,13 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
         selectedProfileIds: selectedProfileIds.filter((id) => !targets.has(id)),
       });
     }
+    const undo = rollback('profiles', before, selectedProfileIds);
     markSelfMutation(trash ? 'delete_profiles' : 'restore_profiles');
     try {
       if (trash) await api.deleteProfiles(ids, false);
       else await api.restoreProfiles(ids);
     } catch (error) {
-      bumpRollbackCounter();
-      if (before)
-        set((state) => state.bootstrap
-          ? { bootstrap: { ...state.bootstrap, profiles: before }, selectedProfileIds }
-          : state
-        );
+      undo();
       throw error;
     }
   }
@@ -57,12 +72,12 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
   ) {
     const before = get().bootstrap?.routes;
     update((b) => ({ ...b, routes: transform(b.routes) }));
+    const undo = rollback('routes', before);
     markSelfMutation(reason);
     try {
       return await save();
     } catch (error) {
-      bumpRollbackCounter();
-      if (before) update((b) => ({ ...b, routes: before }));
+      undo();
       throw error;
     }
   }
@@ -109,6 +124,7 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
           },
         });
       }
+      const appliedTags = get().bootstrap?.prefs.tags;
       markSelfMutation('inline_update');
       try {
         const updated = await api.inlineUpdateProfile(payload);
@@ -125,7 +141,7 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
           update((b) => ({
             ...b,
             profiles: b.profiles.map((p) => (p.id === payload.id ? previous ?? p : p)),
-            prefs: prevTags ? { ...b.prefs, tags: prevTags } : b.prefs,
+            prefs: prevTags && appliedTags === b.prefs.tags ? { ...b.prefs, tags: prevTags } : b.prefs,
           }));
         }
         throw err;
@@ -144,12 +160,12 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
         );
         set({ bootstrap: { ...prevBoot, profiles: nextProfiles } });
       }
+      const undo = rollback('profiles', prevProfiles);
       markSelfMutation('reorder_profiles');
       try {
         await api.reorderProfiles(orderedIds);
       } catch (err) {
-        bumpRollbackCounter();
-        if (prevProfiles) update((b) => ({ ...b, profiles: prevProfiles }));
+        undo();
         throw err;
       }
     },
@@ -192,12 +208,12 @@ export function optimisticActions(set: SetApp, get: GetApp): OptimisticActions {
     optimisticDeleteAccount: async (id) => {
       const before = get().bootstrap?.accounts;
       update((b) => ({ ...b, accounts: b.accounts.filter((account) => account.id !== id) }));
+      const undo = rollback('accounts', before);
       markSelfMutation('delete_account');
       try {
         await api.deleteAccount(id);
       } catch (error) {
-        bumpRollbackCounter();
-        if (before) update((b) => ({ ...b, accounts: before }));
+        undo();
         throw error;
       }
     },

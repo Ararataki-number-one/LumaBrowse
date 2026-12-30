@@ -21,6 +21,7 @@ mod tests;
 mod tickets;
 
 pub use crate::sync::node::ALPN_BLOB;
+pub(crate) use files::publish_part;
 pub use files::{compute_file_sha256, guess_mime, sanitize_received_filename, unique_dest_path};
 pub use protocol::{BLOB_CHUNK_BYTES, BlobPullRequest, BlobPullResponse};
 pub(super) use pull::pull_blob_task;

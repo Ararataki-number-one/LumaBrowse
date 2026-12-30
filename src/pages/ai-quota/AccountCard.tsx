@@ -121,6 +121,7 @@ export function AccountCard({ account: a, active, busy, now, run, show }: Accoun
           size="xs"
           className="ml-auto"
           variant="ghost"
+          disabled={busy}
           onClick={() => void run('toggle', { accountId: a.id })}
         >
           {a.enabled ? '停用' : '启用'}

@@ -1,6 +1,6 @@
 //! File validation, names, hashes and non-replacing publication of verified parts.
 
-use super::protocol::BLOB_CHUNK_BYTES;
+use super::protocol::{BLOB_CHUNK_BYTES, BLOB_VERIFY_TIMEOUT};
 use crate::extensions::hub::{reject_link, safe_component};
 use crate::sync::node::SyncResult;
 use iroh::EndpointId;
@@ -9,6 +9,10 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -129,9 +133,10 @@ pub fn guess_mime(file_name: &str) -> String {
     .to_owned()
 }
 
-/// Validates that `path` is an existing regular non-symlink file and returns
-/// `(canonical_path, size_bytes, mtime_secs)`.
-pub(super) fn validate_regular_file(path: &Path) -> SyncResult<(PathBuf, u64, u64)> {
+/// Validate an existing regular non-symlink file and return its path, length and modification time.
+/// Keep the complete filesystem timestamp. Truncating to seconds can reuse an
+/// old digest when a file is rewritten with the same length in the same second.
+pub(super) fn validate_regular_file(path: &Path) -> SyncResult<(PathBuf, u64, SystemTime)> {
     let sym_meta = fs::symlink_metadata(path)?;
     if sym_meta.file_type().is_symlink() {
         return Err("symlinks are not permitted for blob transfers".into());
@@ -146,22 +151,42 @@ pub(super) fn validate_regular_file(path: &Path) -> SyncResult<(PathBuf, u64, u6
         return Err("canonical blob target must be a regular non-symlink file".into());
     }
     reject_link(&canon)?;
-    let mtime_secs = canon_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    Ok((canon, canon_meta.len(), mtime_secs))
+    Ok((canon, canon_meta.len(), canon_meta.modified()?))
+}
+
+pub(super) fn open_source(path: &Path) -> SyncResult<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const ALLOW_READ: u32 = 1;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = File::options()
+        .read(true)
+        .share_mode(ALLOW_READ)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+        return Err("blob source must be an ordinary file".into());
+    }
+    Ok(file)
 }
 
 /// Computes `(size_bytes, lowercase_64_hex_sha256)` streaming in 64 KiB chunks.
 pub fn compute_file_sha256(path: &Path) -> SyncResult<(u64, String)> {
-    let mut file = File::open(path)?;
+    let mut file = open_source(path)?;
+    digest_handle(&mut file, || false)
+}
+
+pub(super) fn digest_handle(
+    file: &mut File,
+    stopped: impl Fn() -> bool,
+) -> SyncResult<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; BLOB_CHUNK_BYTES];
     let mut total = 0u64;
     loop {
+        if stopped() {
+            return Err("CANCELLED".into());
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -172,6 +197,35 @@ pub fn compute_file_sha256(path: &Path) -> SyncResult<(u64, String)> {
     let digest = hasher.finalize();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     Ok((total, hex))
+}
+
+// Bound simultaneous disk scans. A dropped future (connection closed, task
+// aborted, deadline hit) signals its blocking job between 64 KiB reads. Keep
+// the permit on the worker, even if the async caller goes away first.
+pub(super) async fn verify_on_worker<F, T>(work: F) -> SyncResult<T>
+where
+    F: FnOnce(&AtomicBool) -> SyncResult<T> + Send + 'static,
+    T: Send + 'static,
+{
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let signal = stop.0.clone();
+    tokio::time::timeout(BLOB_VERIFY_TIMEOUT, async move {
+        let permit = READERS.acquire().await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work(&signal)
+        })
+        .await?
+    })
+    .await
+    .map_err(|_| "blob verification timed out")?
 }
 
 pub(super) struct TransferKey(String);
@@ -193,7 +247,7 @@ impl TransferKey {
         dir.join(format!(".{}.luma.part", self.0))
     }
 }
-pub(super) fn publish_part(part: &Path, dir: &Path, name: &str) -> SyncResult<PathBuf> {
+pub(crate) fn publish_part(part: &Path, dir: &Path, name: &str) -> SyncResult<PathBuf> {
     // std::fs accepts extended Windows paths, but a raw MoveFileW is otherwise
     // limited to MAX_PATH. Canonicalize the existing parent, not the future
     // destination. Keep the caller's path format for UI and persisted records.

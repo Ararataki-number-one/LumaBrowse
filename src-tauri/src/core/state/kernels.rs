@@ -8,7 +8,7 @@ use crate::core::vault::Result;
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -40,7 +40,7 @@ impl AppState {
         &self,
         app: Option<&AppHandle>,
     ) -> Result<engine_manager::KernelStorageRepairReport> {
-        let skip_staging = !self.kernel_download_cancels.lock().or_recover().is_empty();
+        let _maintenance = self.kernel_jobs.maintain()?;
         let mut active = self
             .library
             .read()
@@ -48,14 +48,23 @@ impl AppState {
             .prefs
             .active_kernels
             .clone();
-        let report =
-            engine_manager::repair_kernel_storage(&self.data_dir, &mut active, skip_staging)?;
+        let before = active.clone();
+        let report = engine_manager::repair_kernel_storage(&self.data_dir, &mut active, false)?;
         if !report.cleared_active_families.is_empty() {
             {
                 let mut lib = self.library.write().or_recover();
-                lib.prefs.active_kernels = active;
+                // Keep user choices made while the on-disk repair was running.
+                for family in &report.cleared_active_families {
+                    if lib.prefs.active_kernels.get(family) == before.get(family) {
+                        if let Some(id) = active.get(family) {
+                            lib.prefs.active_kernels.insert(family.clone(), id.clone());
+                        } else {
+                            lib.prefs.active_kernels.remove(family);
+                        }
+                    }
+                }
             }
-            let _ = self.persist();
+            self.persist()?;
         }
         self.invalidate_engine_cache();
         self.emit_state_changed(app, "repair_kernel_storage");
@@ -95,17 +104,19 @@ impl AppState {
             let mut lib = self.library.write().or_recover();
             lib.prefs.last_kernel_check_at = now();
         }
-        let _ = self.persist();
-
-        let mut report = self.inspect_kernels_health(&catalog);
-
-        // Automatically reclaim stale orphan temp debris if no download is active
-        if report.orphan_temp_count > 0
-            && self.kernel_download_cancels.lock().or_recover().is_empty()
-        {
-            let _ = self.repair_kernel_storage(app);
-            report = self.inspect_kernels_health(&catalog);
-        }
+        let state = self.clone();
+        let window = app.cloned();
+        let items = catalog.clone();
+        let mut report = tokio::task::spawn_blocking(move || -> Result<_> {
+            state.persist()?;
+            let mut report = state.inspect_kernels_health(&items);
+            if report.orphan_temp_count > 0 && state.repair_kernel_storage(window.as_ref()).is_ok()
+            {
+                report = state.inspect_kernels_health(&items);
+            }
+            Ok(report)
+        })
+        .await??;
 
         // Optional scheduled auto-pull for Servo (Rust) when an older Servo is installed and idle
         if allow_auto_pull_servo
@@ -117,13 +128,21 @@ impl AppState {
             && let Some(latest_id) = servo_item.latest_catalog_id.as_deref()
             && let Some(target_cat) = catalog.iter().find(|c| c.id == latest_id).cloned()
         {
-            let cancel = Arc::new(AtomicBool::new(false));
+            let download = self.kernel_jobs.start(&target_cat.id)?;
+            let previous = self
+                .library
+                .read()
+                .or_recover()
+                .prefs
+                .active_kernels
+                .get("servo")
+                .cloned();
             let app_clone = app.cloned();
             let kid = target_cat.id.clone();
             let pulled = engine_manager::replace_or_install_from_url_async(
                 &self.data_dir,
                 &target_cat,
-                cancel,
+                download.flag.clone(),
                 move |prog| {
                     if let Some(ref handle) = app_clone {
                         let _ = handle.emit(
@@ -145,22 +164,39 @@ impl AppState {
             )
             .await;
             if let Ok(installed) = pulled {
-                {
+                let switched = {
                     let mut lib = self.library.write().or_recover();
-                    lib.prefs
-                        .active_kernels
-                        .insert("servo".into(), installed.id.clone());
-                }
-                let _ = self.persist();
+                    let switch = lib.prefs.active_kernels.get("servo") == previous.as_ref();
+                    if switch {
+                        lib.prefs
+                            .active_kernels
+                            .insert("servo".into(), installed.id.clone());
+                    }
+                    switch
+                };
                 self.invalidate_engine_cache();
+                let state = self.clone();
+                let items = catalog.clone();
+                report = tokio::task::spawn_blocking(move || -> Result<_> {
+                    if switched {
+                        state.persist()?;
+                    }
+                    Ok(state.inspect_kernels_health(&items))
+                })
+                .await??;
                 self.emit_state_changed(app, "auto_pull_servo");
                 self.log_activity(
                     app,
                     "success",
-                    format!("已定时自动拉取并切换 Servo (Rust) v{}", installed.version),
-                    "SHA-256 校验通过",
+                    format!("已定时安装 Servo (Rust) v{}", installed.version),
+                    if switched {
+                        "已选用新版本"
+                    } else {
+                        "保留下载期间的手动选择"
+                    },
                 );
-                report = self.inspect_kernels_health(&catalog);
+            } else if let Err(error) = pulled {
+                self.log_activity(app, "warn", "定时安装 Servo 未完成", error.to_string());
             }
         }
 
@@ -222,20 +258,24 @@ impl AppState {
     }
 
     pub fn invalidate_engine_cache(&self) {
-        *self.installed_kernels_cache.lock().or_recover() = None;
-        *self.detected_engines_cache.lock().or_recover() = None;
+        let mut installed = self.installed_kernels_cache.lock().or_recover();
+        let mut detected = self.detected_engines_cache.lock().or_recover();
+        self.engine_revision.fetch_add(1, Ordering::AcqRel);
+        *installed = None;
+        *detected = None;
     }
 
     pub fn installed_kernels(&self) -> Vec<InstalledKernel> {
         if let Some(cached) = self.installed_kernels_cache.lock().or_recover().clone() {
             return cached;
         }
+        let revision = self.engine_revision.load(Ordering::Acquire);
         let fresh = engine_manager::list_installed_with_shared(&self.data_dir);
-        self.installed_kernels_cache
-            .lock()
-            .or_recover()
-            .get_or_insert(fresh)
-            .clone()
+        let mut slot = self.installed_kernels_cache.lock().or_recover();
+        if self.engine_revision.load(Ordering::Acquire) != revision {
+            return fresh;
+        }
+        slot.get_or_insert(fresh).clone()
     }
 
     pub fn detected_engines(&self) -> Vec<DetectedEngine> {
@@ -264,6 +304,7 @@ impl AppState {
             }
             self.invalidate_engine_cache();
         }
+        let revision = self.engine_revision.load(Ordering::Acquire);
         let (paths, active) = {
             let lib = self.library.read().or_recover();
             (
@@ -273,7 +314,10 @@ impl AppState {
         };
         let installed = self.installed_kernels();
         let fresh = engines::detect_engines(&self.exe_dir, &paths, &active, &installed);
-        *self.detected_engines_cache.lock().or_recover() = Some(fresh.clone());
+        let mut slot = self.detected_engines_cache.lock().or_recover();
+        if self.engine_revision.load(Ordering::Acquire) == revision {
+            *slot = Some(fresh.clone());
+        }
         fresh
     }
 }

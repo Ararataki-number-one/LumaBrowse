@@ -5,10 +5,11 @@ use crate::browser::engines::LaunchMode;
 use crate::core::vault::Result;
 use crate::core::{storage::atomic_write, transaction::Gate};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 static WRITER: Gate = Gate::new();
 
 const FILE_NAME: &str = "hibernated.json";
+const MAX_STORE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,11 +27,27 @@ pub struct HibernatedProfile {
 }
 
 pub fn load_hibernated(data_dir: &Path) -> Vec<HibernatedProfile> {
-    let path = data_dir.join(FILE_NAME);
-    let Ok(raw) = fs::read(&path) else {
-        return Vec::new();
+    load_checked(data_dir).unwrap_or_default()
+}
+
+/// Read-only list views may display an empty state. State-changing operations
+/// must never overwrite a corrupt or inaccessible store with that fallback.
+pub(crate) fn load_checked(data_dir: &Path) -> Result<Vec<HibernatedProfile>> {
+    let path = crate::core::paths::managed(data_dir, Path::new(FILE_NAME))?;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
-    serde_json::from_slice(&raw).unwrap_or_default()
+    if file.metadata()?.len() > MAX_STORE_BYTES {
+        return Err("休眠清单超过容量上限".into());
+    }
+    let mut raw = zeroize::Zeroizing::new(Vec::new());
+    file.take(MAX_STORE_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_STORE_BYTES {
+        return Err("休眠清单超过容量上限".into());
+    }
+    Ok(serde_json::from_slice(&raw)?)
 }
 
 pub fn save_hibernated(data_dir: &Path, items: &[HibernatedProfile]) -> Result<()> {
@@ -38,10 +55,12 @@ pub fn save_hibernated(data_dir: &Path, items: &[HibernatedProfile]) -> Result<(
     store(data_dir, items)
 }
 fn store(data_dir: &Path, items: &[HibernatedProfile]) -> Result<()> {
-    atomic_write(
-        &data_dir.join(FILE_NAME),
-        &serde_json::to_vec_pretty(items)?,
-    )
+    let path = crate::core::paths::managed(data_dir, Path::new(FILE_NAME))?;
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec_pretty(items)?);
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err("休眠清单超过容量上限".into());
+    }
+    atomic_write(&path, &bytes)
 }
 
 pub fn upsert_hibernated(
@@ -49,7 +68,7 @@ pub fn upsert_hibernated(
     entry: HibernatedProfile,
 ) -> Result<Vec<HibernatedProfile>> {
     let _turn = WRITER.reserve();
-    let mut list = load_hibernated(data_dir);
+    let mut list = load_checked(data_dir)?;
     list.retain(|x| x.profile_id != entry.profile_id);
     list.insert(0, entry);
     store(data_dir, &list)?;
@@ -58,7 +77,7 @@ pub fn upsert_hibernated(
 
 pub fn take_hibernated(data_dir: &Path, profile_id: u32) -> Result<Option<HibernatedProfile>> {
     let _turn = WRITER.reserve();
-    let mut list = load_hibernated(data_dir);
+    let mut list = load_checked(data_dir)?;
     let pos = list.iter().position(|x| x.profile_id == profile_id);
     let Some(idx) = pos else {
         return Ok(None);
@@ -79,7 +98,7 @@ pub fn remove_hibernated(data_dir: &Path, profile_id: u32) -> Result<bool> {
 
 fn remove_matching(data_dir: &Path, matches: impl Fn(&HibernatedProfile) -> bool) -> Result<bool> {
     let _turn = WRITER.reserve();
-    let mut list = load_hibernated(data_dir);
+    let mut list = load_checked(data_dir)?;
     let before = list.len();
     list.retain(|x| !matches(x));
     if list.len() != before {
@@ -92,6 +111,29 @@ fn remove_matching(data_dir: &Path, matches: impl Fn(&HibernatedProfile) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_hibernation_list_is_not_replaced_by_a_partial_update() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir)?;
+        let path = dir.join(FILE_NAME);
+        fs::write(&path, b"[{")?;
+        let entry = HibernatedProfile {
+            profile_id: 1,
+            profile_name: "fixture".into(),
+            hibernated_at: 1,
+            urls: Vec::new(),
+            launch_mode: LaunchMode::Headless,
+            freed_memory_bytes: 0,
+            reason: String::new(),
+        };
+        assert!(upsert_hibernated(&dir, entry).is_err());
+        assert!(take_hibernated(&dir, 1).is_err());
+        assert!(remove_hibernated(&dir, 1).is_err());
+        assert_eq!(fs::read(&path)?, b"[{");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn concurrent_hibernation_keeps_all_profiles() -> Result<()> {

@@ -1,3 +1,5 @@
+import { useRequests } from '../runtime/useRequests';
+import { observe } from '../runtime/lifecycle';
 import { visibleInterval } from '../runtime/visibleInterval';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -32,27 +34,35 @@ function Companions() {
   const [address, setAddress] = useState('');
   const [progress, setProgress] = useState<number>();
   const [busy, setBusy] = useState(false);
+  const reads = useRequests();
+  const events = useRef(0);
   const refresh = useCallback(async () => {
+    const current = reads.begin();
+    const version = events.current;
     const s = await api.companionStatus();
-    setStatus(s);
-    setDevices(s.scrcpy.adbInstalled ? await api.listAdb() : []);
-  }, []);
+    if (!current()) return;
+    setStatus((old) => old && events.current !== version
+      ? { ...s, recentRemoteControls: old.recentRemoteControls } : s);
+    const list = s.scrcpy.adbInstalled ? await api.listAdb() : [];
+    if (current()) setDevices(list);
+  }, [reads]);
   useEffect(() => {
     void refresh().catch(report);
     const listeners = [
-      api.onScrcpy(({ percent }) => setProgress(percent)),
-      api.onRemote((e) =>
+      observe(api.onScrcpy, ({ percent }) => setProgress(percent)),
+      observe(api.onRemote, (e) => {
+        events.current++;
         setStatus(
           (s) => s && { ...s, recentRemoteControls: [e, ...s.recentRemoteControls.slice(0, 11)] }
-        )
-      ),
+        );
+      }),
     ];
     const t = visibleInterval(() => {
       if (!document.hidden) void refresh().catch(() => {});
     }, 30000);
     return () => {
       t();
-      listeners.forEach((p) => void p.then((off) => off()));
+      listeners.forEach((off) => off());
     };
   }, [refresh]);
   async function run(fn: () => Promise<void>) {
@@ -579,7 +589,10 @@ export function PhaseThree() {
   const [config, set] = useState<CloudSyncConfigView>();
   const section = useSyncUpdaterStore((s) => s.phoneSection);
   useEffect(() => {
-    void api.cloudConfig().then(set).catch(report);
+    let live = true;
+    void api.cloudConfig().then((value) => { if (live) set(value); })
+      .catch((error) => { if (live) report(error); });
+    return () => { live = false; };
   }, []);
   useEffect(() => {
     if (section && config) {

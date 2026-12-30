@@ -1,3 +1,4 @@
+import { guardAction } from '../../runtime/actions';
 import {
   Activity,
   Check,
@@ -187,12 +188,12 @@ export function BasicSettings({ model }: { model: ProfileEditorPageModel }) {
                         <Button
                           size="xs"
                           variant="danger"
-                          onClick={async () => {
+                          onClick={guardAction(async () => {
                             setDeleteTplName(null);
                             await api.deleteTemplate(tpl.name);
                             await refreshState();
                             toast.success(`已删除模板「${tpl.name}」`);
-                          }}
+                          })}
                         >
                           删除
                         </Button>

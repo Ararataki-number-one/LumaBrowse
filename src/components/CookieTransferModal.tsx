@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import React, { useMemo, useState } from 'react';
 import { ArrowRightLeft, CheckCircle2, Search, ShieldCheck, X } from 'lucide-react';
 import { api } from '../api/client';
@@ -29,6 +30,7 @@ export const CookieTransferModal: React.FC<CookieTransferModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<CookieTransferReport | null>(null);
 
+  const changes = useRequests(sourceProfile.id, targetIds, domainFilter);
   const sourceRunning = runningMap.has(sourceProfile.id);
 
   const targetOptions = useMemo(
@@ -61,6 +63,13 @@ export const CookieTransferModal: React.FC<CookieTransferModalProps> = ({
       toast.warning('请至少选择一个目标窗口');
       return;
     }
+    if (busy) return;
+    const active = new Set(allProfiles.filter((p) => !p.trashed && !p.archived).map((p) => p.id));
+    if (!active.has(sourceProfile.id) || targetIds.some((id) => !active.has(id) || id === sourceProfile.id)) {
+      toast.warning('源窗口或目标窗口已变更，请重新选择');
+      return;
+    }
+    const current = changes.begin();
     setBusy(true);
     try {
       const rep = await api.copyCookiesBetweenProfiles(
@@ -68,7 +77,7 @@ export const CookieTransferModal: React.FC<CookieTransferModalProps> = ({
         targetIds,
         domainFilter.trim() || undefined
       );
-      setResult(rep);
+      if (current()) setResult(rep);
       onTransferred?.(rep);
       toast.success(
         `跨窗同步完成：已将 ${rep.matchedCount} 条 Cookie 同步至 ${rep.targetIds.length} 个窗口（实时 ${rep.liveSyncedTargets} / 离线暂存 ${rep.queuedOfflineTargets}）`

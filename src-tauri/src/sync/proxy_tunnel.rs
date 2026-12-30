@@ -81,7 +81,20 @@ pub struct ProxyTunnelService {
 impl ProxyTunnelService {
     /// Creates a production `ProxyTunnelService` backed by `AppState` (`Library` + live `sessions`).
     pub fn from_app_state(state: Arc<AppState>, pool: Arc<ProxyBridgePool>) -> Self {
+        Self::from_owner(move || Some(state.clone()), pool)
+    }
+
+    pub(super) fn for_desktop(state: &Arc<AppState>, pool: Arc<ProxyBridgePool>) -> Self {
+        let owner = Arc::downgrade(state);
+        Self::from_owner(move || owner.upgrade(), pool)
+    }
+
+    fn from_owner(
+        resolve: impl Fn() -> Option<Arc<AppState>> + Send + Sync + 'static,
+        pool: Arc<ProxyBridgePool>,
+    ) -> Self {
         let resolver: ProxyProfileResolver = Arc::new(move |sync_uuid: &str| {
+            let state = resolve().ok_or(("unavailable", "Desktop is closing"))?;
             let (profile_id, proxy_str) = match state.library.read() {
                 Err(_) => return Err(("internal_error", "library lock poisoned")),
                 Ok(lib) => match lib.find_by_sync_uuid(sync_uuid) {

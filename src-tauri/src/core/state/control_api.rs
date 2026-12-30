@@ -1,8 +1,5 @@
-use super::{AppState, ControlApiStatus};
-use crate::automation::control_api::{
-    ApiAction, ApiRequest, ControlServer, Reply, generate_token, remove_runtime_file,
-    write_runtime_file,
-};
+use super::AppState;
+use crate::automation::control_api::{ApiAction, ApiRequest, DispatchBudget, Reply};
 use crate::browser::ai_activity::{AiProfileSummary, detect_human_attention_cue};
 use crate::browser::engines::LaunchMode;
 use crate::browser::{
@@ -17,95 +14,6 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 impl AppState {
-    pub fn control_api_status(&self) -> ControlApiStatus {
-        let lib = self.library.read().or_recover();
-        let srv = self.control_server.lock().or_recover();
-        let running = srv.is_some();
-        let port = srv.as_ref().map(|s| s.port()).unwrap_or(lib.prefs.api_port);
-        ControlApiStatus {
-            enabled: lib.prefs.api_enabled,
-            running,
-            port,
-            endpoint: format!("http://127.0.0.1:{port}/api/v1"),
-            has_token: !lib.prefs.api_token.is_empty(),
-        }
-    }
-
-    pub fn start_or_stop_control_api(
-        self: &Arc<Self>,
-        app: Option<AppHandle>,
-        enabled: bool,
-        port_override: Option<u16>,
-    ) -> Result<ControlApiStatus> {
-        let _writer = self.control_writer.reserve();
-        let (port, token) = {
-            let mut lib = self.library.write().or_recover();
-            if let Some(p) = port_override {
-                if p < 1024 {
-                    return Err("API 端口范围为 1024～65535".into());
-                }
-                lib.prefs.api_port = p;
-            }
-            lib.prefs.api_enabled = enabled;
-            if enabled && lib.prefs.api_token.is_empty() {
-                lib.prefs.api_token = generate_token()?;
-            }
-            (lib.prefs.api_port, lib.prefs.api_token.clone())
-        };
-        self.persist()?;
-
-        // Stop existing server first
-        let old = self.control_server.lock().or_recover().take();
-        if let Some(old) = old {
-            old.shutdown();
-            remove_runtime_file(&self.data_dir);
-        }
-
-        if enabled {
-            let state = self.clone();
-            let app_clone = app.clone();
-            let server = ControlServer::start(port, token.clone(), move |req| {
-                state.dispatch_api_request(app_clone.as_ref(), req);
-            })?;
-            let actual_port = server.port();
-            write_runtime_file(&self.data_dir, actual_port, &token)?;
-            *self.control_server.lock().or_recover() = Some(server);
-            self.log_activity(
-                app.as_ref(),
-                "success",
-                "本地控制 API 已启动",
-                format!("http://127.0.0.1:{actual_port}/api/v1"),
-            );
-        } else {
-            self.log_activity(app.as_ref(), "info", "本地控制 API 已关闭", "");
-        }
-        Ok(self.control_api_status())
-    }
-
-    pub fn rotate_control_api_token(&self, app: Option<&AppHandle>) -> Result<ControlApiStatus> {
-        let _writer = self.control_writer.reserve();
-        let new_token = generate_token()?;
-        {
-            let mut lib = self.library.write().or_recover();
-            lib.prefs.api_token = new_token.clone();
-        }
-        self.persist()?;
-        let port = {
-            let server = self.control_server.lock().or_recover();
-            if let Some(srv) = server.as_ref() {
-                srv.set_token(new_token.clone())?;
-                Some(srv.port())
-            } else {
-                None
-            }
-        };
-        if let Some(port) = port {
-            write_runtime_file(&self.data_dir, port, &new_token)?;
-        }
-        self.log_activity(app, "info", "已轮换本地 API Token", "");
-        Ok(self.control_api_status())
-    }
-
     pub fn ai_overview(&self) -> Vec<AiProfileSummary> {
         let mut ids: Vec<_> = self.running_ids().into_iter().collect();
         ids.sort_unstable();
@@ -153,18 +61,33 @@ impl AppState {
         result
     }
 
-    fn dispatch_api_request(self: &Arc<Self>, app: Option<&AppHandle>, req: ApiRequest) {
-        let _ = req.reply.send(self.control_action(app, req.action));
+    pub(super) fn dispatch_api_request(self: &Arc<Self>, app: Option<&AppHandle>, req: ApiRequest) {
+        let _ = req
+            .reply
+            .send(self.dispatch_control(app, req.action, Some(&req.budget)));
     }
 
-    // Only the external control surface passes this gate. Local viewer input and
-    // the desktop-only release command remain available throughout takeover.
+    #[cfg(test)]
     pub(super) fn control_action(
         self: &Arc<Self>,
         app: Option<&AppHandle>,
         action: ApiAction,
     ) -> Reply {
+        self.dispatch_control(app, action, None)
+    }
+
+    // Only the external control surface passes this gate. Local viewer input and
+    // the desktop-only release command remain available throughout takeover.
+    fn dispatch_control(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        action: ApiAction,
+        budget: Option<&DispatchBudget>,
+    ) -> Reply {
         use ApiAction::*;
+        if budget.is_some_and(DispatchBudget::cancelled) {
+            return Err((503, "本机控制请求已结束".into()));
+        }
         let (name, ids, writes) = match &action {
             FreezeInactiveTabs { id, .. } => ("freeze_inactive_tabs", vec![*id], true),
             OpenProfile { id, .. } => ("open_profile", vec![*id], true),
@@ -222,7 +145,7 @@ impl AppState {
             | ScanCaches
             | CleanCaches { .. }
             | MemoryTelemetry
-            | MemoryBreakdown => return self.execute_action(app, action),
+            | MemoryBreakdown => return self.execute_action(app, action, budget),
         };
         if writes {
             for &id in &ids {
@@ -232,7 +155,7 @@ impl AppState {
             }
         }
         let started = Instant::now();
-        let response = self.execute_action(app, action);
+        let response = self.execute_action(app, action, budget);
         let elapsed = started.elapsed().as_millis() as u64;
         for id in ids {
             let ok = response.as_ref().is_ok_and(|v| {
@@ -253,10 +176,18 @@ impl AppState {
         response
     }
 
-    fn execute_action(self: &Arc<Self>, app: Option<&AppHandle>, action: ApiAction) -> Reply {
+    fn execute_action(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        action: ApiAction,
+        budget: Option<&DispatchBudget>,
+    ) -> Reply {
         let page = |result: Result<Value>| result.map_err(|e| (409, e.to_string()));
         let blocked = std::sync::OnceLock::new();
         let recheck = |id| -> Result<()> {
+            if budget.is_some_and(DispatchBudget::cancelled) {
+                return Err("本机控制请求已结束".into());
+            }
             if let Some(message) = self.ai_activity.takeover_block_message(id) {
                 let _ = blocked.set(message.clone());
                 return Err(message.into());
@@ -590,7 +521,7 @@ impl AppState {
                 }
             }
             ApiAction::ListRpaMacros => {
-                let macros = rpa::load_macros(&self.data_dir);
+                let macros = rpa::load_macros(&self.data_dir).map_err(|e| (409, e.to_string()))?;
                 Ok(json!({ "count": macros.len(), "macros": macros }))
             }
             ApiAction::RunRpaMacro {
@@ -601,6 +532,7 @@ impl AppState {
                 if profile_ids.is_empty() {
                     Err((400, "请选择至少 1 个运行中窗口".into()))
                 } else if let Some(found) = rpa::load_macros(&self.data_dir)
+                    .map_err(|e| (409, e.to_string()))?
                     .into_iter()
                     .find(|m| m.id == macro_id)
                 {

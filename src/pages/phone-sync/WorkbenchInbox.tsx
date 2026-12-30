@@ -1,3 +1,5 @@
+import { inboxTarget } from '../../components/inboxTarget';
+import { reportError } from '../../runtime/actions';
 import { useMemo, useState } from 'react';
 import { Copy, ExternalLink, FileText, Inbox, Link2, RefreshCw, Send, ShieldCheck, X } from 'lucide-react';
 import { api, isTauriRuntime } from '../../api/client';
@@ -49,6 +51,11 @@ export function WorkbenchInbox({ primaryPeer, activeProfiles, syncedProfiles }: 
   };
 
   const handleSendInbox = async () => {
+    if (inboxSending) return;
+    if (!inboxScopeOptions.some((option) => option.value === inboxSendScope)) {
+      toast.warning('目标环境已更改，请重新选择');
+      return;
+    }
     const clean = inboxSendContent.trim();
     if (!clean) {
       toast.warning('请输入要发送到手机的链接或文本');
@@ -68,7 +75,7 @@ export function WorkbenchInbox({ primaryPeer, activeProfiles, syncedProfiles }: 
         clean,
         kind === 'url' ? '电脑定向发来的链接' : '电脑发来的文本'
       );
-      setInboxSendContent('');
+      setInboxSendContent((value) => value === inboxSendContent ? '' : value);
       toast.success(
         inboxSendScope === 'clipboard'
           ? `已投送至「${primaryPeer.name}」剪贴板雷达`
@@ -82,10 +89,11 @@ export function WorkbenchInbox({ primaryPeer, activeProfiles, syncedProfiles }: 
   };
 
   const handleOpenInboxItem = async (item: InboxItem) => {
-    const targetProfileId =
-      item.profileId ??
-      activeProfiles.find((p) => p.syncUuid === item.scope)?.id ??
-      0;
+    const targetProfileId = inboxTarget(item, activeProfiles);
+    if (targetProfileId === undefined) {
+      toast.warning('原定向环境已不可用，未打开该链接');
+      return;
+    }
     try {
       await api.openWorkbenchPluginUrl(item.content, targetProfileId);
       toast.success(
@@ -134,7 +142,7 @@ export function WorkbenchInbox({ primaryPeer, activeProfiles, syncedProfiles }: 
               size="xs"
               variant="outline"
               data-testid="phone-sync-inbox-clear-btn"
-              onClick={() => void dismissInboxItem('*')}
+              onClick={() => void dismissInboxItem('*').catch(reportError)}
             >
               清空全部
             </Button>
@@ -276,7 +284,7 @@ export function WorkbenchInbox({ primaryPeer, activeProfiles, syncedProfiles }: 
                     size="xs"
                     variant="ghost"
                     data-testid={`phone-inbox-dismiss-${item.id}`}
-                    onClick={() => void dismissInboxItem(item.id)}
+                    onClick={() => void dismissInboxItem(item.id).catch(reportError)}
                   >
                     <X className="h-3 w-3" />
                     <span>清除</span>

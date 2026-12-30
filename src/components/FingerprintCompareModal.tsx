@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import '../theme/pages/fingerprint-compare.css';
 import React, { useMemo, useState } from 'react';
 import {
@@ -76,6 +77,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
     [activeProfiles, profileA?.id, profileBId]
   );
 
+  const writes = useRequests(profileA?.id, profileB?.id);
   const profileBOptions = useMemo(
     () =>
       activeProfiles
@@ -279,7 +281,8 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
   );
 
   const handleRerandomizeB = async () => {
-    if (!profileA || !profileB) return;
+    if (!profileA || !profileB || busy) return;
+    const current = writes.begin();
     setBusy(true);
     try {
       const cr = detectedEngines?.find((e) => e.family === 'chromium' && e.available);
@@ -291,7 +294,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
         'all',
         major
       );
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 3 && current(); attempt++) {
         if (
           nextFp.seed !== fpA.seed &&
           nextFp.macAddress !== fpA.macAddress &&
@@ -307,6 +310,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
           major
         );
       }
+      if (!current()) return;
       await api.saveProfile(
         profileB.id,
         {
@@ -317,7 +321,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
         1
       );
       await onDifferentiated();
-      setRerandomizedOnce(true);
+      if (current()) setRerandomizedOnce(true);
       toast.success(
         `已为窗口「${profileB.config.name}」生成全新隔离指纹（名称、项目、代理与 Cookie 100% 保留）`
       );
@@ -355,6 +359,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
             size="sm"
             aria-label="选择对比窗口 B"
             data-testid="fp-compare-target-select"
+            disabled={busy}
             className="w-[196px]"
             value={String(profileB.id)}
             onValueChange={(v) => {

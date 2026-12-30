@@ -1,3 +1,4 @@
+import { guardAction } from '../runtime/actions';
 import React, { useEffect, useState } from 'react';
 import { Copy, KeyRound, RefreshCw, ShieldCheck, Terminal } from 'lucide-react';
 import { api } from '../api/client';
@@ -97,12 +98,12 @@ export const ApiMcpPage: React.FC = () => {
   }, [status?.port]);
 
   useEffect(() => {
-    void api
-      .getMcpConfigSnippet()
-      .then((s) => {
-        if (s) setMcpSnippet(s);
-      })
-      .catch(() => {});
+    let live = true;
+    setMcpSnippet('');
+    void api.getMcpConfigSnippet().then((s) => {
+      if (live && s) setMcpSnippet(s);
+    }).catch(() => {});
+    return () => { live = false; };
   }, [status?.port, status?.running]);
 
   const handleToggle = async (enabled: boolean) => {
@@ -203,11 +204,11 @@ export const ApiMcpPage: React.FC = () => {
                 size="xs"
                 variant="outline"
                 data-testid="control-api-rotate-btn"
-                onClick={async () => {
+                onClick={guardAction(async () => {
                   await api.rotateControlApiToken();
                   await refreshState();
                   toast.success('已轮换并重新加密生成新的 Bearer Token');
-                }}
+                })}
               >
                 <RefreshCw className="h-3 w-3" />
                 <span>轮换 Token</span>
@@ -226,7 +227,7 @@ export const ApiMcpPage: React.FC = () => {
             <Button
               size="xs"
               variant="outline"
-              onClick={async () => {
+              onClick={guardAction(async () => {
                 const snippet =
                   mcpSnippet ||
                   JSON.stringify(
@@ -243,9 +244,9 @@ export const ApiMcpPage: React.FC = () => {
                   );
                 await api
                   .copyToClipboard(snippet)
-                  .catch(() => navigator.clipboard?.writeText(snippet));
+                  .catch(() => navigator.clipboard.writeText(snippet));
                 toast.success('已复制 MCP 客户端配置 JSON');
-              }}
+              })}
             >
               <Copy className="h-3 w-3" />
               <span>复制 MCP JSON</span>

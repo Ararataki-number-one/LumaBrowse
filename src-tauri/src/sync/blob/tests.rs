@@ -11,6 +11,52 @@ use crate::sync::node::{CLOSE_CODE_UNTRUSTED, PairRequest, SyncNode, SyncNodeCon
 use iroh::endpoint::ConnectionError;
 
 #[test]
+fn same_second_rewrite_invalidates_cached_digest_and_ticket() -> SyncResult<()> {
+    use std::time::UNIX_EPOCH;
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&root)?;
+    let path = root.join("ticket.bin");
+    let write = |data: &[u8], subsec: u64| -> SyncResult<()> {
+        fs::write(&path, data)?;
+        let time = UNIX_EPOCH + Duration::from_secs(1_740_000_000) + Duration::from_millis(subsec);
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(time)?;
+        Ok(())
+    };
+    let store = BlobTicketStore::new();
+    write(b"old", 100)?;
+    let first = store.mint_ticket("local-test", &path)?;
+    write(b"new", 700)?;
+    let next = store.mint_ticket("local-test", &path)?;
+    assert_ne!(first.sha256, next.sha256);
+    assert_ne!(first.ticket_id, next.ticket_id);
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    assert!(store.open_ticket_file(&first, &flag).is_err());
+    drop(store.open_ticket_file(&next, &flag)?);
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    assert!(store.open_ticket_file(&next, &cancel).is_err());
+    write(b"alt", 700)?;
+    assert!(store.open_ticket_file(&next, &flag).is_err());
+    let fresh = store.mint_ticket("local-test", &path)?;
+    assert_ne!(fresh.sha256, next.sha256);
+    let mut handle = store.open_ticket_file(&fresh, &flag)?;
+    let mut payload = Vec::new();
+    std::io::Read::read_to_end(&mut handle, &mut payload)?;
+    assert_eq!(payload, b"alt");
+    drop(handle);
+    store.revoke_peer("local-test");
+    assert!(
+        store
+            .validate_ticket(&next.ticket_id, "local-test")
+            .is_err()
+    );
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn long_transfer_paths_preserve_existing_files() -> SyncResult<()> {
     use std::os::windows::ffi::OsStrExt;
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -26,6 +72,55 @@ fn long_transfer_paths_preserve_existing_files() -> SyncResult<()> {
     assert_eq!(fs::read(published)?, b"new");
     assert_eq!(fs::read(existing)?, b"keep");
     assert!(!part.exists());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completed_download_rechecks_owner_scope_and_original_content() -> SyncResult<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root)?;
+    let path = root.join("remote.dat");
+    fs::write(&path, b"first")?;
+    let timestamp = fs::metadata(&path)?.modified()?;
+    let store = BlobTicketStore::new();
+    let enabled = Arc::new(AtomicBool::new(true));
+    let current = enabled.clone();
+    // History restored without a runtime completion cannot authorize a file.
+    assert!(store.download_ticket("task", "peer", &path).is_err());
+    store
+        .bind_download(
+            "task",
+            "peer",
+            &path,
+            5,
+            Arc::new(move || current.load(Ordering::Acquire)),
+        )
+        .await?;
+    assert!(store.download_ticket("task", "other", &path).is_err());
+    assert!(store.download_ticket("other", "peer", &path).is_err());
+    let t = store.download_ticket("task", "peer", &path)?;
+    let ordinary = store.mint_ticket("peer", &path)?;
+    assert_ne!(ordinary.ticket_id, t.ticket_id);
+    let cancel = AtomicBool::new(false);
+    drop(store.open_ticket_file(&t, &cancel)?);
+    enabled.store(false, Ordering::Release);
+    assert!(store.validate_ticket(&t.ticket_id, "peer").is_err());
+    assert!(store.download_ticket("task", "peer", &path).is_err());
+    enabled.store(true, Ordering::Release);
+    fs::write(&path, b"changed")?;
+    assert!(store.download_ticket("task", "peer", &path).is_err());
+    fs::write(&path, b"wrong")?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(timestamp)?;
+    let renewed = store.download_ticket("task", "peer", &path)?;
+    assert_eq!(renewed.sha256, t.sha256);
+    assert!(store.open_ticket_file(&renewed, &cancel).is_err());
+    store.revoke_peer("peer");
+    assert!(store.download_ticket("task", "peer", &path).is_err());
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -307,6 +402,22 @@ async fn two_node_blob_alpn_trust_gate_ticket_validation_full_and_resumed_transf
     let second = base_dir.join("second.bin");
     fs::write(&second, b"distinct")?;
     let other = store.mint_ticket(&node_b.node_id().to_string(), &second)?;
+    let mismatch = pull_blob_task(
+        node_b.endpoint(),
+        host_addr.clone(),
+        &other.ticket_id,
+        &dst_dir,
+        "invalid-size.bin",
+        Some(&other.sha256),
+        Some(other.size_bytes + 1),
+        None,
+        "different-size",
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(mismatch.to_string().contains("sizeBytes"));
+    assert!(!dst_dir.join("invalid-size.bin").exists());
     let (a, b) = tokio::try_join!(
         pull_blob_task(
             node_b.endpoint(),
@@ -315,6 +426,7 @@ async fn two_node_blob_alpn_trust_gate_ticket_validation_full_and_resumed_transf
             &dst_dir,
             "same.bin",
             Some(&expected_sha),
+            Some(payload.len() as u64),
             None,
             "a",
             |_| {}
@@ -326,6 +438,7 @@ async fn two_node_blob_alpn_trust_gate_ticket_validation_full_and_resumed_transf
             &dst_dir,
             "same.bin",
             Some(&other.sha256),
+            Some(other.size_bytes),
             None,
             "b",
             |_| {}

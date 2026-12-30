@@ -123,6 +123,9 @@ impl AppState {
                 }
                 let reserved = {
                     let _gate = self.cache_gate.reserve();
+                    if self.force_quit.load(Ordering::Acquire) {
+                        return Err("管理器已开始退出".into());
+                    }
                     self.opening_profiles.lock().or_recover().insert(profile_id)
                 };
                 if reserved {
@@ -160,7 +163,7 @@ impl AppState {
         ) = {
             let lib = self.library.read().or_recover();
             let p = lib.get(profile_id)?.clone();
-            if p.archived {
+            if p.archived || p.trashed != 0 {
                 return Err("回收站中的窗口无法打开，请先恢复".into());
             }
             let mut ext_paths: Vec<String> = p.config.extensions.clone();
@@ -173,16 +176,12 @@ impl AppState {
             }
             let dark = p.config.theme == "dark"
                 || (p.config.theme == "system" && lib.prefs.theme == "dark");
-            let p_disp = address::proxy_display(&p.config.proxy);
             let matched_route = if p.config.proxy.is_empty() {
                 None
             } else {
                 lib.routes
                     .iter()
-                    .find(|r| {
-                        r.address == p.config.proxy
-                            || (!p_disp.is_empty() && address::proxy_display(&r.address) == p_disp)
-                    })
+                    .find(|r| address::same_route(&r.address, &p.config.proxy))
                     .cloned()
             };
             (
@@ -203,14 +202,11 @@ impl AppState {
             && let Err(err) = check_proxy_tcp_reachable(&profile.config.proxy)
         {
             let err_msg = err.to_string();
-            let target_disp = address::proxy_display(&profile.config.proxy);
             {
                 let mut lib = self.library.write().or_recover();
                 let mut touched = false;
                 for r in &mut lib.routes {
-                    if r.address == profile.config.proxy
-                        || address::proxy_display(&r.address) == target_disp
-                    {
+                    if address::same_route(&r.address, &profile.config.proxy) {
                         r.last_error = "代理节点不可达（启动前拦截）".into();
                         r.last_latency_ms = None;
                         r.last_checked_at = now();
@@ -392,6 +388,9 @@ impl AppState {
             performance_mode: performance_mode.clone(),
         };
 
+        if self.force_quit.load(Ordering::Acquire) {
+            return Err("管理器已开始退出".into());
+        }
         let (child, control) = engines::spawn_engine(&profile, &spec)?;
         let pid = child.id();
         let alive = Arc::new(AtomicBool::new(true));
@@ -457,6 +456,12 @@ impl AppState {
         {
             {
                 let mut sessions = self.sessions.lock().or_recover();
+                if self.force_quit.load(Ordering::Acquire) {
+                    drop(sessions);
+                    session.alive.store(false, Ordering::Release);
+                    browser.wait_or_terminate(0);
+                    return Err("启动期间管理器已退出".into());
+                }
                 self.ai_activity.start_profile(profile_id);
                 self.browser_bindings
                     .lock()
@@ -521,7 +526,7 @@ impl AppState {
             // Wait for document setup before advertising that tab as usable.
             let initial_blank = matches!(deferred_urls.as_slice(), [url] if url == "about:blank");
             let receipt = (initial_blank || (restoring && !deferred_urls.is_empty()))
-                .then(std::sync::mpsc::channel);
+                .then(|| std::sync::mpsc::sync_channel(1));
             let (tx, rx) = receipt.unzip();
             if let Err(error) = self.spawn_cdp_worker(
                 port,

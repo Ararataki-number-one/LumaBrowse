@@ -20,22 +20,47 @@ pub async fn sync_get_companion_status(state: State<'_, Arc<AppState>>) -> Resul
     )
 }
 
-#[tauri::command]
-pub async fn sync_install_scrcpy(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let slot = &state.sync.companions.install;
+struct InstallSession<'a> {
+    companion: &'a companions::Companions,
+    _gate: crate::core::transaction::Permit<'a>,
+}
+
+impl Drop for InstallSession<'_> {
+    fn drop(&mut self) {
+        // Remove our own sender before the gate admits another installer.
+        self.companion.install.lock().or_recover().take();
+    }
+}
+
+fn begin_install(
+    companion: &companions::Companions,
+) -> Result<(InstallSession<'_>, tokio::sync::oneshot::Receiver<()>), String> {
+    let gate = companion.install_gate.try_reserve().ok_or("正在安装")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
-        let mut lock = slot.lock().or_recover();
+        let mut lock = companion.install.lock().or_recover();
         if lock.is_some() {
             return Err("正在安装".into());
         }
         *lock = Some(tx);
     }
+    Ok((
+        InstallSession {
+            companion,
+            _gate: gate,
+        },
+        rx,
+    ))
+}
+
+#[tauri::command]
+pub async fn sync_install_scrcpy(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let (session, rx) = begin_install(&state.sync.companions)?;
     let result = companions::install(&state.data_dir, tauri_sync_emitter(app), rx).await;
-    let cancelled = slot.lock().or_recover().take().is_none();
+    let cancelled = session.companion.install.lock().or_recover().is_none();
     result.map_err(|_| {
         if cancelled {
             "已取消安装"
@@ -48,7 +73,8 @@ pub async fn sync_install_scrcpy(
 
 #[tauri::command]
 pub fn sync_cancel_scrcpy_install(state: State<'_, Arc<AppState>>) {
-    if let Some(tx) = state.sync.companions.install.lock().or_recover().take() {
+    let pending = state.sync.companions.install.lock().or_recover().take();
+    if let Some(tx) = pending {
         let _ = tx.send(());
     }
 }
@@ -102,4 +128,25 @@ pub async fn sync_run_diagnostics(
     crate::sync::diagnostics::run(state.inner(), node_id.as_deref(), reset.unwrap_or(false))
         .await
         .map_err(|_| "诊断失败，请先启动并配对互联节点".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_installer_retains_gate_until_cleanup() {
+        let companion = companions::Companions::default();
+        let (first, received) = begin_install(&companion).unwrap();
+        assert!(begin_install(&companion).is_err());
+        let pending = companion.install.lock().unwrap().take().unwrap();
+        pending.send(()).unwrap();
+        received.await.unwrap();
+        assert!(begin_install(&companion).is_err());
+        drop(first);
+        let (next, received) = begin_install(&companion).unwrap();
+        drop(next);
+        assert!(received.await.is_err());
+        assert!(companion.install.lock().unwrap().is_none());
+    }
 }

@@ -10,6 +10,30 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
+// UI and background observation can request the initial connection together.
+// Serialize creation outside both the session map and the published ID lock.
+fn driver_session(
+    session: &LiveBrowser,
+    create: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    use crate::core::transaction::Gate;
+    static GATES: [Gate; 128] = [const { Gate::new() }; 128];
+    let _admission = GATES[session.profile_id as usize % GATES.len()].reserve();
+    if !session.alive.load(Ordering::Acquire) {
+        return Err("窗口已关闭".into());
+    }
+    if let Some(id) = session.webdriver_session.lock().or_recover().clone() {
+        return Ok(id);
+    }
+    let id = create()?;
+    let mut slot = session.webdriver_session.lock().or_recover();
+    if !session.alive.load(Ordering::Acquire) {
+        return Err("连接期间窗口已关闭".into());
+    }
+    *slot = Some(id.clone());
+    Ok(id)
+}
+
 impl AppState {
     pub fn ensure_webdriver_session(&self, profile_id: u32) -> Result<(u16, String)> {
         let sess = self
@@ -22,11 +46,9 @@ impl AppState {
         let port = sess
             .webdriver_port
             .ok_or("当前窗口未使用 Servo WebDriver 协议")?;
-        if let Some(existing) = sess.webdriver_session.lock().or_recover().clone() {
-            return Ok((port, existing));
-        }
-        let sid = webdriver::create_session(port, Duration::from_secs(4))?;
-        *sess.webdriver_session.lock().or_recover() = Some(sid.clone());
+        let sid = driver_session(&sess, || {
+            webdriver::create_session(port, Duration::from_secs(4))
+        })?;
         Ok((port, sid))
     }
 
@@ -38,11 +60,16 @@ impl AppState {
             .get(&profile_id)
             .cloned()
             .ok_or("窗口当前未运行，无法操控网页")?;
+        if !sess.alive.load(Ordering::Acquire) {
+            return Err("窗口已关闭".into());
+        }
         if let Some(port) = sess.cdp_port {
             return Ok(page_automation::PageBackend::Cdp(port));
         }
-        if sess.webdriver_port.is_some() {
-            let (port, session_id) = self.ensure_webdriver_session(profile_id)?;
+        if let Some(port) = sess.webdriver_port {
+            let session_id = driver_session(&sess, || {
+                webdriver::create_session(port, Duration::from_secs(4))
+            })?;
             return Ok(page_automation::PageBackend::WebDriver { port, session_id });
         }
         Err("当前窗口内核不支持实时页面直控（仅 Chromium CDP 与 Servo WebDriver 支持）".into())
@@ -93,7 +120,11 @@ impl AppState {
             return;
         }
         let previous: std::collections::HashMap<_, _> = tabs.iter().map(|t| (&t.id, t)).collect();
-        let mut urls_changed = targets.len() != tabs.len();
+        let mut urls_changed = targets.len() != tabs.len()
+            || targets
+                .iter()
+                .zip(tabs.iter())
+                .any(|(new, prev)| new.id != prev.id);
         let mut changed = urls_changed;
         for t in targets.iter().rev() {
             let old = previous.get(&t.id);
@@ -155,9 +186,9 @@ impl AppState {
                 let deadline = Instant::now() + Duration::from_secs(12);
                 let mut sid: Option<String> = None;
                 while Instant::now() < deadline && session.alive.load(Ordering::Acquire) {
-                    if let Ok(created) = webdriver::create_session(port, Duration::from_millis(600))
-                    {
-                        *session.webdriver_session.lock().or_recover() = Some(created.clone());
+                    if let Ok(created) = driver_session(&session, || {
+                        webdriver::create_session(port, Duration::from_millis(600))
+                    }) {
                         sid = Some(created);
                         break;
                     }
@@ -266,7 +297,7 @@ impl AppState {
         is_fingerprint_patched: bool,
         deferred_urls: Vec<String>,
         restoring: bool,
-        startup_receipt: Option<std::sync::mpsc::Sender<bool>>,
+        startup_receipt: Option<std::sync::mpsc::SyncSender<bool>>,
         session: Arc<LiveBrowser>,
         app: Option<AppHandle>,
     ) -> std::io::Result<()> {
@@ -325,9 +356,20 @@ impl AppState {
                     }
                 }
                 if ready && session.alive.load(Ordering::Acquire) {
-                    let _ = cookies::deliver(&state.data_dir, session.profile_id, |items| {
+                    let pending = cookies::deliver(&state.data_dir, session.profile_id, |items| {
+                        if !session.alive.load(Ordering::Acquire) {
+                            return Err("窗口已关闭".into());
+                        }
                         cdp::set_cookies(port, items)
                     });
+                    if pending.is_err() && session.alive.load(Ordering::Acquire) {
+                        state.log_activity(
+                            app.as_ref(),
+                            "warn",
+                            format!("窗口 #{} 的暂存 Cookie 未完全写入", session.profile_id),
+                            "已保留暂存记录，请检查窗口连接与本地存储",
+                        );
+                    }
                 }
                 let alive_flag = session.alive.clone();
                 let result = cdp::run_fingerprint_session(
@@ -339,7 +381,7 @@ impl AppState {
                     restoring,
                     |ok| {
                         if let Some(sender) = startup_receipt {
-                            let _ = sender.send(ok);
+                            let _ = sender.try_send(ok);
                         }
                         if !ok && alive_flag.load(Ordering::Acquire) {
                             state.log_activity(
@@ -369,6 +411,70 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reorder_of_existing_tabs_updates_recovery_order() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let state = AppState::init(root.clone(), root.clone())?;
+        let session = super::super::tests::browser(1, 0);
+        let tab = |id: &str| cdp::CdpTarget {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            url: format!("https://fixture.invalid/{id}"),
+            ws_url: String::new(),
+        };
+        state
+            .sessions
+            .lock()
+            .or_recover()
+            .insert(1, session.clone());
+        state.tabs_changed(&session, vec![tab("b"), tab("a")], None);
+        state.flush_live_recovery_snapshot()?;
+        state.tabs_changed(&session, vec![tab("a"), tab("b")], None);
+        state.flush_live_recovery_snapshot()?;
+        let saved = state
+            .storage
+            .with(|db| db.load_live_session())
+            .ok_or("missing reordered tabs")?;
+        assert_eq!(
+            saved.windows[0].tabs,
+            ["https://fixture.invalid/a", "https://fixture.invalid/b"]
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn driver_creation_is_shared_and_late_session_ids_are_discarded() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+        let session = super::super::tests::browser(21, 0);
+        let calls = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let value = driver_session(&session, || {
+                        assert!(session.webdriver_session.try_lock().is_ok());
+                        calls.fetch_add(1, Ordering::AcqRel);
+                        thread::sleep(Duration::from_millis(5));
+                        Ok("shared".into())
+                    })
+                    .unwrap();
+                    assert_eq!(value, "shared");
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        session.webdriver_session.lock().or_recover().take();
+        let late = driver_session(&session, || {
+            session.alive.store(false, Ordering::Release);
+            Ok("late".into())
+        });
+        assert!(late.is_err());
+        assert!(session.webdriver_session.lock().or_recover().is_none());
+        assert!(driver_session(&session, || unreachable!()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn webdriver_adapts_and_close_interrupts_the_hidden_wait() -> Result<()> {

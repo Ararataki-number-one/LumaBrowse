@@ -40,8 +40,8 @@ pub fn hide_process_windows_stealth(pid: u32) -> bool {
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_ok()
                 && rect.left > OFFSCREEN / 2
-                && (rect.right - rect.left) >= 200
-                && (rect.bottom - rect.top) >= 150
+                && rect.right.saturating_sub(rect.left) >= 200
+                && rect.bottom.saturating_sub(rect.top) >= 150
             {
                 browser.save_rect(rect);
             }
@@ -82,8 +82,8 @@ pub fn show_process_windows_visible(pid: u32) -> bool {
     let saved = browser.take_rect();
     let bg = background_test_mode();
     let work = primary_work_area();
-    let work_w = (work.right - work.left).max(800);
-    let work_h = (work.bottom - work.top).max(600);
+    let work_w = work.right.saturating_sub(work.left).max(800);
+    let work_h = work.bottom.saturating_sub(work.top).max(600);
 
     let mut shown = false;
     for raw in windows {
@@ -95,19 +95,19 @@ pub fn show_process_windows_visible(pid: u32) -> bool {
         unsafe {
             let mut rect = RECT::default();
             let _ = GetWindowRect(hwnd, &mut rect);
-            let cur_w = (rect.right - rect.left).clamp(640, work_w);
-            let cur_h = (rect.bottom - rect.top).clamp(480, work_h);
+            let cur_w = rect.right.saturating_sub(rect.left).clamp(640, work_w);
+            let cur_h = rect.bottom.saturating_sub(rect.top).clamp(480, work_h);
             let (x, y, w, h) = if let Some(s) = saved {
                 (
                     s.left,
                     s.top,
-                    (s.right - s.left).max(320),
-                    (s.bottom - s.top).max(240),
+                    s.right.saturating_sub(s.left).max(320),
+                    s.bottom.saturating_sub(s.top).max(240),
                 )
             } else if rect.left <= OFFSCREEN / 2 || rect.top <= OFFSCREEN / 2 {
                 (
-                    work.left + ((work_w - cur_w) / 2).max(0),
-                    work.top + ((work_h - cur_h) / 2).max(0),
+                    work.left.saturating_add(((work_w - cur_w) / 2).max(0)),
+                    work.top.saturating_add(((work_h - cur_h) / 2).max(0)),
                     cur_w,
                     cur_h,
                 )

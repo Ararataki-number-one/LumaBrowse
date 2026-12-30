@@ -1,5 +1,4 @@
 use super::{AppState, RunningSessionView, WindowRectView};
-use crate::automation::control_api::remove_runtime_file;
 use crate::browser::engines::LaunchMode;
 use crate::browser::{cdp, dashboard, webdriver, win32_layout};
 use crate::core::RecoverLock;
@@ -198,11 +197,40 @@ impl AppState {
     }
 
     pub fn close_profile(&self, app: Option<&AppHandle>, profile_id: u32) -> Result<()> {
-        self.screencasts.stop(profile_id);
+        self.close_profile_if(app, profile_id, None, || Ok(()))
+    }
+
+    pub(super) fn close_profile_if(
+        &self,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        expected: Option<&Arc<super::LiveBrowser>>,
+        before_close: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         // Session removal precedes Chromium exit. Keep maintenance out of that gap.
         let closing = self.cache_gate.reserve();
+        if let Some(expected) = expected
+            && (!expected.alive.load(Ordering::Acquire)
+                || !self
+                    .sessions
+                    .lock()
+                    .or_recover()
+                    .get(&profile_id)
+                    .is_some_and(|s| Arc::ptr_eq(s, expected)))
+        {
+            return Err("窗口已退出或已重新启动，未关闭当前窗口".into());
+        }
+        // This is an admission permit, not a held mutex. A failed durable
+        // checkpoint leaves the session, observer and process binding intact.
+        before_close()?;
         let (session, binding, cleared) = {
             let mut sessions = self.sessions.lock().or_recover();
+            if let Some(expected) = expected
+                && let Some(current) = sessions.get(&profile_id)
+                && !Arc::ptr_eq(expected, current)
+            {
+                return Err("窗口已重新启动，已保留休眠记录".into());
+            }
             let session = sessions.remove(&profile_id);
             let binding = session.as_ref().and_then(|s| self.take_browser_binding(s));
             (
@@ -211,6 +239,7 @@ impl AppState {
                 self.ai_activity.remove_profile(profile_id),
             )
         };
+        self.screencasts.stop(profile_id);
         if cleared {
             self.ai_activity.notify_removed(profile_id);
         }
@@ -274,11 +303,21 @@ impl AppState {
         for id in ids {
             let _ = self.close_profile(app, id);
         }
-        let _ = self.replace_live_recovery_snapshot();
+        self.save_live_recovery_snapshot();
+        let _ = self.flush_live_recovery_snapshot();
         count
     }
 
     pub fn shutdown_manager_keep_profiles(&self) {
+        // Stop new requests and drain admitted work before taking the final
+        // snapshot. A late open must not survive the close-all pass.
+        self.force_quit.store(true, Ordering::Release);
+        self.kernel_jobs.close();
+        self.stop_control_server();
+        let ipc = self.instance_ipc.lock().or_recover().take();
+        if let Some(ipc) = ipc {
+            ipc.shutdown();
+        }
         self.screencasts.stop_all();
         self.updater.cancel_active_download();
         self.stop_and_flush();
@@ -287,37 +326,11 @@ impl AppState {
         self.transfers.cancel_all();
         if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
             flag.store(true, Ordering::Release);
-        }
-        let srv = self.control_server.lock().or_recover().take();
-        if let Some(srv) = srv {
-            srv.shutdown();
-            remove_runtime_file(&self.data_dir);
-        }
-        let ipc = self.instance_ipc.lock().or_recover().take();
-        if let Some(ipc) = ipc {
-            ipc.shutdown();
         }
     }
 
     pub fn shutdown_all(&self) {
-        self.screencasts.stop_all();
-        self.updater.cancel_active_download();
-        self.stop_and_flush();
-        self.sync.auto_cloud.on_exit();
-        self.sync.shutdown_sync();
-        self.transfers.cancel_all();
-        if let Some(ref flag) = *self.ytdlp_install_cancel.lock().or_recover() {
-            flag.store(true, Ordering::Release);
-        }
+        self.shutdown_manager_keep_profiles();
         self.close_all_profiles(None);
-        let srv = self.control_server.lock().or_recover().take();
-        if let Some(srv) = srv {
-            srv.shutdown();
-            remove_runtime_file(&self.data_dir);
-        }
-        let ipc = self.instance_ipc.lock().or_recover().take();
-        if let Some(ipc) = ipc {
-            ipc.shutdown();
-        }
     }
 }

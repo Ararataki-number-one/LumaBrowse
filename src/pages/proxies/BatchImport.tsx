@@ -1,3 +1,5 @@
+import { useRequests } from '../../runtime/useRequests';
+import { delayedPreview } from '../../components/delayedPreview';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client';
 import type { ParsedProxyPreview } from '../../api/types';
@@ -15,20 +17,17 @@ export function BatchImport({ model }: { model: ProxyModel }) {
   const [batchGroup, setBatchGroup] = useState('');
   const [parsedPreview, setParsedPreview] = useState<ParsedProxyPreview[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
+  const saves = useRequests(batchOpen);
 
   useEffect(() => {
-    if (!batchOpen) return;
-    if (!batchRaw.trim()) {
-      setParsedPreview([]);
+    setParsedPreview([]);
+    if (!batchOpen) {
+      setBatchRaw('');
       return;
     }
-    const timer = window.setTimeout(() => {
-      void api
-        .smartParseProxies(batchRaw)
-        .then((res) => setParsedPreview(res || []))
-        .catch(() => {});
-    }, 180);
-    return () => window.clearTimeout(timer);
+    if (!batchRaw.trim()) return;
+    return delayedPreview(180, () => api.smartParseProxies(batchRaw),
+      (rows) => setParsedPreview(rows ?? []), () => setParsedPreview([]));
   }, [batchOpen, batchRaw]);
 
   const parsedStats = useMemo(() => {
@@ -59,13 +58,17 @@ export function BatchImport({ model }: { model: ProxyModel }) {
       toast.warning('请粘贴至少一条代理记录');
       return;
     }
+    if (batchBusy) return;
+    const current = saves.begin();
     setBatchBusy(true);
     try {
       const count = await api.batchImportRoutes(batchRaw, batchGroup.trim());
-      setBatchOpen(false);
-      setBatchRaw('');
-      setBatchGroup('');
-      setParsedPreview([]);
+      if (current()) {
+        setBatchOpen(false);
+        setBatchRaw('');
+        setBatchGroup('');
+        setParsedPreview([]);
+      }
       await refreshState();
       toast.success(`已成功导入 ${count} 条代理 IP（凭据自动 DPAPI 加密）`);
     } catch (e) {
@@ -99,6 +102,7 @@ export function BatchImport({ model }: { model: ProxyModel }) {
       <div className="flex flex-col gap-2.5">
         <Input
           placeholder="统一导入分组（可选，例如：北美住宅组）"
+          disabled={batchBusy}
           value={batchGroup}
           onChange={(e) => setBatchGroup(e.target.value)}
         />
@@ -106,6 +110,7 @@ export function BatchImport({ model }: { model: ProxyModel }) {
           rows={6}
           data-testid="proxy-batch-textarea"
           placeholder={`每行一条，自动识别以下常见格式：\nsocks5://user:pass@1.2.3.4:1080\nhttp://user:pass@host:8080\n1.2.3.4:1080:user:pass\nuser:pass@1.2.3.4:1080\n1.2.3.4:8080`}
+          disabled={batchBusy}
           value={batchRaw}
           onChange={(e) => setBatchRaw(e.target.value)}
         />
@@ -129,7 +134,7 @@ export function BatchImport({ model }: { model: ProxyModel }) {
                 className="flex items-center justify-between gap-2 border-t border-hairline py-1 text-[12px]"
               >
                 <span className="tabular-nums truncate text-ink-secondary">
-                  {item.valid ? item.display : item.raw}
+                  {item.valid ? item.display : `第 ${idx + 1} 条（已隐藏原文）`}
                 </span>
                 {item.valid ? (
                   item.duplicate ? (

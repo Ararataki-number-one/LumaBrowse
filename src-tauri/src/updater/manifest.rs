@@ -6,26 +6,86 @@ use super::transport::fetch_text_limited;
 use super::types::FALLBACK_GITHUB_RELEASE_URL;
 use super::types::PRIMARY_MANIFEST_URL;
 use super::types::UpdateManifest;
+use super::types::{MAX_MANIFEST_BYTES, MAX_ZIP_EXTRACTED_BYTES, OFFICIAL_REPO_PREFIX};
 use crate::core::vault::Result;
 use serde_json::Value;
 use std::path::Path;
+
+fn release_version(version: &str) -> bool {
+    fn identifier(part: &str) -> bool {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
+    fn number(part: &str) -> bool {
+        !part.is_empty()
+            && (part.len() == 1 || !part.starts_with('0'))
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && part.parse::<u64>().is_ok()
+    }
+    let without_build = if let Some((base, build)) = version.split_once('+') {
+        if !build.split('.').all(identifier) {
+            return false;
+        }
+        base
+    } else {
+        version
+    };
+    let core = if let Some((base, pre)) = without_build.split_once('-') {
+        if !pre
+            .split('.')
+            .all(|id| identifier(id) && (!id.bytes().all(|b| b.is_ascii_digit()) || number(id)))
+        {
+            return false;
+        }
+        base
+    } else {
+        without_build
+    };
+    core.split('.').count() == 3 && core.split('.').all(number)
+}
+
+pub(super) fn parse_manifest(raw: &str, allow_test_loopback: bool) -> Result<UpdateManifest> {
+    if raw.len() > MAX_MANIFEST_BYTES {
+        return Err("更新清单响应体积超出安全上限".into());
+    }
+    validate_manifest(serde_json::from_str(raw)?, allow_test_loopback)
+}
 
 pub(super) fn validate_manifest(
     mut m: UpdateManifest,
     allow_test_loopback: bool,
 ) -> Result<UpdateManifest> {
-    m.version = m.version.trim().trim_start_matches(['v', 'V']).to_owned();
-    if m.version.is_empty() || m.version.len() > 64 {
+    if let Some(version) = m.version.strip_prefix(['v', 'V']) {
+        m.version = version.to_owned();
+    }
+    if m.version.len() > 64 || !release_version(&m.version) {
         return Err("更新清单缺少有效版本号".into());
     }
-    if m.tag.trim().is_empty() {
+    if m.tag.is_empty() {
         m.tag = format!("v{}", m.version);
     }
-    m.sha256 = m.sha256.trim().to_ascii_lowercase();
-    if !is_valid_sha256_hex(&m.sha256) {
+    if m.tag.strip_prefix(['v', 'V']).unwrap_or(&m.tag) != m.version {
+        return Err("更新清单版本与标签不一致".into());
+    }
+    if m.size_bytes > MAX_ZIP_EXTRACTED_BYTES {
+        return Err("下载包尺寸超过安全上限".into());
+    }
+    m.sha256.make_ascii_lowercase();
+    if m.sha256.len() != 64 || !is_valid_sha256_hex(&m.sha256) {
         return Err("更新清单缺少合法的 64 位 SHA-256 校验值".into());
     }
-    validate_update_url(&m.download_url, allow_test_loopback)?;
+    let url = validate_update_url(&m.download_url, allow_test_loopback)?;
+    // CDN hosts are redirect targets only. The original URL must identify
+    // this repository's portable asset, including its exact release tag.
+    if url.scheme() == "https"
+        && (url.host_str() != Some("github.com")
+            || url.path()
+                != format!(
+                    "{OFFICIAL_REPO_PREFIX}releases/download/{}/LumaBrowse-v{}-Windows-x64.zip",
+                    m.tag, m.version
+                ))
+    {
+        return Err("更新包网址与官方版本或标签不一致".into());
+    }
     Ok(m)
 }
 
@@ -86,6 +146,9 @@ pub(super) async fn fetch_manifest_from_github_api(
                 .is_some_and(|n| n.eq_ignore_ascii_case(&zip_name))
         })
     {
+        if !sha256.is_empty() && !hash.eq_ignore_ascii_case(&sha256) {
+            return Err("发布校验值与文件清单不一致".into());
+        }
         sha256 = hash;
     }
 
@@ -112,15 +175,11 @@ pub async fn fetch_update_manifest(override_url: Option<&str>) -> Result<UpdateM
 
     if let Some(custom_url) = override_url {
         let raw = fetch_text_limited(&client, custom_url, true, None).await?;
-        let manifest: UpdateManifest = serde_json::from_str(&raw)?;
-        return validate_manifest(manifest, true);
+        return parse_manifest(&raw, true);
     }
 
     match fetch_text_limited(&client, PRIMARY_MANIFEST_URL, false, None).await {
-        Ok(raw) => match serde_json::from_str::<UpdateManifest>(&raw)
-            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })
-            .and_then(|m| validate_manifest(m, false))
-        {
+        Ok(raw) => match parse_manifest(&raw, false) {
             Ok(valid_manifest) => Ok(valid_manifest),
             Err(primary_parse_err) => {
                 // Fall back to GitHub Releases API

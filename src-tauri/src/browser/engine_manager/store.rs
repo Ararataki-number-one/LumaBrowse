@@ -11,11 +11,21 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub fn sha256_file(path: &Path) -> Result<String> {
+    sha256_checked(path, &std::sync::atomic::AtomicBool::new(false))
+}
+
+pub(super) fn sha256_checked(
+    path: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(65536, file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("下载已取消".into());
+        }
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
@@ -78,15 +88,23 @@ pub(super) fn find_exe(dir: &Path, candidates: &[&str]) -> Result<PathBuf> {
 }
 
 const MANIFEST: &str = "manifest.json";
+const MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
 pub(super) static STORE: Gate = Gate::new();
 
 pub(super) fn read_manifest(base: &Path) -> Result<Vec<InstalledKernel>> {
     let path = base.join(MANIFEST);
+    crate::core::paths::plain_or_absent(&path)?;
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    reject_link(&path)?;
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MANIFEST_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MANIFEST_LIMIT {
+        return Err("内核清单体积超限".into());
+    }
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub(super) fn write_manifest(base: &Path, items: &[InstalledKernel]) -> Result<()> {
@@ -94,23 +112,40 @@ pub(super) fn write_manifest(base: &Path, items: &[InstalledKernel]) -> Result<(
     let tmp = stage.0.join(MANIFEST);
     let mut file = File::create_new(&tmp)?;
     serde_json::to_writer_pretty(&mut file, items)?;
+    if file.metadata()?.len() > MANIFEST_LIMIT {
+        return Err("内核清单体积超限，原文件未改动".into());
+    }
     file.sync_all()?;
     drop(file);
     fs::rename(tmp, base.join(MANIFEST))?;
     Ok(())
 }
 
-pub(super) fn verify_installed(base: &Path, item: &InstalledKernel) -> Result<bool> {
+pub(super) fn installed_paths(base: &Path, item: &InstalledKernel) -> Result<(PathBuf, PathBuf)> {
     check_id(&item.id)?;
-    let dir = base.join(&item.id);
+    let dir = std::path::absolute(base)?.join(&item.id);
     let candidates = expected_executables(&item.family)?;
     let exe = Path::new(&item.executable);
-    reject_link(&dir)?;
-    Ok(exe.is_file()
-        && exe
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|n| candidates.iter().any(|c| n.eq_ignore_ascii_case(c)))
+    if !exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| candidates.iter().any(|c| n.eq_ignore_ascii_case(c)))
+    {
+        return Err("内核主程序名称与内核类型不一致".into());
+    }
+    // Reject links, escaped components and absolute paths outside this ID
+    // before opening the file or querying its metadata.
+    let rel = exe
+        .strip_prefix(&dir)
+        .map_err(|_| "主程序路径越出托管目录范围")?;
+    let executable = crate::core::paths::managed(&dir, rel)?;
+    Ok((dir, executable))
+}
+
+pub(super) fn verify_installed(base: &Path, item: &InstalledKernel) -> Result<bool> {
+    let (dir, exe) = installed_paths(base, item)?;
+    Ok(exe.try_exists()?
+        && exe.metadata()?.is_file()
         && exe.canonicalize()?.starts_with(dir.canonicalize()?))
 }
 

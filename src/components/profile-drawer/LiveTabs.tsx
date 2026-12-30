@@ -1,3 +1,5 @@
+import { useRequests } from '../../runtime/useRequests';
+import { guardAction } from '../../runtime/actions';
 import { useCallback, useEffect, useState } from 'react';
 import { ExternalLink, Globe, Layers, Play, Plus, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
@@ -18,23 +20,27 @@ export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerP
   const [tabsLoading, setTabsLoading] = useState(false);
   const [newTabUrl, setNewTabUrl] = useState('');
 
+  const requests = useRequests(inspectorProfileId, runningSession?.pid);
   const tabs: CdpTarget[] = liveTabsForProfile || [];
 
   const loadLiveTabs = useCallback(async () => {
-    if (!inspectorProfileId || !runningSession) return;
+    if (!inspectorProfileId || !runningSession || !requests.active()) return;
+    const current = requests.begin();
+    const previous = useTelemetryStore.getState().tabsByProfileId[inspectorProfileId];
     setTabsLoading(true);
     try {
       const list = await api.listProfileTabs(inspectorProfileId);
+      if (!current() || previous !== useTelemetryStore.getState().tabsByProfileId[inspectorProfileId]) return;
       const sessions = useAppStore.getState().bootstrap?.running;
       if (!sessions?.some((s) => s.profileId === inspectorProfileId && s.pid === runningSession.pid))
         return;
       setProfileTabs(inspectorProfileId, list || []);
     } catch (e) {
-      toast.error(`拉取实时标签页失败：${String(e)}`);
+      if (current()) toast.error(`拉取实时标签页失败：${String(e)}`);
     } finally {
-      setTabsLoading(false);
+      if (current()) setTabsLoading(false);
     }
-  }, [inspectorProfileId, runningSession, setProfileTabs]);
+  }, [inspectorProfileId, runningSession, setProfileTabs, requests]);
 
   useEffect(() => {
     void loadLiveTabs();
@@ -140,10 +146,10 @@ export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerP
                       variant="outline"
                       aria-label="切换到该标签页"
                       data-testid={`drawer-tab-activate-${t.id}`}
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         await api.activateProfileTab(profile.id, t.id);
                         toast.success('已激活标签页');
-                      }}
+                      })}
                     >
                       <ExternalLink className="h-3 w-3" />
                     </Button>
@@ -154,10 +160,10 @@ export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerP
                       variant="danger-outline"
                       aria-label="关闭该标签页"
                       data-testid={`drawer-tab-close-${t.id}`}
-                      onClick={async () => {
+                      onClick={guardAction(async () => {
                         await api.closeProfileTab(profile.id, t.id);
                         await loadLiveTabs();
-                      }}
+                      })}
                     >
                       <X className="h-3 w-3" />
                     </Button>

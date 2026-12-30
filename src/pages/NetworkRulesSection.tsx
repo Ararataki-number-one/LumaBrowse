@@ -1,3 +1,5 @@
+import { useRequests } from '../runtime/useRequests';
+import { guardAction } from '../runtime/actions';
 import { useState } from 'react';
 import { Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
@@ -16,6 +18,7 @@ const DEFAULT_RULES: NetworkRulesConfig = {
 
 export default function NetworkRulesSection(model: ProfileEditorPageModel) {
   const { config, setConfig, editingProfileId } = model;
+  const logReads = useRequests(editingProfileId);
   const rules: NetworkRulesConfig = config.networkRules ?? DEFAULT_RULES;
 
   const [domainInput, setDomainInput] = useState('');
@@ -79,7 +82,8 @@ export default function NetworkRulesSection(model: ProfileEditorPageModel) {
     setHotBusy(true);
     try {
       const saved = await api.updateProfileNetworkRules(editingProfileId, rules);
-      setConfig((prev) => ({ ...prev, networkRules: saved }));
+      setConfig((prev) => (prev.networkRules ?? DEFAULT_RULES) === rules
+        ? { ...prev, networkRules: saved } : prev);
       toast.success('已热更新窗口级网络规则（运行中 ProxyBridge 立即生效）');
     } catch (e) {
       toast.error(String(e));
@@ -90,11 +94,12 @@ export default function NetworkRulesSection(model: ProfileEditorPageModel) {
 
   const handleFetchLogs = async () => {
     if (editingProfileId <= 0) return;
+    const current = logReads.begin();
     try {
       const list = await api.getProfileNetworkLogs(editingProfileId);
-      setLogs(list || []);
+      if (current()) setLogs(list || []);
     } catch (e) {
-      toast.error(String(e));
+      if (current()) toast.error(String(e));
     }
   };
 
@@ -336,10 +341,11 @@ export default function NetworkRulesSection(model: ProfileEditorPageModel) {
                   <Button
                     size="xs"
                     variant="ghost"
-                    onClick={async () => {
+                    onClick={guardAction(async () => {
                       await api.clearProfileNetworkLogs(editingProfileId);
+                      logReads.invalidate();
                       setLogs([]);
-                    }}
+                    })}
                   >
                     清空
                   </Button>

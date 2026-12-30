@@ -1,3 +1,4 @@
+import { useRequests } from '../../runtime/useRequests';
 import { useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { Button, Dialog, Input, toast } from '../../components/ui';
@@ -14,6 +15,8 @@ export function ProxyEditor({ model }: { model: ProxyModel }) {
   const [routeAddr, setRouteAddr] = useState('');
   const [routeGroup, setRouteGroup] = useState(editingRoute?.group ?? '');
   const [routeNote, setRouteNote] = useState(editingRoute?.note ?? '');
+  const writes = useRequests(editingRoute?.id, routeName, routeAddr, routeGroup, routeNote);
+  const [saving, setSaving] = useState(false);
   const handleSaveSingle = async () => {
     if (!routeName.trim()) {
       toast.warning('请输入代理名称');
@@ -23,6 +26,9 @@ export function ProxyEditor({ model }: { model: ProxyModel }) {
       toast.warning('请输入代理地址');
       return;
     }
+    if (saving) return;
+    const current = writes.begin();
+    setSaving(true);
     try {
       await optimisticSaveRoute({
         id: editingRoute?.id,
@@ -31,10 +37,12 @@ export function ProxyEditor({ model }: { model: ProxyModel }) {
         group: routeGroup.trim(),
         note: routeNote.trim(),
       });
-      setRouteModalOpen(false);
+      if (current()) setRouteModalOpen(false);
       toast.success(editingRoute ? '已更新代理配置' : '已添加代理线路');
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -49,7 +57,7 @@ export function ProxyEditor({ model }: { model: ProxyModel }) {
           <Button variant="outline" onClick={() => setRouteModalOpen(false)}>
             取消
           </Button>
-          <Button variant="primary" onClick={() => void handleSaveSingle()}>
+          <Button variant="primary" loading={saving} onClick={() => void handleSaveSingle()}>
             保存
           </Button>
         </>

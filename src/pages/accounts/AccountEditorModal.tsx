@@ -1,3 +1,4 @@
+import { useRequests } from '../../runtime/useRequests';
 import { useImperativeHandle, useMemo, useState, type Ref } from 'react';
 import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import type { PlatformAccountView, ProfileView } from '../../api/types';
@@ -18,7 +19,7 @@ interface EditorProps {
 
 export function AccountEditorModal({ ref, profiles }: EditorProps) {
   const optimisticSaveAccount = useAppStore((s) => s.optimisticSaveAccount);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [modalOpen, setVisible] = useState(false);
   const [editing, setEditing] = useState<PlatformAccountView | null>(null);
   const [platform, setPlatform] = useState('');
   const [url, setUrl] = useState('');
@@ -30,6 +31,19 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
   const [profileId, setProfileId] = useState<number>(0);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const saves = useRequests();
+  const setModalOpen = (next: boolean) => {
+    if (!next) {
+      saves.invalidate();
+      setPassword('');
+      setTotpSecret('');
+      setShowPassword(false);
+      setShowTotpSecret(false);
+      setSaving(false);
+    }
+    setVisible(next);
+  };
 
   const profileSelectOptions = useMemo(
     () =>
@@ -46,6 +60,8 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
     ref,
     () => ({
       open(acc?: PlatformAccountView) {
+        saves.invalidate();
+        setSaving(false);
         setEditing(acc ?? null);
         setPlatform(acc?.platform ?? '');
         setUrl(acc?.url ?? '');
@@ -59,7 +75,7 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
         setModalOpen(true);
       },
     }),
-    [profiles]
+    [profiles, saves]
   );
 
   const handleSave = async () => {
@@ -67,6 +83,8 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
       toast.warning('请填写平台名称与账号用户名');
       return;
     }
+    if (saving) return;
+    const current = saves.begin();
     setSaving(true);
     try {
       await optimisticSaveAccount({
@@ -82,12 +100,12 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
         note: note.trim(),
       });
       prewarmTotpCache(useAppStore.getState().bootstrap?.accounts ?? [], true);
-      setModalOpen(false);
+      if (current()) setModalOpen(false);
       toast.success(editing ? '已更新平台账号' : '已保存平台账号（密码与 2FA 已 DPAPI 加密）');
     } catch (e) {
       toast.error(String(e));
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 

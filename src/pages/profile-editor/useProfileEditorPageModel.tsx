@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRequests } from '../../runtime/useRequests';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { FingerprintConfig, ProfileConfig } from '../../api/types';
 import { toast } from '../../components/ui';
@@ -9,7 +10,6 @@ import {
   auditFingerprintConsistency,
   useFingerprintPreview,
   autoAlignFingerprintConfig,
-  parseFingerprintPreset,
   serializeFingerprintPreset,
 } from '../../utils/fingerprintAudit';
 
@@ -67,6 +67,11 @@ export function useProfileEditorPageModel() {
   const toggleSection = (key: string) => setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const generation = useRef(0);
+  const saves = useRequests();
+  // Manual edits supersede an older generation, scene preset or proxy probe.
+  useLayoutEffect(() => {
+    generation.current++;
+  }, [config.fingerprint, customProxyInput, selectedRouteId]);
   const handleProbeCustomProxy = async () => {
     const raw = customProxyInput.trim();
     if (!raw) {
@@ -87,12 +92,11 @@ export function useProfileEditorPageModel() {
             timezone: res.timezone || prev.fingerprint.timezone,
             languageMode: res.languages?.length ? 'custom' : prev.fingerprint.languageMode,
             languages: res.languages?.length ? res.languages : prev.fingerprint.languages,
-            geolocationMode:
-              res.latitude !== null && res.longitude !== null
-                ? 'custom'
-                : prev.fingerprint.geolocationMode,
-            geoLatitude: res.latitude ?? prev.fingerprint.geoLatitude,
-            geoLongitude: res.longitude ?? prev.fingerprint.geoLongitude,
+            ...(!prev.restricted && prev.fingerprint.geolocationMode !== 'block' &&
+              res.latitude != null && res.longitude != null &&
+              Math.abs(res.latitude) <= 90 && Math.abs(res.longitude) <= 180
+              ? { geolocationMode: 'custom' as const, geoLatitude: res.latitude, geoLongitude: res.longitude }
+              : {}),
           },
         }));
         toast.success(
@@ -182,6 +186,8 @@ export function useProfileEditorPageModel() {
       toast.warning('请输入窗口名称');
       return;
     }
+    if (saving) return;
+    const current = saves.begin();
     setSaving(true);
     try {
       const payload: ProfileConfig = structuredClone(config);
@@ -217,7 +223,7 @@ export function useProfileEditorPageModel() {
           toast.warning(`已保存配置，启动窗口提示：${String(e)}`);
         }
       }
-      setPage('windows');
+      if (current()) setPage('windows');
     } catch (e) {
       toast.error(String(e));
     } finally {
@@ -257,9 +263,7 @@ export function useProfileEditorPageModel() {
       index.byId.get(selectedRouteId) ??
       (existingProfile && !customProxyInput.trim() && existingProfile.proxyDisplay
         ? routes.find(
-            (r) =>
-              r.addressDisplay === existingProfile.proxyDisplay ||
-              (r.hostPort && existingProfile.proxyDisplay.includes(r.hostPort))
+            (r) => !r.hasAuth && r.addressDisplay === existingProfile.proxyDisplay
           ) ?? null
         : null),
     [routes, index, selectedRouteId, existingProfile, customProxyInput]
@@ -329,6 +333,7 @@ export function useProfileEditorPageModel() {
     );
     setConfig(fixed);
     toast.success('已一键自动对齐全部指纹冲突项');
+    return fixed;
   };
 
   const handleOpenExportPreset = () => {
@@ -341,19 +346,24 @@ export function useProfileEditorPageModel() {
     setPresetModalMode('import');
   };
 
-  const handleConfirmImportPreset = () => {
+  const imports = useRequests(editingProfileId, fp, presetModalMode, presetJsonText);
+  const handleConfirmImportPreset = async () => {
     if (!presetJsonText.trim()) {
       toast.warning('请粘贴指纹预设 JSON 内容');
       return;
     }
+    const active = imports.begin();
+    const token = ++generation.current;
     try {
-      const importedFp = parseFingerprintPreset(presetJsonText, fp);
+      if (presetJsonText.length > 65536) throw new Error('指纹预设不能超过 64 KiB');
+      const importedFp = await api.parseFingerprintPreset(presetJsonText, fp);
+      if (!active() || token !== generation.current) return;
       setConfig((prev) => ({ ...prev, fingerprint: importedFp }));
       setPresetModalMode(null);
       setPresetJsonText('');
       toast.success(`已导入指纹预设（${importedFp.os.toUpperCase()} · v${importedFp.browserVersion}）`);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      if (active() && token === generation.current) toast.error(String(e));
     }
   };
 

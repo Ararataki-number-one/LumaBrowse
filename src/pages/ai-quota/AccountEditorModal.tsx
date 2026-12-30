@@ -30,6 +30,8 @@ export function AccountEditorModal({ v, list, busy, run, editing, edit, selected
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
+    const submitted = e.currentTarget;
     const data: Record<string, unknown> = Object.fromEntries(new FormData(e.currentTarget));
     for (const k of ['priority', 'port', 'profileId', 'lowThresholdPercent', 'windowSec', 'cooldownSec'])
       if (data[k]) data[k] = Number(data[k]);
@@ -43,7 +45,7 @@ export function AccountEditorModal({ v, list, busy, run, editing, edit, selected
       data.provider = provider;
       data.mode = mode;
     }
-    if (await run(editing, data)) {
+    if (await run(editing, data) && form.current === submitted) {
       edit('');
       form.current?.reset();
     }

@@ -24,7 +24,21 @@ pub fn window_suspend_idle(app: AppHandle, state: State<'_, Arc<AppState>>) {
     {
         return;
     }
-    let _ = win.with_webview(|view| {
+    let Some(ticket) = crate::manager_memory::hidden_ticket() else {
+        return;
+    };
+    let owner = Arc::downgrade(state.inner());
+    let _ = win.with_webview(move |view| {
+        let Some(state) = owner.upgrade() else { return };
+        if crate::manager_memory::hidden_ticket() != Some(ticket)
+            || !state.manager_hidden.load(Ordering::Acquire)
+            || state.force_quit.load(Ordering::Acquire)
+            || !state.sessions.lock().or_recover().is_empty()
+            || !state.opening_profiles.lock().or_recover().is_empty()
+            || state.sync.current_node().is_some()
+        {
+            return;
+        }
         // SAFETY: with_webview keeps the controller alive on its owning COM thread.
         // The checked interface and completion handler live through TrySuspend.
         unsafe {
@@ -93,8 +107,8 @@ pub fn window_hide_to_tray(
     if !win32_layout::background_test_mode()
         && let Some(win) = app.get_webview_window("main")
     {
+        win.hide().map_err(err)?;
         crate::manager_memory::webview_memory(&win, true);
-        let _ = win.hide();
     }
     let running = state.running_ids().len();
     state.log_activity(

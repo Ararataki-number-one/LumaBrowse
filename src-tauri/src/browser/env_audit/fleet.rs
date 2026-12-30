@@ -19,12 +19,9 @@ pub fn audit_fleet_profiles(
         let linked = if p.config.proxy.is_empty() {
             None
         } else {
-            let p_disp = crate::network::address::proxy_display(&p.config.proxy);
-            routes.iter().find(|r| {
-                r.address == p.config.proxy
-                    || (!p_disp.is_empty()
-                        && crate::network::address::proxy_display(&r.address) == p_disp)
-            })
+            routes
+                .iter()
+                .find(|r| crate::network::address::same_route(&r.address, &p.config.proxy))
         };
         let rep = audit_profile_config(&p.config, linked, detected, None);
         sum += u64::from(rep.score);

@@ -1,3 +1,4 @@
+import { reportError } from '../../runtime/actions';
 import { type DataTab } from './useDataPageModel';
 import { FolderOpen } from 'lucide-react';
 import { api } from '../../api/client';
@@ -79,7 +80,7 @@ export function Overview({ model }: { model: DataPageModel }) {
           <span className="hidden lg:inline text-[11.5px] text-ink-muted">
             Windows DPAPI 硬件绑定加密，零明文外泄
           </span>
-          <Button size="xs" variant="outline" onClick={() => void api.openDataDir()}>
+          <Button size="xs" variant="outline" onClick={() => void api.openDataDir().catch(reportError)}>
             <FolderOpen className="h-3.5 w-3.5" />
             <span>打开本地目录</span>
           </Button>

@@ -18,6 +18,65 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[test]
+fn registry_proxy_requires_valid_terminated_utf16() {
+    use super::catalog::registry_text;
+    let data = [b'a' as u16, b'b' as u16, 0, 0];
+    assert_eq!(registry_text(&data, 6).as_deref(), Some("ab"));
+    for size in [0, 1, 4, 5, 8, 10, u32::MAX] {
+        assert!(registry_text(&data, size).is_none());
+    }
+    assert!(registry_text(&[0xd800, 0], 4).is_none());
+}
+
+#[test]
+fn corrupt_manifest_or_cancel_preserves_installed_kernel() -> Result<()> {
+    let root = std::env::temp_dir().join(unique_id("kernel-keep"));
+    let installed = root.join("engines/kernel-test");
+    fs::create_dir_all(&installed)?;
+    let executable = installed.join("chrome.exe");
+    fs::write(&executable, b"MZ-original")?;
+    let zip = root.join("new.zip");
+    make_zip_files(&zip, &[("chrome.exe", b"MZ-new")])?;
+    let manifest = root.join("engines/manifest.json");
+    for cancel in [true, false] {
+        fs::write(&manifest, if cancel { "[]" } else { "{" })?;
+        let token = AtomicBool::new(false);
+        let update = install_from_zip_inner(
+            &root,
+            "chromium",
+            "kernel-test",
+            "Candidate",
+            "2.0",
+            &zip,
+            "",
+            true,
+            &token,
+            |pct, _| {
+                if cancel && pct == 92 {
+                    token.store(true, Ordering::Release);
+                }
+            },
+        );
+        let message = update
+            .expect_err("replacement must fail before touching the old directory")
+            .to_string();
+        if cancel {
+            assert!(token.load(Ordering::Acquire));
+            assert!(message.contains("取消"));
+        } else {
+            assert!(
+                message.contains("EOF") || message.contains("line 1"),
+                "{message}"
+            );
+        }
+        assert_eq!(fs::read(&executable)?, b"MZ-original");
+        assert_eq!(fs::read_dir(root.join("engines"))?.count(), 2);
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn installs_fp_chromium_and_camoucat_variants_with_sha256() -> Result<()> {
     let root = std::env::temp_dir().join(unique_id("luma-v2-kernels"));
     fs::create_dir_all(&root)?;
@@ -93,6 +152,46 @@ fn installs_fp_chromium_and_camoucat_variants_with_sha256() -> Result<()> {
     remove_installed(&root, &k3.id)?;
     assert!(list_installed(&root).is_empty());
     let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn repair_preserves_rollback_folders_and_fails_closed_on_corrupt_catalog() -> Result<()> {
+    let root = std::env::temp_dir().join(unique_id("kernel-repair-keep"));
+    fs::create_dir_all(&root)?;
+    let zip = root.join("kernel.zip");
+    make_zip_files(&zip, &[("bin/chrome.exe", b"MZ-live")])?;
+    let installed = install_from_zip(
+        &root,
+        "chromium",
+        "kernel-test",
+        "Test",
+        "2.0",
+        &zip,
+        "",
+        |_, _| {},
+    )?;
+    let mut active = BTreeMap::from([("chromium".into(), installed.id.clone())]);
+    let base = root.join("engines");
+    let backup = base.join(".removed-prior");
+    let orphan = base.join(".staging-leftover");
+    fs::create_dir(&backup)?;
+    fs::create_dir(&orphan)?;
+    fs::write(backup.join("chrome.exe"), b"MZ-original")?;
+    let manifest = base.join("manifest.json");
+    let bytes = fs::read(&manifest)?;
+    fs::write(&manifest, b"{")?;
+    assert!(repair_kernel_storage(&root, &mut active, false).is_err());
+    assert_eq!(active.get("chromium"), Some(&installed.id));
+    assert_eq!(fs::read(&installed.executable)?, b"MZ-live");
+    assert!(orphan.is_dir());
+    fs::write(&manifest, bytes)?;
+    let cleaned = repair_kernel_storage(&root, &mut active, false)?;
+    assert_eq!(cleaned.removed_orphan_entries, 1);
+    assert!(!orphan.exists());
+    assert_eq!(fs::read(backup.join("chrome.exe"))?, b"MZ-original");
+    assert_eq!(active.get("chromium"), Some(&installed.id));
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -234,6 +333,7 @@ fn health_inspection_and_storage_repair_catch_corrupt_servo_and_orphans() -> Res
         &servo_zip,
         "",
         true,
+        &AtomicBool::new(false),
         |_, _| {},
     )?;
     assert!(is_valid_pe_executable(Path::new(&repaired.executable)));

@@ -13,12 +13,18 @@
 //!   100% decoupled from `tauri::AppHandle`.
 pub(crate) use transport::{BridgeGuard, build_updater_http_client};
 mod archive;
+mod cleanup;
 mod download;
+mod entries;
+#[cfg(test)]
+mod fuzz;
 mod helper;
 mod integrity;
 mod manager;
 mod manifest;
 mod policy;
+#[cfg(test)]
+mod regressions;
 mod swap;
 #[cfg(test)]
 mod tests;

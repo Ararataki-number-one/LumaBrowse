@@ -1,3 +1,5 @@
+import { useRequests } from '../../runtime/useRequests';
+import { reportError } from '../../runtime/actions';
 import { useState } from 'react';
 import { api, isTauriRuntime } from '../../api/client';
 import type { EngineFamily } from '../../api/types';
@@ -17,14 +19,16 @@ export function LocalKernelDialog({ zipModalOpen, setZipModalOpen }: LocalKernel
   const [zipPath, setZipPath] = useState('');
   const [zipBusy, setZipBusy] = useState(false);
 
+  const requests = useRequests(zipModalOpen, zipFamily, zipName, zipPath, zipVersion);
   const handlePickZip = async () => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() || zipBusy) return;
+    const current = requests.begin();
     const { open } = await import('@tauri-apps/plugin-dialog');
     const selected = await open({
       title: '选择本地内核 .zip 压缩包',
       filters: [{ name: 'Kernel ZIP', extensions: ['zip'] }],
     });
-    if (selected && !Array.isArray(selected)) {
+    if (current() && selected && !Array.isArray(selected)) {
       setZipPath(selected);
     }
   };
@@ -34,6 +38,8 @@ export function LocalKernelDialog({ zipModalOpen, setZipModalOpen }: LocalKernel
       toast.warning('请选择或输入本地 .zip 路径');
       return;
     }
+    if (zipBusy) return;
+    const current = requests.begin();
     setZipBusy(true);
     try {
       await api.installKernelFromZip(
@@ -42,8 +48,10 @@ export function LocalKernelDialog({ zipModalOpen, setZipModalOpen }: LocalKernel
         zipVersion.trim() || 'custom',
         zipPath.trim()
       );
-      setZipModalOpen(false);
-      setZipPath('');
+      if (current()) {
+        setZipModalOpen(false);
+        setZipPath('');
+      }
       await refreshState();
       toast.success('已成功解压并登记本地真实内核');
     } catch (e) {
@@ -101,7 +109,7 @@ export function LocalKernelDialog({ zipModalOpen, setZipModalOpen }: LocalKernel
             value={zipPath}
             onChange={(e) => setZipPath(e.target.value)}
           />
-          <Button variant="outline" onClick={() => void handlePickZip()}>
+          <Button variant="outline" onClick={() => void handlePickZip().catch(reportError)}>
             浏览
           </Button>
         </div>

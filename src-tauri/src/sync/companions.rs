@@ -27,6 +27,7 @@ pub struct Companions {
     pub mock_apollo: Mutex<Option<MockApolloConfig>>,
     pub recent: Mutex<VecDeque<Value>>,
     pub install: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub(crate) install_gate: crate::core::transaction::Gate,
 }
 fn on_path(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
@@ -169,7 +170,7 @@ async fn output(root: &Path, name: &str, args: &[&str]) -> SyncResult<String> {
         } else {
             12
         }),
-        tool(root, name)?.args(args).kill_on_drop(true).output(),
+        super::bounded::output(tool(root, name)?.args(args), 1024 * 1024),
     )
     .await??;
     if !out.status.success() {
@@ -342,16 +343,18 @@ impl Drop for Stage {
 pub async fn install(
     root: &Path,
     emit: SyncEventEmitter,
-    cancel: tokio::sync::oneshot::Receiver<()>,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
 ) -> SyncResult<()> {
-    let tools = root.join("tools");
+    let tools = crate::core::paths::managed(root, Path::new("tools"))?;
     fs::create_dir_all(&tools)?;
-    let stage = Stage(tools.join(uuid::Uuid::new_v4().to_string()));
-    fs::create_dir(&stage.0)?;
+    let unique = tools.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&unique)?;
+    let stage = Stage(unique);
     let part = stage.0.join("scrcpy.zip.part");
     let transfer = async {
         let (client, _guard) = build_updater_http_client(10, Some(180))?;
-        let meta: Value = download(&client, RELEASE).await?.json().await?;
+        let raw = super::bounded::http(download(&client, RELEASE).await?, 1024 * 1024).await?;
+        let meta: Value = serde_json::from_slice(&raw)?;
         let asset = meta["assets"]
             .as_array()
             .and_then(|a| {
@@ -395,7 +398,7 @@ pub async fn install(
         }
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
-    tokio::select! {r=transfer=>r?,_=cancel=>return Err("已取消".into())}
+    tokio::select! {biased; _=&mut cancel=>return Err("已取消".into()),r=transfer=>r?}
     let dir = stage.0.join("unpacked");
     extract_update_zip_safe(&part, &dir)?;
     let entries = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -407,7 +410,13 @@ pub async fn install(
     if !src.join("scrcpy.exe").is_file() || !src.join("adb.exe").is_file() {
         return Err("工具不完整".into());
     }
-    let dst = tools.join("scrcpy");
+    let dst = crate::core::paths::managed(root, Path::new("tools/scrcpy"))?;
+    if !matches!(
+        cancel.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ) {
+        return Err("已取消".into());
+    }
     let old = tools.join(format!("previous-{}", uuid::Uuid::new_v4()));
     if dst.exists() {
         fs::rename(&dst, &old)?;

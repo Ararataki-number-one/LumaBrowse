@@ -4,7 +4,10 @@
 mod bridge;
 mod connect;
 mod dashboard_adapter;
+mod deadline;
 mod errors;
+#[cfg(test)]
+mod fuzz;
 mod http_body;
 mod http_head;
 mod http_request;

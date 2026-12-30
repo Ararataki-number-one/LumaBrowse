@@ -1,10 +1,12 @@
 use super::connect::check;
+use super::deadline::HeaderReader;
 use super::http_head::Body;
 use super::http_head::Head;
 use super::http_head::field_parts;
 use super::http_head::read_line;
 use super::limits::IDLE;
 use super::limits::MAX_HEAD;
+use super::limits::TIMEOUT;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -63,7 +65,7 @@ impl Body {
                     check(
                         !digits.is_empty()
                             && digits.iter().all(u8::is_ascii_hexdigit)
-                            && !line.contains(&b'\r'),
+                            && !line.iter().any(|b| b.is_ascii_control() && *b != b'\t'),
                     )?;
                     let n = std::str::from_utf8(digits)
                         .ok()
@@ -86,7 +88,16 @@ impl Body {
                     }
                     remaining -= line.len() + 2;
                     let (name, _) = field_parts(&line)?;
-                    if !name.to_ascii_lowercase().starts_with("proxy-") {
+                    let name = name.to_ascii_lowercase();
+                    check(!matches!(
+                        name.as_str(),
+                        "content-length"
+                            | "transfer-encoding"
+                            | "host"
+                            | "connection"
+                            | "authorization"
+                    ))?;
+                    if !name.starts_with("proxy-") {
                         line.extend_from_slice(b"\r\n");
                         send(to, &line, counter)?;
                     }
@@ -97,13 +108,14 @@ impl Body {
 }
 
 pub(super) fn response(
-    server: &mut BufReader<&TcpStream>,
+    server: &mut BufReader<HeaderReader<'_>>,
     client: &TcpStream,
     counter: &AtomicU64,
     is_head: bool,
     replied: &mut bool,
     uploading: impl Fn() -> bool,
 ) -> io::Result<()> {
+    let mut interim_count = 0;
     loop {
         if let Err(e) = server.fill_buf() {
             if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) && uploading() {
@@ -111,6 +123,7 @@ pub(super) fn response(
             }
             return Err(e);
         }
+        server.get_mut().begin(TIMEOUT);
         let head = Head::read(server)?;
         let status = head.status()?;
         if status == 407 {
@@ -118,10 +131,16 @@ pub(super) fn response(
         }
         let interim = status < 200;
         check(status != 101)?;
+        let framing = head.body(false)?;
+        if interim {
+            interim_count += 1;
+            check(interim_count <= 16)?;
+            server.get_mut().finish(TIMEOUT)?;
+        }
         let body = if is_head || interim || matches!(status, 204 | 304) {
             Body::Length(0)
         } else {
-            head.body(false)?
+            framing
         };
         let mut out = head.line.into_bytes();
         out.extend_from_slice(b"\r\n");
@@ -144,7 +163,7 @@ pub(super) fn response(
         *replied = !interim;
         send(client, &out, counter)?;
         if !interim {
-            server.get_ref().set_read_timeout(Some(IDLE))?;
+            server.get_mut().finish(IDLE)?;
             client.set_write_timeout(Some(IDLE))?;
             return body.relay(server, client, counter);
         }

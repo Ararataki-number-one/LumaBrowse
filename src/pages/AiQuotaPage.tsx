@@ -13,7 +13,7 @@ export type { RadarView } from '../api/types';
 export { QuotaWidget } from './ai-quota/QuotaWidget';
 
 export function AiQuotaPage() {
-  const { v, run, list, active, busy, ready, now } = useRadar();
+  const { v, run, list, active, busy, ready, now, retry } = useRadar();
   const [editing, edit] = useState('');
   const [selected, pick] = useState<Account>();
 
@@ -23,7 +23,11 @@ export function AiQuotaPage() {
     document.getElementById('quota-root')?.scrollTo(0, 0);
   }
 
-  if (!v) return <div className="p-6">读取本机账号池…</div>;
+  if (!v) return (
+    <div className="p-6">
+      {retry ? <Button size="sm" onClick={() => void retry()}>读取账号池失败，点击重试</Button> : '读取本机账号池…'}
+    </div>
+  );
   return (
     <div
       id="quota-root"
@@ -64,6 +68,7 @@ export function AiQuotaPage() {
           show={show}
         />
         <AccountEditorModal
+          key={editing + ':' + (selected?.id ?? '')}
           v={v}
           list={list}
           editing={editing}
@@ -111,7 +116,7 @@ export function AiQuotaPage() {
           </div>
         </section>
 
-        <StrategyPanel v={v} run={run} />
+        <StrategyPanel v={v} run={run} busy={busy} />
       </div>
     </div>
   );

@@ -1,3 +1,5 @@
+import { guardAction } from '../runtime/actions';
+import { observe } from '../runtime/lifecycle';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, Eye, Monitor, Moon, Play, RefreshCw, Square, Trash2, Zap } from 'lucide-react';
 import { api } from '../api/client';
@@ -88,6 +90,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   const refreshNow = useCallback(async () => {
     const id = ++refreshId.current;
     const version = hibernationVersion.current;
+    const initial = useTelemetryStore.getState().memorySnapshot;
     setRefreshing(true);
     try {
       const [next, hibs] = await Promise.all([
@@ -95,7 +98,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
         flagshipApi.listHibernated().catch(() => []),
       ]);
       if (id !== refreshId.current) return;
-      if (next) setMemorySnapshot(next);
+      if (next && useTelemetryStore.getState().memorySnapshot === initial) setMemorySnapshot(next);
       if (version === hibernationVersion.current) setHibernated(hibs || []);
     } catch {
       // ignore transient errors
@@ -106,16 +109,13 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
 
   useEffect(() => {
     void refreshNow();
-    let closed = false;
-    const listener = flagshipApi.onHibernatedUpdated((list) => {
-      if (closed) return;
+    const stop = observe(flagshipApi.onHibernatedUpdated, (list) => {
       hibernationVersion.current++;
       setHibernated(list || []);
     });
     return () => {
-      closed = true;
       refreshId.current++;
-      void listener.then((off) => off()).catch(() => {});
+      stop();
     };
   }, [refreshNow]);
 
@@ -530,10 +530,10 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
                   size="icon-xs"
                   variant="ghost"
                   aria-label="丢弃休眠记录"
-                  onClick={async () => {
+                  onClick={guardAction(async () => {
                     await flagshipApi.discardHibernated(h.profileId);
                     void refreshNow();
-                  }}
+                  })}
                 >
                   <Trash2 className="h-3 w-3" />
                 </Button>

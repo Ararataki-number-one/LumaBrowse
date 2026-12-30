@@ -1,3 +1,4 @@
+import { observe } from '../../runtime/lifecycle';
 import { api } from '../../api/client';
 import type { ActivityEntry } from '../../api/types';
 import { resolveThemeMode } from '../../theme/tokens';
@@ -19,12 +20,13 @@ export async function subscribe(set: SetApp, get: GetApp) {
     }, 90);
   };
 
+  let acceptInitialSize = true;
   void api
     .windowIsMaximized()
-    .then((windowMaximized) => set({ windowMaximized }))
+    .then((windowMaximized) => { if (acceptInitialSize) set({ windowMaximized }); })
     .catch(() => {});
-  const registrations = [
-    api.onStateChanged((payload) => {
+  const unlisteners = [
+    observe(api.onStateChanged, (payload) => {
       if (payload?.reason && consumeSelfMutation(payload.reason)) {
         return;
       }
@@ -53,8 +55,10 @@ export async function subscribe(set: SetApp, get: GetApp) {
       }
       scheduleRefresh();
     }),
-    api.onProfileStatusChanged((ev) => {
-      if (!ev.running) {
+    observe(api.onProfileStatusChanged, (ev) => {
+      const session = get().bootstrap?.running.find((s) => s.profileId === ev.profileId);
+      if (ev.running && ev.launchMs != null && ev.pid && session?.pid !== ev.pid) return;
+      if (!ev.running || (session && ev.pid && ev.pid !== session.pid)) {
         useTelemetryStore.getState().clearProfile(ev.profileId);
       } else if (ev.tabsCount !== undefined) {
         useTelemetryStore.getState().setTabsCount(ev.profileId, ev.tabsCount);
@@ -65,7 +69,7 @@ export async function subscribe(set: SetApp, get: GetApp) {
         const { lastUsed } = ev;
         const profile = profiles.find((p) => p.id === ev.profileId);
         const prev = state.bootstrap.running.filter((r) => r.profileId !== ev.profileId);
-        const existing = state.bootstrap.running.find((r) => r.profileId === ev.profileId);
+        const existing = session && (!ev.pid || session.pid === ev.pid) ? session : undefined;
         const nextRunning = ev.running
           ? [
               ...prev,
@@ -94,7 +98,7 @@ export async function subscribe(set: SetApp, get: GetApp) {
                 ? profiles.map((p) => (p === profile ? { ...p, lastUsed } : p))
                 : profiles,
             projects:
-              profile && Boolean(existing) !== ev.running
+              profile && Boolean(session) !== ev.running
                 ? projects.map((pr) =>
                     pr.name === profile.config.group
                       ? { ...pr, running: Math.max(0, pr.running + (ev.running ? 1 : -1)) }
@@ -106,15 +110,18 @@ export async function subscribe(set: SetApp, get: GetApp) {
       });
     }),
     // High-frequency 1 Hz telemetry updates go exclusively to useTelemetryStore (zero main store / table re-renders!)
-    api.onTrafficBatch((batch) => useTelemetryStore.getState().setTrafficBatch(batch)),
-    api.onMemoryTelemetry((snap) => useTelemetryStore.getState().setMemorySnapshot(snap)),
-    api.onProxyTraffic((ev) => {
+    observe(api.onTrafficBatch, (batch) => useTelemetryStore.getState().setTrafficBatch(batch)),
+    observe(api.onMemoryTelemetry, (snap) => useTelemetryStore.getState().setMemorySnapshot(snap)),
+    observe(api.onProxyTraffic, (ev) => {
       useTelemetryStore.getState().setTraffic(ev.profileId, ev.snapshot);
     }),
-    api.onProfileTabsUpdated((ev) => {
+    observe(api.onProfileTabsUpdated, (ev) => {
+      const session = get().bootstrap?.running.find((s) => s.profileId === ev.profileId);
+      if (!session || (session.cdpPort && ev.tabs.some((tab) =>
+        tab.wsUrl && !tab.wsUrl.includes(':' + session.cdpPort + '/')))) return;
       useTelemetryStore.getState().setTabs(ev.profileId, ev.tabs);
     }),
-    api.onProxyProbeProgress((ev) => {
+    observe(api.onProxyProbeProgress, (ev) => {
       const batchStore = useBatchTaskStore.getState();
       if (ev.done <= 1) {
         proxyProbeOkCount = 0;
@@ -147,7 +154,7 @@ export async function subscribe(set: SetApp, get: GetApp) {
         set({ probeProgress: ev });
       }
     }),
-    api.onKernelDownloadProgress((ev) => {
+    observe(api.onKernelDownloadProgress, (ev) => {
       set((state) => {
         const next = { ...state.kernelDownloads };
         if (ev.done && !ev.error) {
@@ -161,7 +168,7 @@ export async function subscribe(set: SetApp, get: GetApp) {
         scheduleRefresh();
       }
     }),
-    api.onActivityLogged((entry: ActivityEntry) => {
+    observe(api.onActivityLogged, (entry: ActivityEntry) => {
       set((state) => {
         if (!state.bootstrap) return state;
         const activities = [entry, ...state.bootstrap.activities].slice(0, 120);
@@ -174,19 +181,14 @@ export async function subscribe(set: SetApp, get: GetApp) {
         };
       });
     }),
-    api.onWindowMaximizedChanged((ev) => {
+    observe(api.onWindowMaximizedChanged, (ev) => {
+      acceptInitialSize = false;
       set({ windowMaximized: ev.maximized });
     }),
-    api.onCloseRequestedGuard(() => {
+    observe(api.onCloseRequestedGuard, () => {
       set({ closeGuardOpen: true });
     }),
   ];
-  // If registration fails partway, release even the listeners that resolve later.
-  const unlisteners = await Promise.all(registrations).catch((error: unknown) => {
-    if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-    for (const listener of registrations) void listener.then((off) => off()).catch(() => {});
-    throw error;
-  });
 
   const mediaQuery =
     typeof window !== 'undefined' && window.matchMedia
@@ -211,6 +213,7 @@ export async function subscribe(set: SetApp, get: GetApp) {
   window.addEventListener('resize', handleResize);
 
   return () => {
+    acceptInitialSize = false;
     if (refreshTimer !== null) window.clearTimeout(refreshTimer);
     unlisteners.forEach((fn) => fn());
     mediaQuery?.removeEventListener('change', handleMediaChange);

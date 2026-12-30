@@ -1,3 +1,4 @@
+import { useRequests } from '../../runtime/useRequests';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Blocks,
@@ -84,6 +85,7 @@ export const CustomPluginModal: React.FC<CustomPluginModalProps> = ({
     ];
   }, [profiles]);
 
+  const writes = useRequests(open, editing?.id);
   const handleSave = async () => {
     const cleanName = name.trim();
     const cleanUrl = entryUrl.trim();
@@ -95,6 +97,9 @@ export const CustomPluginModal: React.FC<CustomPluginModalProps> = ({
       toast.warning('工具网址需以 http:// 或 https:// 开头');
       return;
     }
+    if (saving) return;
+    const current = writes.begin();
+    const board = useWorkbenchCanvasStore.getState().layout.activeBoardId;
     setSaving(true);
     try {
       const saved = await saveCustomPlugin({
@@ -107,7 +112,8 @@ export const CustomPluginModal: React.FC<CustomPluginModalProps> = ({
         defaultProfileId: Number(profileId) || 0,
         pinToSidebar: editing ? editing.pinned : false,
       });
-      if (addToCanvas) {
+      if (!current()) return;
+      if (addToCanvas && board === useWorkbenchCanvasStore.getState().layout.activeBoardId) {
         addWidget({
           type: 'web-tool',
           title: saved.name,

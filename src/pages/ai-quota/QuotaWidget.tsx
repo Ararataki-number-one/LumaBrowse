@@ -5,7 +5,7 @@ import { Meter } from './Meter';
 import { useRadar } from './useRadar';
 
 export function QuotaWidget() {
-  const { active, list, ready, busy, run, now } = useRadar();
+  const { v, active, list, ready, busy, run, now, retry } = useRadar();
   const go = useAppStore((s) => s.setPage);
   return (
     <div
@@ -16,7 +16,11 @@ export function QuotaWidget() {
         <Badge variant="accent">
           {ready} / {list.length} 可用
         </Badge>
-        <span className="font-medium truncate">{active?.name || '尚未添加账号'}</span>
+        {!v && retry ? (
+          <Button size="xs" onClick={() => void retry()}>重新读取账号池</Button>
+        ) : (
+          <span className="font-medium truncate">{active?.name || '尚未添加账号'}</span>
+        )}
       </div>
       {active && <Meter account={active} now={now} />}
       <div className={line + ' mt-auto'}>

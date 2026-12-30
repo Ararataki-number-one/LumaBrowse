@@ -40,6 +40,35 @@ fn prepend_activity(entries: &mut Vec<ActivityEntry>, entry: ActivityEntry) {
 }
 
 impl AppState {
+    /// Publish a restored library only after the redb row and public snapshot
+    /// have both committed. Keep reads available while validating and writing.
+    pub(crate) fn commit_library_import<T>(
+        &self,
+        edit: impl FnOnce(&mut crate::core::model::Library) -> Result<T>,
+    ) -> Result<T> {
+        let _writer = self.writer.reserve();
+        let transaction = self.library.reserve();
+        let mut next = self.library.read().or_recover().clone();
+        let result = edit(&mut next)?;
+        let plan = crate::core::storage::RestorePlan {
+            id: uuid::Uuid::new_v4().to_string(),
+            files: Vec::new(),
+        };
+        match self
+            .storage
+            .with(|db| db.commit_offline_restore(&next, plan, None))?
+        {
+            "Committed" => {}
+            "RetryRequired" => return Err("写入中断，请重启后重试".into()),
+            _ => return Err("无法保存，已回滚本次更改".into()),
+        }
+        *transaction.write() = next;
+        drop(transaction);
+        let saved = self.library.read().or_recover().clone();
+        self.sync.auto_cloud.library_changed(&saved);
+        Ok(result)
+    }
+
     pub fn persist_workbench(&self) -> Result<()> {
         let _writer = self.board_writer.reserve();
         let wb = self.workbench.read().or_recover().clone();

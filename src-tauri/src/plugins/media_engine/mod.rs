@@ -6,6 +6,7 @@ mod discovery;
 mod download;
 mod install;
 mod metadata;
+mod release;
 #[cfg(test)]
 mod tests;
 mod types;

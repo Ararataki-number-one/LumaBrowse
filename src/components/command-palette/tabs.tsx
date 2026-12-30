@@ -1,93 +1,96 @@
-import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Smartphone } from 'lucide-react';
 import { api } from '../../api/client';
-import type { BootstrapState, RemotePeerTab, RunningTabItem } from '../../api/types';
+import type { BootstrapState, RemotePeerTab, RunningSessionView, RunningTabItem } from '../../api/types';
+import { useRequests } from '../../runtime/useRequests';
+import { useAppStore } from '../../store/useAppStore';
 import { useSyncUpdaterStore } from '../../store/useSyncUpdaterStore';
 import { toast } from '../ui';
 import type { QuickCommand } from './model';
 
-export function usePaletteTabs(commandPaletteOpen: boolean, runningCount: number) {
-  const [liveTabs, setLiveTabs] = useState<RunningTabItem[]>([]);
-  const [tabsLoading, setTabsLoading] = useState(false);
-  const [remoteTabs, setRemoteTabs] = useState<RemotePeerTab[]>([]);
-  const [remoteTabsLoading, setRemoteTabsLoading] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const trustedPeerCount = useSyncUpdaterStore((s) => s.syncStatus?.trustedPeers.length ?? 0);
-  const revision = useRef(0);
-  const open = useRef(false);
+async function readLocal() {
+  const tabs = await api.listAllRunningTabs();
+  const active = new Set(useAppStore.getState().bootstrap?.running.map((r) => r.profileId));
+  return (tabs ?? []).filter((tab) => active.has(tab.profileId));
+}
 
-  const fetchLiveTabs = useCallback(async () => {
-    const ticket = ++revision.current;
-    if (runningCount === 0) {
-      setLiveTabs([]);
-      setTabsLoading(false);
+async function readRemote() {
+  const state = useSyncUpdaterStore.getState;
+  const tabs = await state().fetchRemoteTabs();
+  const peers = new Set(state().syncStatus?.trustedPeers.map((peer) => peer.nodeId));
+  return tabs.filter((tab) => peers.has(tab.peerNodeId));
+}
+
+// Hide the old list at render time, before the new membership's effect runs.
+// A refetch for one tab source does not disturb the other source or input focus.
+function useTabRows<T>(key: string, read: () => Promise<T[]>) {
+  const scope = useRequests(key);
+  const [snapshot, setSnapshot] = useState<{ owner: typeof scope; rows: T[] }>();
+  const [loading, setLoading] = useState(false);
+  const empty = useMemo<T[]>(() => [], []);
+  const fetch = useCallback(async () => {
+    if (!scope.active()) return;
+    if (!key) {
+      setSnapshot(undefined);
+      setLoading(false);
       return;
     }
-    setTabsLoading(true);
+    const current = scope.begin();
+    setLoading(true);
     try {
-      const list = await api.listAllRunningTabs();
-      if (ticket === revision.current) setLiveTabs(list || []);
+      const rows = await read();
+      if (current()) setSnapshot({ owner: scope, rows });
     } catch {
-      if (ticket === revision.current) setLiveTabs([]);
+      if (current()) setSnapshot(undefined);
     } finally {
-      if (ticket === revision.current) setTabsLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [runningCount]);
+  }, [key, read, scope]);
+  useEffect(() => {
+    setSnapshot(undefined);
+    void fetch();
+  }, [fetch]);
+  return { scope, rows: snapshot?.owner === scope ? snapshot.rows : empty, loading, fetch, setSnapshot };
+}
+
+export function usePaletteTabs(commandPaletteOpen: boolean, running?: RunningSessionView[]) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const peers = useSyncUpdaterStore((s) => s.syncStatus?.trustedPeers);
+  const sessionsKey = useMemo(() => (running ?? []).map((s) =>
+    [s.profileId, s.pid, s.startedAt, s.cdpPort, s.webdriverPort].join(':')
+  ).sort().join('|'), [running]);
+  const peerKey = useMemo(() => (peers ?? []).map((peer) =>
+    peer.nodeId + ':' + peer.pairedAtMs
+  ).sort().join('|'), [peers]);
+  const { rows: liveTabs, loading: tabsLoading, fetch, scope, setSnapshot } =
+    useTabRows(commandPaletteOpen ? sessionsKey : '', readLocal);
+  const { rows: remoteTabs, loading: remoteTabsLoading } =
+    useTabRows(commandPaletteOpen ? peerKey : '', readRemote);
 
   useEffect(() => {
-    if (!commandPaletteOpen) {
-      setLiveTabs([]);
-      setTabsLoading(false);
-      setRemoteTabs([]);
-      setRemoteTabsLoading(false);
-      return;
-    }
-    open.current = true;
-    let cancelled = false;
-    void fetchLiveTabs();
-    if (trustedPeerCount > 0) {
-      setRemoteTabsLoading(true);
-      void useSyncUpdaterStore
-        .getState()
-        .fetchRemoteTabs()
-        .then((list) => {
-          if (!cancelled) setRemoteTabs(list || []);
-        })
-        .catch(() => {
-          if (!cancelled) setRemoteTabs([]);
-        })
-        .finally(() => {
-          if (!cancelled) setRemoteTabsLoading(false);
-        });
-    } else {
-      setRemoteTabs([]);
-      setRemoteTabsLoading(false);
-    }
+    if (!commandPaletteOpen) return;
     const t = window.setTimeout(() => inputRef.current?.focus(), 20);
-    return () => {
-      cancelled = true;
-      open.current = false;
-      revision.current++;
-      window.clearTimeout(t);
-    };
-  }, [commandPaletteOpen, fetchLiveTabs, trustedPeerCount]);
+    return () => window.clearTimeout(t);
+  }, [commandPaletteOpen]);
 
   const handleCloseLiveTab = useCallback(
     async (tab: RunningTabItem, e: MouseEvent) => {
       e.stopPropagation();
+      if (!scope.active()) return;
       try {
         await api.closeProfileTab(tab.profileId, tab.targetId);
+        if (!scope.active()) return;
         toast.success(`已关闭标签页：${tab.title || tab.url}`);
-        if (!open.current) return;
-        setLiveTabs((prev) =>
-          prev.filter((t) => !(t.profileId === tab.profileId && t.targetId === tab.targetId))
-        );
-        void fetchLiveTabs();
+        setSnapshot((prev) => prev?.owner === scope ? {
+          owner: scope,
+          rows: prev.rows.filter((t) => !(t.profileId === tab.profileId && t.targetId === tab.targetId)),
+        } : prev);
+        void fetch();
       } catch (err) {
-        toast.error(String(err));
+        if (scope.active()) toast.error(String(err));
       }
     },
-    [fetchLiveTabs]
+    [fetch, scope, setSnapshot]
   );
 
   return { inputRef, liveTabs, tabsLoading, remoteTabs, remoteTabsLoading, handleCloseLiveTab };

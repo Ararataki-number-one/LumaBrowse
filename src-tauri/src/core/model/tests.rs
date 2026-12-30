@@ -34,6 +34,31 @@ fn profile_masking_and_keep_proxy_sentinel() {
 }
 
 #[test]
+fn exhausted_or_reused_profile_ids_never_partially_insert() -> crate::core::Result<()> {
+    let mut lib = Library::seed_defaults();
+    let id = lib.profiles[0].id;
+    let cfg = lib.profiles[0].config.clone();
+    for invalid in [0, id, u32::MAX] {
+        lib.next_id = invalid;
+        assert!(lib.save_profile(0, cfg.clone(), 2).is_err());
+        assert!(lib.clone_profile(id).is_err());
+        assert!(
+            lib.batch_clone_profile(id, 2, "name", 1, false, None, false, false, None)
+                .is_err()
+        );
+        assert_eq!(lib.next_id, invalid);
+        assert_eq!(lib.profiles.len(), 1);
+    }
+    lib.next_id = 2;
+    assert!(
+        lib.batch_clone_profile(id, 2, "name", u32::MAX, false, None, false, false, None)
+            .is_err()
+    );
+    assert_eq!(lib.profiles.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn tabular_import_and_public_snapshot_hygiene() {
     let rows = parse_tabular("窗口名称,项目,标签,备注\n主店,跨境,\"Amazon,VIP\",私密备注").unwrap();
     assert_eq!(rows.len(), 1);

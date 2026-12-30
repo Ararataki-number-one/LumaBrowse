@@ -1,3 +1,4 @@
+import { coordinator } from './bootstrap/coordinator';
 import { create } from 'zustand';
 import { api } from '../api/client';
 import {
@@ -30,6 +31,26 @@ function loadLocalCanvas(): WorkbenchCanvasLayout {
 }
 
 let persistTimer: number | null = null;
+const write = coordinator<void>();
+let writing = false;
+
+function saveCanvas(layout: WorkbenchCanvasLayout) {
+  writing = true;
+  void write(async (valid) => {
+    try {
+      await api.saveWorkbenchCanvasLayout(layout);
+    } catch {
+      // Keep the local draft. A later edit retries the complete layout.
+    } finally {
+      if (valid()) writing = false;
+    }
+  });
+}
+
+function applyLayout(layout: WorkbenchCanvasLayout) {
+  useWorkbenchCanvasStore.setState({ layout });
+  persistCanvas(layout);
+}
 
 function persistCanvas(layout: WorkbenchCanvasLayout) {
   if (typeof window !== 'undefined') {
@@ -41,7 +62,7 @@ function persistCanvas(layout: WorkbenchCanvasLayout) {
     if (persistTimer !== null) window.clearTimeout(persistTimer);
     persistTimer = window.setTimeout(() => {
       persistTimer = null;
-      void api.saveWorkbenchCanvasLayout(layout).catch(() => {});
+      saveCanvas(layout);
     }, 260);
   }
 }
@@ -84,13 +105,9 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
 
   hydrateFromBackend: (raw, force = false) => {
     const alreadyHydrated = get().hydratedFromBackend;
-    if (alreadyHydrated && !force) return;
+    if ((alreadyHydrated && !force) || writing || persistTimer !== null) return;
     const parsed = parseCanvasLayout(raw);
     if (parsed) {
-      if (persistTimer !== null) {
-        window.clearTimeout(persistTimer);
-        persistTimer = null;
-      }
       let nextLayout = parsed;
       // If workbench sync ran on backend before desktop ever persisted its default balanced board,
       // merge the synced sticky-note / web-tool widgets into the default desktop board so built-in
@@ -132,7 +149,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
       set({ hydratedFromBackend: true });
       // Seed backend with current default layout once so future phone workbench.sync merges cleanly
       if (!force) {
-        void api.saveWorkbenchCanvasLayout(get().layout).catch(() => {});
+        saveCanvas(get().layout);
       }
     }
   },
@@ -144,8 +161,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
     const cur = get().layout;
     if (!cur.boards.some((b) => b.id === boardId)) return;
     const next: WorkbenchCanvasLayout = { ...cur, activeBoardId: boardId };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   createBoard: (name, template) => {
@@ -178,8 +194,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
       activeBoardId: board.id,
       boards: [...cur.boards, board],
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
     return board;
   },
 
@@ -191,8 +206,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
       ...cur,
       boards: cur.boards.map((b) => (b.id === boardId ? { ...b, name: clean } : b)),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   deleteBoard: (boardId) => {
@@ -204,8 +218,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
       activeBoardId: cur.activeBoardId === boardId ? remaining[0].id : cur.activeBoardId,
       boards: remaining,
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   setBoardWallpaper: (boardId, wallpaper) => {
@@ -214,8 +227,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
       ...cur,
       boards: cur.boards.map((b) => (b.id === boardId ? { ...b, wallpaper } : b)),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   applyTemplateToActiveBoard: (template) => {
@@ -226,8 +238,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
         b.id === cur.activeBoardId ? { ...b, widgets: buildPresetWidgets(template) } : b
       ),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   addWidget: (widgetInput) => {
@@ -242,8 +253,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
         b.id === cur.activeBoardId ? { ...b, widgets: [...b.widgets, item] } : b
       ),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
     return item;
   },
 
@@ -260,8 +270,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
           : b
       ),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   setWidgetSize: (widgetId, size) => {
@@ -282,8 +291,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
           : b
       ),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   reorderWidgets: (sourceId, targetId) => {
@@ -302,8 +310,7 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
         return { ...b, widgets: arr };
       }),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 
   moveWidgetByOffset: (widgetId, delta) => {
@@ -321,7 +328,6 @@ export const useWorkbenchCanvasStore = create<WorkbenchCanvasStoreState>((set, g
         return { ...b, widgets: arr };
       }),
     };
-    set({ layout: next });
-    persistCanvas(next);
+    applyLayout(next);
   },
 }));

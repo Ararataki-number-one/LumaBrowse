@@ -1,3 +1,6 @@
+import { useRequests } from '../runtime/useRequests';
+import { useCloudPreview } from '../components/usePreview';
+import { reportError } from '../runtime/actions';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -47,9 +50,7 @@ export const CloudDriveView: React.FC = () => {
   const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
   const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
-  const [rawText, setRawText] = useState('');
-  const [parsedLinks, setParsedLinks] = useState<ParsedCloudLink[]>([]);
-  const [parsing, setParsing] = useState(false);
+  const { rawText, setRawText, parsedLinks, parsing } = useCloudPreview(160);
 
   const [mode, setMode] = useState<'direct' | 'isolated'>('direct');
 
@@ -58,6 +59,7 @@ export const CloudDriveView: React.FC = () => {
   const [directProfileId, setDirectProfileId] = useState('0');
   const [customFileName, setCustomFileName] = useState('');
   const [referer, setReferer] = useState('');
+  const probe = useRequests(directUrl, directProfileId);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<DirectLinkProbe | null>(null);
   const [startingDownload, setStartingDownload] = useState(false);
@@ -71,24 +73,6 @@ export const CloudDriveView: React.FC = () => {
       void loadOverview();
     }
   }, [loadOverview, overview]);
-
-  // Live smart share-text recognition
-  useEffect(() => {
-    const clean = rawText.trim();
-    if (!clean) {
-      setParsedLinks([]);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setParsing(true);
-      void api
-        .parseCloudLinks(clean)
-        .then((res) => setParsedLinks(res || []))
-        .catch(() => setParsedLinks([]))
-        .finally(() => setParsing(false));
-    }, 160);
-    return () => window.clearTimeout(timer);
-  }, [rawText]);
 
   const activeProfiles = useMemo(
     () => profiles.filter((p) => p.trashed === 0 && !p.archived),
@@ -152,18 +136,25 @@ export const CloudDriveView: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    setProbeResult(null);
+    setProbing(false);
+  }, [probe]);
+
   const handleProbeDirect = async () => {
     const clean = directUrl.trim();
     if (!clean) {
       toast.warning('请先填写 HTTP / HTTPS 直链地址');
       return;
     }
+    const current = probe.begin();
     setProbing(true);
     try {
       const res = await api.probeCloudDirectLink(clean, Number(directProfileId) || 0);
+      if (!current()) return;
       setProbeResult(res);
       if (res.ok && res.fileName && !customFileName.trim()) {
-        setCustomFileName(res.fileName);
+        setCustomFileName((value) => value.trim() ? value : res.fileName);
       }
       if (res.ok) {
         toast.success(`直链探测成功：${res.fileName}`);
@@ -171,9 +162,9 @@ export const CloudDriveView: React.FC = () => {
         toast.warning(res.error || `服务器返回 HTTP ${res.status}`);
       }
     } catch (e) {
-      toast.error(String(e));
+      if (current()) toast.error(String(e));
     } finally {
-      setProbing(false);
+      if (current()) setProbing(false);
     }
   };
 
@@ -340,8 +331,8 @@ export const CloudDriveView: React.FC = () => {
                           type="button"
                           data-testid={`cloud-copy-code-${item.providerId}`}
                           onClick={() => {
-                            void api.copyToClipboard(item.extractCode);
-                            toast.success(`已复制提取码 ${item.extractCode}`);
+                            void api.copyToClipboard(item.extractCode)
+                              .then(() => toast.success('已复制提取码')).catch(reportError);
                           }}
                           className="inline-flex items-center gap-1 rounded-[6px] bg-canvas border border-strong/50 px-2 py-0.5 font-mono text-[11.5px] font-semibold text-ink hover:border-accent cursor-pointer shrink-0"
                         >
@@ -590,7 +581,7 @@ export const CloudDriveView: React.FC = () => {
                         onValueChange={(v) => {
                           void setCloudDriveProfile(ws.providerId, Number(v) || 0).then(() =>
                             toast.success(`已更新「${ws.name}」专属隔离环境`)
-                          );
+                          ).catch(reportError);
                         }}
                         options={isolateProfileOptions}
                       />
@@ -680,7 +671,7 @@ export const CloudDriveView: React.FC = () => {
                             onClick={() =>
                               void deleteCloudBookmark(bm.id).then(() =>
                                 toast.info('已删除网盘书签')
-                              )
+                              ).catch(reportError)
                             }
                           >
                             <Trash2 className="h-3.5 w-3.5" />

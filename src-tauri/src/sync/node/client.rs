@@ -3,12 +3,26 @@ use super::types::{
 };
 use crate::core::RecoverLock;
 use crate::sync::framing::{
-    MAX_RPC_FRAME_BYTES, SyncResult, read_json_frame, write_frame, write_json_frame,
+    SyncResult, frame_bytes, read_json_frame, write_frame, write_json_frame,
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use std::sync::Arc;
 use std::time::Duration;
+
+fn safe_to_retry(method: &str, started_write: bool) -> bool {
+    !started_write
+        || matches!(
+            method,
+            "device.info"
+                | "env.list"
+                | "env.pull"
+                | "tabs.list"
+                | "download.status"
+                | "companion.apollo_info"
+                | "ai.quota_status"
+        )
+}
 
 impl SyncNode {
     pub(in crate::sync) fn reset_rpc(&self) {
@@ -42,10 +56,7 @@ impl SyncNode {
             }
             pool.slots.entry(peer).or_default().dial.clone()
         };
-        let payload = zeroize::Zeroizing::new(serde_json::to_vec(req)?);
-        if payload.len() > MAX_RPC_FRAME_BYTES {
-            return Err("RPC request too large".into());
-        }
+        let payload = frame_bytes(req)?;
         let mut retried = false;
         loop {
             let guard = tokio::time::timeout_at(deadline, gate.lock()).await?;
@@ -77,8 +88,10 @@ impl SyncNode {
                 c
             };
             drop(guard);
+            let mut started_write = false;
             let result = tokio::time::timeout_at(deadline, async {
                 let (mut send, mut recv) = conn.open_bi().await?;
+                started_write = true;
                 write_frame(&mut send, &payload).await?;
                 send.finish()?;
                 read_json_frame::<_, RpcResponse>(&mut recv).await
@@ -97,12 +110,33 @@ impl SyncNode {
                 // Other in-flight streams may still be healthy. Drop the last
                 // reference naturally when they finish.
             }
-            if retried || !reused || tokio::time::Instant::now() >= deadline {
+            if retried
+                || !reused
+                || !safe_to_retry(&req.method, started_write)
+                || tokio::time::Instant::now() >= deadline
+            {
                 return Err(err);
             }
             retried = true;
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn writes_are_not_replayed_after_an_ambiguous_rpc_disconnect() {
+    for method in [
+        "download.submit",
+        "file.offer",
+        "pc.control",
+        "inbox.send",
+        "vault.sync",
+        "other",
+    ] {
+        assert!(safe_to_retry(method, false));
+        assert!(!safe_to_retry(method, true));
+    }
+    assert!(safe_to_retry("device.info", true));
 }
 
 /// Client helper: performs `/lumapocket/pair/1` handshake with a host node.

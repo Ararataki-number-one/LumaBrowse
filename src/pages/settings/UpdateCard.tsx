@@ -1,3 +1,4 @@
+import { reportError } from '../../runtime/actions';
 import { useState } from 'react';
 import {
   AlertTriangle,
@@ -263,7 +264,7 @@ export function UpdateCard({
                   onClick={() =>
                     void cancelUpdateDownload().then(() =>
                       toast.info('已取消下载并清理临时文件')
-                    )
+                    ).catch(reportError)
                   }
                 >
                   <X className="h-3 w-3" />
@@ -313,7 +314,7 @@ export function UpdateCard({
                     size="sm"
                     variant={updateStatus?.installDirWritable ? 'outline' : 'soft'}
                     data-testid="updater-open-staged-btn"
-                    onClick={() => void api.updaterOpenStagedDir()}
+                    onClick={() => void api.updaterOpenStagedDir().catch(reportError)}
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>
@@ -349,7 +350,7 @@ export function UpdateCard({
                 onClick={() =>
                   void skipUpdateVersion(availUpdate.version).then(() =>
                     toast.info(`已跳过 v${availUpdate.version} 更新提醒`)
-                  )
+                  ).catch(reportError)
                 }
               >
                 跳过此版本

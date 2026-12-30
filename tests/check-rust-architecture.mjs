@@ -23,6 +23,11 @@ function check(files) {
     for (let i = 0; i < tokens.length; i++) {
       const { text, line } = tokens[i];
       const next = tokens[i + 1]?.text;
+      if ((text === 'unbounded_channel' && ['(', '::'].includes(next)) ||
+          (text === 'channel' && tokens[i - 2]?.text === 'mpsc' && tokens[i - 1]?.text === '::'
+            && next === '(' && tokens[i + 2]?.text === ')')) {
+        problems.push(file + ':' + line + ' unbounded message queue');
+      }
       if (['.', '::'].includes(tokens[i - 1]?.text) && ['unwrap', 'expect'].includes(text)
           && ['(', '::'].includes(next)) {
         problems.push(file + ':' + line + ' unchecked ' + text);
@@ -43,6 +48,9 @@ function check(files) {
 // reason, even if it was caused by multiline syntax, grouped imports or cfg.
 function selfTest() {
   const single = src => new Map([['src/lib.rs', src]]);
+  assert.throws(() => check(single('fn f(){ let _ = std::sync::mpsc::channel(); }')), /unbounded message/);
+  assert.throws(() => check(single('fn f(){ let _ = unbounded_channel::<u8>(); }')), /unbounded message/);
+  check(single('fn f(){ let _ = mpsc::channel(1); let _ = oneshot::channel(); }'));
   assert.throws(() => check(single('fn main(){ value\n . unwrap /* why */ (); }')), /unchecked unwrap/);
   assert.throws(() => check(single('fn f(){ value.expect("x"); }')), /unchecked expect/);
   assert.throws(() => check(single('#[cfg(not(test))] fn bad(){ Option::unwrap(x); }')), /unchecked unwrap/);

@@ -181,8 +181,7 @@ pub fn run_fingerprint_session(
         }
         client
             .socket
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(250)))?;
+            .read_until_deadline(Instant::now() + Duration::from_millis(250));
         match client.socket.fill_buf() {
             Ok([]) => break,
             Ok(_) => {}

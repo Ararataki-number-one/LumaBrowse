@@ -94,6 +94,13 @@ async fn rpc_pool_single_flight_latency_and_server_disconnect() -> SyncResult<()
     );
     assert!(warm < cold);
     assert!(client.rpc_call(peer, &request(61), limit).await?.ok);
+    let connection = client.rpc.lock().or_recover().slots[&peer]
+        .live
+        .clone()
+        .unwrap();
+    assert!(server.remove_trusted_peer(&client.node_id())?);
+    let _ = tokio::time::timeout(limit, connection.closed()).await?;
+    assert!(client.rpc_call(peer, &request(62), limit).await.is_err());
     client.remove_trusted_peer(&peer)?;
     assert!(client.rpc_call(peer, &request(62), limit).await.is_err());
     assert!(client.rpc.lock().or_recover().slots.is_empty());

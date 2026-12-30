@@ -1,3 +1,5 @@
+import { useRequests } from '../runtime/useRequests';
+import { guardAction } from '../runtime/actions';
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { FolderOpen, Layers, PackagePlus, Puzzle, Search, Trash2 } from 'lucide-react';
 import { api, isTauriRuntime } from '../api/client';
@@ -65,12 +67,14 @@ export const ExtensionsPage: React.FC = () => {
     setMountProfileIds(currentlyMounted);
   };
 
+  const mounts = useRequests(mountExt?.id, mountProfileIds);
   const handleConfirmMount = async () => {
-    if (!mountExt) return;
+    if (!mountExt || mountBusy) return;
+    const current = mounts.begin();
     setMountBusy(true);
     try {
       const changed = await api.attachExtensionToProfiles(mountExt.id, mountProfileIds, true);
-      setMountExt(null);
+      if (current()) setMountExt(null);
       await refreshState();
       toast.success(`已更新扩展「${mountExt.name}」的窗口挂载（变更 ${changed} 项）`);
     } catch (e) {
@@ -151,6 +155,7 @@ export const ExtensionsPage: React.FC = () => {
     }
   };
 
+  const manualImports = useRequests(manualOpen, manualMode, manualPath, manualGroup);
   const handleManualSubmit = async () => {
     if (!manualPath.trim()) {
       toast.warning('请输入本地路径');
@@ -158,13 +163,16 @@ export const ExtensionsPage: React.FC = () => {
     }
     setBusy(true);
     try {
+      const current = manualImports.begin();
       const entry =
         manualMode === 'crx'
           ? await api.importExtensionCrx(manualPath.trim(), manualGroup.trim())
           : await api.importExtensionFolder(manualPath.trim(), manualGroup.trim(), true);
-      setManualOpen(false);
-      setManualPath('');
-      setManualGroup('');
+      if (current()) {
+        setManualOpen(false);
+        setManualPath('');
+        setManualGroup('');
+      }
       await refreshState();
       toast.success(`已导入扩展「${entry?.name || 'Extension'}」`);
     } catch (e) {
@@ -307,13 +315,13 @@ export const ExtensionsPage: React.FC = () => {
                           size="sm"
                           defaultValue={e.group}
                           placeholder="输入分组名回车"
-                          onKeyDown={async (ev) => {
+                          onKeyDown={guardAction(async (ev: React.KeyboardEvent<HTMLInputElement>) => {
                             if (ev.key !== 'Enter') return;
                             const val = (ev.target as HTMLInputElement).value.trim();
                             await api.updateExtensionGroup(e.id, val);
                             await refreshState();
                             toast.success('已更新扩展分组');
-                          }}
+                          })}
                         />
                       </td>
                       <td className="py-2.5 px-3 align-middle">
@@ -381,12 +389,12 @@ export const ExtensionsPage: React.FC = () => {
                                   <Button
                                     size="xs"
                                     variant="danger"
-                                    onClick={async () => {
+                                    onClick={guardAction(async () => {
                                       setDeleteConfirmId(null);
                                       await api.removeExtension(e.id);
                                       await refreshState();
                                       toast.success('已从扩展库移除');
-                                    }}
+                                    })}
                                   >
                                     移除
                                   </Button>

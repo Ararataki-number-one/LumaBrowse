@@ -1,5 +1,6 @@
 //! Shared state, startup and public IPC views. Services implement AppState in private modules.
 mod control_api;
+mod control_listener;
 mod environment;
 mod hibernation;
 mod idle_tabs;
@@ -154,7 +155,7 @@ impl AppState {
                 id: next_id,
                 at: now(),
                 level: "warn".into(),
-                message: "已自动隔离损坏的会话恢复文件".into(),
+                message: "会话恢复文件需要检查".into(),
                 detail: msg,
             });
             next_id += 1;
@@ -173,6 +174,16 @@ impl AppState {
         }
         let unread_init = boot_activities.len() as u64;
         let workbench = registry::load_workbench_state(&data_dir);
+        if workbench.storage_unavailable {
+            boot_activities.push(ActivityEntry {
+                id: next_id,
+                at: now(),
+                level: "warn".into(),
+                message: "工作台配置读取失败，已保护原文件".into(),
+                detail: "请检查 workbench_state.json 后重启，期间不会覆盖旧配置".into(),
+            });
+            next_id += 1;
+        }
         let (recovery_wake, recovery_events) = tokio::sync::mpsc::channel(1);
         let state = Arc::new(Self {
             first_paint: Default::default(),
@@ -183,6 +194,8 @@ impl AppState {
             recovery_dirty: AtomicBool::new(false),
             recovery_wake,
             recovery_writer: Default::default(),
+            recovery_action: Default::default(),
+            backup_preview: Default::default(),
             #[cfg(test)]
             recovery_commits: AtomicU64::new(0),
             #[cfg(test)]
@@ -207,7 +220,8 @@ impl AppState {
             control_server: Mutex::new(None),
             instance_ipc: Mutex::new(None),
             catalog_cache: Mutex::new(None),
-            kernel_download_cancels: Mutex::new(BTreeMap::new()),
+            kernel_jobs: Arc::default(),
+            engine_revision: AtomicU64::new(0),
             installed_kernels_cache: Mutex::new(Some(installed)),
             engine_check: Mutex::new(Instant::now()),
             detected_engines_cache: Mutex::new(Some(detected_final)),

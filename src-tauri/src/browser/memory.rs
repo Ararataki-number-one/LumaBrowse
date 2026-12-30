@@ -124,18 +124,15 @@ fn apply_pid_eco_qos(pid: u32, enable_eco: bool) -> bool {
 /// Applies or clears Windows 11 Efficiency Mode (EcoQoS) across a browser process tree so
 /// background/headless/stealth windows yield CPU P-cores to the active foreground window.
 pub fn set_process_tree_eco_qos(root_pid: u32, enable_eco: bool) -> usize {
-    if root_pid == 0 {
+    let Some(browser) = crate::browser::win32_layout::BoundBrowser::active(root_pid) else {
         return 0;
-    }
-    let (existing, children) = snapshot_process_children();
-    let no_stops = HashSet::new();
-    let pids = collect_tree_pids(root_pid, &existing, &children, &no_stops);
+    };
     let mut updated = 0usize;
-    for pid in pids {
-        if apply_pid_eco_qos(pid, enable_eco) {
+    topology::Topology::snapshot().visit(root_pid, &HashSet::new(), |pid| {
+        if browser.running() && apply_pid_eco_qos(pid, enable_eco) {
             updated += 1;
         }
-    }
+    });
     updated
 }
 
@@ -155,6 +152,13 @@ pub fn pid_in_process_tree(root_pid: u32, target_pid: u32) -> bool {
 /// Only the manager and WebView2 descendants may be trimmed. A Chromium
 /// profile is also a child of the manager, including during launch/teardown.
 pub fn trim_manager_working_set() -> usize {
+    trim_manager_if(|| true)
+}
+
+pub(crate) fn trim_manager_if(allowed: impl Fn() -> bool) -> usize {
+    if !allowed() {
+        return 0;
+    }
     let (existing, children) = snapshot_children_matching(|entry| {
         let name = &entry.szExeFile;
         let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
@@ -163,6 +167,7 @@ pub fn trim_manager_working_set() -> usize {
     });
     collect_tree_pids(std::process::id(), &existing, &children, &HashSet::new())
         .into_iter()
+        .take_while(|_| allowed())
         .filter(|&pid| empty_pid_working_set(pid))
         .count()
 }
@@ -171,6 +176,12 @@ pub fn trim_manager_working_set() -> usize {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::HANDLE;
+
+    #[test]
+    fn cancelled_trim_and_unbound_qos_do_not_mutate_processes() {
+        assert_eq!(trim_manager_if(|| false), 0);
+        assert_eq!(set_process_tree_eco_qos(0, true), 0);
+    }
 
     #[test]
     fn tree_walk_excludes_boundaries_and_handles_cycles() {

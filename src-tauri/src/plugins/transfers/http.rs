@@ -1,8 +1,10 @@
 //! Stream direct HTTP responses with scoped cookies, redirects and range resumption.
 
 use super::queue::{format_eta, format_speed, update_transfer_state};
-use crate::core::{context::AppState, model::now, vault::Result};
+use super::resume::{Partial, expected_length};
+use crate::core::{context::AppState, vault::Result};
 use crate::network::address::valid;
+use crate::plugins::transfer_control::cancelled;
 use crate::plugins::{
     build_cookie_header_for_url,
     cloud_drive::{filename_from_content_disposition, filename_from_url, sanitize_filename},
@@ -11,8 +13,7 @@ use crate::plugins::{
 };
 use futures_util::StreamExt;
 use std::{
-    fs::{self, OpenOptions},
-    io::{Seek, SeekFrom, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -21,33 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
-
-fn unique_output_path(dir: &Path, clean_name: &str) -> PathBuf {
-    let candidate = dir.join(clean_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let stem = Path::new(clean_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("download");
-    let ext = Path::new(clean_name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    for idx in 1..=999 {
-        let numbered = if ext.is_empty() {
-            format!("{stem} ({idx})")
-        } else {
-            format!("{stem} ({idx}).{ext}")
-        };
-        let p = dir.join(numbered);
-        if !p.exists() {
-            return p;
-        }
-    }
-    dir.join(format!("{stem}-{}.{ext}", now()))
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_direct_download<F>(
@@ -89,25 +63,25 @@ where
         .user_agent(ua)
         .build()?;
 
-    let initial_name = if !custom_name.is_empty() {
-        sanitize_filename(custom_name)
+    let partial = Partial::new(save_dir, id, profile_id, url);
+    let offset = partial.offset()?;
+    let existing_offset = if partial.can_resume(offset)? {
+        offset
     } else {
-        filename_from_url(url)
+        0
     };
-    let initial_part_path = save_dir.join(format!("{initial_name}.luma.part"));
-    let existing_offset = fs::metadata(&initial_part_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
 
     // Follow up to 5 redirects with strict per-host Cookie scoping
     let mut current_url = url.to_owned();
     let mut response = None;
     for _hop in 0..=5 {
         if cancel.load(Ordering::Acquire) {
-            let _ = fs::remove_file(&initial_part_path);
+            partial.discard();
             return Err("CANCELLED".into());
         }
-        let mut req = client.get(&current_url);
+        let mut req = client
+            .get(&current_url)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
         if let Some(ck) = build_cookie_header_for_url(state, profile_id, &current_url) {
             req = req.header(reqwest::header::COOKIE, ck);
         }
@@ -117,7 +91,12 @@ where
         if existing_offset > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={existing_offset}-"));
         }
-        let resp = req.send().await?;
+        let resp = tokio::select! {
+            biased;
+            _ = cancelled(&cancel) => { partial.discard(); return Err("CANCELLED".into()); }
+            response = tokio::time::timeout(Duration::from_secs(45),req.send()) =>
+                response.map_err(|_|"等待下载响应超时")?.map_err(|e| e.without_url())?,
+        };
         let status = resp.status();
         if status.is_redirection() {
             let Some(loc) = resp
@@ -144,7 +123,7 @@ where
     let status = resp.status();
     if status.as_u16() == 416 && existing_offset > 0 {
         // Already downloaded completely or mismatched range; restart cleanly
-        let _ = fs::remove_file(&initial_part_path);
+        partial.discard();
         return Err("服务器返回 416 Range Not Satisfiable，已清理临时分片，请点击重试".into());
     }
     if !status.is_success() {
@@ -161,42 +140,20 @@ where
             .unwrap_or_else(|| filename_from_url(resp.url().as_str()))
     };
 
-    let part_path = save_dir.join(format!("{resolved_name}.luma.part"));
-    if part_path != initial_part_path && initial_part_path.is_file() && existing_offset > 0 {
-        let _ = fs::rename(&initial_part_path, &part_path);
-    }
-
-    let is_resumed = status.as_u16() == 206 && existing_offset > 0;
-    let total_bytes = if is_resumed {
-        resp.headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.rsplit_once('/'))
-            .and_then(|(_, tot)| tot.trim().parse::<u64>().ok())
-            .or_else(|| {
-                resp.content_length()
-                    .map(|rem| rem.saturating_add(existing_offset))
-            })
-    } else {
-        resp.content_length()
-    };
-
-    let mut file = if is_resumed {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&part_path)?;
-        f.seek(SeekFrom::End(0))?;
-        f
-    } else {
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&part_path)?
-    };
-
+    let is_resumed = status.as_u16() == 206;
+    let total_bytes = expected_length(
+        status.as_u16(),
+        resp.headers(),
+        existing_offset,
+        resp.content_length(),
+    )?;
+    let mut file = partial.open(
+        resp.headers(),
+        resp.url().as_str(),
+        total_bytes,
+        existing_offset,
+        is_resumed,
+    )?;
     let mut downloaded = if is_resumed { existing_offset } else { 0u64 };
     let mut session_bytes = 0u64;
     let started = Instant::now();
@@ -219,24 +176,26 @@ where
     }
 
     let mut stream = resp.bytes_stream();
-    while let Some(chunk_res) = stream.next().await {
-        if cancel.load(Ordering::Acquire) {
-            drop(file);
-            let _ = fs::remove_file(&part_path);
-            drop(bridge);
-            return Err("CANCELLED".into());
-        }
-        let chunk = match chunk_res {
-            Ok(c) => c,
-            Err(e) => {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancelled(&cancel) => {
                 drop(file);
-                drop(bridge);
-                return Err(format!("下载数据流中断：{e}").into());
+                partial.discard();
+                return Err("CANCELLED".into());
             }
+            chunk=tokio::time::timeout(Duration::from_secs(45),stream.next()) => chunk.map_err(|_|"下载数据流长时间无响应")?,
         };
-        file.write_all(&chunk)?;
+        let Some(chunk) = next else { break };
+        let chunk = chunk.map_err(|e| format!("下载数据流中断：{}", e.without_url()))?;
         let n = chunk.len() as u64;
-        downloaded = downloaded.saturating_add(n);
+        downloaded = downloaded.checked_add(n).ok_or("下载文件长度无效")?;
+        if total_bytes.is_some_and(|total| downloaded > total) {
+            drop(file);
+            partial.discard();
+            return Err("下载内容超过声明长度".into());
+        }
+        file.write_all(&chunk)?;
         session_bytes = session_bytes.saturating_add(n);
 
         if last_emit.elapsed() >= Duration::from_millis(160) {
@@ -267,16 +226,23 @@ where
 
     if cancel.load(Ordering::Acquire) {
         drop(file);
-        let _ = fs::remove_file(&part_path);
+        partial.discard();
         drop(bridge);
         return Err("CANCELLED".into());
     }
 
+    if total_bytes.is_some_and(|len| len != downloaded) {
+        return Err("下载内容不完整，已保留独立分片".into());
+    }
     file.sync_all()?;
     drop(file);
     drop(bridge);
 
-    let final_path = unique_output_path(save_dir, &resolved_name);
-    fs::rename(&part_path, &final_path)?;
+    if cancel.load(Ordering::Acquire) {
+        partial.discard();
+        return Err("CANCELLED".into());
+    }
+    let final_path = crate::sync::blob::publish_part(&partial.path, save_dir, &resolved_name)?;
+    partial.clear_validator();
     Ok((final_path, downloaded))
 }

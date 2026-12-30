@@ -1,3 +1,4 @@
+import { useRequests } from '../runtime/useRequests';
 import React, { useMemo, useState } from 'react';
 import { CopyPlus } from 'lucide-react';
 import { api } from '../api/client';
@@ -29,6 +30,7 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
   const [proxyGroup, setProxyGroup] = useState<string>('');
   const [uniqueProxyOnly, setUniqueProxyOnly] = useState<boolean>(true);
   const [fastestHealthyOnly, setFastestHealthyOnly] = useState<boolean>(true);
+  const writes = useRequests();
   const [busy, setBusy] = useState(false);
 
   const boundDisplays = useMemo(() => {
@@ -99,6 +101,8 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
 
   const handleSubmit = async () => {
     if (!sourceProfile) return;
+    if (busy) return;
+    const current = writes.begin();
     setBusy(true);
     try {
       const created = await api.batchCloneProfile({
@@ -115,7 +119,7 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
       toast.success(
         `已从「${sourceProfile.config.name}」批量衍生克隆 ${created?.length ?? count} 个独立窗口`
       );
-      onClose();
+      if (current()) onClose();
     } catch (e) {
       toast.error(String(e));
     } finally {

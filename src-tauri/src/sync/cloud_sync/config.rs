@@ -5,10 +5,11 @@ use crate::core::{context::AppState, storage::atomic_write, vault};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, sync::atomic::Ordering::SeqCst};
+use std::{path::Path, sync::atomic::Ordering::SeqCst};
 use zeroize::{Zeroize, Zeroizing};
 
 const CONFIG: &str = "cloud_sync_config.json";
+const CONFIG_LIMIT: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default, rename_all = "camelCase")]
@@ -71,19 +72,20 @@ pub(super) struct Config {
 }
 pub type CloudSyncConfigView = Value;
 pub(super) fn read(root: &Path) -> Result<Config> {
-    match fs::read(root.join(CONFIG)) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|_| IO),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(_) => Err(IO),
+    let path = crate::core::paths::managed(root, Path::new(CONFIG)).map_err(|_| IO)?;
+    match crate::core::paths::read_optional(&path, CONFIG_LIMIT).map_err(|_| IO)? {
+        Some(b) => serde_json::from_slice(&b).map_err(|_| IO),
+        None => Ok(Config::default()),
     }
 }
 impl Config {
     pub(super) fn persist(&self, root: &Path) -> Result<()> {
-        atomic_write(
-            &root.join(CONFIG),
-            &serde_json::to_vec_pretty(self).map_err(|_| IO)?,
-        )
-        .map_err(|_| IO)
+        let path = crate::core::paths::managed(root, Path::new(CONFIG)).map_err(|_| IO)?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|_| IO)?;
+        if bytes.len() > CONFIG_LIMIT {
+            return Err(IO);
+        }
+        atomic_write(&path, &bytes).map_err(|_| IO)
     }
     fn view(&self) -> CloudSyncConfigView {
         let mut v = json!(self.settings);

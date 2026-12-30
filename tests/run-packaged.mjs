@@ -29,6 +29,7 @@ const suites = {
   chrome: 'v51-fingerprint-matrix',
   edge: 'v51-fingerprint-matrix',
   v52: 'v52-idle-tabs',
+  v55: 'v55-safe-imports',
   v45: 'v45-antidetect-arena',
   v46: 'v46-ai-gateway',
   v44: 'v44-maintenance',

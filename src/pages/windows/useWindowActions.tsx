@@ -1,3 +1,5 @@
+import { reportError } from '../../runtime/actions';
+import { useRequests } from '../../runtime/useRequests';
 import { useCallback, useMemo } from 'react';
 import { api, isTauriRuntime } from '../../api/client';
 import type { LaunchMode, LayoutMode, ProfileView } from '../../api/types';
@@ -33,6 +35,7 @@ export function useWindowActions(
     editingNoteVal,
     newTagInput,
     setNewTagInput,
+    quickProxyId,
     setQuickProxyId,
     quickProxyRouteId,
     quickProxyCustom,
@@ -72,7 +75,7 @@ export function useWindowActions(
           toast.success(`正在启动独立内核窗口「${p.config.name}」`);
         }
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [runningMap]
@@ -85,7 +88,7 @@ export function useWindowActions(
         mode === 'headless' ? 'AI 无头后台' : mode === 'stealth' ? '隐形后台' : '可见窗口';
       toast.success(`已以「${label}」启动「${p.config.name}」`);
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   }, []);
 
@@ -96,7 +99,7 @@ export function useWindowActions(
         mode === 'visible' ? '可见桌面窗口' : mode === 'headless' ? 'AI 无头后台' : '隐形后台';
       toast.success(`已将「${p.config.name}」切换为${label}`);
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   }, []);
 
@@ -105,8 +108,12 @@ export function useWindowActions(
   }, []);
 
   const handleCloseProfile = useCallback(async (p: ProfileView) => {
-    await api.closeProfile(p.id);
-    toast.success(`已关闭 ${p.config.name}`);
+    try {
+      await api.closeProfile(p.id);
+      toast.success(`已关闭 ${p.config.name}`);
+    } catch (e) {
+      reportError(e);
+    }
   }, []);
 
   const handleRestoreSingleProfile = useCallback(
@@ -115,7 +122,7 @@ export function useWindowActions(
         await optimisticRestoreProfiles([p.id]);
         toast.success(`已恢复窗口「${p.config.name}」`);
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [optimisticRestoreProfiles]
@@ -136,7 +143,7 @@ export function useWindowActions(
       await optimisticInlineUpdate({ id: p.id, name: trimmed });
       toast.success('已更新窗口名称');
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   };
 
@@ -148,7 +155,7 @@ export function useWindowActions(
       await optimisticInlineUpdate({ id: p.id, note: trimmed });
       toast.success('已更新备注');
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   };
 
@@ -158,7 +165,7 @@ export function useWindowActions(
     try {
       await optimisticInlineUpdate({ id: p.id, tags: nextTags });
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   };
 
@@ -174,7 +181,7 @@ export function useWindowActions(
       await optimisticInlineUpdate({ id: p.id, tags: [...p.config.tags, t] });
       toast.success(`已添加标签「${t}」`);
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   };
 
@@ -183,7 +190,7 @@ export function useWindowActions(
       try {
         await optimisticInlineUpdate({ id: p.id, favorite: !p.favorite });
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [optimisticInlineUpdate]
@@ -228,7 +235,7 @@ export function useWindowActions(
       }
       toast.success(okMsg);
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   }, []);
 
@@ -238,7 +245,7 @@ export function useWindowActions(
         setColorPopoverId(null);
         await optimisticInlineUpdate({ id: p.id, color: colorId });
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [optimisticInlineUpdate]
@@ -260,14 +267,16 @@ export function useWindowActions(
         await optimisticReorderProfiles(next);
         toast.success('已保存窗口自定义排序');
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [optimisticReorderProfiles, profiles]
   );
 
+  const proxyEdits = useRequests(quickProxyId, quickProxyRouteId, quickProxyCustom);
   const handleQuickProxyApply = async (p: ProfileView, directMode = false) => {
     const isRunning = runningMap.has(p.id);
+    const current = proxyEdits.begin();
     setQuickProxyBusy(true);
     try {
       if (isRunning) {
@@ -299,11 +308,13 @@ export function useWindowActions(
           return;
         }
       }
-      setQuickProxyId(null);
-      setQuickProxyCustom('');
+      if (current()) {
+        setQuickProxyId(null);
+        setQuickProxyCustom('');
+      }
       await refreshState();
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     } finally {
       setQuickProxyBusy(false);
     }
@@ -321,7 +332,7 @@ export function useWindowActions(
             : `已取消「${p.config.name}」的手机同步`
         );
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [refreshState]
@@ -375,7 +386,7 @@ export function useWindowActions(
         await Promise.all([refreshProfiles(), useSyncUpdaterStore.getState().refreshSyncStatus()]);
         toast.info(`已忽略「${p.config.name}」的手机接力提醒`);
       } catch (e) {
-        toast.error(String(e));
+        reportError(e);
       }
     },
     [refreshState]
@@ -401,7 +412,7 @@ export function useWindowActions(
       await api.exportProfileBackup(p.id, dest, true);
       toast.success('已导出 DPAPI 加密单窗口备份');
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   }, []);
 
@@ -413,7 +424,7 @@ export function useWindowActions(
       );
       toast.success(`已排列 ${n} 个运行窗口`);
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     }
   };
 
@@ -511,7 +522,7 @@ export function useWindowActions(
       }
       setDeleteConfirm(null);
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     } finally {
       setDeleteConfirmBusy(false);
     }
@@ -537,7 +548,7 @@ export function useWindowActions(
         )} 本地磁盘空间`
       );
     } catch (e) {
-      toast.error(String(e));
+      reportError(e);
     } finally {
       setEmptyTrashBusy(false);
     }
