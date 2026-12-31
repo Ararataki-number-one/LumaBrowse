@@ -1,5 +1,4 @@
-import * as React from 'react';
-import { Separator as BaseSeparator } from '@base-ui/react/separator';
+import type { FC } from 'react';
 import { cn } from '../../lib/cn';
 
 export interface SeparatorProps {
@@ -7,16 +6,7 @@ export interface SeparatorProps {
   className?: string;
 }
 
-export const Separator: React.FC<SeparatorProps> = ({
-  orientation = 'horizontal',
-  className,
-}) => (
-  <BaseSeparator
-    orientation={orientation}
-    className={cn(
-      'shrink-0 bg-hairline',
-      orientation === 'horizontal' ? 'h-px w-full' : 'w-px h-4',
-      className
-    )}
-  />
+export const Separator: FC<SeparatorProps> = ({ orientation = 'horizontal', className }) => (
+  <div role="separator" aria-orientation={orientation} data-orientation={orientation}
+    className={cn('shrink-0 bg-hairline', orientation === 'horizontal' ? 'h-px w-full' : 'w-px h-4', className)} />
 );

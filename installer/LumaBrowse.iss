@@ -3,7 +3,7 @@
   #error PayloadDir is required
 #endif
 #ifndef AppVersion
-  #define AppVersion "5.7.0"
+  #define AppVersion "5.8.0"
 #endif
 #define ProductId "dev.lumabrowse.desktop"
 
@@ -25,7 +25,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 WizardStyle=modern
-Compression=lzma2
+Compression=lzma2/ultra64
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
 CloseApplications=yes
 RestartApplications=no

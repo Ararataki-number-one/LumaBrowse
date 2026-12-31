@@ -1,0 +1,60 @@
+{
+  "version": "5.8.0",
+  "measuredAt": "2026-12-31T14:05:12.211Z",
+  "binaries": {
+    "LumaBrowse.exe": 24669696,
+    "lumactl.exe": 983040,
+    "Setup.exe": 8560709,
+    "Portable.zip": 9911863,
+    "initialAssetsBytes": 528215,
+    "initialJsBytes": 443559,
+    "initialCssBytes": 84656,
+    "staticBaseUiBytes": 0,
+    "staticTailwindMergeBytes": 0
+  },
+  "comparisonVsV570": {
+    "exeDeltaBytes": -8263680,
+    "setupDeltaBytes": -2828197,
+    "zipDeltaBytes": -3990670,
+    "initialAssetsDeltaBytes": -134714
+  },
+  "bench": {
+    "coldStartMs": 1362,
+    "idleCpuPct": 0.3876,
+    "idleAnimations": 0,
+    "idleDomMutations": 2,
+    "managerPrivateWSMiB": 143.2,
+    "managerPrivateCommitMiB": 317.14,
+    "headlessLaunchMs": 1138,
+    "headlessPrivateWSMiB": 161.91,
+    "visibleLaunchMs": 653,
+    "visiblePrivateWSMiB": 207.53,
+    "parallelHeadlessPrivateWSMiB": 475.15,
+    "parallelHeadlessAllReadyMs": 1307,
+    "foregroundActivations": 0
+  },
+  "fiveWindowStress": {
+    "allReadyMs": 2142,
+    "totalPrivateWSMiB": 767.84,
+    "managerHeapUsedMiB": 5.32,
+    "managerDomNodes": 582,
+    "memoryIpc": {
+      "count": 21,
+      "p50Ms": 1.2,
+      "p95Ms": 2,
+      "maxMs": 2.1
+    },
+    "detailApi": {
+      "count": 120,
+      "p50Ms": 3.91,
+      "p95Ms": 5.52,
+      "maxMs": 6.63
+    },
+    "handles": {
+      "before": 565,
+      "after": 565,
+      "delta": 0
+    },
+    "foregroundActivations": 0
+  }
+}

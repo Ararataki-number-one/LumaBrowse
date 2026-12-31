@@ -1,12 +1,12 @@
 {
-    "version":  "5.7.0",
-    "tag":  "v5.7.0",
-    "publishedAt":  "2026-12-31T07:24:44Z",
-    "notes":  "# lulu浏览器 v5.7.0 桌面端性能优化\n## 更新内容\n- 关闭自动晚点名后，调度器等待配置通知。开启后按北京时间计算下一次可执行的时刻，保留错过槽位后的补签窗口。\n- 主控台根据窗口、导航和可见性变化刷新内存摘要。打开内存面板后继续实时采样，手动刷新会重新读取系统计数器。\n- 合并短时间内的标签变更通知和并发内存请求。关闭窗口或更换进程后，不复用上一组窗口的数据。\n- 首次显示窗口列表时减少重复计算。运行状态置顶沿用已有排序，批量选择和虚拟滚动减少无关行更新。\n- 调整节能和极致模式下无头窗口的启动参数，保留用户扩展及原有指纹配置。",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.7.0/LumaBrowse-v5.7.0-Windows-x64.zip",
-    "sha256":  "aaa82bba78f398b9ad693e60736d494f920798ceb133f407c8c1a21fd82985ac",
-    "sizeBytes":  13902533,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.7.0/LumaBrowse-v5.7.0-Windows-x64-Setup.exe",
-    "installerSha256":  "74c5298228aafc5cca1c2586b1e8f362ac30a6885d39e405bdba382e18758e34",
-    "installerSizeBytes":  11388906
+    "version":  "5.8.0",
+    "tag":  "v5.8.0",
+    "publishedAt":  "2026-12-31T14:04:47Z",
+    "notes":  "# lulu浏览器 v5.8.0 桌面端极致轻量化\n## 更新内容\n- **首屏前端深度瘦身**：将 Checkbox、Switch、Separator、SegmentedTabs 与 Toast 迁移至零 `@base-ui` 轻量原生无障碍实现，Tooltip 与 Popover 切换为按需动态加载 `@floating-ui/dom`，并用轻量冲突合并器替代首屏 110 KB 的 `tailwind-merge`，实现首屏 0 `@base-ui` 静态依赖，首屏同步资产（JS + CSS）显著压缩。\n- **Rust 原生二进制与安装包瘦身**：桌面库收敛为 `rlib`，发布构建启用 `opt-level = \"s\"`、Fat LTO 与 `strip = \"symbols\"`（严格保留 `panic = \"unwind\"` 事务与插件异常隔离，以及 Windows Schannel 系统证书链兼容），安装包启用 `lzma2/ultra64` 独立进程压缩，显著降低 `LumaBrowse.exe`、便携 ZIP 与安装程序体积。\n- **零功能与性能回退**：完整保留 `v5.7.0` 静置 0% CPU / 0 DOM 变更、400ms 共享内存缓存、独立晚点名与全部指纹/跨端功能，并附带 `cn()` 与首屏静态预算自动化单测。",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.8.0/LumaBrowse-v5.8.0-Windows-x64.zip",
+    "sha256":  "b4d71611aa4dc5a5693995375f97cb810f21ea3aa76a5ebcc76df2d9aeae1528",
+    "sizeBytes":  9911863,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.8.0/LumaBrowse-v5.8.0-Windows-x64-Setup.exe",
+    "installerSha256":  "1341c86b48c8105db2f5a4e2c6a71ae0a28adbf8890701ab1e83ba71bc5262b6",
+    "installerSizeBytes":  8560709
 }

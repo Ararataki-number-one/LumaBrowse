@@ -10,7 +10,27 @@ export default defineConfig({
     tailwindcss(),
     {
       name: 'luma-build-graph',
+      load(id) {
+        if (process.env.LUMA_FULL_CN === '1' && id.replaceAll('\\', '/').endsWith('/src/lib/cn.ts'))
+          return "import {clsx} from 'clsx';import {twMerge} from 'tailwind-merge';export const cn=(...x)=>twMerge(clsx(x));";
+        return null;
+      },
       generateBundle(_, bundle) {
+        const seen = new Set<string>();
+        function visit(file: string) {
+          if (seen.has(file)) return;
+          seen.add(file);
+          const chunk = bundle[file];
+          if (chunk?.type !== 'chunk') return;
+          for (const id of Object.keys(chunk.modules)) {
+            if (id.replaceAll('\\', '/').includes('/@base-ui/')) {
+              throw new Error('Static Base UI dependency: ' + file + ' -> ' + id);
+            }
+          }
+          chunk.imports.forEach(visit);
+        }
+        for (const c of Object.values(bundle))
+          if (c.type === 'chunk' && c.isEntry) visit(c.fileName);
         const graph = Object.values(bundle).flatMap((c) =>
           c.type === 'chunk'
             ? [
@@ -62,7 +82,7 @@ export default defineConfig({
         return hostType === 'html'
           ? deps
           : deps.filter(
-              (d) => !/^assets\/(app-core|vendor-react|page-windows|createToastManager)-/.test(d)
+              (d) => !/^assets\/(app-core|vendor-react|page-windows)-/.test(d)
             );
       },
     },
@@ -135,7 +155,6 @@ export default defineConfig({
             return 'app-core';
           }
 
-          if (norm.includes('node_modules/tailwind-merge/')) return 'app-core';
           if (norm.includes('node_modules/@tanstack/')) {
             return 'vendor-virtual';
           }

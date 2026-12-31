@@ -84,3 +84,11 @@ export interface TooltipProps {
   children: React.ReactElement;
   className?: string;
 }
+
+export interface Notice {
+  id: string;
+  title: string;
+  description?: string;
+  type: 'success' | 'info' | 'warning' | 'error';
+  timeout: number;
+}

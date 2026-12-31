@@ -2,6 +2,11 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.8.0](docs/releases/v5.8.0.md)
+
+- Removed `@base-ui/react` and `tailwind-merge` from the initial synchronous desktop bundle by migrating Checkbox, Switch, Separator, SegmentedTabs and Toast to lightweight native accessible primitives and dynamically loading `@floating-ui/dom` for Tooltip and Popover.
+- Slimmed `LumaBrowse.exe`, `lumactl.exe`, portable ZIP and Windows Setup installer using `rlib`, `opt-level = "s"`, fat LTO, symbol stripping (preserving `panic = "unwind"` and native Windows TLS) and `lzma2/ultra64` installer compression. See [packaged Windows measurements](docs/performance/v5.8.0.json).
+
 ## [v5.7.0](docs/releases/v5.7.0.md)
 
 - Scheduled evening roll-call and kernel maintenance by deadline and configuration changes. Coalesced CDP tab updates and removed idle memory scans from the window list.

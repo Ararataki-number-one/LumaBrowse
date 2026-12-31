@@ -1,43 +1,44 @@
 import * as React from 'react';
-import { Toast as BaseToast } from '@base-ui/react/toast';
+import type { Notice } from './overlayTypes';
+export type { Notice } from './overlayTypes';
 
-const toastManager = BaseToast.createToastManager();
-
-type ToastTone = 'success' | 'info' | 'warning' | 'error';
-
-function pushToast(tone: ToastTone, title: string, description?: string, timeout = 2400) {
-  return toastManager.add({
-    title,
-    description,
-    type: tone,
-    timeout,
-  });
+let seq = 0;
+let queue: Notice[] = [];
+const listeners = new Set<() => void>();
+function publish(next: Notice[]) {
+  queue = next;
+  listeners.forEach(fn => fn());
 }
-
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+    if (!listeners.size) queueMicrotask(() => { if (!listeners.size) queue = []; });
+  };
+}
+function remove(id: string) {
+  if (queue.some(t => t.id === id)) publish(queue.filter(t => t.id !== id));
+}
+function sender(type: Notice['type'], duration: number) {
+  return (title: string, description?: string, timeout = duration) => {
+    const id = 'toast-' + ++seq;
+    publish([{ id, type, title, description, timeout }, ...queue.slice(0, 2)]);
+    return id;
+  };
+}
 export const toast = {
-  success: (msg: string, description?: string, timeout = 2200) =>
-    pushToast('success', msg, description, timeout),
-  info: (msg: string, description?: string, timeout = 2200) =>
-    pushToast('info', msg, description, timeout),
-  warning: (msg: string, description?: string, timeout = 2800) =>
-    pushToast('warning', msg, description, timeout),
-  error: (msg: string, description?: string, timeout = 3600) =>
-    pushToast('error', msg, description, timeout),
+  success: sender('success', 2200), info: sender('info', 2200),
+  warning: sender('warning', 2800), error: sender('error', 3600),
 };
 
-const ToastList = React.lazy(() => import('./toast-list'));
+const List = React.lazy(() => import('./toast-list'));
+const snapshot = () => queue;
 function Notifications() {
-  const { toasts } = BaseToast.useToastManager();
-  return toasts.length > 0 ? (
-    <React.Suspense fallback={null}>
-      <ToastList />
-    </React.Suspense>
-  ) : null;
+  const items = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+  return items.length ? <React.Suspense fallback={null}>
+    <List items={items} remove={remove} />
+  </React.Suspense> : null;
 }
 
-export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <BaseToast.Provider toastManager={toastManager} limit={3} timeout={2400}>
-    {children}
-    <Notifications />
-  </BaseToast.Provider>
-);
+export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) =>
+  <>{children}<Notifications /></>;

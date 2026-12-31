@@ -1,6 +1,6 @@
 [package]
 name = "lumabrowse"
-version = "5.7.0"
+version = "5.8.0"
 default-run = "lumabrowse"
 edition = "2024"
 rust-version = "1.92"
@@ -9,7 +9,7 @@ description = "LumaBrowse v2 — Open-source local-first multi-profile anti-dete
 
 [lib]
 name = "lumabrowse_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "lumabrowse"
@@ -85,5 +85,7 @@ windows = { version = "0.62", features = [
 
 [profile.release]
 strip = "symbols"
+opt-level = "s"
 lto = "thin"
+panic = "unwind"
 codegen-units = 1
