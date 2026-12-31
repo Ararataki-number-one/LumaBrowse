@@ -13,18 +13,19 @@ import {
 import { api } from '../../api/client';
 import { cn } from '../../lib/cn';
 
-import { Button, Separator, toast } from '../../components/ui';
+import { Button, Separator, toast, useAnyDialogOpen } from '../../components/ui';
+import { useAppStore } from '../../store/useAppStore';
 
 import { type WindowsPageModel } from './useWindowsPageModel';
 
 export function BulkActions({ model }: { model: WindowsPageModel }) {
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const anyDialogOpen = useAnyDialogOpen();
   const {
-    sidebarCollapsed,
     selectedProfileIds,
     setSelectedProfileIds,
     refreshState,
     optimisticRestoreProfiles,
-    anyDialogOpen,
     statusTab,
     bulkProbeBusy,
     setBulkProbeBusy,
@@ -41,7 +42,7 @@ export function BulkActions({ model }: { model: WindowsPageModel }) {
   return (
     <>
       {/* Frosted Glass Floating Dock Bulk Action Bar (centered over <main>, auto-hidden when ANY Dialog is open) */}
-      {selectedProfileIds.length > 0 && !anyDialogOpen && (
+      {!anyDialogOpen && (
         <div
           data-testid="bulk-action-bar"
           className={cn(

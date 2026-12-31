@@ -403,7 +403,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case 'updater_get_status':
     case 'updater_check_now':
       return {
-        currentVersion: '5.6.1',
+        currentVersion: '5.7.0',
         lastCheckedAt: MOCK_NOW,
         autoCheckUpdates: mockState.prefs.autoCheckUpdates ?? true,
         skippedVersion: mockState.prefs.skippedUpdateVersion ?? '',

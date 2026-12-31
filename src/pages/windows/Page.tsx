@@ -19,7 +19,7 @@ export const WindowsPage: React.FC = () => {
       <Filters model={model} />
       <Table model={model} />
       <ContextMenu model={model} />
-      <BulkActions model={model} />
+      {model.selectedProfileIds.length > 0 && <BulkActions model={model} />}
       {model.proxyModalIds?.length ||
       model.batchModalOpen ||
       model.batchCloneSource ||

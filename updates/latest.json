@@ -1,12 +1,12 @@
 {
-    "version":  "5.6.1",
-    "tag":  "v5.6.1",
-    "publishedAt":  "2026-12-30T12:45:34Z",
-    "notes":  "# lulu浏览器 v5.6.1 — 晚点名独立运行解耦版\n## 更新内容\n- **电脑端 / 手机端完全独立运行、互不依赖**：移除晚点名模块中对手机端跨设备同步（`rollcall.*` P2P RPC）与联动提示文案的耦合，桌面端 `lulu浏览器` 与手机端 `PocketChat` 各自独立完成统一身份认证、校外 6 位短信二次验证、高德 GCJ-02 地图选点、定位预检与北京时间后台自动定时签到。",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.6.1/LumaBrowse-v5.6.1-Windows-x64.zip",
-    "sha256":  "92b5b350a1512bbbd2bde79792deb38c57d4ccaa98be3d54a9e254592d762eb2",
-    "sizeBytes":  13900584,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.6.1/LumaBrowse-v5.6.1-Windows-x64-Setup.exe",
-    "installerSha256":  "b227b536144580877482a7da95e8b8478669db2073bc4ef21e954ea0f04ff681",
-    "installerSizeBytes":  11391225
+    "version":  "5.7.0",
+    "tag":  "v5.7.0",
+    "publishedAt":  "2026-12-31T07:24:44Z",
+    "notes":  "# lulu浏览器 v5.7.0 桌面端性能优化\n## 更新内容\n- 关闭自动晚点名后，调度器等待配置通知。开启后按北京时间计算下一次可执行的时刻，保留错过槽位后的补签窗口。\n- 主控台根据窗口、导航和可见性变化刷新内存摘要。打开内存面板后继续实时采样，手动刷新会重新读取系统计数器。\n- 合并短时间内的标签变更通知和并发内存请求。关闭窗口或更换进程后，不复用上一组窗口的数据。\n- 首次显示窗口列表时减少重复计算。运行状态置顶沿用已有排序，批量选择和虚拟滚动减少无关行更新。\n- 调整节能和极致模式下无头窗口的启动参数，保留用户扩展及原有指纹配置。",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.7.0/LumaBrowse-v5.7.0-Windows-x64.zip",
+    "sha256":  "aaa82bba78f398b9ad693e60736d494f920798ceb133f407c8c1a21fd82985ac",
+    "sizeBytes":  13902533,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.7.0/LumaBrowse-v5.7.0-Windows-x64-Setup.exe",
+    "installerSha256":  "74c5298228aafc5cca1c2586b1e8f362ac30a6885d39e405bdba382e18758e34",
+    "installerSizeBytes":  11388906
 }

@@ -36,6 +36,11 @@ pub async fn save_prefs(
         prefs.check().map_err(err)?;
         let freeze_changed = lib.prefs.auto_freeze_idle_tabs != prefs.auto_freeze_idle_tabs
             || lib.prefs.auto_freeze_idle_mins != prefs.auto_freeze_idle_mins;
+        let kernel_schedule_changed = lib.prefs.kernel_auto_check_updates
+            != prefs.kernel_auto_check_updates
+            || lib.prefs.kernel_update_interval_hours != prefs.kernel_update_interval_hours;
+        // A form opened before a maintenance cycle may have a stale timestamp.
+        prefs.last_kernel_check_at = lib.prefs.last_kernel_check_at;
         let scheduling_changed = freeze_changed
             || lib.prefs.auto_hibernate_enabled != prefs.auto_hibernate_enabled
             || lib.prefs.browser_performance_mode != prefs.browser_performance_mode;
@@ -44,6 +49,9 @@ pub async fn save_prefs(
         lib.prefs = prefs;
         if freeze_changed {
             state.reset_idle_tab_timers();
+        }
+        if kernel_schedule_changed {
+            state.kernel_schedule_changed.notify_one();
         }
         if scheduling_changed {
             state.wake_telemetry();

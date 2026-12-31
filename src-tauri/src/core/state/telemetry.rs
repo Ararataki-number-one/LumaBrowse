@@ -70,15 +70,22 @@ fn memory_changed(
 }
 
 impl AppState {
-    pub fn sample_memory(&self) -> MemoryTelemetrySnapshot {
-        let roots: Vec<_> = self
-            .sessions
+    pub(super) fn memory_roots(&self) -> Vec<(u32, u32)> {
+        self.sessions
             .lock()
             .or_recover()
             .values()
             .map(|s| (s.profile_id, s.pid))
-            .collect();
-        memory::sample_memory_telemetry(&roots)
+            .collect()
+    }
+
+    pub(crate) fn memory_snapshot(&self, force_refresh: bool) -> MemoryTelemetrySnapshot {
+        self.memory_cache
+            .snapshot(&self.memory_roots(), force_refresh)
+    }
+
+    pub fn sample_memory(&self) -> MemoryTelemetrySnapshot {
+        self.memory_snapshot(false)
     }
 
     pub(crate) fn set_manager_hidden(&self, hidden: bool) {
@@ -139,17 +146,20 @@ impl AppState {
             let mut previous = None;
             let mut epoch = 0;
             let mut tick = 0u64;
-            let mut last_sample = Instant::now();
-            let mut last_gc = last_sample;
-            let mut last_check = last_sample;
+            let mut last_gc = Instant::now();
+            let mut last_check = last_gc;
+            let mut notified = true;
+            let mut settle = None;
             let maintenance = !win32_layout::background_test_mode();
             let mut idle_tabs = IdleScheduler::new(!maintenance);
             while let Some(state) = owner.upgrade() {
                 tick = tick.wrapping_add(1);
                 if !state.emit_traffic(&app, &mut traffic, tick) {
                     previous = None;
+                    settle = None;
                     drop(state);
                     wake.notified().await;
+                    notified = true;
                     continue;
                 }
                 let visibility = state.visibility_epoch.load(Ordering::Acquire);
@@ -158,7 +168,6 @@ impl AppState {
                     epoch = visibility;
                 }
                 let hidden = state.manager_hidden.load(Ordering::Acquire);
-                let focused = state.manager_focused.load(Ordering::Acquire);
                 let (hibernate, gc, idle_minutes) = {
                     let lib = state.library.read().or_recover();
                     (
@@ -169,9 +178,21 @@ impl AppState {
                             .then_some(lib.prefs.auto_freeze_idle_mins),
                     )
                 };
-                let sample_interval = Duration::from_secs(if focused { 2 } else { 10 });
-                let sample =
-                    !hidden && (previous.is_none() || last_sample.elapsed() >= sample_interval);
+                // Idle traffic ticks are cheap atomic reads, never a reason to scan
+                // the process table. Coalesce launch bursts into one settled sample.
+                // The open memory monitor independently requests live readings.
+                let sample = if hidden {
+                    settle = None;
+                    false
+                } else if notified {
+                    settle = Some(Instant::now() + Duration::from_secs(2));
+                    previous.is_none()
+                } else if settle.is_some_and(|at| Instant::now() >= at) {
+                    settle = None;
+                    true
+                } else {
+                    false
+                };
                 let check = hibernate && last_check.elapsed() >= HIBERNATE_INTERVAL;
                 if sample || check {
                     if check {
@@ -179,7 +200,7 @@ impl AppState {
                     }
                     let sampler = state.clone();
                     if let Ok(mem) =
-                        tokio::task::spawn_blocking(move || sampler.sample_memory()).await
+                        tokio::task::spawn_blocking(move || sampler.memory_snapshot(check)).await
                     {
                         if check && let Some(id) = state.hibernate_candidate(&mem) {
                             let owner = state.clone();
@@ -192,13 +213,10 @@ impl AppState {
                         if sample
                             && !state.manager_hidden.load(Ordering::Acquire)
                             && state.visibility_epoch.load(Ordering::Acquire) == visibility
+                            && memory_changed(&mut previous, &mem)
+                            && app.emit("memory-telemetry", &mem).is_ok()
                         {
-                            last_sample = Instant::now();
-                            if memory_changed(&mut previous, &mem)
-                                && app.emit("memory-telemetry", &mem).is_ok()
-                            {
-                                previous = Some(mem);
-                            }
+                            previous = Some(mem);
                         }
                     }
                 }
@@ -210,7 +228,12 @@ impl AppState {
                 }
                 // Notify retains a permit across the scan/await boundary. Hidden balanced
                 // sessions without opt-in maintenance have no recurring timer at all.
-                let mut delay = (!hidden).then_some(Duration::from_secs(1));
+                let mut delay = settle.map(|at| at.saturating_duration_since(Instant::now()));
+                if !hidden && !traffic.0.is_empty() {
+                    let active = traffic.0.values().any(|counters| counters.2 > 0);
+                    let left = Duration::from_secs(if active { 1 } else { 5 });
+                    delay = Some(delay.map_or(left, |d| d.min(left)));
+                }
                 if let Some(left) = idle_tabs.tick(&state, idle_minutes) {
                     delay = Some(delay.map_or(left, |d| d.min(left)));
                 }
@@ -223,11 +246,12 @@ impl AppState {
                     delay = Some(delay.map_or(left, |d| d.min(left)));
                 }
                 drop(state);
-                if let Some(delay) = delay {
-                    let _ = tokio::time::timeout(delay, wake.notified()).await;
+                notified = if let Some(delay) = delay {
+                    tokio::time::timeout(delay, wake.notified()).await.is_ok()
                 } else {
                     wake.notified().await;
-                }
+                    true
+                };
             }
         });
     }
@@ -258,7 +282,11 @@ impl AppState {
     // Only ask non-foreground browsers to purge V8/Blink caches. Working-set
     // trimming stays an explicit user action, never a periodic maintenance task.
     fn purge_background_tabs(&self) {
-        let foreground = win32_layout::foreground_window_pid();
+        // Headless-only sweeps need no process table. On missing foreground
+        // information leave visible sessions alone.
+        let foreground = std::cell::LazyCell::new(|| {
+            memory::process_ancestry(win32_layout::foreground_window_pid())
+        });
         let sessions: Vec<_> = self
             .sessions
             .lock()
@@ -270,7 +298,9 @@ impl AppState {
             for session in sessions {
                 if let Some(port) = session.cdp_port
                     && (*session.launch_mode.lock().or_recover() != LaunchMode::Visible
-                        || !memory::pid_in_process_tree(session.pid, foreground))
+                        || foreground
+                            .as_ref()
+                            .is_some_and(|tree| !tree.contains(&session.pid)))
                 {
                     scope.spawn(move || {
                         if session.alive.load(Ordering::Acquire) {

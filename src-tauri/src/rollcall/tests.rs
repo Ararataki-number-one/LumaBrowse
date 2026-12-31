@@ -11,6 +11,7 @@ use super::model::{
     normalize_actual_location,
 };
 use super::protocol::{jitter_location, matched_vacation, parse_init, resolve_location};
+use super::schedule::{Step, next_step};
 use aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -25,7 +26,56 @@ use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::net::TcpListener;
+
+#[test]
+fn deadlines_use_beijing_time_and_do_not_replay_overlapping_slots() -> Result<(), chrono::ParseError>
+{
+    let mut cfg = RollCallConfig::default();
+    cfg.schedule.time_jitter_minutes = 0.0;
+    cfg.schedule.times = vec!["bad".into(), "21:35".into(), "21:40".into(), "22:15".into()];
+    let mut state = super::model::RollCallRuntimeState::default();
+    let now = |clock: &str| {
+        chrono::NaiveDateTime::parse_from_str(
+            &format!("2026-12-31 {clock}"),
+            "%Y-%m-%d %H:%M:%S%.f",
+        )
+    };
+    let wait = |seconds| Step::Sleep(Duration::from_secs(seconds));
+    assert_eq!(
+        next_step(&cfg, &state, now("12:34:59.750")?),
+        Step::Sleep(Duration::from_millis(9 * 3_600_000 + 250))
+    );
+    assert_eq!(
+        next_step(&cfg, &state, now("21:45:59")?),
+        Step::Run("2026-12-31|21:35".into())
+    );
+    state.last_slot_key = "2026-12-31|21:35".into();
+    assert_eq!(next_step(&cfg, &state, now("21:41:30")?), wait(270));
+    assert_eq!(
+        next_step(&cfg, &state, now("21:46:00")?),
+        Step::Run("2026-12-31|21:40".into())
+    );
+    state.last_slot_key = "2026-12-31|21:40".into();
+    assert_eq!(next_step(&cfg, &state, now("21:46:30")?), wait(1710));
+    assert_eq!(
+        next_step(&cfg, &state, now("23:59:59")?),
+        wait(21 * 3600 + 1801)
+    );
+    state.last_success_date = "2026-12-31".into();
+    assert_eq!(next_step(&cfg, &state, now("21:30:00")?), wait(86400));
+    state.last_success_date.clear();
+    cfg.skip_ranges.push(RollCallVacationRange {
+        name: String::new(),
+        start: "2026-12-30".into(),
+        end: "2026-12-31".into(),
+    });
+    assert_eq!(next_step(&cfg, &state, now("21:30:00")?), wait(86400));
+    cfg.schedule.times.clear();
+    assert_eq!(next_step(&cfg, &state, now("21:30:00")?), Step::Paused);
+    Ok(())
+}
 
 #[test]
 fn crypto_aes_cbc_py_marshal_double_encode_and_md5() {

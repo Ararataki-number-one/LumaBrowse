@@ -88,8 +88,12 @@ pub enum ApiAction {
     ProfileNetworkLogs {
         id: u32,
     },
-    MemoryTelemetry,
-    MemoryBreakdown,
+    MemoryTelemetry {
+        force_refresh: bool,
+    },
+    MemoryBreakdown {
+        force_refresh: bool,
+    },
     CloseProfile {
         id: u32,
     },

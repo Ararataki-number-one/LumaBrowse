@@ -210,7 +210,7 @@ export function Toolbar({ model }: { model: WindowsPageModel }) {
                 <span className="hidden xl:inline">列设置</span>
               </Button>
             }
-            content={
+            content={colSettingsOpen &&
               <div className="w-[186px] flex flex-col gap-2">
                 <div className="text-[12px] font-semibold text-ink">自定义列表列与密度</div>
                 <div className="flex flex-col gap-1.5">

@@ -186,21 +186,11 @@ export function useWindowFilters({
   }, [lookupRoute, prefs?.tags, profiles, runningMap, todayStartSec]);
 
   const sorted = useMemo(() => {
-    const list = profiles;
-    if (list.length <= 1) return list;
-    const shouldSort = sortField !== 'default';
-    const shouldPin = pinRunning && statusTab !== 'trash' && runningMap.size > 0;
-    if (!shouldSort && !shouldPin) return list;
+    if (profiles.length <= 1 || sortField === 'default') return profiles;
     const mul = sortDir === 'asc' ? 1 : -1;
     const perf = getPerfCounters();
     perf.sortRuns = (perf.sortRuns ?? 0) + 1;
-    return [...list].sort((a, b) => {
-      if (shouldPin) {
-        const ra = runningMap.has(a.id) ? 0 : 1;
-        const rb = runningMap.has(b.id) ? 0 : 1;
-        if (ra !== rb) return ra - rb;
-      }
-      if (!shouldSort) return 0;
+    return [...profiles].sort((a, b) => {
       if (sortField === 'id') return (a.id - b.id) * mul;
       if (sortField === 'lastUsed') return (a.lastUsed - b.lastUsed) * mul;
       if (sortField === 'created') return (a.created - b.created) * mul;
@@ -208,19 +198,23 @@ export function useWindowFilters({
       const nb = b.config.name;
       return (na < nb ? -1 : na > nb ? 1 : a.id - b.id) * mul;
     });
-  }, [profiles, sortField, sortDir, pinRunning, runningMap, statusTab]);
+  }, [profiles, sortField, sortDir]);
+
+  // Keep lifecycle and probe updates out of the filter pass unless they can
+  // change membership or order. Pinning is a stable partition, not a re-sort.
+  const live = statusTab === 'running' || quickFilter === 'running' || pinRunning ? runningMap : null;
+  const failedRoute = quickFilter === 'proxy_err' ? lookupRoute : null;
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sorted.filter((p) => {
+    const matches = sorted.filter((p) => {
       if (statusTab === 'trash') {
         if (p.trashed === 0) return false;
       } else {
         if (p.trashed > 0 || p.archived) return false;
         if (statusTab === 'favorite' && !p.favorite) return false;
-        if (statusTab === 'running' && !runningMap.has(p.id)) return false;
-        if (quickFilter === 'running' && !runningMap.has(p.id)) return false;
+        if ((statusTab === 'running' || quickFilter === 'running') && !live?.has(p.id)) return false;
         if (quickFilter === 'direct' && Boolean(p.proxyDisplay)) return false;
-        if (quickFilter === 'proxy_err' && !lookupRoute(p)?.lastError) return false;
+        if (failedRoute && !failedRoute(p)?.lastError) return false;
         if (quickFilter === 'today' && p.lastUsed < todayStartSec) return false;
         if (quickFilter === 'favorite' && !p.favorite) return false;
       }
@@ -233,14 +227,19 @@ export function useWindowFilters({
       if (q && !getProfileSearchBlob(p).includes(q)) return false;
       return true;
     });
+    if (!pinRunning || !live?.size || statusTab === 'trash') return matches;
+    const pinned: ProfileView[] = [], others: ProfileView[] = [];
+    for (const p of matches) (live.has(p.id) ? pinned : others).push(p);
+    return pinned.concat(others);
   }, [
     sorted,
     activeProjectFilter,
     colorFilter,
     kernelFilter,
-    lookupRoute,
+    failedRoute,
+    pinRunning,
     quickFilter,
-    runningMap,
+    live,
     search,
     statusTab,
     tagFilter,
@@ -272,9 +271,11 @@ export function useWindowFilters({
     void savePreferences({ perPage: 20 });
   }, [savePreferences]);
 
-  const profileById = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
+  const hasSelection = selectedIdSet.size > 0;
+  const profileById = useMemo(() => hasSelection ? new Map(profiles.map((p) => [p.id, p])) : null,
+    [profiles, hasSelection]);
   const selectedBoundRouteIds = useMemo(() => {
-    if (selectedProfileIds.length === 0) return [];
+    if (!profileById) return [];
     const ids = new Set<string>();
     for (const id of selectedIdSet) {
       const p = profileById.get(id);
@@ -283,7 +284,7 @@ export function useWindowFilters({
       if (r) ids.add(r.id);
     }
     return Array.from(ids);
-  }, [lookupRoute, profileById, selectedIdSet, selectedProfileIds.length]);
+  }, [lookupRoute, profileById, selectedIdSet]);
 
   const hasActiveFilters = Boolean(
     search.trim() ||

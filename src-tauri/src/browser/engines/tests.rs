@@ -89,6 +89,20 @@ fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
         ..spec.clone()
     };
     let headless_flags = build_chromium_flags(&profile, &ultra_headless_spec).unwrap();
+    let eco = build_chromium_flags(
+        &profile,
+        &LaunchSpec {
+            performance_mode: "eco".into(),
+            ..ultra_headless_spec.clone()
+        },
+    )
+    .unwrap_or_default();
+    for background in [&headless_flags, &eco] {
+        assert!(background.iter().any(|a| a.contains("Prewarm")));
+        assert!(!background.iter().any(|a| a == "--disable-extensions"));
+    }
+    assert!(eco.iter().any(|a| a == "--enable-gpu-rasterization"));
+    assert!(!flags.iter().any(|a| a.contains("Prewarm")));
     assert!(headless_flags.contains(&"--disable-gpu".into()));
     assert!(headless_flags.contains(&"--renderer-process-limit=3".into()));
     let ultra_spec = LaunchSpec {

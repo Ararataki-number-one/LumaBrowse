@@ -71,29 +71,35 @@ try {
     Push-Location -LiteralPath $tauriDir
     try {
         Write-Host '==> Running cargo fmt --check...'
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         cargo fmt --all -- --check
         if ($LASTEXITCODE -ne 0) { throw 'cargo fmt check failed' }
 
         Write-Host '==> Running cargo clippy --release --all-targets -- -D warnings...'
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         cargo clippy --release --all-targets -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed' }
 
         if (!$SkipTests) {
             Write-Host '==> Running cargo test --release...'
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
             cargo test --release
             if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
             & (Join-Path $PSScriptRoot 'Test-ParserCases.ps1')
         }
 
         Write-Host '==> Building release binaries (lumabrowse + lumactl)...'
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         cargo build --release --bins --features custom-protocol
         if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 
         if ($Installer) {
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
             cargo build --release --example live_luma_rpc_bridge
             if ($LASTEXITCODE) { throw 'RPC bridge build failed' }
         }
 
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         $raw = (cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu) -join "`n"
         if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
         if ($PSVersionTable.PSVersion.Major -ge 6) {

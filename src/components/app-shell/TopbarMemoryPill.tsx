@@ -11,23 +11,18 @@ const MemoryMonitorPopover = lazy(() =>
 
 export const TopbarMemoryPill = memo(({ runningCount }: { runningCount: number }) => {
   const [open, setOpen] = useState(false);
-  const totalBytes = useTelemetryStore((s) =>
-    runningCount > 0
-      ? (s.memorySnapshot?.totalBrowsersPrivateWorkingSetBytes ||
-          s.memorySnapshot?.totalBrowsersWorkingSetBytes ||
-          s.memorySnapshot?.totalBrowsersPrivateBytes ||
-          0)
-      : (s.memorySnapshot?.managerPrivateWorkingSetBytes ||
-          s.memorySnapshot?.managerWorkingSetBytes ||
-          s.memorySnapshot?.managerPrivateBytes ||
-          0)
-  );
-  const sysPct = useTelemetryStore((s) => s.memorySnapshot?.systemUsedPercent ?? 0);
+  const size = useTelemetryStore(({ memorySnapshot: s }) => {
+    const bytes = runningCount > 0
+      ? s?.totalBrowsersPrivateWorkingSetBytes || s?.totalBrowsersWorkingSetBytes || s?.totalBrowsersPrivateBytes
+      : s?.managerPrivateWorkingSetBytes || s?.managerWorkingSetBytes || s?.managerPrivateBytes;
+    return bytes ? formatBytes(bytes) : '';
+  });
+  const highPressure = useTelemetryStore((s) => (s.memorySnapshot?.systemUsedPercent ?? 0) >= 85);
   const label =
-    totalBytes > 0
+    size
       ? runningCount > 0
-        ? `内存 ${formatBytes(totalBytes)}`
-        : `主控 ${formatBytes(totalBytes)}`
+        ? `内存 ${size}`
+        : `主控 ${size}`
       : '内存监控';
 
   return (
@@ -44,7 +39,7 @@ export const TopbarMemoryPill = memo(({ runningCount }: { runningCount: number }
           aria-label="实时浏览器内存监控"
           className={cn(
             'inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition-all cursor-pointer tabular-nums',
-            sysPct >= 85
+            highPressure
               ? 'bg-danger-soft border-danger/30 text-danger'
               : runningCount > 0
                 ? 'bg-accent-soft border-accent/25 text-accent hover:brightness-95'
@@ -55,7 +50,7 @@ export const TopbarMemoryPill = memo(({ runningCount }: { runningCount: number }
           <span>{label}</span>
         </button>
       }
-      content={
+      content={open &&
         <Suspense fallback={null}>
           <MemoryMonitorPopover onDismiss={() => setOpen(false)} />
         </Suspense>

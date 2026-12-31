@@ -86,6 +86,12 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         disable_features.push("BackForwardCache");
         args.push("--disable-back-forward-cache".into());
     }
+    if spec.launch_mode == LaunchMode::Headless && perf != "balanced" {
+        // Skip speculative UI and model startup. Keep user extensions and site isolation.
+        disable_features.extend(["Prewarm", "OptimizationGuideOnDeviceModel"]);
+        args.push("--disable-default-apps".into());
+        args.push("--disable-component-extensions-with-background-pages".into());
+    }
     args.push(format!("--disable-features={}", disable_features.join(",")));
     let is_ultra_headless = spec.launch_mode == LaunchMode::Headless && perf == "ultra";
     match perf {

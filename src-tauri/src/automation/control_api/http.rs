@@ -103,14 +103,13 @@ pub(super) async fn serve(
         ""
     };
     let body = value.to_string();
-    let headers = format!(
-        "HTTP/1.1 {status} {}\r\n{auth}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+    let response = format!(
+        "HTTP/1.1 {status} {}\r\n{auth}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
         reason(status),
         body.len()
     );
     timeout(TIMEOUT, async {
-        socket.write_all(headers.as_bytes()).await?;
-        socket.write_all(body.as_bytes()).await?;
+        socket.write_all(response.as_bytes()).await?;
         socket.shutdown().await
     })
     .await??;

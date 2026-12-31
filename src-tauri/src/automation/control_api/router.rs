@@ -127,10 +127,17 @@ pub(super) fn route(method: &str, path: &str, body: &[u8]) -> Parsed<ApiAction> 
         ("GET", "/api/v1/ai-activity") => Ok(AiActivity { id: None }),
         ("GET", "/api/v1/ai-quota/health") => Ok(AiQuotaHealth),
         ("GET", "/api/v1/tabs") | ("GET", "/api/tabs") => Ok(ListRunningTabs),
-        ("GET", "/api/v1/telemetry/memory") | ("GET", "/api/telemetry/memory") => {
-            Ok(MemoryTelemetry)
+        (
+            "GET",
+            "/api/v1/telemetry/memory" | "/api/telemetry/memory" | "/api/v1/telemetry/memory/fresh",
+        ) => Ok(MemoryTelemetry {
+            force_refresh: path.ends_with("/fresh"),
+        }),
+        ("GET", "/api/v1/memory/breakdown" | "/api/v1/memory/breakdown/fresh") => {
+            Ok(MemoryBreakdown {
+                force_refresh: path.ends_with("/fresh"),
+            })
         }
-        ("GET", "/api/v1/memory/breakdown") => Ok(MemoryBreakdown),
         ("GET", "/api/v1/maintenance/cache-scan") => Ok(ScanCaches),
         ("POST", "/api/v1/maintenance/cache-clean") => {
             let args: CleanBody = page_options(body)?;

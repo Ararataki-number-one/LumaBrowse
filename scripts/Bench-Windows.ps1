@@ -1,13 +1,15 @@
 [CmdletBinding()]
 param(
     [string] $ExePath,
-    [string] $OutJson
+    [string] $OutJson,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string] $ExpectedVersion
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $artifacts = Join-Path $root 'artifacts'
 $version = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Encoding UTF8 -Raw | ConvertFrom-Json).version
+if ($ExpectedVersion) { $version = $ExpectedVersion }
 if (!$ExePath) { $ExePath = Join-Path $artifacts "release-v$version\LumaBrowse-v$version-Windows-x64\LumaBrowse.exe" }
 if (!$OutJson) { $OutJson = Join-Path $artifacts "bench-v$version.json" }
 $source = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExePath)
@@ -59,7 +61,7 @@ try {
         $original[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
     }
-    & node (Join-Path $PSScriptRoot 'bench-windows.mjs') $isolatedExe $output
+    & node (Join-Path $PSScriptRoot 'bench-windows.mjs') $isolatedExe $output $version
     if ($LASTEXITCODE -ne 0) { throw "Benchmark failed (node exit $LASTEXITCODE)" }
     $report = Get-Content -LiteralPath $output -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($report.foregroundActivations -ne 0) { throw 'Foreground activation check failed' }

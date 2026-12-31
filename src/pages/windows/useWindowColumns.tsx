@@ -14,11 +14,10 @@ import { useWindowFilters } from './useWindowFilters';
 import { useWindowState } from './useWindowState';
 export function useWindowColumns(
   {
-    resolvedDark,
+    resolvedTheme,
     selectedProfileIds,
     setSelectedProfileIds,
     savePreferences,
-    isWarm,
     viewMode,
     tagFilter,
     kernelFilter,
@@ -29,7 +28,7 @@ export function useWindowColumns(
     toggleColumnSort,
     tableWrapWidth,
   }: ReturnType<typeof useWindowState>,
-  { prefs, hiddenCols, colWidths, pagedProfiles, selectedIdSet }: ReturnType<typeof useWindowFilters>,
+  { prefs, hiddenCols, colWidths, pagedProfiles, selectedIdSet, virtualAllMode }: ReturnType<typeof useWindowFilters>,
   { handleArrange }: ReturnType<typeof useWindowActions>
 ) {
   const arrangeMenuItems: DropdownMenuItem[] = [
@@ -120,6 +119,7 @@ export function useWindowColumns(
   );
 
   const virtualColumns = useMemo<VirtualColumnDef[]>(() => {
+    if (!virtualAllMode) return [];
     const list: VirtualColumnDef[] = [
       { key: 'code', title: renderSortTitle('id', '编号 / 环境链'), width: colWidths.code },
       { key: 'name', title: renderSortTitle('name', '窗口名称'), width: colWidths.name },
@@ -146,6 +146,7 @@ export function useWindowColumns(
     colWidths,
     compactView,
     renderSortTitle,
+    virtualAllMode,
     showKernel,
     showLastUsed,
     showNote,
@@ -154,8 +155,10 @@ export function useWindowColumns(
   ]);
 
   const allPagedSelected =
-    pagedProfiles.length > 0 && pagedProfiles.every((p) => selectedIdSet.has(p.id));
-  const somePagedSelected = !allPagedSelected && pagedProfiles.some((p) => selectedIdSet.has(p.id));
+    pagedProfiles.length > 0 && selectedIdSet.size >= pagedProfiles.length &&
+    pagedProfiles.every((p) => selectedIdSet.has(p.id));
+  const somePagedSelected = !virtualAllMode && selectedIdSet.size > 0 &&
+    !allPagedSelected && pagedProfiles.some((p) => selectedIdSet.has(p.id));
 
   const toggleAllPaged = (checked: boolean) => {
     if (checked) {
@@ -171,17 +174,17 @@ export function useWindowColumns(
   const getTagStyle = useCallback(
     (tagName: string) => {
       const idx = (prefs?.tags?.[tagName] ?? 1) % 7;
-      if (isWarm) {
+      if (resolvedTheme === 'warm') {
         const wp = WARM_TAG_PALETTE[idx] || WARM_TAG_PALETTE[1];
         return { bg: wp.bg, color: wp.text };
       }
       const pal = TAG_PALETTE[idx] || TAG_PALETTE[1];
       return {
-        bg: resolvedDark ? pal.darkBg : pal.bg,
-        color: resolvedDark ? pal.darkText : pal.text,
+        bg: resolvedTheme === 'dark' ? pal.darkBg : pal.bg,
+        color: resolvedTheme === 'dark' ? pal.darkText : pal.text,
       };
     },
-    [prefs?.tags, isWarm, resolvedDark]
+    [prefs?.tags, resolvedTheme]
   );
 
   return {

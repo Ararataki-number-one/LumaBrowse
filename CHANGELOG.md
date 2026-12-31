@@ -2,6 +2,12 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.7.0](docs/releases/v5.7.0.md)
+
+- Scheduled evening roll-call and kernel maintenance by deadline and configuration changes. Coalesced CDP tab updates and removed idle memory scans from the window list.
+- Shared memory observations for up to 400 ms across concurrent readers. Added explicit fresh readings over IPC and the authenticated control API.
+- Reduced work during initial rendering, window filtering and headless startup. See the [packaged Windows measurements](docs/performance/v5.7.0.json) for per-run results.
+
 ## [v5.6.1](docs/releases/v5.6.1.md)
 
 - Decoupled evening roll-call completely from phone sync so desktop `lulu浏览器` and mobile `PocketChat` operate 100% independently with zero cross-device dependency.

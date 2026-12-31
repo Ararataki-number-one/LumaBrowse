@@ -2,14 +2,16 @@
 //! Ordinary samples use a lightweight PID topology when available. Details
 //! are collected only on demand. Trimming remains an explicit user action.
 mod breakdown;
+mod cache;
 mod native;
 mod os;
 mod topology;
 
 pub use breakdown::{MemoryBreakdown, ProcessUsage, sample_process_breakdown};
+pub(crate) use cache::MemoryCache;
 
 pub use os::{MemoryTelemetrySnapshot, ProfileMemoryStats};
-use os::{OwnedHandle, snapshot_children_matching, snapshot_process_children};
+use os::{OwnedHandle, snapshot_children_matching};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::size_of;
@@ -136,17 +138,16 @@ pub fn set_process_tree_eco_qos(root_pid: u32, enable_eco: bool) -> usize {
     updated
 }
 
+/// One fresh snapshot per maintenance sweep, regardless of the window count.
+pub(crate) fn process_ancestry(pid: u32) -> Option<HashSet<u32>> {
+    (pid != 0).then(|| topology::Topology::snapshot().ancestry(pid))?
+}
+
 /// Returns true if `target_pid` is `root_pid` or any descendant of `root_pid`.
 pub fn pid_in_process_tree(root_pid: u32, target_pid: u32) -> bool {
-    if root_pid == 0 || target_pid == 0 {
-        return false;
-    }
-    if root_pid == target_pid {
-        return true;
-    }
-    let (existing, children) = snapshot_process_children();
-    let no_stops = HashSet::new();
-    collect_tree_pids(root_pid, &existing, &children, &no_stops).contains(&target_pid)
+    root_pid != 0
+        && (root_pid == target_pid
+            || process_ancestry(target_pid).is_some_and(|tree| tree.contains(&root_pid)))
 }
 
 /// Only the manager and WebView2 descendants may be trimmed. A Chromium

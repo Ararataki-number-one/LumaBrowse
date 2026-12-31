@@ -4,14 +4,12 @@ import { Globe, GripVertical, Info, Layers, MoreVertical, Plus, Smartphone, Star
 import type {
   DetectedEngine,
   ProfileView,
-  ResolvedTheme,
   RouteView,
   RunningSessionView,
 } from '../api/types';
 import { cn } from '../lib/cn';
 import {
   COUNTRY_NAMES,
-  TAG_PALETTE,
   formatProfileCode,
   formatShortTime,
   formatTimestamp,
@@ -28,16 +26,6 @@ export interface VirtualColumnDef {
   title: React.ReactNode;
   width: number;
 }
-
-const WARM_TAG_PALETTE = [
-  { bg: '#EFE7D8', text: '#5C4D3C' },
-  { bg: '#F4E5CE', text: '#8C4A0B' },
-  { bg: '#E6EDE3', text: '#355A3B' },
-  { bg: '#F7E7CA', text: '#9A5A0A' },
-  { bg: '#EFE4DF', text: '#7C443B' },
-  { bg: '#F6E1DC', text: '#9F342A' },
-  { bg: '#E7ECE7', text: '#345E52' },
-];
 
 function estimateTagWidth(tag: string): number {
   let w = 14;
@@ -73,12 +61,11 @@ interface VirtualProfileRowProps {
   focused?: boolean;
   isTrash: boolean;
   compactView: boolean;
-  resolvedTheme: ResolvedTheme;
+  getTagStyle: (name: string) => { bg: string; color: string };
   needsHorizontalScroll: boolean;
   session: RunningSessionView | undefined;
   matchedRoute: RouteView | null;
   detectedEngines: DetectedEngine[] | undefined;
-  tagColors: Record<string, number> | undefined;
   colWidths: Record<string, number>;
   showKernel: boolean;
   showNote: boolean;
@@ -96,6 +83,16 @@ interface VirtualProfileRowProps {
   onOpenContextMenu: (p: ProfileView, x: number, y: number) => void;
 }
 
+// Keep the stateless row at each virtual index mounted across filters and sorts.
+// Reuse immutable glyphs so updating a slot skips their SVG subtrees.
+const gripIcon = <GripVertical size={12} />;
+const proxyIcon = <Plus size={12} strokeWidth={2.2} />;
+const infoIcon = <Info size={13.5} />;
+const globeIcon = <Globe size={13.5} />;
+const moreIcon = <MoreVertical size={13.5} />;
+const favoriteIcon = <Star size={13.5} fill="currentColor" />;
+const starIcon = <Star size={13.5} fill="none" />;
+
 const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
   ({
     profile: p,
@@ -106,12 +103,11 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     focused = false,
     isTrash,
     compactView,
-    resolvedTheme,
+    getTagStyle,
     needsHorizontalScroll,
     session,
     matchedRoute,
     detectedEngines,
-    tagColors,
     colWidths,
     showKernel,
     showNote,
@@ -128,9 +124,17 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
     onOpenProxyModal,
     onOpenContextMenu,
   }) => {
+    // A keyboard action must never follow a recycled DOM button to a different
+    // profile when the viewport moves or the filter changes.
+    const row = useRef<HTMLDivElement>(null);
+    React.useLayoutEffect(() => {
+      const node = row.current;
+      return () => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && node?.contains(active)) active.blur();
+      };
+    }, [p.id]);
     const running = Boolean(session);
-    const isDark = resolvedTheme === 'dark';
-    const isWarm = resolvedTheme === 'warm';
     const cc = inferCountryCode(p, matchedRoute);
     const healthy: 'ok' | 'warn' | 'err' | 'none' = matchedRoute
       ? matchedRoute.lastError
@@ -142,12 +146,13 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
         ? 'ok'
         : 'none';
     const dotMeta = getProfileColorDot(p.color);
-    const { visible: visibleTags, extra: extraTags } = fitVirtualTags(p.config.tags, colWidths.tags);
-    const noteLines = p.config.note ? p.config.note.split('\n') : [];
+    const { visible: visibleTags, extra: extraTags } = fitVirtualTags(showTags ? p.config.tags : [], colWidths.tags);
+    const noteLines = showNote && p.config.note ? p.config.note.split('\n') : [];
     const fp = p.config.fingerprint;
 
     return (
       <div
+        ref={row}
         data-row-profile-id={p.id}
         data-virtual-row-index={virtualIndex}
         data-kbd-focused={focused ? 'true' : undefined}
@@ -181,7 +186,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
           <div className="flex items-center gap-1 overflow-hidden">
             {!isTrash && (
               <span className="text-ink-muted/60 shrink-0" title="拖拽排序请切回分页或右键操作">
-                <GripVertical size={12} />
+                {gripIcon}
               </span>
             )}
             <span
@@ -213,7 +218,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
                   }}
                   aria-label="切换代理"
                 >
-                  <Plus size={12} strokeWidth={2.2} />
+                  {proxyIcon}
                 </button>
               }
             />
@@ -242,7 +247,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
                 p.favorite ? 'text-warning' : 'text-ink-muted hover:text-warning'
               )}
             >
-              <Star size={13.5} fill={p.favorite ? 'currentColor' : 'none'} />
+              {p.favorite ? favoriteIcon : starIcon}
             </button>
             <button
               type="button"
@@ -397,16 +402,14 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
               <div className="flex shrink-0 items-center px-2 overflow-hidden" style={{ width: colWidths.tags }}>
                 <div className="flex items-center gap-1 overflow-hidden">
                   {visibleTags.map((t) => {
-                    const idx = (tagColors?.[t] ?? 1) % 7;
-                    const pal = TAG_PALETTE[idx] || TAG_PALETTE[1];
-                    const warmPal = WARM_TAG_PALETTE[idx] || WARM_TAG_PALETTE[1];
+                    const { bg, color } = getTagStyle(t);
                     return (
                       <span
                         key={t}
                         style={{
                           maxWidth: Math.max(48, colWidths.tags - 24),
-                          background: isWarm ? warmPal.bg : isDark ? pal.darkBg : pal.bg,
-                          color: isWarm ? warmPal.text : isDark ? pal.darkText : pal.text,
+                          background: bg,
+                          color,
                         }}
                         className="inline-block shrink-0 truncate rounded-full px-1.5 py-[1px] text-[10.5px] font-medium"
                       >
@@ -461,7 +464,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             onClick={() => onInspect(p.id, 'overview')}
             className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
           >
-            <Info size={13.5} />
+            {infoIcon}
           </button>
           <button
             type="button"
@@ -470,7 +473,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             onClick={() => onOpenProxyModal(p)}
             className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
           >
-            <Globe size={13.5} />
+            {globeIcon}
           </button>
           <button
             type="button"
@@ -482,7 +485,7 @@ const VirtualProfileRow: React.FC<VirtualProfileRowProps> = React.memo(
             }}
             className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink transition-colors cursor-pointer"
           >
-            <MoreVertical size={13.5} />
+            {moreIcon}
           </button>
         </div>
       </div>
@@ -503,14 +506,13 @@ export interface VirtualWindowsTableProps {
   needsHorizontalScroll: boolean;
   isTrash: boolean;
   compactView: boolean;
-  resolvedTheme: ResolvedTheme;
-  selectedProfileIdsCount: number;
+  getTagStyle: VirtualProfileRowProps['getTagStyle'];
+  allSelected: boolean;
   selectedIdSet: Set<number>;
   focusedProfileId: number | null;
   runningMap: Map<number, RunningSessionView>;
   lookupRoute: (p: ProfileView) => RouteView | null;
   detectedEngines: DetectedEngine[] | undefined;
-  tagColors: Record<string, number> | undefined;
   colWidths: Record<string, number>;
   showKernel: boolean;
   showNote: boolean;
@@ -532,8 +534,6 @@ export interface VirtualWindowsTableProps {
   onExitVirtualMode: () => void;
 }
 
-const SLOT_POOL = 32;
-
 export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.memo(
   ({
     filteredProfiles,
@@ -544,14 +544,13 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
     needsHorizontalScroll,
     isTrash,
     compactView,
-    resolvedTheme,
-    selectedProfileIdsCount,
+    getTagStyle,
+    allSelected,
     selectedIdSet,
     focusedProfileId,
     runningMap,
     lookupRoute,
     detectedEngines,
-    tagColors,
     colWidths,
     showKernel,
     showNote,
@@ -577,8 +576,19 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
       count: filteredProfiles.length,
       getScrollElement: () => scrollRef.current,
       estimateSize: () => rowHeight,
+      // The sticky header consumes 36 px at the top of the scrolling viewport.
+      scrollPaddingEnd: 36,
       overscan: 4,
     });
+
+    // Changing the estimate alone does not invalidate cached offsets on density changes.
+    const density = useRef(rowHeight);
+    React.useLayoutEffect(() => {
+      if (density.current !== rowHeight) {
+        density.current = rowHeight;
+        rowVirtualizer.measure();
+      }
+    }, [rowVirtualizer, rowHeight]);
 
     useEffect(() => {
       scrollHandleRef.current = {
@@ -589,8 +599,25 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
       };
     }, [rowVirtualizer, scrollHandleRef]);
 
-    const virtualItems = rowVirtualizer.getVirtualItems();
-    const useSlotPool = virtualItems.length < SLOT_POOL;
+    // Keep a fixed slot count for both whole-row and fractional scroll offsets.
+    // The virtualizer can include one more partially visible row. In that case
+    // give it one of the four trailing overscan slots, keeping three spare.
+    const items = rowVirtualizer.getVirtualItems();
+    const viewport = rowVirtualizer.scrollRect?.height;
+    const slots = viewport ? Math.ceil(viewport / rowHeight) + 8 : items.length;
+    const virtualItems = items.length > slots ? items.slice(0, slots) : items;
+    const headerCells = React.useMemo(() => columns.map((col) => (
+      <div
+        key={col.key}
+        style={{
+          width: col.width,
+          flex: !needsHorizontalScroll && col.key === 'name' ? '1 1 auto' : '0 0 auto',
+        }}
+        className="flex items-center px-2 overflow-hidden whitespace-nowrap"
+      >
+        {col.title}
+      </div>
+    )), [columns, needsHorizontalScroll]);
 
     return (
       <div
@@ -630,25 +657,11 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
                   className="h-3.5 w-3.5 rounded accent-[var(--luma-accent)] cursor-pointer"
                   data-testid="virtual-select-all"
                   aria-label="全选窗口"
-                  checked={
-                    filteredProfiles.length > 0 &&
-                    selectedProfileIdsCount === filteredProfiles.length
-                  }
+                  checked={allSelected}
                   onChange={(e) => onSelectAll(e.target.checked)}
                 />
               </div>
-              {columns.map((col) => (
-                <div
-                  key={col.key}
-                  style={{
-                    width: col.width,
-                    flex: !needsHorizontalScroll && col.key === 'name' ? '1 1 auto' : '0 0 auto',
-                  }}
-                  className="flex items-center px-2 overflow-hidden whitespace-nowrap"
-                >
-                  {col.title}
-                </div>
-              ))}
+              {headerCells}
             </div>
             <div
               style={{
@@ -662,7 +675,7 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
                 if (!record) return null;
                 return (
                   <VirtualProfileRow
-                    key={useSlotPool ? `slot-${vRow.index % SLOT_POOL}` : record.id}
+                    key={vRow.index % slots}
                     profile={record}
                     virtualIndex={vRow.index}
                     startY={vRow.start}
@@ -671,12 +684,11 @@ export const VirtualWindowsTable: React.FC<VirtualWindowsTableProps> = React.mem
                     focused={focusedProfileId === record.id}
                     isTrash={isTrash}
                     compactView={compactView}
-                    resolvedTheme={resolvedTheme}
+                    getTagStyle={getTagStyle}
                     needsHorizontalScroll={needsHorizontalScroll}
                     session={runningMap.get(record.id)}
                     matchedRoute={lookupRoute(record)}
                     detectedEngines={detectedEngines}
-                    tagColors={tagColors}
                     colWidths={colWidths}
                     showKernel={showKernel}
                     showNote={showNote}

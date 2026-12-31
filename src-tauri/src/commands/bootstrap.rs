@@ -6,13 +6,18 @@ use crate::network::address::proxy_has_auth;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
 pub(super) struct Rows<'a> {
+    pub authenticated: std::cell::Cell<usize>,
     pub profiles: &'a [Profile],
     pub base: Option<&'a ProfileConfig>,
 }
 impl Serialize for Rows<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.authenticated.set(0);
         s.collect_seq(self.profiles.iter().map(|p| {
             let auth = proxy_has_auth(&p.config.proxy);
+            if auth {
+                self.authenticated.set(self.authenticated.get() + 1);
+            }
             p.view_with(Config(&p.config, self.base, auth), auth)
         }))
     }
@@ -152,12 +157,14 @@ mod tests {
         let expected = serde_json::json!([profile.view()]);
         let rows = [profile];
         let full = serde_json::to_value(Rows {
+            authenticated: Default::default(),
             profiles: &rows,
             base: None,
         })
         .unwrap();
         assert_eq!(full, expected);
         let mut compact = serde_json::to_value(Rows {
+            authenticated: Default::default(),
             profiles: &rows,
             base: Some(&base),
         })

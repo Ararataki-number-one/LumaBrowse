@@ -50,11 +50,25 @@ pub async fn get_bootstrap_state(
         let running_ids = state.running_ids();
         let lib = state.library.read().or_recover();
         let compact_profiles = compact == Some(true) && lib.profiles.len() >= 32;
-        let profiles = serde_json::value::to_raw_value(&crate::commands::bootstrap::Rows {
+        let rows = crate::commands::bootstrap::Rows {
+            authenticated: Default::default(),
             profiles: &lib.profiles,
             base: compact_profiles.then_some(&lib.prefs.quick),
-        })
-        .map_err(err)?;
+        };
+        let profiles = serde_json::value::to_raw_value(&rows).map_err(err)?;
+        // Reuse proxy classification from the masked projection. Keep metadata
+        // and profiles under a single library read, even during concurrent edits.
+        let dpapi = DpapiStatus {
+            enabled: true,
+            encrypted_proxies: rows.authenticated.get()
+                + lib
+                    .routes
+                    .iter()
+                    .filter(|r| crate::network::address::proxy_has_auth(&r.address))
+                    .count(),
+            encrypted_accounts: lib.encrypted_account_count(),
+            encrypted_api_token: !lib.prefs.api_token.is_empty(),
+        };
         let projects = lib.project_summaries(&running_ids);
         let routes = lib.routes.iter().map(|r| r.view()).collect();
         let accounts = lib.accounts.iter().map(|a| a.masked()).collect();
@@ -82,7 +96,7 @@ pub async fn get_bootstrap_state(
             activities: state.activities.lock().or_recover().clone(),
             unread_activities: state.unread_activities.load(Ordering::Relaxed),
             control_api: state.control_api_status(),
-            dpapi: state.dpapi_status(),
+            dpapi,
             recovery: state.recovery.lock().or_recover().clone(),
             fingerprint_presets: fingerprint::ui_presets(),
             workbench_plugins,

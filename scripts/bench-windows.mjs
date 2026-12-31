@@ -14,7 +14,7 @@ import {
   getFreePort, invoke, startForegroundWatcher, waitForCondition,
 } from '../tests/e2e-v340-phase3-companions-cloud.mjs';
 
-const [exe, output] = process.argv.slice(2);
+const [exe, output, expectedVersion] = process.argv.slice(2);
 const root = path.resolve(import.meta.dirname, '..');
 const data = process.env.LUMA_DATA_DIR;
 const work = fs.realpathSync(process.env.LUMA_QA_ROOT);
@@ -140,11 +140,20 @@ async function measureIdleManager(id) {
   assert.match(before.running, /^1\s/);
   assert(before.waves > 0);
   assert.equal(before.animations, 0, 'Unbounded manager animation');
+  // Observe actual DOM writes without driving a timer in the renderer.
+  const changes = await page.evaluateHandle(() => {
+    let count = 0;
+    const observer = new MutationObserver(entries => { count += entries.length; });
+    observer.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
+    return () => { observer.disconnect(); return count; };
+  });
   const { stdout } = await promisify(execFile)(process.env.LUMA_TEST_PWSH, [
     '-NoProfile', '-NonInteractive', '-File', path.join(import.meta.dirname, 'Measure-IdleManager.ps1'),
     '-ManagerPid', String(manager.pid), '-ExePath', exe,
-  ], { windowsHide: true, timeout: 45000 });
+  ], { windowsHide: true, timeout: 120000 });
   const sample = JSON.parse(stdout);
+  report.idleDomMutations = await changes.evaluate(stop => stop());
+  await changes.dispose();
   assert(Number.isFinite(sample.cpuPct) && sample.cpuPct >= 0 && sample.elapsedMs >= 4000);
   assert.deepEqual(await ui(), before, 'Running window must stay visible throughout sampling');
   assert.equal((await api('health')).running, 1);
@@ -227,6 +236,7 @@ try {
   const cdp = await getFreePort();
   const managerUrl = 'http://127.0.0.1:' + cdp;
   const start = performance.now();
+  const spawnEpochUs = Math.round((performance.timeOrigin + start) * 1000);
   manager = spawn(exe, [], {
     cwd: path.dirname(exe), windowsHide: true, stdio: 'ignore',
     env: { ...process.env, LUMA_TEST_CDP_PORT: String(cdp) },
@@ -243,13 +253,37 @@ try {
   assert.equal(config.port, port);
   token = config.token;
   const health = await api('health');
-  report.coldStartMs = Math.round(performance.now() - start);
+  const readyUs = Math.round((performance.now() - start) * 1000);
+  report.coldStartMs = Math.round(readyUs / 1000);
   assert(health.ok && !health.running);
   report.version = health.version;
-  assert.equal(report.version, JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version);
+  assert.equal(report.version, expectedVersion ?? JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version);
   const boot = await invoke(page, 'get_bootstrap_state', { compact: false });
   assert.equal(boot.prefs.browserPerformanceMode, 'eco');
   const idle = await sample();
+  if (process.env.LUMA_STAGE_TRACE === '1') {
+    const { entry, init, before, built } = JSON.parse(fs.readFileSync(path.join(data, 'stages.json')));
+    const { origin, paint, paintTime, marks } = await page.evaluate(() => ({
+      origin: performance.timeOrigin,
+      paint: performance.getEntriesByName('first-paint', 'paint')[0]?.startTime,
+      paintTime: performance.getEntriesByName('first-paint', 'paint')[0]?.paintTime,
+      marks: Object.fromEntries(performance.getEntriesByType('mark')
+        .filter(m => ['boot-send', 'boot-reply', 'table-dom', 'table-frame'].includes(m.name))
+        .map(m => [m.name, m.startTime])),
+    }));
+    assert(Number.isFinite(paint) && Number.isFinite(marks['table-dom']));
+    const epoch = entry - spawnEpochUs;
+    const renderer = ms => Math.round((origin + ms) * 1000) - spawnEpochUs;
+    // All offsets use spawn as zero. init overlaps before..built. A compositor
+    // presentation may be reported later than the authenticated health reply.
+    report.stagesUs = {
+      entry: epoch, init: epoch + init, before: epoch + before, built: epoch + built,
+      bootSend: renderer(marks['boot-send']), bootReply: renderer(marks['boot-reply']),
+      tableDom: renderer(marks['table-dom']), firstPaint: renderer(paintTime ?? paint),
+      presentation: renderer(paint), ready: readyUs,
+    };
+    assert(Object.values(report.stagesUs).every(Number.isFinite));
+  }
   await breakdown('managerAlone');
   report.managerPrivateWorkingSetMB = mb(idle.managerPrivateWorkingSetBytes);
   report.managerPrivateMB = mb(idle.managerPrivateBytes);
@@ -301,12 +335,15 @@ try {
 
   const create = async (name) => (await api('profiles', { name, runtime: 'chromium' })).id;
   const ids = [id, await create('Bench B'), await create('Bench C')];
+  const parallelStart = performance.now();
   const starts = await Promise.allSettled(ids.map((n, i) => open(n, 'headless', 'parallel-' + i)));
+  const allReadyMs = Math.round(performance.now() - parallelStart);
   for (const result of starts) if (result.status === 'rejected') throw result.reason;
   const many = await sample();
   await breakdown('concurrentHeadless');
   assert.equal(many.profiles.length, 3);
   report.concurrentHeadless = {
+    allReadyMs,
     windows: many.profiles.length,
     totalPrivateWorkingSetMB: mb(many.totalBrowsersPrivateWorkingSetBytes),
     averagePrivateWorkingSetMB: mb(many.totalBrowsersPrivateWorkingSetBytes / many.profiles.length),

@@ -13,6 +13,13 @@ import { toast } from '../../components/ui';
 import { formatFreedBytes } from './search';
 import { useWindowFilters } from './useWindowFilters';
 import { useWindowState } from './useWindowState';
+
+// Resolve live status at click time so a single lifecycle event doesn't replace
+// every row's callbacks (also handles async handoffs that finish after a close).
+function currentSession(id: number) {
+  return useAppStore.getState().bootstrap?.running.find((session) => session.profileId === id);
+}
+
 export function useWindowActions(
   {
     selectedProfileIds,
@@ -25,7 +32,6 @@ export function useWindowActions(
     optimisticReorderProfiles,
     optimisticTrashProfiles,
     optimisticRestoreProfiles,
-    statusTab,
     setColorPopoverId,
     setDraggingProfileId,
     setDragOverProfileId,
@@ -57,7 +63,7 @@ export function useWindowActions(
   const handleOpenOrFocus = useCallback(
     async (p: ProfileView) => {
       try {
-        const sess = runningMap.get(p.id);
+        const sess = currentSession(p.id);
         if (sess) {
           if (sess.launchMode === 'headless' || sess.launchMode === 'stealth') {
             if (sess.cdpPort) {
@@ -78,7 +84,7 @@ export function useWindowActions(
         reportError(e);
       }
     },
-    [runningMap]
+    []
   );
 
   const handleOpenWithMode = useCallback(async (p: ProfileView, mode: LaunchMode) => {
@@ -217,13 +223,13 @@ export function useWindowActions(
   const handleOpenContextMenuAt = useCallback(
     (p: ProfileView, clientX: number, clientY: number) => {
       const menuW = 224;
-      const menuH = statusTab === 'trash' ? 96 : runningMap.has(p.id) ? 540 : 480;
+      const menuH = p.trashed > 0 ? 96 : currentSession(p.id) ? 540 : 480;
       const x = Math.max(12, Math.min(clientX, window.innerWidth - menuW - 12));
       const y = Math.max(12, Math.min(clientY, window.innerHeight - menuH - 12));
       setCtxActiveIdx(0);
       setCtxMenu({ profile: p, x, y });
     },
-    [runningMap, statusTab]
+    []
   );
 
   const handleCopySanitized = useCallback(async (text: string, okMsg: string) => {

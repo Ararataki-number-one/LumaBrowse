@@ -91,7 +91,27 @@ fn maintenance_routes_keep_the_requested_scope() {
     use ApiAction::*;
     assert!(matches!(
         route("GET", "/api/v1/memory/breakdown", b""),
-        Ok(MemoryBreakdown)
+        Ok(MemoryBreakdown {
+            force_refresh: false
+        })
+    ));
+    assert!(matches!(
+        route("GET", "/api/v1/memory/breakdown/fresh", b""),
+        Ok(MemoryBreakdown {
+            force_refresh: true
+        })
+    ));
+    assert!(matches!(
+        route("GET", "/api/v1/telemetry/memory/fresh", b""),
+        Ok(MemoryTelemetry {
+            force_refresh: true
+        })
+    ));
+    assert!(matches!(
+        route("GET", "/api/v1/telemetry/memory", b""),
+        Ok(MemoryTelemetry {
+            force_refresh: false
+        })
     ));
     assert!(route("POST", "/api/v1/memory/breakdown", b"{}").is_err());
     let cache = "/api/v1/maintenance/cache-clean";

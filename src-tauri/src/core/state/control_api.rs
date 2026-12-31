@@ -144,8 +144,8 @@ impl AppState {
             | ProfileNetworkLogs { .. }
             | ScanCaches
             | CleanCaches { .. }
-            | MemoryTelemetry
-            | MemoryBreakdown => return self.execute_action(app, action, budget),
+            | MemoryTelemetry { .. }
+            | MemoryBreakdown { .. } => return self.execute_action(app, action, budget),
         };
         if writes {
             for &id in &ids {
@@ -364,20 +364,15 @@ impl AppState {
                 let logs = self.profile_network_logs(id);
                 Ok(json!({ "profileId": id, "count": logs.len(), "logs": logs }))
             }
-            ApiAction::MemoryTelemetry => {
-                let snap = self.sample_memory();
+            ApiAction::MemoryTelemetry { force_refresh } => {
+                let snap = self.memory_snapshot(force_refresh);
                 serde_json::to_value(snap).map_err(|e| (500, e.to_string()))
             }
-            ApiAction::MemoryBreakdown => {
-                let roots: Vec<_> = self
-                    .sessions
-                    .lock()
-                    .or_recover()
-                    .values()
-                    .map(|s| (s.profile_id, s.pid))
-                    .collect();
-                let report = crate::browser::memory::sample_process_breakdown(&roots);
-                serde_json::to_value(report).map_err(|e| (500, e.to_string()))
+            ApiAction::MemoryBreakdown { force_refresh } => {
+                let report = self
+                    .memory_cache
+                    .breakdown(&self.memory_roots(), force_refresh);
+                serde_json::to_value(report.as_ref()).map_err(|e| (500, e.to_string()))
             }
             ApiAction::CloseProfile { id } => match self.close_profile(app, id) {
                 Ok(()) => Ok(json!({ "closed": true, "profileId": id })),

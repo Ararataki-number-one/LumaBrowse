@@ -189,7 +189,9 @@ impl AppState {
         let rollcall = Arc::new(RollCallManager::new(&data_dir));
         let state = Arc::new(Self {
             first_paint: Default::default(),
+            kernel_schedule_changed: Arc::default(),
             telemetry_wake: Arc::default(),
+            memory_cache: Default::default(),
             idle_tabs: Mutex::default(),
             visibility_epoch: AtomicU64::new(0),
             webdriver_wait: Default::default(),

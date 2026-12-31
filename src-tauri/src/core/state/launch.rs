@@ -272,11 +272,10 @@ impl AppState {
                 resolved.is_fingerprint_patched,
                 matched_route.as_ref(),
             );
-            let detected_for_dash = self.detected_engines();
             let dash_audit = env_audit::audit_profile_config(
                 &profile.config,
                 matched_route.as_ref(),
-                &detected_for_dash,
+                &detected,
                 None,
             );
             snap.audit_score = dash_audit.score;

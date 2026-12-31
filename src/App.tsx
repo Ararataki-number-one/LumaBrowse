@@ -37,7 +37,7 @@ function lazyPreloadable(loader: () => Promise<{ default: React.FC }>) {
   };
   const LazyComp = lazy(load);
   const Wrapper: React.FC & { preload: typeof load } = () =>
-    Resolved ? React.createElement(Resolved) : React.createElement(LazyComp);
+    React.createElement(Resolved ?? LazyComp);
   Wrapper.preload = load;
   return Wrapper;
 }
@@ -125,17 +125,14 @@ const LiveAiViewerModal = lazy(() =>
   import('./components/LiveAiViewerModal').then((m) => ({ default: m.LiveAiViewerModal }))
 );
 
-const RouteFallback: React.FC = () => <RouteSkeleton />;
-
 const PageRouter: React.FC = () => {
   const space = useAppStore((s) => s.space);
   const workbenchView = useAppStore((s) => s.workbenchView);
   const page = useAppStore((s) => s.page);
-  const loading = useAppStore((s) => s.loading);
-  const error = useAppStore((s) => s.error);
-  const hasBootstrap = useAppStore((s) => s.bootstrap !== null);
+  const loading = useAppStore((s) => !s.bootstrap && s.loading);
+  const error = useAppStore((s) => !s.bootstrap && s.error);
 
-  if (loading && !hasBootstrap) {
+  if (loading) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-ink-secondary">
         <Loader2 className="h-6 w-6 animate-spin text-accent" />
@@ -144,7 +141,7 @@ const PageRouter: React.FC = () => {
     );
   }
 
-  if (error && !hasBootstrap) {
+  if (error) {
     return (
       <div className="flex h-full items-center justify-center p-8">
         <div className="max-w-md rounded-[12px] border border-danger/30 bg-danger-soft p-5 flex items-start gap-3">
@@ -160,7 +157,7 @@ const PageRouter: React.FC = () => {
 
   if (space === 'workbench') {
     return (
-      <Suspense fallback={<RouteFallback />}>
+      <Suspense fallback={<RouteSkeleton />}>
         {workbenchView === 'canvas' && <WorkbenchCanvasPage />}
         {workbenchView === 'video-downloader' && <VideoDownloaderView />}
         {workbenchView === 'cloud-drive' && <CloudDriveView />}
@@ -175,7 +172,7 @@ const PageRouter: React.FC = () => {
   }
 
   return (
-    <Suspense fallback={<RouteFallback />}>
+    <Suspense fallback={<RouteSkeleton />}>
       {page === 'create' && <ProfileEditorPage />}
       {page === 'control-hub' && <AutomationHubPage />}
       {page === 'projects' && <ProjectsPage />}
@@ -220,8 +217,6 @@ const LazyOverlays: React.FC = () => {
 };
 
 export const App: React.FC = () => {
-  const init = useAppStore((s) => s.init);
-
   useEffect(() => {
     let disposed = false;
     const cleanups: (() => void)[] = [];
@@ -262,7 +257,7 @@ export const App: React.FC = () => {
     let painted: number | undefined;
     let fallback: number | undefined;
     let silentUpdateTimer: number | undefined;
-    void init().then((fn) => {
+    void useAppStore.getState().init().then((fn) => {
       if (disposed) {
         fn();
         return;
@@ -339,7 +334,7 @@ export const App: React.FC = () => {
       if (silentUpdateTimer !== undefined) window.clearTimeout(silentUpdateTimer);
       cleanups.forEach((stop) => stop());
     };
-  }, [init]);
+  }, []);
 
   return (
     <TooltipProvider>

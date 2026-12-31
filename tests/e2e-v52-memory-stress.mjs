@@ -1,5 +1,5 @@
-// Compare the same loopback workload on an extracted v5.1.0 release and the
-// current package. No foreground activation, installed files or live profiles.
+// Compare v5.1.0 with the current package, or run one extracted release
+// for interleaved measurements: --single <version> <round>.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,11 +9,14 @@ import { hash, isolated, root } from './v50-fixture.mjs';
 import { verifyBreakdown } from './check-memory-breakdown.mjs';
 
 const artifacts = path.join(root, 'artifacts');
-const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
+const single = process.argv[2] === '--single';
+const version = single ? process.argv[3] : JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version;
+assert.match(version, /^\d+\.\d+\.\d+$/);
+if (single) assert.match(process.argv[4], /^[1-9]\d?$/);
 const label = 'LumaBrowse-v' + version + '-Windows-x64';
 const candidate = path.join(artifacts, 'release-v' + version, label);
 assert(process.argv[2], 'Supply an extracted v5.1.0 Windows x64 release directory under artifacts/');
-const previous = path.resolve(process.argv[2]);
+const previous = single ? candidate : path.resolve(process.argv[2]);
 assert(previous.startsWith(artifacts + path.sep) && fs.realpathSync(previous) === previous);
 const pinned = {
   'LumaBrowse.exe': '627c3577ab77567fdddb354efff8e03713bdc026546e42c0a5d041368af46cf1',
@@ -73,6 +76,12 @@ async function run(cwd, tracked, launch, source, expected, files) {
     assert.equal(boot.prefs.browserPerformanceMode, 'eco');
     assert.equal(boot.running.length, 0);
     await sleep(5500);
+    if (single && process.env.LUMA_STAGE_TRACE === '1') {
+      const { entry, init, before, built } = JSON.parse(fs.readFileSync(path.join(data, 'stages.json')));
+      const firstPaint = await page.evaluate(() => performance.timeOrigin +
+        performance.getEntriesByName('first-paint', 'paint')[0].startTime);
+      report.fromEntryUs = { init, before, built, firstPaint: Math.round(firstPaint * 1000) - entry };
+    }
     const heap = await cdp.send('Runtime.getHeapUsage');
     const counters = await cdp.send('Memory.getDOMCounters');
     const resources = await page.evaluate(() =>
@@ -122,6 +131,18 @@ async function run(cwd, tracked, launch, source, expected, files) {
       report.handles = { before, after, delta: after - before };
       assert(after - before < 32, 'Unexpected retained handles after 120 snapshots');
       assert.equal(report.manager.secondary.length, 0, 'Secondary routes should be intent-only');
+      // Outside the timed workload. Check both explicit refresh paths and the
+      // normal close-all read below against the new session membership.
+      if (single && expected === '5.7.0') {
+        const fresh = await api('memory/breakdown/fresh');
+        verifyBreakdown(fresh, managerPid, scope, tracked);
+        for (const sample of [await api('telemetry/memory/fresh'),
+          await cmd('get_memory_telemetry', { forceRefresh: true })]) {
+          assert.deepEqual(new Set(sample.profiles.map(p => p.profileId)), scope);
+          assert(sample.sampledAt >= fresh.snapshot.sampledAt);
+        }
+        report.forcedRefreshVerified = true;
+      }
     }
     for (const id of ids) assert((await api('profiles/' + id + '/close', {})).closed);
     await until(async () => (await api('health')).running === 0, 10000);
@@ -134,9 +155,11 @@ async function run(cwd, tracked, launch, source, expected, files) {
 }
 
 const report = await isolated('memory-stress', async ({ cwd, tracked, launch }) => {
+  if (single) return run(cwd, tracked, launch, candidate, version, current);
   const before = await run(cwd, tracked, launch, previous, '5.1.0', pinned);
   const after = await run(cwd, tracked, launch, candidate, version, current);
   return { before, after };
 });
-fs.writeFileSync(path.join(artifacts, 'stress-v' + version + '.json'), JSON.stringify(report, null, 2) + '\n');
+const suffix = single ? '-' + process.argv[4] : '';
+fs.writeFileSync(path.join(artifacts, 'stress-v' + version + suffix + '.json'), JSON.stringify(report, null, 2) + '\n');
 console.log('ALL PASS: real-binary five-window memory stress and 120 authenticated samples');

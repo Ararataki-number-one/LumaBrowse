@@ -3,7 +3,6 @@ import type { ProfileView, SavedFilter } from '../../api/types';
 import { useFields } from '../../store/bootstrap/selectors';
 import { useAppStore } from '../../store/useAppStore';
 
-import { useAnyDialogOpen } from '../../components/ui';
 import type { VirtualTableHandle } from '../../components/VirtualWindowsTable';
 import { getPerfCounters } from '../../components/WindowsCells';
 
@@ -32,8 +31,6 @@ export function useWindowState() {
     'detectedEngines'
   );
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
-  const resolvedDark = useAppStore((s) => s.resolvedDark);
-  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const selectedProfileIds = useAppStore((s) => s.selectedProfileIds);
   const activeProjectFilter = useAppStore((s) => s.activeProjectFilter);
   // These actions are created once with the store. Only live fields need subscriptions.
@@ -43,9 +40,6 @@ export function useWindowState() {
     refreshProfiles, optimisticInlineUpdate, optimisticReorderProfiles,
     optimisticTrashProfiles, optimisticRestoreProfiles,
   } = useAppStore.getState();
-  const anyDialogOpen = useAnyDialogOpen();
-
-  const isWarm = resolvedTheme === 'warm';
 
   const [statusTab, setStatusTab] = useState<StatusTab>('all');
   const [viewMode, setViewMode] = useState<TableViewMode>(loadTableViewMode);
@@ -147,12 +141,10 @@ export function useWindowState() {
   useEffect(() => {
     const el = tableWrapRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => {
-      const w = el.clientWidth;
+    const ro = new ResizeObserver(([entry]) => {
+      const w = Math.round(entry.contentRect.width);
       if (w > 200) setTableWrapWidth(w);
-    };
-    update();
-    const ro = new ResizeObserver(update);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -174,8 +166,6 @@ export function useWindowState() {
   return {
     bootstrap,
     resolvedTheme,
-    resolvedDark,
-    sidebarCollapsed,
     selectedProfileIds,
     activeProjectFilter,
     setSelectedProfileIds,
@@ -192,8 +182,6 @@ export function useWindowState() {
     optimisticReorderProfiles,
     optimisticTrashProfiles,
     optimisticRestoreProfiles,
-    anyDialogOpen,
-    isWarm,
     statusTab,
     setStatusTab,
     viewMode,

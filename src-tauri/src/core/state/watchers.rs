@@ -159,6 +159,7 @@ impl AppState {
         // Title-only updates should never cause a recovery file write.
         if urls_changed {
             self.save_live_recovery_snapshot();
+            self.wake_telemetry();
         }
         if let Some(handle) = app
             && (urls_changed || !self.manager_hidden.load(Ordering::Acquire))
@@ -318,13 +319,15 @@ impl AppState {
                 const BACKOFF_MS: &[u64] = &[20, 25, 30, 40, 50, 60, 80, 100];
                 let deadline = Instant::now() + Duration::from_secs(8);
                 let mut attempt = 0usize;
-                let mut ready = false;
+                let mut endpoint = None;
                 while Instant::now() < deadline {
                     if !session.alive.load(Ordering::Acquire) {
                         return;
                     }
-                    if cdp::browser_ws_url_with_timeout(port, Duration::from_millis(220)).is_ok() {
-                        ready = true;
+                    if let Ok(ws) =
+                        cdp::browser_ws_url_with_timeout(port, Duration::from_millis(120))
+                    {
+                        endpoint = Some(ws);
                         break;
                     }
                     let delay = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
@@ -334,7 +337,7 @@ impl AppState {
                 if !session.alive.load(Ordering::Acquire) {
                     return;
                 }
-                if ready {
+                if endpoint.is_some() {
                     let elapsed_ms = launch_started.elapsed().as_millis().max(1) as u64;
                     session.launch_ms.store(elapsed_ms, Ordering::Release);
                     if let Some(ref handle) = app {
@@ -355,7 +358,7 @@ impl AppState {
                         );
                     }
                 }
-                if ready && session.alive.load(Ordering::Acquire) {
+                if endpoint.is_some() && session.alive.load(Ordering::Acquire) {
                     let pending = cookies::deliver(&state.data_dir, session.profile_id, |items| {
                         if !session.alive.load(Ordering::Acquire) {
                             return Err("窗口已关闭".into());
@@ -374,6 +377,7 @@ impl AppState {
                 let alive_flag = session.alive.clone();
                 let result = cdp::run_fingerprint_session(
                     port,
+                    endpoint,
                     &profile,
                     &script,
                     is_fingerprint_patched,

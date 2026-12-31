@@ -61,7 +61,9 @@ async function refresh() {
   if (!demand.size) return;
   timer = window.setTimeout(
     () => {
-      if (subscribers.size || warm.length) void refresh();
+      // A prewarmed slot expires once. Only mounted account views need the next one.
+      warm = [];
+      if (subscribers.size) void refresh();
       else clear();
     },
     Math.max(1, 30000 - (Date.now() % 30000))

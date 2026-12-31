@@ -103,15 +103,9 @@ impl AppState {
                 })
                 .collect()
         };
-        let all_roots: Vec<(u32, u32)> = self
-            .sessions
-            .lock()
-            .or_recover()
-            .values()
-            .map(|s| (s.profile_id, s.pid))
-            .collect();
+        let all_roots = self.memory_roots();
 
-        let before = memory::sample_memory_telemetry(&all_roots);
+        let before = self.memory_cache.snapshot(&all_roots, true);
         let before_ws = before.total_browsers_working_set_bytes
             + if include_manager {
                 before.manager_working_set_bytes
@@ -161,7 +155,7 @@ impl AppState {
         }
 
         thread::sleep(Duration::from_millis(120));
-        let after = memory::sample_memory_telemetry(&all_roots);
+        let after = self.memory_cache.snapshot(&all_roots, true);
         if let Some(handle) = app {
             let _ = handle.emit("memory-telemetry", &after);
         }

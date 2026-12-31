@@ -117,6 +117,7 @@ fn attach_children(client: &mut Client, session_id: &str) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 pub fn run_fingerprint_session(
     port: u16,
+    endpoint: Option<String>,
     profile: &Profile,
     script: &str,
     is_fingerprint_patched: bool,
@@ -127,7 +128,10 @@ pub fn run_fingerprint_session(
     mut on_tabs: impl FnMut(Vec<CdpTarget>),
 ) -> Result<()> {
     let mut delivery = startup::Delivery::new(deferred_urls, on_startup);
-    let ws = browser_ws_url(port)?;
+    let ws = match endpoint {
+        Some(ws) => ws,
+        None => browser_ws_url(port)?,
+    };
     let mut client = Client::open(&ws)?;
     let inject = !script.is_empty() && !is_fingerprint_patched;
     let worker = inject.then(|| fingerprint_script::worker_script(&profile.config.fingerprint));
@@ -153,21 +157,9 @@ pub fn run_fingerprint_session(
     let mut pages = HashSet::<String>::new();
     let mut monitored = HashSet::<String>::new();
     let mut pending = HashMap::<u32, PendingDocument>::new();
-    let mut last_sig = Vec::new();
-    let mut last_poll = Instant::now();
-    let mut emit_if_changed = |force: bool| {
-        if let Ok(targets) = list_page_targets(port) {
-            let mut sig: Vec<_> = targets
-                .iter()
-                .map(|t| (t.id.clone(), t.url.clone(), t.title.clone()))
-                .collect();
-            sig.sort();
-            if force || sig != last_sig {
-                last_sig = sig;
-                on_tabs(targets);
-            }
-        }
-    };
+    // Auto-attach, discovery and navigation can all describe the same tab.
+    // Batch their invalidations without blocking debugger acknowledgements.
+    let mut refresh_at = None;
     while alive() {
         delivery.expire();
         if !delivery.active() {
@@ -175,13 +167,26 @@ pub fn run_fingerprint_session(
                 client.send_command(Some(&sid), "Network.disable", json!({}))?;
             }
         }
-        if last_poll.elapsed() >= Duration::from_millis(1000) {
-            last_poll = Instant::now();
-            emit_if_changed(false);
+        if refresh_at.is_some_and(|at| Instant::now() >= at) {
+            match list_page_targets(port) {
+                Ok(targets) => {
+                    on_tabs(targets);
+                    refresh_at = None;
+                }
+                Err(_) => refresh_at = Some(Instant::now() + Duration::from_secs(2)),
+            }
         }
+        // A browser exit closes the socket. Bound the wait for the separate
+        // keep-profiles-on-exit path and for deferred navigation timeouts.
+        let wait = if delivery.active() {
+            Duration::from_millis(250)
+        } else {
+            TIMEOUT
+        };
+        let until = Instant::now() + wait;
         client
             .socket
-            .read_until_deadline(Instant::now() + Duration::from_millis(250));
+            .read_until_deadline(refresh_at.map_or(until, |at| at.min(until)));
         match client.socket.fill_buf() {
             Ok([]) => break,
             Ok(_) => {}
@@ -229,8 +234,11 @@ pub fn run_fingerprint_session(
             }
             continue;
         }
-        match msg["method"].as_str() {
-            Some("Network.responseReceived") => delivery.response(&msg),
+        let changed = match msg["method"].as_str() {
+            Some("Network.responseReceived") => {
+                delivery.response(&msg);
+                false
+            }
             Some("Target.attachedToTarget") => {
                 let Some(sid) = msg["params"]["sessionId"].as_str() else {
                     continue;
@@ -281,22 +289,25 @@ pub fn run_fingerprint_session(
                 } else if waiting {
                     client.send_command(Some(sid), "Runtime.runIfWaitingForDebugger", json!({}))?;
                 }
-                if kind == "page" && pages.insert(sid.to_owned()) {
-                    emit_if_changed(false);
-                }
+                kind == "page" && pages.insert(sid.to_owned())
             }
             Some("Target.detachedFromTarget") => {
                 if let Some(sid) = msg["params"]["sessionId"].as_str() {
                     pending.retain(|_, document| document.session != sid);
-                    if pages.remove(sid) {
-                        emit_if_changed(false);
-                    }
+                    pages.remove(sid)
+                } else {
+                    false
                 }
             }
-            Some("Target.targetInfoChanged") if msg["params"]["targetInfo"]["type"] == "page" => {
-                emit_if_changed(false);
+            Some("Target.targetCreated" | "Target.targetInfoChanged") => {
+                msg["params"]["targetInfo"]["type"] == "page"
             }
-            _ => {}
+            Some("Target.targetDestroyed") => true,
+            _ => false,
+        };
+        if changed {
+            let at = Instant::now() + Duration::from_millis(40);
+            refresh_at = Some(refresh_at.map_or(at, |prior| prior.min(at)));
         }
     }
     Ok(())

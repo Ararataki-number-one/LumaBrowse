@@ -1,5 +1,6 @@
 import { guardAction } from '../runtime/actions';
 import { observe } from '../runtime/lifecycle';
+import { visibleInterval } from '../runtime/visibleInterval';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, Eye, Monitor, Moon, Play, RefreshCw, Square, Trash2, Zap } from 'lucide-react';
 import { api } from '../api/client';
@@ -85,36 +86,48 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   const [optimizing, setOptimizing] = useState(false);
   const [hibernated, setHibernated] = useState<HibernatedProfile[]>([]);
   const refreshId = React.useRef(0);
+  const mounted = React.useRef(false);
+  const sampling = React.useRef(false);
   const hibernationVersion = React.useRef(0);
 
-  const refreshNow = useCallback(async () => {
+  const refreshNow = useCallback(async (mode: 'open' | 'poll' | 'manual' = 'manual') => {
+    const poll = mode === 'poll';
+    if (!mounted.current || (poll && (sampling.current || document.hidden))) return;
+    sampling.current = true;
     const id = ++refreshId.current;
     const version = hibernationVersion.current;
     const initial = useTelemetryStore.getState().memorySnapshot;
-    setRefreshing(true);
+    if (!poll) setRefreshing(true);
     try {
       const [next, hibs] = await Promise.all([
-        api.getMemoryTelemetry(),
-        flagshipApi.listHibernated().catch(() => []),
+        api.getMemoryTelemetry(mode === 'manual'),
+        poll ? undefined : flagshipApi.listHibernated().catch(() => []),
       ]);
-      if (id !== refreshId.current) return;
+      if (id !== refreshId.current || (poll && document.hidden)) return;
       if (next && useTelemetryStore.getState().memorySnapshot === initial) setMemorySnapshot(next);
-      if (version === hibernationVersion.current) setHibernated(hibs || []);
+      if (!poll && version === hibernationVersion.current) setHibernated(hibs || []);
     } catch {
       // ignore transient errors
     } finally {
-      if (id === refreshId.current) setRefreshing(false);
+      if (id === refreshId.current) {
+        sampling.current = false;
+        if (!poll) setRefreshing(false);
+      }
     }
   }, [setMemorySnapshot]);
 
   useEffect(() => {
-    void refreshNow();
+    mounted.current = true;
+    void refreshNow('open');
+    const stopSampling = visibleInterval(() => void refreshNow('poll'), 2000);
     const stop = observe(flagshipApi.onHibernatedUpdated, (list) => {
       hibernationVersion.current++;
       setHibernated(list || []);
     });
     return () => {
+      mounted.current = false;
       refreshId.current++;
+      stopSampling();
       stop();
     };
   }, [refreshNow]);

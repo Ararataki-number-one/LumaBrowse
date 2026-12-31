@@ -1,6 +1,6 @@
 import React from 'react';
 import { Play, Radar, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
-import type { BridgeSnapshot, DetectedEngine, LaunchMode, ProfileView } from '../api/types';
+import type { BridgeSnapshot, DetectedEngine, LaunchMode, ProfileMemoryStats, ProfileView } from '../api/types';
 import { cn } from '../lib/cn';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, resolveActualKernelMeta } from '../theme/tokens';
@@ -95,12 +95,22 @@ interface LiveKernelTrafficCellProps {
   lightweight?: boolean;
 }
 
-/**
- * Isolated telemetry cell subscribed exclusively to `useTelemetryStore` for its own `profileId`.
- * Non-running rows select constant `undefined` and incur strictly 0 re-renders on 1 Hz `proxy-traffic` ticks.
- */
+// Only running sessions need telemetry subscriptions. Keep the common idle
+// rows completely outside the store's notification path.
 export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React.memo(
-  ({
+  (props) => props.isRunning ? <RunningKernel {...props} /> : renderKernel(props)
+);
+
+function RunningKernel(props: LiveKernelTrafficCellProps) {
+  const id = props.profileId;
+  const bridge = useTelemetryStore((s) => s.trafficByProfileId[id]);
+  const tick = useTelemetryStore((s) => s.trafficTicksByProfileId[id] ?? 0);
+  const memory = useTelemetryStore((s) => s.memoryByProfileId[id]);
+  return renderKernel(props, bridge, tick, memory);
+}
+
+function renderKernel(
+  {
     profileId,
     runtime,
     browserVersion,
@@ -115,159 +125,107 @@ export const LiveKernelTrafficCell: React.FC<LiveKernelTrafficCellProps> = React
     detectedEngines,
     onInspect,
     lightweight = false,
-  }) => {
-    const liveBridge = useTelemetryStore((s) =>
-      isRunning ? s.trafficByProfileId[profileId] : undefined
-    );
-    const liveTick = useTelemetryStore((s) =>
-      isRunning ? s.trafficTicksByProfileId[profileId] ?? 0 : 0
-    );
-    const liveMem = useTelemetryStore((s) =>
-      isRunning ? s.memoryByProfileId[profileId] : undefined
-    );
+  }: LiveKernelTrafficCellProps,
+  liveBridge?: BridgeSnapshot,
+  liveTick?: number,
+  liveMem?: ProfileMemoryStats
+) {
+  recordTrafficCellRender(profileId);
 
-    recordTrafficCellRender(profileId);
-
-    const bridge = isRunning ? liveBridge ?? initialBridge : null;
-    const isCamoucat = runtime === 'camoucat';
-    const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion, userAgentMode);
-    const badgeVariant = isCamoucat ? 'warning' : kmeta.isFingerprintPatched ? 'success' : 'accent';
-    const shortTz = formatShortTimezone(timezone);
-    const memTag =
-      isRunning && liveMem && liveMem.privateBytes > 0 ? formatBytes(liveMem.privateBytes) : '';
-    const modeTag =
-      isRunning && launchMode === 'headless'
-        ? 'AI无头'
-        : isRunning && launchMode === 'stealth'
-          ? '隐形'
-          : '';
-    const fpLineText = memTag
-      ? `${memTag} · ${liveMem?.processCount ?? 1}进程 · ${shortTz}`
-      : `${shortTz} · ${screenWidth}×${screenHeight}`;
-    const trafficSummary = bridge
-      ? `${bridge.mode === 'direct' ? '直连' : bridge.mode.toUpperCase()} · 出 ${formatBytes(
-          bridge.bytesUp
-        )} / 入 ${formatBytes(bridge.bytesDown)}`
-      : '';
-    const memTitle =
-      isRunning && liveMem && liveMem.privateBytes > 0
-        ? ` · 内存 ${formatBytes(liveMem.privateBytes)}（物理 ${formatBytes(
-            liveMem.workingSetBytes
-          )} · ${liveMem.processCount} 进程）`
+  const bridge = isRunning ? liveBridge ?? initialBridge : null;
+  const isCamoucat = runtime === 'camoucat';
+  const kmeta = resolveActualKernelMeta(runtime, detectedEngines, browserVersion, userAgentMode);
+  const badgeVariant = isCamoucat ? 'warning' : kmeta.isFingerprintPatched ? 'success' : 'accent';
+  const shortTz = formatShortTimezone(timezone);
+  const memTag =
+    isRunning && liveMem && liveMem.privateBytes > 0 ? formatBytes(liveMem.privateBytes) : '';
+  const modeTag =
+    isRunning && launchMode === 'headless'
+      ? 'AI无头'
+      : isRunning && launchMode === 'stealth'
+        ? '隐形'
         : '';
-    const subTitle = bridge
-      ? `${
-          timezone || '自动时区'
-        } · ${screenWidth}×${screenHeight}${memTitle} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
-      : `${kmeta.title} (${kmeta.modeTag}) · ${
-          timezone || '自动时区'
-        } · ${screenWidth}×${screenHeight}${memTitle}`;
+  const fpLineText = memTag
+    ? `${memTag} · ${liveMem?.processCount ?? 1}进程 · ${shortTz}`
+    : `${shortTz} · ${screenWidth}×${screenHeight}`;
+  const trafficSummary = bridge
+    ? `${bridge.mode === 'direct' ? '直连' : bridge.mode.toUpperCase()} · 出 ${formatBytes(
+        bridge.bytesUp
+      )} / 入 ${formatBytes(bridge.bytesDown)}`
+    : '';
+  const memTitle =
+    isRunning && liveMem && liveMem.privateBytes > 0
+      ? ` · 内存 ${formatBytes(liveMem.privateBytes)}（物理 ${formatBytes(
+          liveMem.workingSetBytes
+        )} · ${liveMem.processCount} 进程）`
+      : '';
+  const subTitle = bridge
+    ? `${
+        timezone || '自动时区'
+      } · ${screenWidth}×${screenHeight}${memTitle} · 实时流量 ${trafficSummary} (127.0.0.1:${bridge.port})`
+    : `${kmeta.title} (${kmeta.modeTag}) · ${
+        timezone || '自动时区'
+      } · ${screenWidth}×${screenHeight}${memTitle}`;
 
-    if (lightweight) {
-      return (
-        <div
-          data-traffic-tick={isRunning ? liveTick : undefined}
-          onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
-          className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
-        >
-          <div className="flex items-center gap-1 min-w-0">
-            <Badge
-              variant={badgeVariant}
-              title={`${kmeta.title} · ${kmeta.modeTag}`}
-              className="py-0 px-1.5 text-[10.5px] shrink-0"
-            >
-              {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
-              <span>{kmeta.shortBadge}</span>
-            </Badge>
-            {modeTag && (
-              <Badge
-                variant={launchMode === 'headless' ? 'accent' : 'warning'}
-                className="py-0 px-1 text-[10px] shrink-0"
-              >
-                {modeTag}
-              </Badge>
-            )}
-            {isRunning && (
-              <LivePageCountPill
-                profileId={profileId}
-                initialTabsCount={initialTabsCount}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onInspect(profileId, 'tabs');
-                }}
-              />
-            )}
-          </div>
-          <span
-            title={subTitle}
-            data-testid={
-              memTag
-                ? `live-mem-${profileId}`
-                : bridge
-                  ? `live-traffic-${profileId}`
-                  : undefined
-            }
-            data-live-traffic={trafficSummary || undefined}
-            className={cn(
-              'tabular-nums truncate text-[11px] block',
-              isRunning ? 'text-ink-secondary' : 'text-ink-muted'
-            )}
-          >
-            {fpLineText}
-          </span>
-        </div>
-      );
-    }
+  const title = `${kmeta.title} · ${kmeta.modeTag}`;
+  const badge = (
+    <Badge
+      variant={badgeVariant}
+      title={lightweight ? title : undefined}
+      className="py-0 px-1.5 text-[10.5px] shrink-0"
+    >
+      {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
+      <span>{kmeta.shortBadge}</span>
+    </Badge>
+  );
+  const detail = (
+    <span
+      title={lightweight ? subTitle : undefined}
+      data-testid={bridge && (!lightweight || !memTag)
+        ? `live-traffic-${profileId}`
+        : memTag ? `live-mem-${profileId}` : undefined}
+      data-live-mem={memTag || undefined}
+      data-live-traffic={trafficSummary || undefined}
+      className={cn(
+        'tabular-nums truncate text-[11px] block',
+        isRunning ? 'text-ink-secondary' : 'text-ink-muted'
+      )}
+    >
+      {fpLineText}
+    </span>
+  );
 
-    return (
-      <div
-        data-traffic-tick={isRunning ? liveTick : undefined}
-        onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
-        className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
-      >
-        <div className="flex flex-wrap items-center gap-1 min-w-0">
-          <Tooltip content={`${kmeta.title} · ${kmeta.modeTag}`}>
-            <Badge variant={badgeVariant} className="py-0 px-1.5 text-[10.5px] shrink-0">
-              {kmeta.isFingerprintPatched && <ShieldCheck className="h-2.5 w-2.5 shrink-0" />}
-              <span>{kmeta.shortBadge}</span>
-            </Badge>
-          </Tooltip>
-          {modeTag && (
-            <Badge
-              variant={launchMode === 'headless' ? 'accent' : 'warning'}
-              className="py-0 px-1 text-[10px] shrink-0"
-            >
-              {modeTag}
-            </Badge>
-          )}
-          {isRunning && (
-            <LivePageCountPill
-              profileId={profileId}
-              initialTabsCount={initialTabsCount}
-              onClick={(e) => {
-                e.stopPropagation();
-                onInspect(profileId, 'tabs');
-              }}
-            />
-          )}
-        </div>
-        <Tooltip content={subTitle}>
-          <span
-            data-testid={bridge ? `live-traffic-${profileId}` : memTag ? `live-mem-${profileId}` : undefined}
-            data-live-mem={memTag || undefined}
-            data-live-traffic={trafficSummary || undefined}
-            className={cn(
-              'tabular-nums truncate text-[11px] block',
-              isRunning ? 'text-ink-secondary' : 'text-ink-muted'
-            )}
+  return (
+    <div
+      data-traffic-tick={isRunning ? liveTick : undefined}
+      onClick={() => onInspect(profileId, isRunning ? 'tabs' : 'overview')}
+      className="flex flex-col gap-0.5 cursor-pointer min-w-0 pr-1"
+    >
+      <div className={lightweight ? 'flex items-center gap-1 min-w-0' : 'flex flex-wrap items-center gap-1 min-w-0'}>
+        {lightweight ? badge : <Tooltip content={title}>{badge}</Tooltip>}
+        {modeTag && (
+          <Badge
+            variant={launchMode === 'headless' ? 'accent' : 'warning'}
+            className="py-0 px-1 text-[10px] shrink-0"
           >
-            {fpLineText}
-          </span>
-        </Tooltip>
+            {modeTag}
+          </Badge>
+        )}
+        {isRunning && (
+          <LivePageCountPill
+            profileId={profileId}
+            initialTabsCount={initialTabsCount}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect(profileId, 'tabs');
+            }}
+          />
+        )}
       </div>
-    );
-  }
-);
+      {lightweight ? detail : <Tooltip content={subTitle}>{detail}</Tooltip>}
+    </div>
+  );
+}
 
 interface MemoActionCellProps {
   profile: ProfileView;

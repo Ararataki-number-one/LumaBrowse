@@ -45,6 +45,37 @@ export function Filters({ model }: { model: WindowsPageModel }) {
     handleSaveFilterView,
     popoverFilterCount,
   } = model;
+  const saveView = () => (
+    <Popover
+      open={saveFilterOpen}
+      onOpenChange={setSaveFilterOpen}
+      align={hasActiveFilters ? 'start' : 'end'}
+      trigger={
+        <Button size="xs" variant="outline" data-testid="save-filter-btn">
+          <Bookmark className="h-3 w-3" />
+          <span>{hasActiveFilters ? '保存筛选' : '保存视图'}</span>
+        </Button>
+      }
+      content={saveFilterOpen &&
+        <div className="flex items-center gap-1.5 w-[238px]">
+          <Input
+            size="sm"
+            autoFocus
+            data-testid="save-filter-name-input"
+            placeholder="输入筛选视图名称"
+            value={filterNameInput}
+            onChange={(e) => setFilterNameInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleSaveFilterView();
+            }}
+          />
+          <Button size="sm" variant="primary" onClick={() => void handleSaveFilterView()}>
+            保存
+          </Button>
+        </div>
+      }
+    />
+  );
   return (
     <>
       {/* Layer 2: Single Crisp Edge Control Row (Search + Project + Aggregated Filter Popover + Inline Alerts + Sort) */}
@@ -97,7 +128,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
                 <span>筛选{popoverFilterCount > 0 ? ` (${popoverFilterCount})` : ''}</span>
               </Button>
             }
-            content={
+            content={filterPopoverOpen &&
               <div
                 data-testid="filter-popover-panel"
                 className="w-[336px] flex flex-col gap-3"
@@ -354,35 +385,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
                 </button>
               </span>
             )}
-            <Popover
-              open={saveFilterOpen}
-              onOpenChange={setSaveFilterOpen}
-              align="start"
-              trigger={
-                <Button size="xs" variant="outline" data-testid="save-filter-btn">
-                  <Bookmark className="h-3 w-3" />
-                  <span>保存筛选</span>
-                </Button>
-              }
-              content={
-                <div className="flex items-center gap-1.5 w-[238px]">
-                  <Input
-                    size="sm"
-                    autoFocus
-                    data-testid="save-filter-name-input"
-                    placeholder="输入筛选视图名称"
-                    value={filterNameInput}
-                    onChange={(e) => setFilterNameInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleSaveFilterView();
-                    }}
-                  />
-                  <Button size="sm" variant="primary" onClick={() => void handleSaveFilterView()}>
-                    保存
-                  </Button>
-                </div>
-              }
-            />
+            {saveView()}
             <button
               type="button"
               data-testid="reset-all-filters-btn"
@@ -396,37 +399,7 @@ export function Filters({ model }: { model: WindowsPageModel }) {
 
         {/* Right-aligned Sort Control (+ Save Filter when sort-only is active) */}
         <div className="ml-auto flex items-center gap-1.5">
-          {statusTab !== 'trash' && !hasActiveFilters && sortField !== 'default' && (
-            <Popover
-              open={saveFilterOpen}
-              onOpenChange={setSaveFilterOpen}
-              align="end"
-              trigger={
-                <Button size="xs" variant="outline" data-testid="save-filter-btn">
-                  <Bookmark className="h-3 w-3" />
-                  <span>保存视图</span>
-                </Button>
-              }
-              content={
-                <div className="flex items-center gap-1.5 w-[238px]">
-                  <Input
-                    size="sm"
-                    autoFocus
-                    data-testid="save-filter-name-input"
-                    placeholder="输入筛选视图名称"
-                    value={filterNameInput}
-                    onChange={(e) => setFilterNameInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleSaveFilterView();
-                    }}
-                  />
-                  <Button size="sm" variant="primary" onClick={() => void handleSaveFilterView()}>
-                    保存
-                  </Button>
-                </div>
-              }
-            />
-          )}
+          {statusTab !== 'trash' && !hasActiveFilters && sortField !== 'default' && saveView()}
           {sortField !== 'default' && (
             <button
               type="button"

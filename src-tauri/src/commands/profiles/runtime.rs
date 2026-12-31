@@ -62,9 +62,10 @@ pub async fn freeze_profile_background_tabs(
 #[tauri::command]
 pub async fn get_memory_telemetry(
     state: State<'_, Arc<AppState>>,
+    force_refresh: Option<bool>,
 ) -> Result<MemoryTelemetrySnapshot, String> {
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || st.sample_memory())
+    tokio::task::spawn_blocking(move || st.memory_snapshot(force_refresh.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())
 }

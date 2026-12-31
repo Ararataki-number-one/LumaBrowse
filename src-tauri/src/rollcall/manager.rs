@@ -1,5 +1,5 @@
 //! Runtime manager, single-flight execution, interactive SMS 2FA session store,
-//! P2P sync payload helpers, and CST (UTC+8) automatic daily scheduler.
+//! and interruptible CST (UTC+8) automatic daily scheduler.
 
 use super::auth::{AuthOutcome, PendingSecondAuth, cookie_login, start_sso_login};
 use super::crypto::{random_f64, random_hex};
@@ -11,42 +11,43 @@ use super::model::{
 use super::notify::send_notification;
 use super::protocol::{
     ProtocolError, RollCallHttpClient, cst_now, do_checkin, jitter_location, jitter_radius_m,
-    matched_vacation, parse_clock_hm, parse_init, resolve_location,
+    matched_vacation, parse_init, resolve_location,
 };
+use super::schedule::{Step, next_step};
 use super::store::RollCallStore;
-use chrono::Timelike;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
 
 const SMS_SESSION_TTL_SECS: u64 = 600;
 
 pub struct RollCallManager {
     store: RollCallStore,
-    config: Mutex<RollCallConfig>,
-    state: Mutex<RollCallRuntimeState>,
-    runs: Mutex<Vec<RunRecord>>,
-    running: AtomicBool,
+    config: OnceLock<Mutex<RollCallConfig>>,
+    state: OnceLock<Mutex<RollCallRuntimeState>>,
+    runs: Mutex<Option<Vec<RunRecord>>>,
+    running: tokio::sync::Mutex<()>,
     scheduler_started: AtomicBool,
+    scheduler_wake: Arc<Notify>,
     sms_sessions: Mutex<HashMap<String, PendingSecondAuth>>,
     base_url_override: Option<String>,
 }
 
 impl RollCallManager {
     pub fn new(data_dir: &Path) -> Self {
-        let store = RollCallStore::new(data_dir);
-        let config = store.load_config();
-        let state = store.load_state();
-        let runs = store.load_runs();
+        // Keep disk reads and DPAPI off the WebView construction path. The first
+        // command or post-paint scheduler initializes each value exactly once.
         Self {
-            store,
-            config: Mutex::new(config),
-            state: Mutex::new(state),
-            runs: Mutex::new(runs),
-            running: AtomicBool::new(false),
+            store: RollCallStore::new(data_dir),
+            config: OnceLock::new(),
+            state: OnceLock::new(),
+            runs: Mutex::new(None),
+            running: tokio::sync::Mutex::new(()),
             scheduler_started: AtomicBool::new(false),
+            scheduler_wake: Arc::new(Notify::new()),
             sms_sessions: Mutex::new(HashMap::new()),
             base_url_override: None,
         }
@@ -64,15 +65,30 @@ impl RollCallManager {
             return;
         }
         let weak = Arc::downgrade(self);
+        let wake = self.scheduler_wake.clone();
         tauri::async_runtime::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(30));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                let Some(mgr) = weak.upgrade() else {
-                    break;
-                };
-                mgr.scheduler_tick().await;
+            while let Some(mgr) = weak.upgrade() {
+                let step = mgr.scheduler_step();
+                if matches!(step, Step::Run(_)) {
+                    // A concurrent manual check may finish successfully, or the
+                    // schedule may change while we wait. Claim only a still-due slot.
+                    let _guard = mgr.running.lock().await;
+                    if let Step::Run(key) = mgr.scheduler_step() {
+                        mgr.update_state(|state| state.last_slot_key = key);
+                        mgr.execute_flow("scheduled", false, false).await;
+                    }
+                    continue;
+                }
+                drop(mgr);
+                // notify_one retains a permit across the plan-to-wait boundary.
+                if let Step::Sleep(delay) = step {
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = wake.notified() => {}
+                    }
+                } else {
+                    wake.notified().await;
+                }
             }
         });
     }
@@ -80,7 +96,17 @@ impl RollCallManager {
     pub fn status_snapshot(&self) -> RollCallStatusSnapshot {
         let cfg = self.current_config();
         let st = self.current_state();
-        let runs = self.runs.lock().map(|g| g.clone()).unwrap_or_default();
+        let recent_runs = self
+            .runs
+            .lock()
+            .map(|mut runs| {
+                runs.get_or_insert_with(|| self.store.load_runs())
+                    .iter()
+                    .take(25)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         let now_cst = cst_now();
         let today = now_cst.format("%Y-%m-%d").to_string();
         let today_done = st.last_success_date == today
@@ -96,12 +122,12 @@ impl RollCallManager {
             has_location: cfg.has_location(),
             config: cfg.masked_view(),
             state: st,
-            running: self.running.load(Ordering::SeqCst),
+            running: self.running.try_lock().is_err(),
             today_date: today,
             today_done,
             active_vacation,
             pending_sms,
-            recent_runs: runs.into_iter().take(25).collect(),
+            recent_runs,
         }
     }
 
@@ -342,14 +368,10 @@ impl RollCallManager {
         dry_run: bool,
         force: bool,
     ) -> Result<ActionResult, String> {
-        if self
+        let guard = self
             .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err("当前已有一轮晚点名任务正在执行，请稍候".into());
-        }
-        let guard = RunningGuard(&self.running);
+            .try_lock()
+            .map_err(|_| "当前已有一轮晚点名任务正在执行，请稍候".to_owned())?;
         let rec = self.execute_flow(mode, dry_run, force).await;
         drop(guard);
         let ok = matches!(
@@ -645,7 +667,7 @@ impl RollCallManager {
         if let Ok(updated) = self.store.append_run(rec.clone())
             && let Ok(mut guard) = self.runs.lock()
         {
-            *guard = updated;
+            *guard = Some(updated);
         }
         // Send external push notification on success / error / out_of_range (deduplicated per day+status)
         if rec.mode != "probe"
@@ -697,48 +719,17 @@ impl RollCallManager {
         Err("未配置可用的 Cookie 或学号密码".into())
     }
 
-    async fn scheduler_tick(&self) {
-        let cfg = self.current_config();
+    fn scheduler_step(&self) -> Step {
+        let Ok(cfg) = self.config().lock() else {
+            return Step::Paused;
+        };
         if !cfg.auto_enabled || !cfg.has_any_credential() || !cfg.has_location() {
-            return;
+            return Step::Paused;
         }
-        let now_cst = cst_now();
-        let today = now_cst.format("%Y-%m-%d").to_string();
-        if matched_vacation(&cfg, now_cst.date_naive()).is_some() {
-            return;
-        }
-        let st = self.current_state();
-        if st.last_success_date == today {
-            return;
-        }
-        let now_min = now_cst.hour() * 60 + now_cst.minute();
-        let win_start = parse_clock_hm(&cfg.schedule.window_start)
-            .map(|(h, m)| h * 60 + m)
-            .unwrap_or(21 * 60 + 30);
-        let win_end = parse_clock_hm(&cfg.schedule.window_end)
-            .map(|(h, m)| h * 60 + m)
-            .unwrap_or(23 * 60 + 59);
-        if now_min < win_start || now_min > win_end {
-            return;
-        }
-        let jitter = cfg.schedule.time_jitter_minutes.clamp(0.0, 20.0) as u32;
-        for slot in &cfg.schedule.times {
-            let Some((sh, sm)) = parse_clock_hm(slot) else {
-                continue;
-            };
-            let base_min = sh * 60 + sm;
-            let offset = deterministic_jitter(&today, slot, jitter);
-            let target_min = (base_min + offset).min(win_end);
-            if now_min >= target_min && now_min <= target_min + 10 {
-                let slot_key = format!("{today}|{slot}");
-                if st.last_slot_key == slot_key {
-                    return;
-                }
-                self.update_state(|s| s.last_slot_key = slot_key.clone());
-                let _ = self.run_now("scheduled", false, false).await;
-                return;
-            }
-        }
+        let Ok(state) = self.state().lock() else {
+            return Step::Paused;
+        };
+        next_step(&cfg, &state, cst_now().naive_local())
     }
 
     fn persist_refreshed_token(&self, token: &str) -> Result<(), String> {
@@ -749,23 +740,34 @@ impl RollCallManager {
     }
 
     fn save_and_set_config(&self, cfg: RollCallConfig) -> Result<(), String> {
+        let mut guard = self.config().lock().map_err(|_| "晚点名配置锁不可用")?;
         self.store.save_config(&cfg)?;
-        if let Ok(mut guard) = self.config.lock() {
-            *guard = cfg;
-        }
+        *guard = cfg;
+        drop(guard);
+        self.scheduler_wake.notify_one();
         Ok(())
     }
 
+    fn config(&self) -> &Mutex<RollCallConfig> {
+        self.config
+            .get_or_init(|| Mutex::new(self.store.load_config()))
+    }
+
+    fn state(&self) -> &Mutex<RollCallRuntimeState> {
+        self.state
+            .get_or_init(|| Mutex::new(self.store.load_state()))
+    }
+
     fn current_config(&self) -> RollCallConfig {
-        self.config.lock().map(|g| g.clone()).unwrap_or_default()
+        self.config().lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn current_state(&self) -> RollCallRuntimeState {
-        self.state.lock().map(|g| g.clone()).unwrap_or_default()
+        self.state().lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn update_state(&self, f: impl FnOnce(&mut RollCallRuntimeState)) {
-        if let Ok(mut guard) = self.state.lock() {
+        if let Ok(mut guard) = self.state().lock() {
             f(&mut guard);
             let _ = self.store.save_state(&guard);
         }
@@ -813,27 +815,11 @@ impl RollCallManager {
     }
 }
 
-struct RunningGuard<'a>(&'a AtomicBool);
-impl Drop for RunningGuard<'_> {
+impl Drop for RollCallManager {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        // A disabled scheduler has no timer that could notice a dead owner.
+        self.scheduler_wake.notify_one();
     }
-}
-
-fn deterministic_jitter(date: &str, slot: &str, max_min: u32) -> u32 {
-    if max_min == 0 {
-        return 0;
-    }
-    let mut hash = 2166136261u32;
-    for b in date
-        .bytes()
-        .chain(std::iter::once(b'|'))
-        .chain(slot.bytes())
-    {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(16777619);
-    }
-    hash % (max_min + 1)
 }
 
 fn now_ms() -> u64 {
@@ -841,4 +827,36 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn disabled_scheduler_is_lazy_and_receives_changes_before_waiting() -> Result<(), String> {
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("luma-scheduler-{}", uuid::Uuid::new_v4()));
+    let mgr = RollCallManager::new(&tmp);
+    let wake = mgr.scheduler_wake.clone();
+    assert!(mgr.config.get().is_none());
+    assert_eq!(mgr.scheduler_step(), Step::Paused);
+    assert!(mgr.state.get().is_none());
+    mgr.update_config(RollCallConfigPatch {
+        auto_enabled: Some(true),
+        ..Default::default()
+    })?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    // Enabling without credentials must still leave the scheduler timer-free.
+    assert_eq!(mgr.scheduler_step(), Step::Paused);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), wake.notified())
+            .await
+            .is_ok()
+    );
+    drop(mgr);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), wake.notified())
+            .await
+            .is_ok()
+    );
+    Ok(())
 }

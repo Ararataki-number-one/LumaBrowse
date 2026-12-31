@@ -229,8 +229,9 @@ impl AppState {
             return;
         }
         let owner = Arc::downgrade(self);
+        let wake = self.kernel_schedule_changed.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(45)).await;
+            let startup = Instant::now();
             loop {
                 let Some(state) = owner.upgrade() else { break };
                 if state.force_quit.load(Ordering::SeqCst) {
@@ -246,13 +247,21 @@ impl AppState {
                     )
                 };
                 let interval_secs = u64::from(interval_hours) * 3600;
-                if enabled && now().saturating_sub(last_check) >= interval_secs {
+                let remaining = interval_secs.saturating_sub(now().saturating_sub(last_check));
+                let delay = Duration::from_secs(remaining)
+                    .max(Duration::from_secs(45).saturating_sub(startup.elapsed()));
+                if enabled && delay.is_zero() {
                     let _ = state
                         .run_kernel_maintenance_cycle(Some(&app), auto_pull_servo)
                         .await;
+                    continue;
                 }
                 drop(state);
-                tokio::time::sleep(Duration::from_secs(1800)).await;
+                if enabled {
+                    let _ = tokio::time::timeout(delay, wake.notified()).await;
+                } else {
+                    wake.notified().await;
+                }
             }
         });
     }

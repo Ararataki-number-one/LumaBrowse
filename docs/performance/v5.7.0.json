@@ -1,0 +1,1007 @@
+{
+  "method": [
+    "Windows x64, eco mode, isolated release copies, new data directories, no OS cache flush. Three consecutive A/B pairs.",
+    "Stage offsets in microseconds from spawn. Native init runs in parallel with WebView2 build. Renderer uses Performance.timeOrigin + mark. Clock precision varies.",
+    "FirstPaint uses PerformancePaintTiming.paintTime where available. Presentation uses startTime. Ready is the first authenticated health reply after table visibility and API opt-in. Presentation can trail ready.",
+    "DOM mutations count body subtree records over the whole external meter invocation, including process-tree discovery.",
+    "Idle CPU is percent of one logical core over at least 4 seconds after 5 seconds settling with one headed browser. 15.625 ms CPU ticks. Absent GPU counters are unknown.",
+    "Private WS and commit in MiB. Three-window canvas and five-window dashboard are separate workloads. Median of three WS readings spaced 500 ms apart.",
+    "Five-window latency uses nearest rank within each run. 21 sequential IPC calls and 30 batches of 4 authenticated detail requests. Handles count the isolated manager before and after these 120 requests.",
+    "Medians are computed independently per metric across three runs. Per-role medians need not sum to median CPU. All runs require zero foreground activations."
+  ],
+  "reproduce": "node scripts/compare-windows.mjs 5.6.1",
+  "scriptSha256LF": {
+    "scripts/Bench-Windows.ps1": "db9270bb2895bdd6438c3879cbb0913c0422d829c0957f7c7876d8201ab3648b",
+    "scripts/bench-windows.mjs": "8af2b073fb5f0b2e487d62d38f2447541a2d362a8ba32e1cf83019496146d505",
+    "scripts/Measure-IdleManager.ps1": "4f44045c2d4903af943cd3ef09feea45d6b14c6e9720756cff5a301182e9d066",
+    "tests/e2e-v52-memory-stress.mjs": "85edd56d11a2b57dda1af0240e838307d336d5f65a915905dab562a2732498cd",
+    "tests/v50-fixture.mjs": "0aaf687cb27b6649dfbcb14d8eaadc142ab875dd58f1ec5e5de7dd7b104aff80",
+    "tests/perf-v57-table.mjs": "5594d56892ba81c7d8b5d61a25aaab48d95981b011b37f3fe7b2f4202c3fb749"
+  },
+  "binaries": {
+    "5.6.1": "53d3478ad6dcfdaeba1da6bb81043856e2606204757bdd0b84d0215a9c21130f",
+    "5.7.0": "102e2b7252e6cd517cccd104e4212e9f9410e904eb992d17094b3c415cc8509b"
+  },
+  "medians": {
+    "5.6.1": {
+      "coldStartMs": 1818,
+      "stagesUs": {
+        "entry": 579330,
+        "init": 617983,
+        "before": 599455,
+        "built": 1397290,
+        "bootSend": 1506339,
+        "bootReply": 1566939,
+        "tableDom": 1706539,
+        "firstPaint": 1732339,
+        "presentation": 2045039,
+        "ready": 1817752
+      },
+      "durationsUs": {
+        "spawnToEntry": 579330,
+        "entryToInit": 34432,
+        "entryToBefore": 20125,
+        "webviewBuild": 797835,
+        "bootstrapIpc": 60600,
+        "builtToFirstPaint": 336073,
+        "firstPaintToReady": 87379
+      },
+      "idleManagerWithRunningBrowserCpuPct": 1.1585,
+      "elapsedMs": 4046.07,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 15.625,
+        "main": 15.625,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 21,
+      "managerPrivateWorkingSetMiB": 147.18,
+      "managerPrivateCommitMiB": 325.47,
+      "headlessLaunchMs": 1280,
+      "headlessPrivateWorkingSetMiB": 188.82,
+      "visibleLaunchMs": 1050,
+      "visiblePrivateWorkingSetMiB": 168.49,
+      "parallelHeadlessPrivateWorkingSetMiB": 540.09,
+      "parallelHeadlessAllReadyMs": 1628,
+      "fiveWindows": {
+        "allReadyMs": 2877,
+        "totalPrivateWSMiB": 957.35
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 12.8,
+        "p95Ms": 16.9,
+        "maxMs": 30.2
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 17.42,
+        "p95Ms": 20.43,
+        "maxMs": 23.78
+      },
+      "handles": {
+        "before": 638,
+        "after": 638,
+        "delta": 0
+      },
+      "foregroundActivations": 0
+    },
+    "5.7.0": {
+      "coldStartMs": 1793,
+      "stagesUs": {
+        "entry": 573453,
+        "init": 607695,
+        "before": 595872,
+        "built": 1399279,
+        "bootSend": 1479613,
+        "bootReply": 1492813,
+        "tableDom": 1685013,
+        "firstPaint": 1706013,
+        "presentation": 2011113,
+        "ready": 1792628
+      },
+      "durationsUs": {
+        "spawnToEntry": 573453,
+        "entryToInit": 34242,
+        "entryToBefore": 22419,
+        "webviewBuild": 803407,
+        "bootstrapIpc": 14200,
+        "builtToFirstPaint": 349788,
+        "firstPaintToReady": 86615
+      },
+      "idleManagerWithRunningBrowserCpuPct": 0,
+      "elapsedMs": 4054.7,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 0,
+        "main": 0,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 0,
+      "managerPrivateWorkingSetMiB": 145.62,
+      "managerPrivateCommitMiB": 325.24,
+      "headlessLaunchMs": 1119,
+      "headlessPrivateWorkingSetMiB": 159.14,
+      "visibleLaunchMs": 1179,
+      "visiblePrivateWorkingSetMiB": 209.95,
+      "parallelHeadlessPrivateWorkingSetMiB": 456.45,
+      "parallelHeadlessAllReadyMs": 1553,
+      "fiveWindows": {
+        "allReadyMs": 2217,
+        "totalPrivateWSMiB": 689.96
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 2.1,
+        "p95Ms": 3.4,
+        "maxMs": 3.6
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 3.57,
+        "p95Ms": 6.39,
+        "maxMs": 14.53
+      },
+      "handles": {
+        "before": 612,
+        "after": 612,
+        "delta": 0
+      },
+      "foregroundActivations": 0
+    }
+  },
+  "runs": [
+    {
+      "round": 1,
+      "version": "5.6.1",
+      "measuredAt": "2026-12-31T07:26:51.166Z",
+      "coldStartMs": 2792,
+      "stagesUs": {
+        "entry": 631535,
+        "init": 665616,
+        "before": 661728,
+        "built": 2111860,
+        "bootSend": 2387174,
+        "bootReply": 2462374,
+        "tableDom": 2645174,
+        "firstPaint": 2667774,
+        "presentation": 3013274,
+        "ready": 2792432
+      },
+      "durationsUs": {
+        "spawnToEntry": 631535,
+        "entryToInit": 34081,
+        "entryToBefore": 30193,
+        "webviewBuild": 1450132,
+        "bootstrapIpc": 75200,
+        "builtToFirstPaint": 555914,
+        "firstPaintToReady": 124658
+      },
+      "idleManagerWithRunningBrowserCpuPct": 1.5348,
+      "elapsedMs": 4072.2,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 15.625,
+        "main": 46.875,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 28,
+      "gpu3D": [
+        {
+          "percent": 0.034,
+          "counters": 1,
+          "spanMs": 4246.5
+        }
+      ],
+      "managerPrivateWorkingSetMiB": 147.18,
+      "managerPrivateCommitMiB": 318.91,
+      "headlessLaunchMs": 1649,
+      "headlessPrivateWorkingSetMiB": 184.77,
+      "visibleLaunchMs": 2075,
+      "visiblePrivateWorkingSetMiB": 152.47,
+      "parallelHeadlessPrivateWorkingSetMiB": 529.18,
+      "parallelHeadlessAllReadyMs": 2333,
+      "fiveWindows": {
+        "allReadyMs": 3959,
+        "totalPrivateWSMiB": 994.69
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 40.1,
+        "p95Ms": 104,
+        "maxMs": 267.3
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 17.42,
+        "p95Ms": 20.43,
+        "maxMs": 23.78
+      },
+      "handles": {
+        "before": 638,
+        "after": 638,
+        "delta": 0
+      },
+      "foregroundActivations": 0
+    },
+    {
+      "round": 1,
+      "version": "5.7.0",
+      "measuredAt": "2026-12-31T07:29:17.771Z",
+      "coldStartMs": 3036,
+      "stagesUs": {
+        "entry": 778067,
+        "init": 809560,
+        "before": 1290224,
+        "built": 2535867,
+        "bootSend": 2632900,
+        "bootReply": 2648100,
+        "tableDom": 2858500,
+        "firstPaint": 2920300,
+        "presentation": 3292200,
+        "ready": 3036246
+      },
+      "durationsUs": {
+        "spawnToEntry": 778067,
+        "entryToInit": 31493,
+        "entryToBefore": 512157,
+        "webviewBuild": 1245643,
+        "bootstrapIpc": 15200,
+        "builtToFirstPaint": 384433,
+        "firstPaintToReady": 115946
+      },
+      "idleManagerWithRunningBrowserCpuPct": 0.7707,
+      "elapsedMs": 4054.7,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 0,
+        "main": 31.25,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 2,
+      "gpu3D": [
+        {
+          "percent": 0,
+          "counters": 1,
+          "spanMs": 4211.2
+        }
+      ],
+      "managerPrivateWorkingSetMiB": 146.79,
+      "managerPrivateCommitMiB": 319.02,
+      "headlessLaunchMs": 2000,
+      "headlessPrivateWorkingSetMiB": 159.14,
+      "visibleLaunchMs": 3202,
+      "visiblePrivateWorkingSetMiB": 201.87,
+      "parallelHeadlessPrivateWorkingSetMiB": 448.42,
+      "parallelHeadlessAllReadyMs": 1625,
+      "fiveWindows": {
+        "allReadyMs": 2482,
+        "totalPrivateWSMiB": 689.96
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 2.1,
+        "p95Ms": 3.5,
+        "maxMs": 3.6
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 3.57,
+        "p95Ms": 6.47,
+        "maxMs": 15.09
+      },
+      "handles": {
+        "before": 613,
+        "after": 613,
+        "delta": 0
+      },
+      "forcedRefreshVerified": true,
+      "foregroundActivations": 0
+    },
+    {
+      "round": 2,
+      "version": "5.6.1",
+      "measuredAt": "2026-12-31T07:31:16.248Z",
+      "coldStartMs": 1818,
+      "stagesUs": {
+        "entry": 579330,
+        "init": 617983,
+        "before": 599455,
+        "built": 1397290,
+        "bootSend": 1506339,
+        "bootReply": 1566939,
+        "tableDom": 1706539,
+        "firstPaint": 1732339,
+        "presentation": 2045039,
+        "ready": 1817752
+      },
+      "durationsUs": {
+        "spawnToEntry": 579330,
+        "entryToInit": 38653,
+        "entryToBefore": 20125,
+        "webviewBuild": 797835,
+        "bootstrapIpc": 60600,
+        "builtToFirstPaint": 335049,
+        "firstPaintToReady": 85413
+      },
+      "idleManagerWithRunningBrowserCpuPct": 1.1585,
+      "elapsedMs": 4046.07,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 15.625,
+        "main": 15.625,
+        "network": 0,
+        "renderer": 15.625,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 21,
+      "gpu3D": [
+        {
+          "percent": 0.003,
+          "counters": 1,
+          "spanMs": 4194.6
+        }
+      ],
+      "managerPrivateWorkingSetMiB": 148.86,
+      "managerPrivateCommitMiB": 325.94,
+      "headlessLaunchMs": 1280,
+      "headlessPrivateWorkingSetMiB": 199.54,
+      "visibleLaunchMs": 995,
+      "visiblePrivateWorkingSetMiB": 168.49,
+      "parallelHeadlessPrivateWorkingSetMiB": 561.7,
+      "parallelHeadlessAllReadyMs": 1628,
+      "fiveWindows": {
+        "allReadyMs": 2298,
+        "totalPrivateWSMiB": 945.35
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 11.5,
+        "p95Ms": 12.3,
+        "maxMs": 13.1
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 16.91,
+        "p95Ms": 19.79,
+        "maxMs": 21.91
+      },
+      "handles": {
+        "before": 626,
+        "after": 626,
+        "delta": 0
+      },
+      "foregroundActivations": 0
+    },
+    {
+      "round": 2,
+      "version": "5.7.0",
+      "measuredAt": "2026-12-31T07:33:07.319Z",
+      "coldStartMs": 1743,
+      "stagesUs": {
+        "entry": 572812,
+        "init": 607396,
+        "before": 591812,
+        "built": 1309532,
+        "bootSend": 1453020,
+        "bootReply": 1467220,
+        "tableDom": 1640620,
+        "firstPaint": 1659320,
+        "presentation": 1945720,
+        "ready": 1743260
+      },
+      "durationsUs": {
+        "spawnToEntry": 572812,
+        "entryToInit": 34584,
+        "entryToBefore": 19000,
+        "webviewBuild": 717720,
+        "bootstrapIpc": 14200,
+        "builtToFirstPaint": 349788,
+        "firstPaintToReady": 83940
+      },
+      "idleManagerWithRunningBrowserCpuPct": 0,
+      "elapsedMs": 4056.04,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 0,
+        "main": 0,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 0,
+      "gpu3D": [
+        {
+          "percent": 0,
+          "counters": 1,
+          "spanMs": 4193.3
+        }
+      ],
+      "managerPrivateWorkingSetMiB": 145.22,
+      "managerPrivateCommitMiB": 325.24,
+      "headlessLaunchMs": 1107,
+      "headlessPrivateWorkingSetMiB": 143.44,
+      "visibleLaunchMs": 930,
+      "visiblePrivateWorkingSetMiB": 209.95,
+      "parallelHeadlessPrivateWorkingSetMiB": 456.45,
+      "parallelHeadlessAllReadyMs": 1513,
+      "fiveWindows": {
+        "allReadyMs": 2143,
+        "totalPrivateWSMiB": 751
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 1.7,
+        "p95Ms": 2.2,
+        "maxMs": 3.8
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 3.51,
+        "p95Ms": 6.17,
+        "maxMs": 14.53
+      },
+      "handles": {
+        "before": 599,
+        "after": 599,
+        "delta": 0
+      },
+      "forcedRefreshVerified": true,
+      "foregroundActivations": 0
+    },
+    {
+      "round": 3,
+      "version": "5.6.1",
+      "measuredAt": "2026-12-31T07:34:56.225Z",
+      "coldStartMs": 1763,
+      "stagesUs": {
+        "entry": 578246,
+        "init": 612678,
+        "before": 597830,
+        "built": 1339949,
+        "bootSend": 1448722,
+        "bootReply": 1463922,
+        "tableDom": 1641222,
+        "firstPaint": 1676022,
+        "presentation": 1976422,
+        "ready": 1763401
+      },
+      "durationsUs": {
+        "spawnToEntry": 578246,
+        "entryToInit": 34432,
+        "entryToBefore": 19584,
+        "webviewBuild": 742119,
+        "bootstrapIpc": 15200,
+        "builtToFirstPaint": 336073,
+        "firstPaintToReady": 87379
+      },
+      "idleManagerWithRunningBrowserCpuPct": 0,
+      "elapsedMs": 4044.01,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 0,
+        "main": 0,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 18,
+      "gpu3D": [
+        {
+          "percent": 0,
+          "counters": 1,
+          "spanMs": 4196.7
+        }
+      ],
+      "managerPrivateWorkingSetMiB": 146.78,
+      "managerPrivateCommitMiB": 325.47,
+      "headlessLaunchMs": 1122,
+      "headlessPrivateWorkingSetMiB": 188.82,
+      "visibleLaunchMs": 1050,
+      "visiblePrivateWorkingSetMiB": 171.77,
+      "parallelHeadlessPrivateWorkingSetMiB": 540.09,
+      "parallelHeadlessAllReadyMs": 1569,
+      "fiveWindows": {
+        "allReadyMs": 2877,
+        "totalPrivateWSMiB": 957.35
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 12.8,
+        "p95Ms": 16.9,
+        "maxMs": 30.2
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 17.59,
+        "p95Ms": 22.6,
+        "maxMs": 27.4
+      },
+      "handles": {
+        "before": 641,
+        "after": 641,
+        "delta": 0
+      },
+      "foregroundActivations": 0
+    },
+    {
+      "round": 3,
+      "version": "5.7.0",
+      "measuredAt": "2026-12-31T07:36:49.453Z",
+      "coldStartMs": 1793,
+      "stagesUs": {
+        "entry": 573453,
+        "init": 607695,
+        "before": 595872,
+        "built": 1399279,
+        "bootSend": 1479613,
+        "bootReply": 1492813,
+        "tableDom": 1685013,
+        "firstPaint": 1706013,
+        "presentation": 2011113,
+        "ready": 1792628
+      },
+      "durationsUs": {
+        "spawnToEntry": 573453,
+        "entryToInit": 34242,
+        "entryToBefore": 22419,
+        "webviewBuild": 803407,
+        "bootstrapIpc": 13200,
+        "builtToFirstPaint": 306734,
+        "firstPaintToReady": 86615
+      },
+      "idleManagerWithRunningBrowserCpuPct": 0,
+      "elapsedMs": 4047.35,
+      "cpuMsByRole": {
+        "browser": 0,
+        "gpu": 0,
+        "main": 0,
+        "network": 0,
+        "renderer": 0,
+        "utility": 0
+      },
+      "idleAnimations": 0,
+      "idleDomMutations": 0,
+      "gpu3D": [
+        {
+          "percent": 0,
+          "counters": 1,
+          "spanMs": 4203.7
+        }
+      ],
+      "managerPrivateWorkingSetMiB": 145.62,
+      "managerPrivateCommitMiB": 325.77,
+      "headlessLaunchMs": 1119,
+      "headlessPrivateWorkingSetMiB": 159.29,
+      "visibleLaunchMs": 1179,
+      "visiblePrivateWorkingSetMiB": 213.18,
+      "parallelHeadlessPrivateWorkingSetMiB": 474.87,
+      "parallelHeadlessAllReadyMs": 1553,
+      "fiveWindows": {
+        "allReadyMs": 2217,
+        "totalPrivateWSMiB": 685.39
+      },
+      "memoryIpc": {
+        "count": 21,
+        "p50Ms": 2.1,
+        "p95Ms": 3.4,
+        "maxMs": 3.5
+      },
+      "detailApi": {
+        "count": 120,
+        "p50Ms": 3.62,
+        "p95Ms": 6.39,
+        "maxMs": 14.06
+      },
+      "handles": {
+        "before": 612,
+        "after": 612,
+        "delta": 0
+      },
+      "forcedRefreshVerified": true,
+      "foregroundActivations": 0
+    }
+  ],
+  "table": {
+    "method": "1000 profiles, 1440x900 CSS px at 2x in an isolated WebView. 240 rAF intervals scrolling one row per frame, then 24 filter, single and all selection changes each. DOM commit timings include observation. rAF does not measure physical display presentation.",
+    "medians": {
+      "5.6.1": {
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 8.3,
+            "maxMs": 12.4
+          },
+          "avgFps": 214.9,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 4.3,
+          "p95Ms": 5.2,
+          "maxMs": 6.8
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.3,
+          "p95Ms": 3.3,
+          "maxMs": 4.2
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 3.7,
+          "p95Ms": 4.6,
+          "maxMs": 5
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 501,
+          "LayoutDuration": 165,
+          "RecalcStyleDuration": 228,
+          "TaskDuration": 1778
+        }
+      },
+      "5.7.0": {
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 4.3,
+            "maxMs": 8.4
+          },
+          "avgFps": 236.08,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 3.7,
+          "p95Ms": 5,
+          "maxMs": 5.8
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.3,
+          "p95Ms": 3.1,
+          "maxMs": 3.8
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 2.9,
+          "p95Ms": 3.8,
+          "maxMs": 4.4
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 374,
+          "LayoutDuration": 159,
+          "RecalcStyleDuration": 221,
+          "TaskDuration": 1597
+        }
+      }
+    },
+    "runs": [
+      {
+        "round": 1,
+        "version": "5.6.1",
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 8.3,
+            "maxMs": 12.5
+          },
+          "avgFps": 222.39,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 4.3,
+          "p95Ms": 5.2,
+          "maxMs": 6.9
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.3,
+          "p95Ms": 3.5,
+          "maxMs": 4.2
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 3.5,
+          "p95Ms": 4.6,
+          "maxMs": 5
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 487,
+          "LayoutDuration": 165,
+          "RecalcStyleDuration": 221,
+          "TaskDuration": 1751
+        }
+      },
+      {
+        "round": 1,
+        "version": "5.7.0",
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 4.3,
+            "maxMs": 8.4
+          },
+          "avgFps": 236.08,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 3.7,
+          "p95Ms": 4.4,
+          "maxMs": 5.8
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.4,
+          "p95Ms": 3.7,
+          "maxMs": 4
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 2.9,
+          "p95Ms": 3.4,
+          "maxMs": 3.8
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 373,
+          "LayoutDuration": 159,
+          "RecalcStyleDuration": 210,
+          "TaskDuration": 1577
+        }
+      },
+      {
+        "round": 2,
+        "version": "5.6.1",
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 8.3,
+            "maxMs": 12.4
+          },
+          "avgFps": 214.9,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 4.4,
+          "p95Ms": 5.4,
+          "maxMs": 6.8
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.3,
+          "p95Ms": 2.9,
+          "maxMs": 4.8
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 3.8,
+          "p95Ms": 5,
+          "maxMs": 5.4
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 501,
+          "LayoutDuration": 165,
+          "RecalcStyleDuration": 230,
+          "TaskDuration": 1792
+        }
+      },
+      {
+        "round": 2,
+        "version": "5.7.0",
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 4.3,
+            "maxMs": 8.4
+          },
+          "avgFps": 238.02,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 3.5,
+          "p95Ms": 5.5,
+          "maxMs": 5.7
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.2,
+          "p95Ms": 3.1,
+          "maxMs": 3.8
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 3,
+          "p95Ms": 4.3,
+          "maxMs": 4.4
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 374,
+          "LayoutDuration": 158,
+          "RecalcStyleDuration": 221,
+          "TaskDuration": 1597
+        }
+      },
+      {
+        "round": 3,
+        "version": "5.6.1",
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 8.3,
+            "maxMs": 9.6
+          },
+          "avgFps": 213.35,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 4.3,
+          "p95Ms": 5.2,
+          "maxMs": 5.9
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.5,
+          "p95Ms": 3.3,
+          "maxMs": 3.4
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 3.7,
+          "p95Ms": 4.3,
+          "maxMs": 4.6
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 501,
+          "LayoutDuration": 165,
+          "RecalcStyleDuration": 228,
+          "TaskDuration": 1778
+        }
+      },
+      {
+        "round": 3,
+        "version": "5.7.0",
+        "foregroundActivations": 0,
+        "scroll": {
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 4.2,
+            "p95Ms": 4.3,
+            "maxMs": 12.5
+          },
+          "avgFps": 228.57,
+          "maxMountedRows": 21,
+          "framesOver50Ms": 0,
+          "renders": {
+            "tableRenders": 0,
+            "actionCellRenders": 240,
+            "trafficCellRenders": 240,
+            "sorts": 0,
+            "bootstrapRequests": 0
+          }
+        },
+        "filter": {
+          "count": 24,
+          "p50Ms": 3.8,
+          "p95Ms": 5,
+          "maxMs": 5.9
+        },
+        "selectOne": {
+          "count": 24,
+          "p50Ms": 2.3,
+          "p95Ms": 3,
+          "maxMs": 3.4
+        },
+        "selectAll": {
+          "count": 24,
+          "p50Ms": 2.9,
+          "p95Ms": 3.8,
+          "maxMs": 4.4
+        },
+        "longTaskCount": 0,
+        "cdpMs": {
+          "ScriptDuration": 383,
+          "LayoutDuration": 166,
+          "RecalcStyleDuration": 226,
+          "TaskDuration": 1650
+        }
+      }
+    ]
+  }
+}

@@ -56,6 +56,21 @@ impl Topology {
         }
     }
 
+    pub fn ancestry(&self, pid: u32) -> Option<HashSet<u32>> {
+        let mut node = self.rows.iter().find(|p| p.pid == pid)?;
+        let mut ancestors = HashSet::new();
+        while ancestors.insert(node.pid) {
+            let Some(parent) = self.rows.iter().find(|p| p.pid == node.parent) else {
+                break;
+            };
+            if node.sequence != 0 && parent.sequence >= node.sequence {
+                break;
+            }
+            node = parent;
+        }
+        Some(ancestors)
+    }
+
     pub fn visit(&mut self, root: u32, boundaries: &HashSet<u32>, mut emit: impl FnMut(u32)) {
         if root == 0 || self.seen.contains(&root) {
             return;
@@ -112,6 +127,10 @@ mod tests {
         })
         .collect();
         let mut tree = Topology::new(rows, "test");
+        assert_eq!(tree.ancestry(7), Some(HashSet::from([7, 6, 3, 1])));
+        assert_eq!(tree.ancestry(5), Some(HashSet::from([5])));
+        assert_eq!(tree.ancestry(8), Some(HashSet::from([8, 9])));
+        assert_eq!(tree.ancestry(0), None);
         let boundaries = [3, 6].into_iter().collect();
         for (root, expected) in [
             (1, vec![1, 2]),

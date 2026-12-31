@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import './theme/global.css';
 import './theme/tokens-v3.css';
 import { App } from './App';
@@ -13,7 +14,6 @@ performance.mark('main');
 const root = ReactDOM.createRoot(document.getElementById('root')!);
 let mounted = false;
 function mount() {
-  if (mounted) return;
   mounted = true;
   root.render(
     <React.StrictMode>
@@ -24,5 +24,7 @@ function mount() {
 const loadingTimer = window.setTimeout(mount, 120);
 void prepareInitialState(loadInitialTable).then(() => {
   window.clearTimeout(loadingTimer);
-  mount();
+  // Commit the populated first view in the bootstrap task. Subsequent
+  // updates and the slow-store fallback retain React's normal scheduling.
+  if (!mounted) flushSync(mount);
 });

@@ -80,12 +80,12 @@ impl Library {
     }
 
     pub fn project_summaries(&self, running_ids: &HashSet<u32>) -> Vec<ProjectSummary> {
-        let mut names = vec![String::new()];
+        let mut names = vec![""];
         let mut seen = HashSet::new();
-        seen.insert(String::new());
+        seen.insert("");
         for g in &self.groups {
-            if !g.is_empty() && seen.insert(g.clone()) {
-                names.push(g.clone());
+            if !g.is_empty() && seen.insert(g.as_str()) {
+                names.push(g.as_str());
             }
         }
         let mut tallies: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -93,8 +93,8 @@ impl Library {
             if p.archived {
                 continue;
             }
-            if !p.config.group.is_empty() && seen.insert(p.config.group.clone()) {
-                names.push(p.config.group.clone());
+            if !p.config.group.is_empty() && seen.insert(p.config.group.as_str()) {
+                names.push(p.config.group.as_str());
             }
             let entry = tallies.entry(p.config.group.as_str()).or_insert((0, 0));
             entry.0 += 1;
@@ -111,21 +111,21 @@ impl Library {
         let mut summaries: Vec<ProjectSummary> = names
             .into_iter()
             .map(|name| {
-                let (count, running) = tallies.get(name.as_str()).copied().unwrap_or((0, 0));
-                let favorite = fav_set.contains(name.as_str());
+                let (count, running) = tallies.get(name).copied().unwrap_or((0, 0));
+                let favorite = fav_set.contains(name);
                 let layout = self
                     .prefs
                     .project_layouts
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .unwrap_or_else(|| "grid".into());
                 ProjectSummary {
                     label: if name.is_empty() {
                         "默认项目".into()
                     } else {
-                        name.clone()
+                        name.to_owned()
                     },
-                    name,
+                    name: name.to_owned(),
                     count,
                     running,
                     favorite,

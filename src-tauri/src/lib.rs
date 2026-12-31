@@ -260,7 +260,7 @@ pub fn try_run() -> Result<(), StartupError> {
             // Let Windows choose the display adapter for D3D11 compositing on hybrid GPUs
             // while stripping Edge 159's heavy SkiaGraphite / Dawn D3D12 / Vulkan / background bloat.
             // Never pass --disable-gpu here: software rasterizing a HiDPI transparent Mica window causes UI stutter!
-            let lean_webview_args = "--use-angle=d3d11 --renderer-process-limit=1 --disable-background-networking --disable-sync --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=33554432 --media-cache-size=16777216 --disable-features=SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate";
+            let lean_webview_args = "--no-first-run --disable-default-apps --disable-extensions --disable-component-extensions-with-background-pages --use-angle=d3d11 --renderer-process-limit=1 --disable-background-networking --disable-sync --disable-component-update --disable-domain-reliability --disable-breakpad --disk-cache-size=33554432 --media-cache-size=16777216 --disable-features=Prewarm,OptimizationGuideOnDeviceModel,SkiaGraphite,Vulkan,UseVulkan,WebGPUService,msSmartScreenProtection,msEdgeMouseGesture,msEdgeSidebarV2,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,Translate";
             if bg {
                 let mut extra_args = format!(
                     "{lean_webview_args} --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"

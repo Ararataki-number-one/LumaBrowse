@@ -8,6 +8,7 @@ pub mod manager;
 pub mod model;
 pub mod notify;
 pub mod protocol;
+mod schedule;
 pub mod store;
 #[cfg(test)]
 mod tests;

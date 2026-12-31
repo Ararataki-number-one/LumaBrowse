@@ -292,7 +292,8 @@ export const api = {
   scanBrowserCaches: () => tauriInvoke<CacheScanReport>('scan_browser_caches'),
   cleanBrowserCaches: (profileId?: number) =>
     tauriInvoke<CacheCleanReport>('clean_browser_caches', { profileId }),
-  getMemoryTelemetry: () => tauriInvoke<MemoryTelemetrySnapshot>('get_memory_telemetry'),
+  getMemoryTelemetry: (forceRefresh = false) =>
+    tauriInvoke<MemoryTelemetrySnapshot>('get_memory_telemetry', { forceRefresh }),
   getAiActivityOverview: () => tauriInvoke<AiProfileSummary[]>('get_ai_activity_overview'),
   getProfileAiTimeline: (profileId: number) =>
     tauriInvoke<AiProfileSummary>('get_profile_ai_timeline', { profileId }),

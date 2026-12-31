@@ -6,8 +6,8 @@ import { type WindowsPageModel } from './useWindowsPageModel';
 export function Table({ model }: { model: WindowsPageModel }) {
   const {
     bootstrap,
-    resolvedTheme,
-    selectedProfileIds,
+    getTagStyle,
+    allPagedSelected,
     openCreateProfile,
     statusTab,
     focusedProfileId,
@@ -15,7 +15,6 @@ export function Table({ model }: { model: WindowsPageModel }) {
     virtualTableHandleRef,
     tableWrapWidth,
     guideLeft,
-    prefs,
     virtualAllMode,
     lookupRoute,
     runningMap,
@@ -71,14 +70,13 @@ export function Table({ model }: { model: WindowsPageModel }) {
               needsHorizontalScroll={needsHorizontalScroll}
               isTrash={statusTab === 'trash'}
               compactView={compactView}
-              resolvedTheme={resolvedTheme}
-              selectedProfileIdsCount={selectedProfileIds.length}
+              getTagStyle={getTagStyle}
+              allSelected={allPagedSelected}
               selectedIdSet={selectedIdSet}
               focusedProfileId={focusedProfileId}
               runningMap={runningMap}
               lookupRoute={lookupRoute}
               detectedEngines={bootstrap?.detectedEngines}
-              tagColors={prefs?.tags}
               colWidths={colWidths}
               showKernel={showKernel}
               showNote={showNote}
