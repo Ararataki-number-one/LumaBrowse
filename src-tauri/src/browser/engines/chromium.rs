@@ -1,6 +1,6 @@
 use super::candidates::is_fingerprint_chromium_path;
 use super::types::{LaunchMode, LaunchSpec};
-use crate::browser::win32_layout;
+use crate::browser::{fingerprint_script::platform_version, win32_layout};
 use crate::core::model::Profile;
 use crate::core::vault::Result;
 
@@ -13,29 +13,6 @@ fn format_accept_lang(langs: &[String]) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(",")
-}
-
-fn fp_platform_version(os: &str, os_version: &str) -> String {
-    match os {
-        "windows" => match os_version.trim() {
-            "11" => "15.0.0".into(),
-            "10" | "" => "10.0.19045".into(),
-            other if other.contains('.') => other.to_owned(),
-            other => format!("{other}.0.0"),
-        },
-        "macos" => {
-            let v = os_version.trim();
-            if v.is_empty() {
-                "15.2.0".into()
-            } else if v.matches('.').count() >= 2 {
-                v.to_owned()
-            } else {
-                format!("{v}.0")
-            }
-        }
-        "linux" => "6.8.0".into(),
-        _ => "15.0.0".into(),
-    }
 }
 
 pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<String>> {
@@ -143,8 +120,11 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
             }
         }
     }
-    // On Fingerprint-Chromium with auto UA, let C++ --fingerprint-brand/platform synthesize 100% native UA + Client Hints + GREASE
-    if fp.enabled && (!is_fp || fp.user_agent_mode == "custom") && !fp.user_agent.is_empty() {
+    // Only desktop profiles can use the patched engine's platform-derived UA.
+    if fp.enabled
+        && (fp.mobile()
+            || ((!is_fp || fp.user_agent_mode == "custom") && !fp.user_agent.is_empty()))
+    {
         args.push(format!("--user-agent={}", fp.effective_user_agent()));
     }
     if fp.enabled && !fp.hardware_acceleration {
@@ -159,12 +139,6 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
     }
     if fp.enabled && is_fp {
         let seed32 = ((fp.seed ^ (fp.seed >> 32)) as u32).max(1);
-        let plat = match fp.os.as_str() {
-            "macos" => "macos",
-            "linux" => "linux",
-            _ => "windows",
-        };
-        let plat_ver = fp_platform_version(plat, &fp.os_version);
         let brand_ver = if fp.user_agent_mode == "auto" && !spec.engine_version.trim().is_empty() {
             spec.engine_version.trim().to_owned()
         } else if !fp.browser_version.trim().is_empty() {
@@ -173,8 +147,12 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
             String::new()
         };
         args.push(format!("--fingerprint={seed32}"));
-        args.push(format!("--fingerprint-platform={plat}"));
-        args.push(format!("--fingerprint-platform-version={plat_ver}"));
+        let platform = fp.os.as_str();
+        if matches!(platform, "windows" | "macos" | "linux") {
+            let version = platform_version(platform, &fp.os_version);
+            args.push(format!("--fingerprint-platform={platform}"));
+            args.push(format!("--fingerprint-platform-version={version}"));
+        }
         args.push("--fingerprint-brand=Chrome".into());
         if !brand_ver.is_empty() {
             args.push(format!("--fingerprint-brand-version={brand_ver}"));

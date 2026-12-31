@@ -48,6 +48,14 @@ pub struct LiveFingerprintProbe {
     pub iframe_consistent: bool,
     pub iframe_available: bool,
     pub worker_consistent: Option<bool>,
+    #[serde(default)]
+    pub date_string_offset_ok: Option<bool>,
+    #[serde(default)]
+    pub stealth_to_string_ok: Option<bool>,
+    #[serde(default)]
+    pub ua_ch_platform_version: Option<String>,
+    #[serde(default)]
+    pub webgpu_vendor: Option<String>,
 }
 
 fn select_cdp_target(port: u16, target_id: Option<&str>) -> Result<CdpTarget> {

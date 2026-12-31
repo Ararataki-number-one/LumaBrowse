@@ -14,19 +14,8 @@ use std::fs;
 
 use std::path::PathBuf;
 
-#[test]
-fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
-    let mut profile = Profile {
-        id: 1,
-        ..Default::default()
-    };
-    profile.config.fingerprint.seed = 424242;
-    profile.config.fingerprint.os = "macos".into();
-    profile.config.fingerprint.os_version = "15.2".into();
-    profile.config.fingerprint.browser_version = "148".into();
-    profile.config.fingerprint.timezone = "Asia/Tokyo".into();
-    profile.config.fingerprint.languages = vec!["ja-JP".into(), "ja".into(), "en-US".into()];
-    let spec = LaunchSpec {
+fn patched_chromium_spec() -> LaunchSpec {
+    LaunchSpec {
         profile_id: 1,
         kind: EngineKind::Chromium,
         executable: PathBuf::from(r"C:\engines\fp-chromium-148\chrome.exe"),
@@ -42,7 +31,84 @@ fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
         launch_mode: LaunchMode::Visible,
         dark: false,
         performance_mode: "eco".into(),
+    }
+}
+
+#[test]
+fn desktop_platform_flags_match_cdp_metadata() -> Result<()> {
+    let spec = patched_chromium_spec();
+    for (os, version) in [
+        ("windows", "10"),
+        ("windows", "11"),
+        ("macos", "15.2"),
+        ("linux", ""),
+    ] {
+        let mut profile = Profile::default();
+        let fp = &mut profile.config.fingerprint;
+        fp.os = os.into();
+        fp.os_version = version.into();
+        fp.update_ua();
+        let metadata = &fingerprint_script::user_agent_override(fp)["userAgentMetadata"];
+        let expected = metadata["platformVersion"].as_str().unwrap();
+        let flags = build_chromium_flags(&profile, &spec)?;
+        assert!(flags.contains(&format!("--fingerprint-platform={os}")));
+        assert!(flags.contains(&format!("--fingerprint-platform-version={expected}")));
+        assert!(!flags.iter().any(|arg| arg.starts_with("--user-agent=")));
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_profiles_use_one_effective_ua_and_no_desktop_platform_flags() -> Result<()> {
+    let spec = patched_chromium_spec();
+    for (os, marker) in [("android", "Android"), ("ios", "iPhone")] {
+        let mut profile = Profile::default();
+        let fp = &mut profile.config.fingerprint;
+        fp.os = os.into();
+        fp.os_version = "15".into();
+        fp.user_agent.clear();
+        let generated = fp.effective_user_agent();
+        assert!(generated.contains(marker));
+        for (mode, ua, expected) in [
+            ("auto", "", generated.as_str()),
+            ("auto", "stale", generated.as_str()),
+            ("custom", "Custom Mobile", "Custom Mobile"),
+        ] {
+            profile.config.fingerprint.user_agent_mode = mode.into();
+            profile.config.fingerprint.user_agent = ua.into();
+            let flags = build_chromium_flags(&profile, &spec)?;
+            assert!(flags.iter().any(|flag| flag.starts_with("--fingerprint=")));
+            assert!(
+                !flags
+                    .iter()
+                    .any(|flag| flag.starts_with("--fingerprint-platform"))
+            );
+            let agents: Vec<_> = flags
+                .iter()
+                .filter_map(|flag| flag.strip_prefix("--user-agent="))
+                .collect();
+            assert_eq!(agents, [expected]);
+        }
+        profile.config.fingerprint.enabled = false;
+        let flags = build_chromium_flags(&profile, &spec)?;
+        assert!(!flags.iter().any(|arg| arg.starts_with("--user-agent=")));
+    }
+    Ok(())
+}
+
+#[test]
+fn prefers_installed_fingerprint_chromium_and_emits_cpp_flags() {
+    let mut profile = Profile {
+        id: 1,
+        ..Default::default()
     };
+    profile.config.fingerprint.seed = 424242;
+    profile.config.fingerprint.os = "macos".into();
+    profile.config.fingerprint.os_version = "15.2".into();
+    profile.config.fingerprint.browser_version = "148".into();
+    profile.config.fingerprint.timezone = "Asia/Tokyo".into();
+    profile.config.fingerprint.languages = vec!["ja-JP".into(), "ja".into(), "en-US".into()];
+    let spec = patched_chromium_spec();
     let flags = build_chromium_flags(&profile, &spec).unwrap();
     assert!(flags.iter().any(|a| a.starts_with("--fingerprint=")));
     assert!(!flags.contains(&"--force_low_power_gpu".into()));

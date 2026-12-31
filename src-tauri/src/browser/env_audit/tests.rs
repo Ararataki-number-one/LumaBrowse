@@ -66,11 +66,9 @@ fn test_engines() -> Vec<DetectedEngine> {
     }]
 }
 
-#[test]
-fn live_probe_keeps_the_hundred_point_scale_and_reports_unavailable_capabilities() {
-    let cfg = ProfileConfig::default();
+fn matching_probe(cfg: &ProfileConfig) -> LiveFingerprintProbe {
     let fp = &cfg.fingerprint;
-    let mut live = LiveFingerprintProbe {
+    LiveFingerprintProbe {
         user_agent_data_platform: "Windows".into(),
         intl_locale: fp.languages[0].clone(),
         number_locale: fp.languages[0].clone(),
@@ -91,7 +89,80 @@ fn live_probe_keeps_the_hundred_point_scale_and_reports_unavailable_capabilities
         iframe_consistent: true,
         worker_consistent: Some(true),
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn live_probe_accepts_older_payloads_and_decodes_optional_readings() -> Result<()> {
+    let cfg = ProfileConfig::default();
+    let mut payload = serde_json::to_value(matching_probe(&cfg))?;
+    let fields = [
+        "dateStringOffsetOk",
+        "stealthToStringOk",
+        "uaChPlatformVersion",
+        "webgpuVendor",
+    ];
+    for field in fields {
+        assert_eq!(
+            payload.as_object_mut().unwrap().remove(field),
+            Some(serde_json::Value::Null)
+        );
+    }
+    let legacy: LiveFingerprintProbe = serde_json::from_value(payload.clone())?;
+    assert_eq!(live_check(&cfg, &legacy).1, "pass");
+    assert_eq!(legacy.date_string_offset_ok, None);
+    assert_eq!(legacy.stealth_to_string_ok, None);
+    assert_eq!(legacy.ua_ch_platform_version, None);
+    assert_eq!(legacy.webgpu_vendor, None);
+
+    payload["dateStringOffsetOk"] = true.into();
+    payload["stealthToStringOk"] = false.into();
+    payload["uaChPlatformVersion"] = "15.2.0".into();
+    payload["webgpuVendor"] = "intel".into();
+    let sample: LiveFingerprintProbe = serde_json::from_value(payload)?;
+    assert_eq!(sample.date_string_offset_ok, Some(true));
+    assert_eq!(sample.stealth_to_string_ok, Some(false));
+    assert_eq!(sample.ua_ch_platform_version.as_deref(), Some("15.2.0"));
+    assert_eq!(sample.webgpu_vendor.as_deref(), Some("intel"));
+    Ok(())
+}
+
+#[test]
+fn date_and_function_checks_share_the_existing_four_points() {
+    let cfg = ProfileConfig::default();
+    let mut sample = matching_probe(&cfg);
+    for (date, native, expected) in [
+        (Some(true), Some(true), 4),
+        (Some(false), None, 3),
+        (None, Some(false), 3),
+        (Some(false), Some(false), 2),
+    ] {
+        sample.date_string_offset_ok = date;
+        sample.stealth_to_string_ok = native;
+        let report = audit_profile_config(&cfg, None, &[], Some(&sample));
+        let check = report.checks.last().unwrap();
+        assert_eq!((check.score, check.max_score), (expected, 4));
+        assert_eq!(check.status, if expected == 4 { "pass" } else { "fail" });
+        assert_eq!(
+            check.detail.contains("Date.toString()"),
+            date == Some(false)
+        );
+        assert_eq!(
+            check.detail.contains("Function.prototype.toString"),
+            native == Some(false)
+        );
+    }
+    sample.webdriver = true;
+    sample.iframe_consistent = false;
+    sample.worker_consistent = Some(false);
+    assert_eq!(live_check(&cfg, &sample).0, 0);
+}
+
+#[test]
+fn live_probe_keeps_the_hundred_point_scale_and_reports_unavailable_capabilities() {
+    let cfg = ProfileConfig::default();
+    let fp = &cfg.fingerprint;
+    let mut live = matching_probe(&cfg);
     let baseline = audit_profile_config(&cfg, None, &[], Some(&live));
     assert!(baseline.live_verified);
     assert_eq!(

@@ -1,12 +1,12 @@
 {
-    "version":  "5.8.0",
-    "tag":  "v5.8.0",
-    "publishedAt":  "2026-12-31T14:04:47Z",
-    "notes":  "# lulu浏览器 v5.8.0 桌面端极致轻量化\n## 更新内容\n- **首屏前端深度瘦身**：将 Checkbox、Switch、Separator、SegmentedTabs 与 Toast 迁移至零 `@base-ui` 轻量原生无障碍实现，Tooltip 与 Popover 切换为按需动态加载 `@floating-ui/dom`，并用轻量冲突合并器替代首屏 110 KB 的 `tailwind-merge`，实现首屏 0 `@base-ui` 静态依赖，首屏同步资产（JS + CSS）显著压缩。\n- **Rust 原生二进制与安装包瘦身**：桌面库收敛为 `rlib`，发布构建启用 `opt-level = \"s\"`、Fat LTO 与 `strip = \"symbols\"`（严格保留 `panic = \"unwind\"` 事务与插件异常隔离，以及 Windows Schannel 系统证书链兼容），安装包启用 `lzma2/ultra64` 独立进程压缩，显著降低 `LumaBrowse.exe`、便携 ZIP 与安装程序体积。\n- **零功能与性能回退**：完整保留 `v5.7.0` 静置 0% CPU / 0 DOM 变更、400ms 共享内存缓存、独立晚点名与全部指纹/跨端功能，并附带 `cn()` 与首屏静态预算自动化单测。",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.8.0/LumaBrowse-v5.8.0-Windows-x64.zip",
-    "sha256":  "b4d71611aa4dc5a5693995375f97cb810f21ea3aa76a5ebcc76df2d9aeae1528",
-    "sizeBytes":  9911863,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.8.0/LumaBrowse-v5.8.0-Windows-x64-Setup.exe",
-    "installerSha256":  "1341c86b48c8105db2f5a4e2c6a71ae0a28adbf8890701ab1e83ba71bc5262b6",
-    "installerSizeBytes":  8560709
+  "version": "5.9.0",
+  "tag": "v5.9.0",
+  "publishedAt": "2026-12-31T15:37:41Z",
+  "notes": "# lulu浏览器 v5.9.0 指纹防关联引擎 2.0 升级\n## 更新内容\n- **官方动态 Chromium GREASE 与跨层 `platformVersion` 统一**：将硬编码的 `Not(A:Brand` 升级为与 Chromium `GetUserAgentBrandList` 一致的确定性动态 GREASE 品牌、版本与三槽排列算法，补齐 `formFactors`（`Desktop` / `Mobile`），并由 `fingerprint_script::platform_version` 统一驱动 C++ `--fingerprint-platform-version` 与 CDP/JS `userAgentMetadata`（消除 Win10 `10.0.0` vs `10.0.19045` 分歧，同时修复 Android/iOS 移动档案错传 `--fingerprint-platform=windows` 的冲突）。\n- **跨时区 `Date` 与全领域 `Intl` / 空白 `iframe` / 图形音频深度强化**：\n  - 彻底修复非补丁内核与 Worker 场景下 `Date.prototype.toString()` / `toDateString()` / `toTimeString()` / `toLocale*String()` 与本地字段读取器在跨夏令时（DST）及非整小时时区（如 `Asia/Kathmandu` `+05:45`）仍泄漏宿主机时区的问题；将 `Intl` 默认区域覆盖扩展至 `RelativeTimeFormat`、`PluralRules`、`ListFormat`、`Segmenter` 与 `DisplayNames`。\n  - 为标准内核补齐同步空白 `iframe`（`contentWindow`/`contentDocument`）即时档案隔离、WebGPU `GPUAdapter.requestAdapterInfo` 硬件一致映射、`AnalyserNode` 完整时域/字节频域音频保护，以及 `ScreenOrientation` 与 `matchMedia`（`pointer` / `hover`）桌面/移动一致对齐。\n- **实机指纹体检升级**：`live_probe.js` 与 `env_audit/live.rs` 新增 `Date.toString()` 偏移一致性校验、`Function.prototype.toString` 原生标记校验、高熵 UA-CH `platformVersion` 与 WebGPU 适配器核验，保持 100 分制与 46 项 `FingerprintConfig` 序列化 100% 向后兼容。\n## 验证与门禁\n- 完整保留...",
+  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.9.0/LumaBrowse-v5.9.0-Windows-x64.zip",
+  "sha256": "54da2acf9de5931cb6ed85775bd6a40ef99f6241212a0c1a1feeffd5caffdbd7",
+  "sizeBytes": 9853829,
+  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.9.0/LumaBrowse-v5.9.0-Windows-x64-Setup.exe",
+  "installerSha256": "da2d54aa394c20950f9591c0b34a3d58b4eac3aca377bafcbe152ace3bfebd3b",
+  "installerSizeBytes": 8563364
 }

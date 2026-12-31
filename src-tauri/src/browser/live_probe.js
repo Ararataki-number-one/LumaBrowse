@@ -19,12 +19,14 @@ return (async () => {
 
     function identity(nav, intlApi) {
         const intl = intlApi.DateTimeFormat().resolvedOptions();
+        let uaData;
+        try { uaData = nav.userAgentData; } catch {}
         return {
             webdriver: Boolean(nav.webdriver),
             userAgent: String(nav.userAgent || ''),
             platform: String(nav.platform || ''),
-            userAgentDataPlatform: String(nav.userAgentData?.platform || ''),
-            brands: JSON.stringify(nav.userAgentData?.brands || []),
+            userAgentDataPlatform: String(uaData?.platform || ''),
+            brands: JSON.stringify(uaData?.brands || []),
             timezone: String(intl.timeZone || ''),
             intlLocale: String(intl.locale || ''),
             numberLocale: intlApi.NumberFormat().resolvedOptions().locale,
@@ -35,10 +37,63 @@ return (async () => {
         };
     }
 
+    function dateStringOffsetOk() {
+        try {
+            // Use one instant even when the audit runs across a DST boundary.
+            const date = new Date();
+            const offset = date.getTimezoneOffset();
+            const match = /\bGMT([+-])(\d{2})([0-5]\d)\b/.exec(date.toString());
+            if (!match || !Number.isFinite(offset)) return null;
+            const minutes = Number(match[2]) * 60 + Number(match[3]);
+            return (match[1] === '-' ? -minutes : minutes) === -offset;
+        } catch {
+            return null;
+        }
+    }
+
+    function stealthToStringOk() {
+        try {
+            const getter = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent')?.get;
+            const stringify = Function.prototype.toString;
+            if (typeof getter !== 'function') return null;
+            return stringify.call(getter).includes('[native code]')
+                && stringify.call(stringify).includes('[native code]');
+        } catch {
+            return null;
+        }
+    }
+
+    async function optionalString(read) {
+        let timer;
+        try {
+            const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 300); });
+            const value = await Promise.race([read(), timeout]);
+            return typeof value === 'string' && value ? value : null;
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     const [webglVendor, webglRenderer] = graphics(document.createElement('canvas'));
     const main = identity(navigator, Intl);
+    // Start both optional reads alongside the worker check.
+    const optional = Promise.all([
+        optionalString(async () => {
+            const hints = await navigator.userAgentData?.getHighEntropyValues?.(['platformVersion']);
+            return hints?.platformVersion;
+        }),
+        optionalString(async () => {
+            const adapter = await navigator.gpu?.requestAdapter?.();
+            const info = adapter?.info ?? await adapter?.requestAdapterInfo?.();
+            return info?.vendor;
+        }),
+    ]);
     const result = {
         ...main,
+        dateStringOffsetOk: dateStringOffsetOk(),
+        stealthToStringOk: stealthToStringOk(),
         devicePixelRatio: Number(window.devicePixelRatio || 1),
         screenWidth: screen.width, screenHeight: screen.height, availHeight: screen.availHeight,
         webglVendor, webglRenderer,
@@ -93,5 +148,6 @@ return (async () => {
         worker?.terminate();
         if (url) URL.revokeObjectURL(url);
     }
+    [result.uaChPlatformVersion, result.webgpuVendor] = await optional;
     return result;
 })();

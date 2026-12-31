@@ -13,6 +13,12 @@ pub(super) fn live_check(
     if live.webdriver {
         issues.push("浏览器报告 WebDriver 正在控制页面");
     }
+    if live.date_string_offset_ok == Some(false) {
+        issues.push("Date.toString() 的 GMT 偏移与 getTimezoneOffset() 不一致");
+    }
+    if live.stealth_to_string_ok == Some(false) {
+        issues.push("userAgent 读取器或 Function.prototype.toString 缺少原生代码标记");
+    }
     if fp.enabled {
         if live.platform != fp.platform || live.user_agent != fp.effective_user_agent() {
             issues.push("User-Agent 或平台与配置不一致");

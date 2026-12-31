@@ -3,7 +3,7 @@
   #error PayloadDir is required
 #endif
 #ifndef AppVersion
-  #define AppVersion "5.8.0"
+  #define AppVersion "5.9.0"
 #endif
 #define ProductId "dev.lumabrowse.desktop"
 

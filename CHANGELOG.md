@@ -2,6 +2,12 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.9.0](docs/releases/v5.9.0.md)
+
+- Upgraded fingerprint Client Hints with Chromium's official deterministic GREASE brand & permutation algorithm, `formFactors`, unified `platform_version` across C++ `--fingerprint-platform-version` and JS/CDP metadata, and mobile-OS C++ flag safety.
+- Closed cross-timezone `Date.prototype.toString()` / `toDateString()` / `toTimeString()` / `toLocale*String()` and local getter leaks across DST and fractional timezones, expanded `Intl` defaults to `RelativeTimeFormat`/`PluralRules`/`ListFormat`/`Segmenter`/`DisplayNames`, added WebGPU `requestAdapterInfo`, full `AnalyserNode` audio protection, `ScreenOrientation`/`matchMedia` alignment, and synchronous blank-`iframe` realm propagation.
+- Extended live fingerprint audit (`live_probe.js` & `env_audit/live.rs`) with `Date.toString()` offset agreement, native `Function.prototype.toString` verification, high-entropy UA-CH `platformVersion`, and WebGPU adapter vendor checks.
+
 ## [v5.8.0](docs/releases/v5.8.0.md)
 
 - Removed `@base-ui/react` and `tailwind-merge` from the initial synchronous desktop bundle by migrating Checkbox, Switch, Separator, SegmentedTabs and Toast to lightweight native accessible primitives and dynamically loading `@floating-ui/dom` for Tooltip and Popover.

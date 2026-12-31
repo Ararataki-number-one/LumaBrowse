@@ -49,6 +49,7 @@
                 if (key === 'uaFullVersion') result[key] = hints.fullVersion;
                 else if (key === 'fullVersionList') result[key] = cloneBrands(hints.fullVersionList);
                 else if (key === 'brands') result[key] = cloneBrands(hints.brands);
+                else if (key === 'formFactors' && hints.formFactors) result[key] = win.Array.from(hints.formFactors);
                 else if (Object.hasOwn(hints, key) && key !== 'fullVersion') result[key] = hints[key];
             }
             return result;
@@ -81,10 +82,15 @@
         const dtf = win.Intl?.DateTimeFormat;
         if (!dtf) return;
         const changeZone = zone && new dtf().resolvedOptions().timeZone !== zone;
-        for (const key of ['DateTimeFormat', 'NumberFormat', 'Collator']) {
+        for (const key of [
+            'DateTimeFormat', 'NumberFormat', 'Collator', 'RelativeTimeFormat',
+            'PluralRules', 'ListFormat', 'Segmenter', 'DisplayNames',
+        ]) {
             const ctor = win.Intl[key];
-            if (!ctor) continue;
-            const changeLocale = locale && new ctor().resolvedOptions().locale !== locale;
+            if (typeof ctor !== 'function') continue;
+            // DisplayNames requires a type even when reading the default locale.
+            const probeOptions = key === 'DisplayNames' ? { type: 'language' } : undefined;
+            const changeLocale = locale && new ctor(undefined, probeOptions).resolvedOptions().locale !== locale;
             const setZone = key === 'DateTimeFormat' && changeZone;
             if (!changeLocale && !setZone) continue;
             function defaults(args) {
@@ -112,16 +118,85 @@
             ctor.prototype.constructor = wrapped;
         }
         if (changeZone) {
+            let clock;
+            try {
+                clock = new dtf('en-US-u-ca-gregory-nu-latn', {
+                    timeZone: zone, hourCycle: 'h23', year: 'numeric',
+                    month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', era: 'short',
+                });
+            } catch {}
             const offsets = new dtf('en-US', { timeZone: zone, timeZoneName: 'shortOffset' });
-            const original = win.Date.prototype.getTimezoneOffset;
-            defineMethod(win.Date.prototype, 'getTimezoneOffset', function () {
-                const native = original.call(this);
-                if (!Number.isFinite(native)) return native;
-                const name = offsets.formatToParts(this).find(p => p.type === 'timeZoneName')?.value;
+            const longNames = new dtf('en-US', { timeZone: zone, timeZoneName: 'long' });
+            const timeOf = win.Date.prototype.getTime;
+            const utcString = win.Date.prototype.toUTCString;
+            const originalOffset = win.Date.prototype.getTimezoneOffset;
+            function offsetAt(dateObj, time) {
+                if (!Number.isFinite(time)) return NaN;
+                if (clock) {
+                    const parts = {};
+                    for (const part of clock.formatToParts(time)) parts[part.type] = part.value;
+                    const local = new win.Date(0);
+                    const yr = parts.era === 'BC' ? 1 - Number(parts.year) : Number(parts.year);
+                    local.setUTCFullYear(yr, Number(parts.month) - 1, Number(parts.day));
+                    local.setUTCHours(Number(parts.hour), Number(parts.minute));
+                    return (Math.floor(time / 60000) - local.getTime() / 60000) || 0;
+                }
+                const name = offsets.formatToParts(dateObj).find(p => p.type === 'timeZoneName')?.value;
                 if (name === 'GMT' || name === 'UTC') return 0;
                 const m = name?.match(/^GMT([+-])(\d{1,2})(?::?(\d{2}))?$/);
-                return m ? (m[1] === '+' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0)) : native;
+                return m ? (m[1] === '+' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0)) : originalOffset.call(dateObj);
+            }
+            defineMethod(win.Date.prototype, 'getTimezoneOffset', function () {
+                return offsetAt(this, timeOf.call(this));
             });
+            for (const key of ['FullYear', 'Month', 'Date', 'Day', 'Hours', 'Minutes', 'Seconds']) {
+                const readUTC = win.Date.prototype['getUTC' + key];
+                defineMethod(win.Date.prototype, 'get' + key, function () {
+                    const time = timeOf.call(this);
+                    if (!Number.isFinite(time)) return NaN;
+                    return readUTC.call(new win.Date(time - offsetAt(this, time) * 60000));
+                });
+            }
+            const two = n => String(n).padStart(2, '0');
+            for (const key of ['toString', 'toDateString', 'toTimeString']) {
+                defineMethod(win.Date.prototype, key, function () {
+                    const time = timeOf.call(this);
+                    if (!Number.isFinite(time)) return 'Invalid Date';
+                    const offset = offsetAt(this, time);
+                    const wallTime = new win.Date(time - offset * 60000);
+                    const [weekday, day, month, year, hms] = utcString.call(wallTime).split(' ');
+                    const dateStr = [weekday.slice(0, 3), month, day, year].join(' ');
+                    const minutes = Math.abs(offset);
+                    const gmt = (offset > 0 ? '-' : '+') + two(Math.floor(minutes / 60)) + two(minutes % 60);
+                    const tzName = longNames.formatToParts(time).find(p => p.type === 'timeZoneName')?.value;
+                    const timeStr = hms + ' GMT' + gmt + (tzName ? ' (' + tzName + ')' : '');
+                    if (key === 'toDateString') return dateStr;
+                    if (key === 'toTimeString') return timeStr;
+                    return dateStr + ' ' + timeStr;
+                });
+            }
+        }
+        if (changeZone || (locale && new dtf().resolvedOptions().locale !== locale)) {
+            for (const key of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+                const orig = win.Date.prototype[key];
+                defineMethod(win.Date.prototype, key, function (...args) {
+                    const next = args.slice();
+                    if (locale && next[0] === undefined) next[0] = locale;
+                    if (changeZone && next[1] !== null) {
+                        const options = next[1];
+                        if (options === undefined) next[1] = { timeZone: zone };
+                        else if (typeof options === 'object' || typeof options === 'function') {
+                            next[1] = new win.Proxy({}, {
+                                get(_, prop) {
+                                    const value = Reflect.get(options, prop, options);
+                                    return prop === 'timeZone' && value === undefined ? zone : value;
+                                },
+                            });
+                        }
+                    }
+                    return Reflect.apply(orig, this, next);
+                });
+            }
         }
     }
 
@@ -160,9 +235,20 @@
             }
         }
         // Keep the native adapter, its methods and the other GPUAdapterInfo fields.
-        if (policy.gpu && win.GPUAdapterInfo) {
-            for (const [key, value] of Object.entries(gpuIdentity(policy.gpu)))
-                defineGetter(win.GPUAdapterInfo.prototype, key, () => value);
+        if (policy.gpu) {
+            const ident = gpuIdentity(policy.gpu);
+            if (win.GPUAdapterInfo) {
+                for (const [key, value] of Object.entries(ident))
+                    defineGetter(win.GPUAdapterInfo.prototype, key, () => value);
+            }
+            if (win.GPUAdapter?.prototype?.requestAdapterInfo) {
+                const reqInfo = win.GPUAdapter.prototype.requestAdapterInfo;
+                defineMethod(win.GPUAdapter.prototype, 'requestAdapterInfo', function (...args) {
+                    return reqInfo.apply(this, args).then(info =>
+                        info && typeof info === 'object' ? win.Object.assign(win.Object.create(win.Object.getPrototypeOf(info)), info, ident) : ident
+                    );
+                });
+            }
         }
     }
 

@@ -73,6 +73,38 @@
                 width, height, availWidth: width, availHeight, colorDepth: depth, pixelDepth: depth,
             })) defineGetter(win.Screen?.prototype, key, () => n);
             defineGetter(win, 'devicePixelRatio', () => dpr);
+            if (win.ScreenOrientation?.prototype) {
+                const orient = width >= height ? 'landscape-primary' : 'portrait-primary';
+                defineGetter(win.ScreenOrientation.prototype, 'type', () => orient);
+                defineGetter(win.ScreenOrientation.prototype, 'angle', () => 0);
+            }
+            if (typeof win.matchMedia === 'function') {
+                const desktop = policy.touchPoints === 0;
+                const mqMap = {
+                    '(pointer:fine)': desktop,
+                    '(any-pointer:fine)': desktop,
+                    '(pointer:coarse)': !desktop,
+                    '(any-pointer:coarse)': !desktop,
+                    '(hover:hover)': desktop,
+                    '(any-hover:hover)': desktop,
+                    '(hover:none)': !desktop,
+                    '(any-hover:none)': !desktop,
+                };
+                const origMM = win.matchMedia;
+                defineMethod(win, 'matchMedia', function matchMediaWrapped(query) {
+                    const mql = origMM.apply(this, arguments);
+                    if (!mql || typeof query !== 'string') return mql;
+                    const norm = query.toLowerCase().replace(/\s+/g, '');
+                    if (Object.hasOwn(mqMap, norm)) {
+                        const forced = mqMap[norm];
+                        const md = win.Object.getOwnPropertyDescriptor(win.MediaQueryList?.prototype || mql, 'matches');
+                        if (!md || md.configurable !== false) {
+                            win.Object.defineProperty(mql, 'matches', { get: () => forced, enumerable: true, configurable: true });
+                        }
+                    }
+                    return mql;
+                });
+            }
         }
 
         // The engine applies configured coordinates after checking site permission.
@@ -118,12 +150,34 @@
                 this.getChannelData(channel);
                 return copyFromChannel.call(this, dest, channel, ...rest);
             });
-            if (win.AnalyserNode?.prototype?.getFloatFrequencyData) {
-                const frequency = win.AnalyserNode.prototype.getFloatFrequencyData;
-                defineMethod(win.AnalyserNode.prototype, 'getFloatFrequencyData', function getFloatFrequencyDataWrapped(dest) {
-                    frequency.call(this, dest);
-                    perturbAudio(dest.subarray(0, this.frequencyBinCount), 0);
-                });
+            if (win.AnalyserNode?.prototype) {
+                const ap = win.AnalyserNode.prototype;
+                if (ap.getFloatFrequencyData) {
+                    const orig = ap.getFloatFrequencyData;
+                    defineMethod(ap, 'getFloatFrequencyData', function getFloatFrequencyDataWrapped(dest) {
+                        orig.call(this, dest);
+                        perturbAudio(dest.subarray(0, this.frequencyBinCount), 0);
+                    });
+                }
+                if (ap.getFloatTimeDomainData) {
+                    const orig = ap.getFloatTimeDomainData;
+                    defineMethod(ap, 'getFloatTimeDomainData', function getFloatTimeDomainDataWrapped(dest) {
+                        orig.call(this, dest);
+                        perturbAudio(dest.subarray(0, this.fftSize), 1);
+                    });
+                }
+                for (const key of ['getByteFrequencyData', 'getByteTimeDomainData']) {
+                    if (!ap[key]) continue;
+                    const orig = ap[key];
+                    const saltKey = key === 'getByteFrequencyData' ? 2 : 3;
+                    defineMethod(ap, key, function (dest) {
+                        orig.call(this, dest);
+                        if (dest instanceof win.Uint8Array && dest.length > 0) {
+                            const idx = ((seed ^ saltKey ^ dest.length) >>> 0) % dest.length;
+                            if (dest[idx] > 0) dest[idx] ^= 1;
+                        }
+                    });
+                }
             }
         }
         if (policy.rects) {
@@ -265,19 +319,19 @@
             }
         }
 
-        // CDP runs the document script in each same-origin frame, including the
-        // initial about:blank. Servo also needs a fallback for dynamic frames.
+        // Ensure synchronous same-origin blank/srcdoc iframes inherit the active profile
+        // immediately before asynchronous frame target hooks settle.
+        for (const key of ['contentWindow', 'contentDocument']) {
+            defineGetter(win.HTMLIFrameElement?.prototype, key, function (result) {
+                try {
+                    const child = key === 'contentWindow' ? result : result?.defaultView;
+                    if (child?.Navigator) install(child);
+                } catch {} // Cross-origin WindowProxy.
+                return result;
+            });
+        }
         if (policy.workerFallback) {
             installWorkers(win);
-            for (const key of ['contentWindow', 'contentDocument']) {
-                defineGetter(win.HTMLIFrameElement?.prototype, key, function (result) {
-                    try {
-                        const child = key === 'contentWindow' ? result : result?.defaultView;
-                        if (child?.Navigator) install(child);
-                    } catch {} // Cross-origin WindowProxy.
-                    return result;
-                });
-            }
         }
 
         // Local port-scan protection
