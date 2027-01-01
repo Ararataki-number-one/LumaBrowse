@@ -5,7 +5,7 @@ import type { AiProfileSummary } from '../api/types';
 // Only mounted by the viewer or the running profiles popover. Collapse bursts
 // (navigation + alert + action), and re-read after the tray suppressed events.
 export function useAiActivity(profileId?: number | null) {
-  const [profiles, setProfiles] = useState(new Map<number, AiProfileSummary>());
+  const [profiles, setProfiles] = useState(() => new Map<number, AiProfileSummary>());
   const [hidden, setHidden] = useState(false);
   const revision = useRef(0);
   const refreshNow = useRef<() => void>(() => {});

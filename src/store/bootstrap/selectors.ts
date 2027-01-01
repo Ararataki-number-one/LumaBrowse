@@ -6,7 +6,9 @@ export function useFields<K extends keyof BootstrapState>(...keys: K[]) {
     useShallow((s) => {
       const b = s.bootstrap;
       if (!b) return null;
-      return Object.fromEntries(keys.map((k) => [k, b[k]])) as Pick<BootstrapState, K>;
+      const fields = {} as Pick<BootstrapState, K>;
+      for (const key of keys) fields[key] = b[key];
+      return fields;
     })
   );
 }

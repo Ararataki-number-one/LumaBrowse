@@ -12,7 +12,7 @@ import type { DrawerProps } from './types';
 
 export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerProps & { handleOpenOrFocus: () => Promise<void> }) {
   const inspectorProfileId = profile.id;
-  const setProfileTabs = useAppStore((s) => s.setProfileTabs);
+  const { setTabs } = useTelemetryStore.getState();
   const liveTabsForProfile = useTelemetryStore((s) =>
     inspectorProfileId ? s.tabsByProfileId[inspectorProfileId] : undefined
   );
@@ -34,13 +34,13 @@ export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerP
       const sessions = useAppStore.getState().bootstrap?.running;
       if (!sessions?.some((s) => s.profileId === inspectorProfileId && s.pid === runningSession.pid))
         return;
-      setProfileTabs(inspectorProfileId, list || []);
+      setTabs(inspectorProfileId, list || []);
     } catch (e) {
       if (current()) toast.error(`拉取实时标签页失败：${String(e)}`);
     } finally {
       if (current()) setTabsLoading(false);
     }
-  }, [inspectorProfileId, runningSession, setProfileTabs, requests]);
+  }, [inspectorProfileId, runningSession, setTabs, requests]);
 
   useEffect(() => {
     void loadLiveTabs();

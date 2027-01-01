@@ -10,7 +10,7 @@ import { share, reconcile } from './bootstrap/reconcile';
 import { useTelemetryStore } from './useTelemetryStore';
 import { applyAppearance, applyThemeAttr } from './app/appearance';
 import { markSelfMutation } from './app/mutations';
-import { loadDefaultStartChoice, loadDefaultStartPage, loadDefaultStartSpace } from './app/navigation';
+import { loadDefaultStartChoice } from './app/navigation';
 import { optimisticActions } from './app/optimistic';
 import { subscribe } from './app/subscriptions';
 import type { AppStoreState } from './app/types';
@@ -21,6 +21,7 @@ export type { AppStoreState };
 
 // Share preparation across the entry point and StrictMode subscriptions.
 // The promise resolves to void so it does not pin the original library.
+const start = loadDefaultStartChoice();
 let prepared: Promise<void> | undefined;
 export function prepareInitialState(loadTable?: TableLoader) {
   return (prepared ??= hydrate(loadTable));
@@ -28,7 +29,7 @@ export function prepareInitialState(loadTable?: TableLoader) {
 async function hydrate(loadTable?: TableLoader) {
   try {
     const boot = api.getBootstrapState();
-    const prediction = loadTable && loadDefaultStartChoice() === 'windows' ? warmTable(loadTable) : null;
+    const prediction = loadTable && start === 'windows' ? warmTable(loadTable) : null;
     const data = await boot;
     if (loadTable && useAppStore.getState().page === 'windows' && useAppStore.getState().space === 'browser') {
       const mode = data.prefs.perPage;
@@ -56,9 +57,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrap: null,
   loading: true,
   error: null,
-  space: loadDefaultStartSpace(),
+  space: start === 'workbench' ? 'workbench' : 'browser',
   workbenchView: 'canvas',
-  page: loadDefaultStartPage(),
+  page: start === 'workbench' ? 'windows' : start,
   editingProfileId: 0,
   selectedProfileIds: [],
   inspectorProfileId: null,
@@ -89,8 +90,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       try {
         const next = await api.listProfiles(),
           b = get().bootstrap;
-        if (valid() && b && b.profiles === old)
-          set({ bootstrap: { ...b, profiles: share(b.profiles, next) } });
+        if (valid() && b && b.profiles === old) {
+          const list = share(old, next);
+          if (list !== old) set({ bootstrap: { ...b, profiles: list } });
+        }
       } catch {
         if (valid()) await get().refreshState();
       }
@@ -128,7 +131,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const current = get().bootstrap;
         const data = base && current ? reconcile(current, base, response) : response;
         const appearance = applyAppearance(data.prefs);
-        useTelemetryStore.getState().syncFromRunning(data.running);
+        if (current?.running !== data.running) useTelemetryStore.getState().syncFromRunning(data.running);
         prewarmTotpCache(data.accounts);
         set({ bootstrap: data, ...appearance, error: null });
       } catch (e) {
@@ -139,12 +142,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setSpace: (space) => set({ space }),
 
   setWorkbenchView: (workbenchView) => set({ space: 'workbench', workbenchView }),
-
-  openWorkbench: (view) =>
-    set((state) => ({
-      space: 'workbench',
-      workbenchView: view ?? state.workbenchView,
-    })),
 
   setPage: (page) => set({ space: 'browser', page }),
 
@@ -254,10 +251,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       bootstrap: state.bootstrap ? { ...state.bootstrap, unreadActivities: 0 } : null,
     }));
     await api.markActivitiesRead().catch(() => {});
-  },
-
-  setProfileTabs: (profileId, tabs) => {
-    useTelemetryStore.getState().setTabs(profileId, tabs);
   },
 
   ...optimisticActions(set, get),

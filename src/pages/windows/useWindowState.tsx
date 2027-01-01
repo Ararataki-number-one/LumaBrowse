@@ -4,7 +4,7 @@ import { useFields } from '../../store/bootstrap/selectors';
 import { useAppStore } from '../../store/useAppStore';
 
 import type { VirtualTableHandle } from '../../components/VirtualWindowsTable';
-import { getPerfCounters } from '../../components/WindowsCells';
+import { getPerfCounters } from '../../runtime/perfCounters';
 
 import { ContextMenuState } from './options';
 import {

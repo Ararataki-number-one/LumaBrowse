@@ -206,7 +206,11 @@ impl Client {
             if data.len() + part.len() > MAX_MESSAGE {
                 return Err("CDP 消息过大".into());
             }
-            data.extend(part);
+            if !fragmented {
+                data = part;
+            } else {
+                data.extend(part);
+            }
             if fin {
                 return Ok(serde_json::from_slice(&data)?);
             }

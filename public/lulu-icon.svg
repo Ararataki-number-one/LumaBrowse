@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="1480" viewBox="32 -228 1480 1480" role="img" aria-label="lulu">
+  <defs>
+    <linearGradient id="lu-inner" gradientUnits="userSpaceOnUse" x1="250" y1="668" x2="286" y2="801">
+      <stop offset="0" stop-color="#736bf7" />
+      <stop offset=".19" stop-color="#4b3ab5" />
+      <stop offset=".56" stop-color="#261465" />
+      <stop offset="1" stop-color="#14072e" />
+    </linearGradient>
+    <linearGradient id="lu-tail" gradientUnits="userSpaceOnUse" x1="1013" y1="783" x2="1358" y2="921">
+      <stop offset="0" stop-color="#2e0c48" />
+      <stop offset=".2" stop-color="#5b196f" />
+      <stop offset=".49" stop-color="#a840a6" />
+      <stop offset=".77" stop-color="#e576c4" />
+      <stop offset="1" stop-color="#f99bd5" />
+    </linearGradient>
+    <linearGradient id="lu-arch1" gradientUnits="userSpaceOnUse" x1="540" y1="95" x2="718" y2="591">
+      <stop offset="0" stop-color="#7f75ed" />
+      <stop offset=".093" stop-color="#9987f0" />
+      <stop offset=".174" stop-color="#b2a1ff" />
+      <stop offset=".212" stop-color="#b39afe" />
+      <stop offset=".33" stop-color="#8b70e9" />
+      <stop offset=".57" stop-color="#5748bd" />
+      <stop offset=".82" stop-color="#382688" />
+      <stop offset="1" stop-color="#210e56" />
+    </linearGradient>
+    <radialGradient id="lu-arcLight" gradientUnits="userSpaceOnUse" cx="666" cy="165" r="227">
+      <stop offset="0" stop-color="#ffedff" stop-opacity="0.46" />
+      <stop offset="1" stop-color="#ffedff" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="lu-side" gradientUnits="userSpaceOnUse" cx="314" cy="508" r="248">
+      <stop offset="0" stop-color="#8995ff" stop-opacity="0.47" />
+      <stop offset="1" stop-color="#8481ff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="lu-l" gradientUnits="userSpaceOnUse" x1="691" y1="220" x2="899" y2="668">
+      <stop offset="0" stop-color="#1e0c43" />
+      <stop offset=".2" stop-color="#421d7e" />
+      <stop offset=".49" stop-color="#7340c7" />
+      <stop offset=".72" stop-color="#ae77f5" />
+      <stop offset=".81" stop-color="#b47bf4" />
+      <stop offset="1" stop-color="#a260e0" />
+    </linearGradient>
+    <radialGradient id="lu-lShade" gradientUnits="userSpaceOnUse" cx="238" cy="879" r="455">
+      <stop offset="0" stop-color="#3d3bac" />
+      <stop offset=".24" stop-color="#514dc6" />
+      <stop offset=".52" stop-color="#7860e8" />
+      <stop offset=".84" stop-color="#b68cfa" stop-opacity="0.45" />
+      <stop offset="1" stop-color="#b78dfd" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="lu-lLight" gradientUnits="userSpaceOnUse" cx="129" cy="702" r="140">
+      <stop offset="0" stop-color="#c4d3ff" stop-opacity="0.91" />
+      <stop offset="1" stop-color="#bac2ff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="lu-arch2" gradientUnits="userSpaceOnUse" x1="1017" y1="150" x2="1199" y2="645">
+      <stop offset="0" stop-color="#ba76df" />
+      <stop offset=".09" stop-color="#cb90ed" />
+      <stop offset=".165" stop-color="#e0aaf8" />
+      <stop offset=".21" stop-color="#df9ff5" />
+      <stop offset=".36" stop-color="#bd73da" />
+      <stop offset=".61" stop-color="#9047b9" />
+      <stop offset=".87" stop-color="#64278c" />
+      <stop offset="1" stop-color="#381051" />
+    </linearGradient>
+    <radialGradient id="lu-arcLight2" gradientUnits="userSpaceOnUse" cx="1115" cy="212" r="246">
+      <stop offset="0" stop-color="#ffe1fa" stop-opacity="0.53" />
+      <stop offset="1" stop-color="#ffe1fa" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="lu-edge2" gradientUnits="userSpaceOnUse" cx="798" cy="417" r="278">
+      <stop offset="0" stop-color="#c2aaff" stop-opacity="0.54" />
+      <stop offset="1" stop-color="#ccaaf9" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="lu-r" gradientUnits="userSpaceOnUse" x1="1064" y1="266" x2="1241" y2="758">
+      <stop offset="0" stop-color="#290b3f" />
+      <stop offset=".24" stop-color="#5a1b70" />
+      <stop offset=".48" stop-color="#b54db7" />
+      <stop offset=".72" stop-color="#e77ed5" />
+      <stop offset=".82" stop-color="#e67ed7" />
+      <stop offset="1" stop-color="#c458c5" />
+    </linearGradient>
+    <radialGradient id="lu-rShade" gradientUnits="userSpaceOnUse" cx="553" cy="759" r="589">
+      <stop offset="0" stop-color="#15082e" />
+      <stop offset=".18" stop-color="#2c1256" />
+      <stop offset=".36" stop-color="#53238f" />
+      <stop offset=".58" stop-color="#914acf" />
+      <stop offset=".81" stop-color="#b461d3" stop-opacity="0.67" />
+      <stop offset="1" stop-color="#d98ddb" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="lu-rLight" gradientUnits="userSpaceOnUse" cx="781" cy="935" r="220">
+      <stop offset="0" stop-color="#b880fc" stop-opacity="0.5" />
+      <stop offset="1" stop-color="#c286fe" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  
+  <g transform="matrix(1.06 0 0 1 -46.2 0)">
+    <path fill="url(#lu-inner)" fill-rule="evenodd" d="M134 718 C192 672 286 657 393 696 L441 769 L236 865 L106 785 Z"/>
+  </g>
+  <g transform="matrix(1.06 0 0 1 -46.2 0)">
+    <path fill="url(#lu-tail)" fill-rule="evenodd" d="M900 860 C1075 980 1339 927 1446 687 C1309 813 1163 842 1031 761 Z"/>
+  </g>
+  <g transform="matrix(1.06 0 0 1 -46.2 0)">
+    <path fill="url(#lu-arch1)" fill-rule="evenodd" d="M911 248 C911 143 822 70 705 85 C475 115 230 497 391 717 Q408 742 435 769 L544 683 C456 491 604 304 741 206 C832 141 911 150 911 248 Z"/>
+    <path fill="url(#lu-arcLight)" fill-rule="evenodd" d="M911 248 C911 143 822 70 705 85 C475 115 230 497 391 717 Q408 742 435 769 L544 683 C456 491 604 304 741 206 C832 141 911 150 911 248 Z"/>
+    <path fill="url(#lu-side)" fill-rule="evenodd" d="M911 248 C911 143 822 70 705 85 C475 115 230 497 391 717 Q408 742 435 769 L544 683 C456 491 604 304 741 206 C832 141 911 150 911 248 Z"/>
+  </g>
+  <g transform="matrix(1.06 0 0 1 -46.2 0)">
+    <path fill="url(#lu-l)" fill-rule="evenodd" d="M138 715 C89 761 165 838 320 784 C539 709 810 387 741 206 C832 141 911 150 911 248 C911 380 779 608 629 745 Q560 808 497 855 C383 931 260 962 165 916 C84 876 68 770 138 715 Z"/>
+    <path fill="url(#lu-lShade)" fill-rule="evenodd" d="M138 715 C89 761 165 838 320 784 C539 709 810 387 741 206 C832 141 911 150 911 248 C911 380 779 608 629 745 Q560 808 497 855 C383 931 260 962 165 916 C84 876 68 770 138 715 Z"/>
+    <path fill="url(#lu-lLight)" fill-rule="evenodd" d="M138 715 C89 761 165 838 320 784 C539 709 810 387 741 206 C832 141 911 150 911 248 C911 380 779 608 629 745 Q560 808 497 855 C383 931 260 962 165 916 C84 876 68 770 138 715 Z"/>
+  </g>
+  <g transform="matrix(1.06 0 0 1 -46.2 0)">
+    <path fill="url(#lu-arch2)" fill-rule="evenodd" d="M1330 335 C1330 203 1225 103 1084 149 C899 209 705 565 836 751 L871 796 L982 712 C894 542 1032 354 1179 257 C1264 201 1330 233 1330 335 Z"/>
+    <path fill="url(#lu-arcLight2)" fill-rule="evenodd" d="M1330 335 C1330 203 1225 103 1084 149 C899 209 705 565 836 751 L871 796 L982 712 C894 542 1032 354 1179 257 C1264 201 1330 233 1330 335 Z"/>
+    <path fill="url(#lu-edge2)" fill-rule="evenodd" d="M1330 335 C1330 203 1225 103 1084 149 C899 209 705 565 836 751 L871 796 L982 712 C894 542 1032 354 1179 257 C1264 201 1330 233 1330 335 Z"/>
+  </g>
+  <g transform="matrix(1.06 0 0 1 -46.2 0)">
+    <path fill="url(#lu-r)" fill-rule="evenodd" d="M627 744 C887 864 1242 459 1179 257 C1264 201 1330 233 1330 335 C1330 598 845 1091 496 854 Q559 806 627 744 Z"/>
+    <path fill="url(#lu-rShade)" fill-rule="evenodd" d="M627 744 C887 864 1242 459 1179 257 C1264 201 1330 233 1330 335 C1330 598 845 1091 496 854 Q559 806 627 744 Z"/>
+    <path fill="url(#lu-rLight)" fill-rule="evenodd" d="M627 744 C887 864 1242 459 1179 257 C1264 201 1330 233 1330 335 C1330 598 845 1091 496 854 Q559 806 627 744 Z"/>
+  </g>
+</svg>

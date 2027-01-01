@@ -19,8 +19,8 @@ export type NavPage =
 
 export type StartPageChoice = NavPage | 'workbench';
 
-export const DEFAULT_START_PAGE_KEY = 'luma_default_start_page_v1';
-export const VALID_START_PAGES: StartPageChoice[] = [
+const DEFAULT_START_PAGE_KEY = 'luma_default_start_page_v1';
+const VALID_START_PAGES: StartPageChoice[] = [
   'windows',
   'workbench',
   'control-hub',
@@ -46,15 +46,6 @@ export function loadDefaultStartChoice(): StartPageChoice {
     // ignore
   }
   return 'windows';
-}
-
-export function loadDefaultStartPage(): NavPage {
-  const c = loadDefaultStartChoice();
-  return c === 'workbench' ? 'windows' : c;
-}
-
-export function loadDefaultStartSpace(): WorkspaceSpace {
-  return loadDefaultStartChoice() === 'workbench' ? 'workbench' : 'browser';
 }
 
 export function saveDefaultStartPage(page: StartPageChoice) {

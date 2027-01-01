@@ -2,7 +2,6 @@ import type { StoreApi } from 'zustand';
 import type { NavPage, WorkbenchView, WorkspaceSpace } from './navigation';
 import type {
   BootstrapState,
-  CdpTarget,
   InlineProfileUpdatePayload,
   KernelDownloadProgressEvent,
   PlatformAccountInput,
@@ -48,7 +47,6 @@ export interface AppStoreState {
   refreshAccounts: () => Promise<void>;
   setSpace: (space: WorkspaceSpace) => void;
   setWorkbenchView: (view: WorkbenchView) => void;
-  openWorkbench: (view?: WorkbenchView) => void;
   setPage: (page: NavPage) => void;
   openCreateProfile: () => void;
   openEditProfile: (profileId: number) => void;
@@ -67,7 +65,6 @@ export interface AppStoreState {
   setReduceTransparency: (reduce: boolean) => Promise<void>;
   savePreferences: (patch: Partial<Preferences>) => Promise<void>;
   markActivitiesRead: () => Promise<void>;
-  setProfileTabs: (profileId: number, tabs: CdpTarget[]) => void;
 
   // v2.10.0: 0ms Optimistic UI + Incremental Patch Actions (with automatic rollback on IPC error)
   optimisticInlineUpdate: (payload: InlineProfileUpdatePayload) => Promise<ProfileView>;

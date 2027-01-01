@@ -1,6 +1,6 @@
 //! Live observations remain separate from static configuration checks.
 use super::types::EnvironmentAuditItem;
-use crate::browser::page_automation::LiveFingerprintProbe;
+use crate::browser::{fingerprint_script, page_automation::LiveFingerprintProbe};
 use crate::core::model::ProfileConfig;
 
 pub(super) fn live_check(
@@ -22,6 +22,12 @@ pub(super) fn live_check(
     if fp.enabled {
         if live.platform != fp.platform || live.user_agent != fp.effective_user_agent() {
             issues.push("User-Agent 或平台与配置不一致");
+        }
+        if let Some(version) = live.ua_ch_platform_version.as_deref()
+            && !version.is_empty()
+            && version != fingerprint_script::platform_version(&fp.os, &fp.os_version)
+        {
+            issues.push("UA-CH 平台版本与配置不一致");
         }
         if live.hardware_concurrency != u64::from(fp.cpu_cores) {
             issues.push("CPU 核数与配置不一致");

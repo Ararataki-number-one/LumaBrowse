@@ -2,47 +2,17 @@ import React from 'react';
 import { Play, Radar, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
 import type { BridgeSnapshot, DetectedEngine, LaunchMode, ProfileMemoryStats, ProfileView } from '../api/types';
 import { cn } from '../lib/cn';
+import { getPerfCounters } from '../runtime/perfCounters';
 import { useTelemetryStore } from '../store/useTelemetryStore';
 import { formatBytes, resolveActualKernelMeta } from '../theme/tokens';
 import { Badge, Button, Tooltip } from './ui';
 
-export interface LumaPerfCounters {
-  pagedRows?: Record<number, number>;
-  sortRuns?: number;
-  totpBatches?: number;
-  tableRenders: number;
-  rowCellRenders: Record<number, number>;
-  trafficCellRenders: Record<number, number>;
-  bootstrapFetchCalls: number;
-  optimisticRollbacks: number;
-}
-
-declare global {
-  interface Window {
-    __LUMA_PERF__?: LumaPerfCounters;
-  }
-}
-
-function freshCounters(): LumaPerfCounters {
-  return {
-    tableRenders: 0,
-    rowCellRenders: {},
-    trafficCellRenders: {},
-    bootstrapFetchCalls: 0,
-    optimisticRollbacks: 0,
-  };
-}
-
-export function getPerfCounters(): LumaPerfCounters {
-  return typeof window === 'undefined' ? freshCounters() : (window.__LUMA_PERF__ ??= freshCounters());
-}
-
-export function recordRowCellRender(profileId: number) {
+function recordRowCellRender(profileId: number) {
   const perf = getPerfCounters();
   perf.rowCellRenders[profileId] = (perf.rowCellRenders[profileId] ?? 0) + 1;
 }
 
-export function recordTrafficCellRender(profileId: number) {
+function recordTrafficCellRender(profileId: number) {
   const perf = getPerfCounters();
   perf.trafficCellRenders[profileId] = (perf.trafficCellRenders[profileId] ?? 0) + 1;
 }

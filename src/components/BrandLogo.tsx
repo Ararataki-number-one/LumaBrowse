@@ -5,34 +5,15 @@ import { COUNTRY_NAMES } from '../theme/tokens';
 import { Tooltip } from './ui';
 
 export const BrandLogo: React.FC<{ size?: number }> = ({ size = 26 }) => (
-  <svg
+  <img
+    src="/lulu-icon.svg"
     width={size}
     height={size}
-    viewBox="0 0 32 32"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
+    alt=""
     aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id="lumaWingA" x1="3" y1="4" x2="29" y2="28" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#1684ff" />
-        <stop offset="100%" stopColor="#06b6d4" />
-      </linearGradient>
-      <linearGradient id="lumaWingB" x1="6" y1="24" x2="28" y2="8" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#1d4ed8" />
-        <stop offset="100%" stopColor="#38bdf8" />
-      </linearGradient>
-    </defs>
-    <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lumaWingA)" fillOpacity="0.12" />
-    <path
-      d="M7 22.5L15.4 6.5C15.9 5.5 17.3 5.5 17.8 6.5L25.5 21.5C26 22.4 25.3 23.5 24.3 23.5H18.8L16.5 18.6L13.1 23.5H8.2C7.2 23.5 6.5 22.4 7 22.5Z"
-      fill="url(#lumaWingA)"
-    />
-    <path
-      d="M11.8 23.5L16.6 14.3L21.2 23.5H17.6L16.6 21.2L15.2 23.5H11.8Z"
-      fill="url(#lumaWingB)"
-    />
-  </svg>
+    draggable={false}
+    style={{ display: 'block', objectFit: 'contain', flexShrink: 0 }}
+  />
 );
 
 export const OsIcon: React.FC<{ os: FingerprintConfig['os']; size?: number }> = ({

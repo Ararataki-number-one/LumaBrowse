@@ -8,7 +8,7 @@ import type {
   TotpPreview,
 } from '../api/types';
 
-export interface TelemetryState {
+interface TelemetryState {
   trafficByProfileId: Record<number, BridgeSnapshot>;
   tabsByProfileId: Record<number, CdpTarget[]>;
   tabsCountByProfileId: Record<number, number>;
@@ -79,6 +79,12 @@ function retainProfiles(state: TelemetryState, keep: (id: number) => boolean) {
   return changed ? patch : state;
 }
 
+function retainRunning(state: TelemetryState, running: RunningSessionView[]) {
+  const active = new Set<number>();
+  for (const session of running) active.add(session.profileId);
+  return retainProfiles(state, (id) => active.has(id));
+}
+
 export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   trafficByProfileId: {},
   tabsByProfileId: {},
@@ -90,27 +96,23 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   syncFromRunning: (running) =>
     set((state) => {
-      const nextTraffic: Record<number, BridgeSnapshot> = {};
-      const nextTabsCount: Record<number, number> = {};
-      const nextTabs: Record<number, CdpTarget[]> = {};
-      const nextTicks: Record<number, number> = {};
-
+      const retained = retainRunning(state, running);
+      let { trafficByProfileId, tabsCountByProfileId } = retained;
       for (const { profileId: id, bridge, tabsCount } of running) {
-        const traffic = bridge ?? state.trafficByProfileId[id];
-        const tabs = state.tabsByProfileId[id];
-        const ticks = state.trafficTicksByProfileId[id];
-        if (traffic) nextTraffic[id] = traffic;
-        nextTabsCount[id] = tabs?.length ?? tabsCount;
-        if (tabs) nextTabs[id] = tabs;
-        if (ticks) nextTicks[id] = ticks;
+        if (bridge && !sameFields(trafficByProfileId[id], bridge)) {
+          if (trafficByProfileId === state.trafficByProfileId) trafficByProfileId = { ...trafficByProfileId };
+          trafficByProfileId[id] = bridge;
+        }
+        const count = retained.tabsByProfileId[id]?.length ?? tabsCount;
+        if (tabsCountByProfileId[id] !== count) {
+          if (tabsCountByProfileId === state.tabsCountByProfileId) tabsCountByProfileId = { ...tabsCountByProfileId };
+          tabsCountByProfileId[id] = count;
+        }
       }
-
-      return {
-        trafficByProfileId: nextTraffic,
-        tabsCountByProfileId: nextTabsCount,
-        tabsByProfileId: nextTabs,
-        trafficTicksByProfileId: nextTicks,
-      };
+      if (retained !== state) return { ...retained, trafficByProfileId, tabsCountByProfileId };
+      return trafficByProfileId === state.trafficByProfileId && tabsCountByProfileId === state.tabsCountByProfileId
+        ? state
+        : { trafficByProfileId, tabsCountByProfileId };
     }),
 
   setTrafficBatch: (batch) =>
@@ -136,9 +138,11 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       const previous = state.memoryByProfileId;
       if (
         state.memorySnapshot?.profiles.length === snap.profiles.length &&
-        snap.profiles.every((item) => sameFields(previous[item.profileId], item))
+        snap.profiles.every((item, i) => sameFields(state.memorySnapshot?.profiles[i], item))
       ) {
-        return sameFields(state.memorySnapshot, snap, 'profiles') ? state : { memorySnapshot: snap };
+        return sameFields(state.memorySnapshot, snap, 'profiles')
+          ? state
+          : { memorySnapshot: { ...snap, profiles: state.memorySnapshot.profiles } };
       }
       const memoryByProfileId: Record<number, ProfileMemoryStats> = {};
       for (const item of snap.profiles) {
@@ -149,16 +153,19 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
     }),
 
   setTabs: (profileId, tabs) =>
-    set((state) => ({
-      tabsByProfileId: {
-        ...state.tabsByProfileId,
-        [profileId]: tabs,
-      },
-      tabsCountByProfileId: {
-        ...state.tabsCountByProfileId,
-        [profileId]: tabs.length,
-      },
-    })),
+    set((state) => {
+      const old = state.tabsByProfileId[profileId];
+      const same = old === tabs ||
+        (old?.length === tabs.length && tabs.every((tab, i) => sameFields(old[i], tab)));
+      const counted = state.tabsCountByProfileId[profileId] === tabs.length;
+      if (same && counted) return state;
+      return {
+        tabsByProfileId: same ? state.tabsByProfileId : { ...state.tabsByProfileId, [profileId]: tabs },
+        tabsCountByProfileId: counted ? state.tabsCountByProfileId : {
+          ...state.tabsCountByProfileId, [profileId]: tabs.length,
+        },
+      };
+    }),
 
   setTabsCount: (profileId, count) =>
     set((state) => {
@@ -179,8 +186,5 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
     })),
 
   clearProfile: (profileId) => set((state) => retainProfiles(state, (id) => id !== profileId)),
-  pruneClosed: (running) => {
-    const active = new Set(running.map((session) => session.profileId));
-    set((state) => retainProfiles(state, (id) => active.has(id)));
-  },
+  pruneClosed: (running) => set((state) => retainRunning(state, running)),
 }));

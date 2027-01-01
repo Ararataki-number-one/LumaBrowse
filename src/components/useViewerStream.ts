@@ -28,6 +28,14 @@ export function useViewerStream(profileId: number) {
       imgRef.current?.removeAttribute('src');
       setFrameSrc('');
     },
+    paint: (ev, received) => {
+      setFrameSrc(image(ev.dataBase64, ev.format));
+      const { deviceWidth: w, deviceHeight: h } = ev;
+      if (w > 0 && h > 0) setDeviceSize((size) => size.w === w && size.h === h ? size : { w, h });
+      if (ev.url) setUrlInput(ev.url);
+      if (ev.title) setPageTitle(ev.title);
+      setFrameCount(received);
+    },
     start: (targetId) => api.startProfileScreencast(profileId, targetId),
     stop: () => api.stopProfileScreencast(profileId),
   }), [profileId]);
@@ -71,13 +79,7 @@ export function useViewerStream(profileId: number) {
     let closed = false;
     const listeners = [
       api.onScreencastFrame((ev) => {
-        if (closed || !viewer.matches(ev)) return;
-        setFrameSrc(image(ev.dataBase64, ev.format));
-        if (ev.deviceWidth > 0 && ev.deviceHeight > 0)
-          setDeviceSize({ w: ev.deviceWidth, h: ev.deviceHeight });
-        if (ev.url) setUrlInput(ev.url);
-        if (ev.title) setPageTitle(ev.title);
-        setFrameCount((n) => n + 1);
+        if (!closed) viewer.queueFrame(ev);
       }),
       api.onScreencastEnded((ev) => {
         if (closed || !viewer.matches(ev)) return;

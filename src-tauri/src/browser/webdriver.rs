@@ -314,11 +314,10 @@ pub fn screenshot_png_base64(port: u16, session_id: &str, timeout: Duration) -> 
         None,
         timeout,
     )?;
-    let val = check_wd_reply(st, body, "screenshot")?;
-    val.as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "Servo WebDriver 截图返回为空".into())
+    match check_wd_reply(st, body, "screenshot")? {
+        Value::String(png) if !png.is_empty() => Ok(png),
+        _ => Err("Servo WebDriver 截图返回为空".into()),
+    }
 }
 
 pub fn execute_sync(port: u16, session_id: &str, script: &str, args: Vec<Value>) -> Result<Value> {

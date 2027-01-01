@@ -3,7 +3,7 @@ import type { ProfileView, RouteView, RunningSessionView, SavedFilter } from '..
 import { routeIndex } from '../../store/bootstrap/selectors';
 
 import { toast } from '../../components/ui';
-import { getPerfCounters } from '../../components/WindowsCells';
+import { getPerfCounters } from '../../runtime/perfCounters';
 
 import { DEFAULT_COL_WIDTHS } from './options';
 import {

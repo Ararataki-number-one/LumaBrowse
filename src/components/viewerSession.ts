@@ -1,4 +1,4 @@
-import type { ScreencastSessionInfo } from '../api/types';
+import type { ScreencastFrameEvent, ScreencastSessionInfo } from '../api/types';
 
 // A stop targets the profile, not a particular stream. Serialize calls across
 // rapid reopenings of the same viewer without blocking other profiles.
@@ -15,6 +15,7 @@ function sequence(id: number, work: () => Promise<void>) {
 interface ViewerCallbacks {
   selected: () => boolean;
   clearFrame: () => void;
+  paint: (frame: ScreencastFrameEvent, received: number) => void;
   start: (targetId?: string) => Promise<ScreencastSessionInfo>;
   stop: () => Promise<unknown>;
 }
@@ -25,6 +26,9 @@ export function createViewerSession(id: number, callbacks: ViewerCallbacks) {
   let started = false;
   let target = '';
   let restart: number | undefined;
+  let animation: number | undefined;
+  let pending: ScreencastFrameEvent | undefined;
+  let received = 0;
 
   function current(ticket = revision) {
     return mounted && ticket === revision && callbacks.selected();
@@ -32,9 +36,24 @@ export function createViewerSession(id: number, callbacks: ViewerCallbacks) {
 
   function invalidate() {
     window.clearTimeout(restart);
+    if (animation !== undefined) window.cancelAnimationFrame(animation);
+    animation = undefined;
+    pending = undefined;
+    received = 0;
     target = '';
     callbacks.clearFrame();
     return ++revision;
+  }
+
+  function matches(event: { profileId: number; targetId: string }) {
+    return current() && event.profileId === id && !!target && target === event.targetId;
+  }
+
+  function paint() {
+    animation = undefined;
+    const frame = pending;
+    pending = undefined;
+    if (frame && current()) callbacks.paint(frame, received);
   }
 
   async function stop() {
@@ -59,8 +78,13 @@ export function createViewerSession(id: number, callbacks: ViewerCallbacks) {
       invalidate();
       void stop();
     },
-    matches(event: { profileId: number; targetId: string }) {
-      return current() && event.profileId === id && !!target && target === event.targetId;
+    matches,
+    // Multiple IPC events can arrive between paints, especially after a stall.
+    queueFrame(frame: ScreencastFrameEvent) {
+      if (!matches(frame)) return;
+      pending = frame;
+      received++;
+      animation ??= window.requestAnimationFrame(paint);
     },
     start(ticket: number, targetId: string | undefined, ready: (info: ScreencastSessionInfo) => void) {
       return sequence(id, async () => {

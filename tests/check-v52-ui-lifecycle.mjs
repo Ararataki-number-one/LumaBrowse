@@ -84,6 +84,32 @@ function checkHiddenCleanup() {
   console.log('PASS hidden timeout, resume, disposal, stale rows and live references');
 }
 
+function checkStableSamples() {
+  const before = telemetry.getState();
+  const { profiles } = before.memorySnapshot;
+  before.setMemorySnapshot(structuredClone(before.memorySnapshot));
+  before.setTabs(1, structuredClone(before.tabsByProfileId[1]));
+  before.setTraffic(1, { ...before.trafficByProfileId[1] });
+  before.syncFromRunning([{ profileId: 1, tabsCount: 1, bridge: { ...before.trafficByProfileId[1] } }]);
+  assert.equal(telemetry.getState(), before, 'Repeated IPC samples must not notify subscribers');
+  before.setMemorySnapshot({ ...structuredClone(before.memorySnapshot), sampledAt: 2 });
+  const updated = telemetry.getState();
+  assert.equal(updated.memorySnapshot.sampledAt, 2);
+  assert.equal(updated.memorySnapshot.profiles, profiles);
+  assert.equal(updated.memoryByProfileId, before.memoryByProfileId);
+  updated.setTabs(1, [{ id: 'a', url: 'https://example.test' }]);
+  assert.equal(telemetry.getState().tabsCountByProfileId, before.tabsCountByProfileId);
+  assert.equal(telemetry.getState().tabsByProfileId[1][0].url, 'https://example.test');
+  const sameTabs = telemetry.getState().tabsByProfileId;
+  updated.syncFromRunning([{ profileId: 1, tabsCount: 1 }, { profileId: 2, tabsCount: 3 }]);
+  assert.equal(telemetry.getState().tabsByProfileId, sameTabs);
+  assert.equal(telemetry.getState().tabsCountByProfileId[2], 3);
+  updated.syncFromRunning([]);
+  assert.deepEqual(telemetry.getState().memorySnapshot.profiles, []);
+  assert.deepEqual(telemetry.getState().trafficByProfileId, {});
+  console.log('PASS stable telemetry references, new tab content and timestamp-only samples');
+}
+
 async function checkIntent() {
   const calls = [];
   const names = ['create', 'drawer', 'accounts', 'proxies', 'kernels', 'phone-sync', 'control-hub', 'canvas', 'ai-quota'];
@@ -110,9 +136,18 @@ async function checkViewer() {
   const events = [];
   const slow = Promise.withResolvers();
   let frame = 'prior frame';
+  const paints = [];
+  const scheduled = new Map();
+  let seq = 0;
+  window.requestAnimationFrame = (cb) => {
+    scheduled.set(++seq, cb);
+    return seq;
+  };
+  window.cancelAnimationFrame = (id) => scheduled.delete(id);
   const session = (name, id) => createViewerSession(id, {
     selected: () => true,
     clearFrame: () => { frame = ''; },
+    paint: (ev, count) => paints.push([ev.dataBase64, count]),
     start: async (targetId) => {
       events.push('start-' + name);
       if (name === 'old') await slow.promise;
@@ -138,7 +173,21 @@ async function checkViewer() {
   assert(!fresh.matches({ profileId: 1, targetId: 'first' }));
   assert(!fresh.matches({ profileId: 2, targetId: 'current' }));
   assert(fresh.matches({ profileId: 1, targetId: 'current' }));
+  const push = (dataBase64, targetId = 'current') =>
+    fresh.queueFrame({ profileId: 1, targetId, dataBase64 });
+  push('stale', 'first');
+  push('one');
+  push('two');
+  assert.equal(scheduled.size, 1);
+  const paint = scheduled.get(seq);
+  scheduled.delete(seq);
+  paint();
+  assert.deepEqual(paints, [['two', 2]]);
+  push('pending');
   const ticket = fresh.invalidate();
+  assert.equal(scheduled.size, 0);
+  push('late');
+  assert.equal(scheduled.size, 0);
   assert.equal(frame, '');
   fresh.restartAfterSwitch(ticket, () => assert.fail('Closed viewer restarted'));
   fresh.dispose();
@@ -151,6 +200,7 @@ async function checkViewer() {
 
 try {
   checkHiddenCleanup();
+  checkStableSamples();
   await checkIntent();
   await checkViewer();
 } finally {

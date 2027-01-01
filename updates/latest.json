@@ -1,12 +1,12 @@
 {
-  "version": "5.9.0",
-  "tag": "v5.9.0",
-  "publishedAt": "2026-12-31T15:37:41Z",
-  "notes": "# lulu浏览器 v5.9.0 指纹防关联引擎 2.0 升级\n## 更新内容\n- **官方动态 Chromium GREASE 与跨层 `platformVersion` 统一**：将硬编码的 `Not(A:Brand` 升级为与 Chromium `GetUserAgentBrandList` 一致的确定性动态 GREASE 品牌、版本与三槽排列算法，补齐 `formFactors`（`Desktop` / `Mobile`），并由 `fingerprint_script::platform_version` 统一驱动 C++ `--fingerprint-platform-version` 与 CDP/JS `userAgentMetadata`（消除 Win10 `10.0.0` vs `10.0.19045` 分歧，同时修复 Android/iOS 移动档案错传 `--fingerprint-platform=windows` 的冲突）。\n- **跨时区 `Date` 与全领域 `Intl` / 空白 `iframe` / 图形音频深度强化**：\n  - 彻底修复非补丁内核与 Worker 场景下 `Date.prototype.toString()` / `toDateString()` / `toTimeString()` / `toLocale*String()` 与本地字段读取器在跨夏令时（DST）及非整小时时区（如 `Asia/Kathmandu` `+05:45`）仍泄漏宿主机时区的问题；将 `Intl` 默认区域覆盖扩展至 `RelativeTimeFormat`、`PluralRules`、`ListFormat`、`Segmenter` 与 `DisplayNames`。\n  - 为标准内核补齐同步空白 `iframe`（`contentWindow`/`contentDocument`）即时档案隔离、WebGPU `GPUAdapter.requestAdapterInfo` 硬件一致映射、`AnalyserNode` 完整时域/字节频域音频保护，以及 `ScreenOrientation` 与 `matchMedia`（`pointer` / `hover`）桌面/移动一致对齐。\n- **实机指纹体检升级**：`live_probe.js` 与 `env_audit/live.rs` 新增 `Date.toString()` 偏移一致性校验、`Function.prototype.toString` 原生标记校验、高熵 UA-CH `platformVersion` 与 WebGPU 适配器核验，保持 100 分制与 46 项 `FingerprintConfig` 序列化 100% 向后兼容。\n## 验证与门禁\n- 完整保留...",
-  "downloadUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.9.0/LumaBrowse-v5.9.0-Windows-x64.zip",
-  "sha256": "54da2acf9de5931cb6ed85775bd6a40ef99f6241212a0c1a1feeffd5caffdbd7",
-  "sizeBytes": 9853829,
-  "installerUrl": "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.9.0/LumaBrowse-v5.9.0-Windows-x64-Setup.exe",
-  "installerSha256": "da2d54aa394c20950f9591c0b34a3d58b4eac3aca377bafcbe152ace3bfebd3b",
-  "installerSizeBytes": 8563364
+    "version":  "5.10.0",
+    "tag":  "v5.10.0",
+    "publishedAt":  "2027-01-01T03:45:15Z",
+    "notes":  "# lulu浏览器 v5.10.0 底层流畅度、内存控制与可维护性深度优化\n## 更新内容\n- **换装全新 Lulu3 品牌图标**：同步更新 Windows 程序与安装包图标（10 帧 `16..256px` `.ico`）、窗口 PNG 图标集、页面 Favicon 与应用顶栏品牌标识。\n- **指纹 3.0 体检与内核版本对齐**：\n  - 将 `src-tauri/src/browser/fingerprint.rs`（878 行）拆分为 `mod.rs` / `config.rs` / `coherence.rs` / `normalize.rs` / `generate.rs` / `preset.rs` / `tests.rs` 清晰子模块（单文件均 `\u003c= 228` 行），保持 46 项 `FingerprintConfig` 字段与跨端 JSON 序列化 100% 字节一致。\n  - 指纹预设 `browserVersions` 新增 `\"158\"`（与手机端 PocketChat Chromium 158 完整对齐），并在实机体检 `env_audit/live.rs` 补齐 Win10/Win11 `ua_ch_platform_version` 漂移校验（保持 100 分制）。\n- **AI 实时投屏零拷贝背压与停止即释放**：\n  - 将 `src-tauri/src/browser/screencast.rs`（894 行）拆分为 `mod.rs` / `capture.rs` / `cdp_stream.rs` / `webdriver_stream.rs` / `stop.rs` / `tests.rs`（单文件均 `\u003c= 318` 行）。\n  - 移除整帧 Base64 字符串复制，采用单槽覆盖背压丢弃陈旧中间帧、停止即清空释放缓冲，前端投屏视图按 `requestAnimationFrame` 合并渲染，显著降低实时查看 AI 进度时的内存抖动与卡顿。\n- **前端虚拟列表流畅度提升与零冗余清理**：\n  - 拆分 `VirtualWindowsTable.tsx`（728 → 228 行，提取 `VirtualProfileRow.tsx`）、精简 `src/api/client.ts`（728 → 422 行，清除 20 个无调用死包装方法），并优化 `useTelemetryStore.ts` / `useAppStore.ts`（相同采样不通知订阅者，空闲与隐藏状态下 0 后台轮询）。\n  - 未改动任何 CSS、主题与界面布局；首屏同步打包体积进一步降至 **527,576 B**（较 `v5.9.0` 再减 639 B）。\n## 验证与门禁\n- 通过 `npm run build`、首屏预算门禁（`527,5...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.10.0/LumaBrowse-v5.10.0-Windows-x64.zip",
+    "sha256":  "5d40d701da89802c6aeaadc26deab166f73da8e608296908d8aa49ae5d07c6c9",
+    "sizeBytes":  10016421,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.10.0/LumaBrowse-v5.10.0-Windows-x64-Setup.exe",
+    "installerSha256":  "c995b43f2a0f09af06123c0ca727c1038b92c94a04bda29ae4c12c67bda0d6eb",
+    "installerSizeBytes":  8353849
 }

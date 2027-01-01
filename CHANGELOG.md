@@ -2,6 +2,14 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.10.0](docs/releases/v5.10.0.md)
+
+- Updated desktop application, installer, taskbar, favicon, and sidebar brand icons to the new `Lulu3` ribbon emblem (`16..256px` `.ico`, PNG set, and SVG).
+- Decomposed `browser/fingerprint.rs` (878 lines) and `browser/screencast.rs` (894 lines) into clean focused submodules (`<= 318` lines each) with zero circular dependencies and 100% byte-identical 46-field `FingerprintConfig` serialization.
+- Added Chromium `"158"` fingerprint preset alignment with PocketChat and live `ua_ch_platform_version` drift detection in `env_audit/live.rs`.
+- Eliminated full-frame string cloning in live screencast streaming via single-slot overwrite backpressure, clean session buffer release on stop, and requestAnimationFrame-coalesced viewer updates.
+- Refactored `VirtualWindowsTable.tsx` (728 -> 228 lines), `api/client.ts` (728 -> 422 lines, removing 20 unused wrappers), and telemetry/app stores to eliminate redundant re-renders and idle wakeups, reducing initial JS bundle size to 527,576 B.
+
 ## [v5.9.0](docs/releases/v5.9.0.md)
 
 - Upgraded fingerprint Client Hints with Chromium's official deterministic GREASE brand & permutation algorithm, `formFactors`, unified `platform_version` across C++ `--fingerprint-platform-version` and JS/CDP metadata, and mobile-OS C++ flag safety.

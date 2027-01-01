@@ -13,6 +13,9 @@ import { formatBytes, formatProfileCode } from '../theme/tokens';
 import { IdleTabFreezeControls } from './IdleTabFreezeControls';
 import { Badge, Button, Select, Switch, Tooltip, toast } from './ui';
 
+const EMPTY_RUNNING: RunningSessionView[] = [];
+const EMPTY_PROFILES: ProfileView[] = [];
+
 interface MemoryMonitorPopoverProps {
   onDismiss: () => void;
 }
@@ -75,13 +78,12 @@ function CacheCleanup() {
 
 export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDismiss }) => {
   const snapshot = useTelemetryStore((s) => s.memorySnapshot);
-  const setMemorySnapshot = useTelemetryStore((s) => s.setMemorySnapshot);
-  const running = useAppStore((s) => s.bootstrap?.running ?? []);
-  const profiles = useAppStore((s) => s.bootstrap?.profiles ?? []);
+  const { setMemorySnapshot } = useTelemetryStore.getState();
+  const running = useAppStore((s) => s.bootstrap?.running) ?? EMPTY_RUNNING;
+  const profiles = useAppStore((s) => s.bootstrap?.profiles) ?? EMPTY_PROFILES;
+  const [background, setBackground] = useState(false);
   const prefs = useAppStore((s) => s.bootstrap?.prefs);
-  const savePreferences = useAppStore((s) => s.savePreferences);
-  const refreshState = useAppStore((s) => s.refreshState);
-  const setObserverProfileId = useAppStore((s) => s.setObserverProfileId);
+  const { savePreferences, refreshState, setObserverProfileId } = useAppStore.getState();
   const [refreshing, setRefreshing] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [hibernated, setHibernated] = useState<HibernatedProfile[]>([]);
@@ -119,7 +121,7 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
   useEffect(() => {
     mounted.current = true;
     void refreshNow('open');
-    const stopSampling = visibleInterval(() => void refreshNow('poll'), 2000);
+    const stopVisibility = observe(api.onManagerBackground, setBackground);
     const stop = observe(flagshipApi.onHibernatedUpdated, (list) => {
       hibernationVersion.current++;
       setHibernated(list || []);
@@ -127,10 +129,15 @@ export const MemoryMonitorPopover: React.FC<MemoryMonitorPopoverProps> = ({ onDi
     return () => {
       mounted.current = false;
       refreshId.current++;
-      stopSampling();
+      stopVisibility();
       stop();
     };
   }, [refreshNow]);
+
+  const poll = running.length > 0 && !background;
+  useEffect(() => {
+    if (poll) return visibleInterval(() => void refreshNow('poll'), 2000);
+  }, [poll, refreshNow]);
 
   const profileMap = useMemo(() => {
     const m = new Map<number, ProfileView>();

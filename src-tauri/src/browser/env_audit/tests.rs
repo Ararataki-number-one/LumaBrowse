@@ -128,6 +128,28 @@ fn live_probe_accepts_older_payloads_and_decodes_optional_readings() -> Result<(
 }
 
 #[test]
+fn platform_version_drift_only_costs_one_live_point_when_reported_and_enabled() {
+    let mut cfg = ProfileConfig::default();
+    let mut live = matching_probe(&cfg);
+    for (os, expected, other) in [
+        ("10", "10.0.19045", "15.0.0"),
+        ("11", "15.0.0", "10.0.19045"),
+    ] {
+        cfg.fingerprint.os_version = os.into();
+        for version in [None, Some(""), Some(expected)] {
+            live.ua_ch_platform_version = version.map(str::to_owned);
+            assert_eq!(live_check(&cfg, &live).0, 4);
+        }
+        live.ua_ch_platform_version = Some(other.into());
+        let (score, status, detail) = live_check(&cfg, &live);
+        assert_eq!((score, status), (3, "fail"));
+        assert!(detail.contains("UA-CH 平台版本"));
+    }
+    cfg.fingerprint.enabled = false;
+    assert_eq!(live_check(&cfg, &live).0, 4);
+}
+
+#[test]
 fn date_and_function_checks_share_the_existing_four_points() {
     let cfg = ProfileConfig::default();
     let mut sample = matching_probe(&cfg);
