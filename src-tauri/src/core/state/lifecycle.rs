@@ -73,6 +73,7 @@ impl AppState {
             .get(&profile_id)
             .cloned()
             .ok_or("窗口当前未运行，无法切换显示模式")?;
+        let _active = self.ai_activity.engage(profile_id);
         let current_mode = *session.launch_mode.lock().or_recover();
         if current_mode == target_mode {
             if target_mode == LaunchMode::Visible {

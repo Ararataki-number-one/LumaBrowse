@@ -70,6 +70,13 @@ fn observation(reply: &Value, loader: &str) -> Observation {
     })
 }
 
+fn collection_ready(result: &Value, hidden_only: bool, interval: Duration) -> bool {
+    result.get("exceptionDetails").is_none()
+        && result["result"]["value"]
+            .as_f64()
+            .is_some_and(|ms| ms >= 0.0 && (!hidden_only || ms >= interval.as_secs_f64() * 1000.0))
+}
+
 pub(crate) struct Page {
     client: Client,
     context: u64,
@@ -122,6 +129,50 @@ impl Page {
     pub(crate) fn prepare(&mut self, expected: &Stamp) -> bool {
         matches!(self.inspect(), Ok(Observation::Hidden(actual)) if actual == *expected)
             && self.client.socket.get_ref().set_nonblocking(true).is_ok()
+    }
+
+    // A visible-mode window must have stayed hidden for the entire interval.
+    // An unattended headless renderer can legitimately report visible and
+    // focused. Neither mode should interrupt playback or an active response.
+    pub(crate) fn prepare_collection(&mut self, hidden_only: bool, interval: Duration) -> bool {
+        let expression = r#"(() => {
+            if (document.readyState !== 'complete' || document.prerendering ||
+                navigator.userActivation?.isActive || document.pictureInPictureElement ||
+                document.fullscreenElement || navigator.mediaSession?.playbackState === 'playing' ||
+                document.querySelector('[aria-busy="true"]')) return -1;
+            for (const media of document.querySelectorAll('video,audio')) {
+                if ((!media.paused && !media.ended) || media.srcObject?.active) return -1;
+            }
+            if (!document.hidden || document.hasFocus()) return 0;
+            const last = performance.getEntriesByType('visibility-state').at(-1);
+            return last?.name === 'hidden' ? performance.now() - last.startTime : 0;
+        })()"#;
+        let Ok(result) = self.client.call_with_timeout(
+            "Runtime.evaluate",
+            json!({"contextId":self.context,"expression":expression,"returnByValue":true,
+                "silent":true,"disableBreaks":true,"timeout":120}),
+            TIMEOUT,
+        ) else {
+            return false;
+        };
+        collection_ready(&result, hidden_only, interval)
+            && self.client.socket.get_ref().set_nonblocking(true).is_ok()
+    }
+
+    pub(crate) fn submit_collection(&mut self) -> bool {
+        // One context-preserving GC request. Never tear down JavaScript
+        // contexts, reload the page, or force a working-set trim.
+        self.client
+            .send_command(None, "HeapProfiler.collectGarbage", json!({}))
+            .is_ok()
+    }
+
+    pub(crate) fn finish_collection(mut self) {
+        // Unsupported targets, timeouts and disconnects all consume the
+        // cooldown. Don't retry an unconfirmed command.
+        if self.client.socket.get_ref().set_nonblocking(false).is_ok() {
+            let _ = self.client.receive_reply(TIMEOUT);
+        }
     }
 
     pub(crate) fn submit(&mut self) -> bool {

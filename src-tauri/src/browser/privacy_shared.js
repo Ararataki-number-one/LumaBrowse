@@ -200,24 +200,134 @@
         }
     }
 
+    function installWebGL(win, proto, defineMethod) {
+        const { getParameter, getSupportedExtensions, getExtension, getShaderPrecisionFormat } = proto;
+        const mobile = policy.hints?.mobile ?? /Android|iPhone|iPad/i.test(policy.platform);
+        const apple = /apple/i.test(policy.gpu.join(' '));
+        // Conservative ceilings. Never advertise an allocation or a shader
+        // feature the underlying context cannot actually provide.
+        const size = mobile && !apple ? 8192 : 16384;
+        const cube = mobile ? 8192 : size;
+        const uniforms = mobile ? (apple ? 1024 : 256) : 4096;
+        const hidden = mobile
+            ? /^(?:webkit_)?(?:webgl_compressed_texture_(?:s3tc|s3tc_srgb)|ext_texture_compression_(?:bptc|rgtc))$/i
+            : /^(?:webkit_)?webgl_compressed_texture_(?:etc\w*|astc|pvrtc|atc)$/i;
+        const allowed = name => !hidden.test(name) && (apple || !/compressed_texture_pvrtc$/i.test(name));
+        defineMethod(proto, 'getSupportedExtensions', function (...args) {
+            const names = getSupportedExtensions.apply(this, args);
+            return names === null ? null : names.filter(allowed);
+        });
+        defineMethod(proto, 'getExtension', function (...args) {
+            if (args.length) {
+                const name = String(args[0]);
+                if (!allowed(name)) {
+                    getSupportedExtensions?.call(this); // validate the native receiver
+                    return null;
+                }
+                args[0] = name;
+            }
+            return getExtension.apply(this, args);
+        });
+        defineMethod(proto, 'getParameter', function (...args) {
+            if (!args.length) return getParameter.call(this);
+            const key = +args[0];
+            const actual = getParameter.call(this, key);
+            if (actual == null) return actual;
+            switch (key) {
+                case 0x1F00: case 0x9245: return policy.gpu[0];
+                case 0x1F01: case 0x9246: return policy.gpu[1];
+                case 0x0D33: case 0x84E8: return Math.min(actual, size);
+                case 0x851C: return Math.min(actual, cube);
+                case 0x0D3A: return actual.map(n => Math.min(n, size));
+                case 0x8DFB: case 0x8DFD: return Math.min(actual, uniforms);
+                // WebGL 2 expresses the same limits in scalar components.
+                case 0x8B4A: case 0x8B49: return Math.min(actual, uniforms * 4);
+                default: return actual;
+            }
+        });
+        defineMethod(proto, 'getShaderPrecisionFormat', function (...args) {
+            if (args.length < 2) return getShaderPrecisionFormat.apply(this, args);
+            const shader = +args[0], type = +args[1];
+            const format = getShaderPrecisionFormat.call(this, shader, type);
+            if (!format || !win.Object.isExtensible(format)) return format;
+            const integer = type >= 0x8DF3;
+            const reduced = mobile && type !== 0x8DF2 && type !== 0x8DF5;
+            const limits = integer ? (reduced ? [15, 14, 0] : [31, 30, 0])
+                : (reduced ? [15, 15, 10] : [127, 127, 23]);
+            for (const [index, key] of ['rangeMin', 'rangeMax', 'precision'].entries()) {
+                if (format[key] > limits[index] && win.Object.getOwnPropertyDescriptor(format, key)?.configurable !== false)
+                    win.Object.defineProperty(format, key, { value: limits[index], configurable: true });
+            }
+            return format;
+        });
+    }
+
+    function installFonts(win, defineMethod) {
+        if (!policy.fonts) return;
+        // Snap once to a 1/128 px grid with a stable phase. Reinstalling a
+        // document-start script in a blank child cannot accumulate drift.
+        const phase = ((baseSeed >>> 0) / 4294967296 - 0.5) / 128;
+        for (const context of [win.CanvasRenderingContext2D, win.OffscreenCanvasRenderingContext2D]) {
+            const proto = context?.prototype;
+            const measure = proto?.measureText;
+            if (!measure) continue;
+            defineMethod(proto, 'measureText', function (...args) {
+                const metrics = measure.apply(this, args);
+                const width = metrics.width;
+                if (width >= 1 / 128 && Number.isFinite(width) && win.Object.isExtensible(metrics)
+                    && win.Object.getOwnPropertyDescriptor(metrics, 'width')?.configurable !== false) {
+                    win.Object.defineProperty(metrics, 'width', {
+                        configurable: true, value: Math.round(width * 128) / 128 + phase,
+                    });
+                }
+                return metrics;
+            });
+        }
+
+        const set = win.document?.fonts || win.fonts;
+        const proto = win.FontFaceSet?.prototype || set;
+        const check = proto?.check;
+        if (!check) return;
+        const normalize = s => s.trim().replace(/^["']|["']$/g, '').toLowerCase();
+        const allowed = new Set([...policy.fonts.map(normalize),
+            'serif', 'sans-serif', 'monospace', 'system-ui', 'cursive', 'fantasy', 'emoji', 'math',
+            'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'fangsong']);
+        const style = win.document?.createElementNS?.('http://www.w3.org/1999/xhtml', 'span').style;
+        defineMethod(proto, 'check', function (font, ...args) {
+            // Consume native parsing, unicode-range and loading state first.
+            if (!check.call(this, font, ...args)) return false;
+            if (typeof font !== 'string') return true;
+            let families;
+            if (style) {
+                style.font = '';
+                style.font = font;
+                families = style.fontFamily;
+            } else {
+                families = font.match(/(?:^|\s)(?:[\d.]+(?:px|pt|em|rem|%|pc|in|cm|mm)|medium|small|large)(?:\s*\/\s*\S+)?\s+(.+)$/i)?.[1];
+            }
+            if (!families) return true;
+            const names = (families.match(/(?:"[^"]*"|'[^']*'|[^,'"]+)+/g) || [])
+                .map(normalize);
+            if (names.every(name => allowed.has(name))) return true;
+            // Only walk the current set on a miss. Added, removed and loading
+            // @font-face rules must stay under the browser's control.
+            if (this[Symbol.iterator]) {
+                for (const face of this) {
+                    // A registered primary face also works with local fallbacks
+                    // outside the profile (for example a site font plus Arial).
+                    if (names[0] === normalize(face.family)) return true;
+                }
+            }
+            return false;
+        });
+    }
+
     function installGraphics(win, defineGetter, defineMethod) {
         // OffscreenCanvas returns the same WebGL interfaces in both kinds of realm.
         for (const GL of [win.WebGLRenderingContext, win.WebGL2RenderingContext]) {
             if (!GL) continue;
             const { getParameter, readPixels } = GL.prototype;
-            if (policy.gpu) {
-                defineMethod(GL.prototype, 'getParameter', function (...args) {
-                    if (!args.length) return getParameter.call(this);
-                    const key = +args[0];
-                    const actual = getParameter.call(this, key);
-                    if (actual == null) return actual; // lost context or extension not enabled
-                    switch (key) {
-                        case 0x1F00: case 0x9245: return policy.gpu[0];
-                        case 0x1F01: case 0x9246: return policy.gpu[1];
-                        default: return actual;
-                    }
-                });
-            }
+            if (policy.gpu) installWebGL(win, GL.prototype, defineMethod);
             if (policy.glNoise) {
                 defineMethod(GL.prototype, 'readPixels', function (...args) {
                     readPixels.apply(this, args);
@@ -268,5 +378,6 @@
         installHints(win, proto, defineGetter, defineMethod);
         installIntl(win, defineMethod);
         installGraphics(win, defineGetter, defineMethod);
+        installFonts(win, defineMethod);
         protectCanvas(win, defineMethod);
     }

@@ -68,3 +68,76 @@ fn missing_or_ambiguous_probes_are_never_eligible() {
         Observation::Busy
     );
 }
+
+#[test]
+fn collection_requires_unambiguous_quiet_document() {
+    let ready = |value: Value, hidden| {
+        super::collection_ready(
+            &json!({"result":{"value":value}}),
+            hidden,
+            std::time::Duration::from_secs(60),
+        )
+    };
+    for v in [Value::Null, json!(-1), json!(false), json!("60000")] {
+        assert!(!ready(v, false));
+    }
+    assert!(ready(json!(0), false));
+    assert!(!ready(json!(59999), true));
+    assert!(ready(json!(60000), true));
+    assert!(!super::collection_ready(
+        &json!({"exceptionDetails":{},"result":{"value":2000}}),
+        false,
+        std::time::Duration::ZERO
+    ));
+}
+
+#[test]
+fn unsupported_stalled_and_closed_collectors_never_resend() -> crate::core::Result<()> {
+    use crate::browser::loopback::ReplyReader;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    let server = TcpListener::bind(("127.0.0.1", 0))?;
+    let timeout = Duration::from_secs(2);
+    for response in [Some(r#"{"id":1,"error":{"code":-32601}}"#), None, Some("")] {
+        let socket = ReplyReader::connect(server.local_addr()?.port(), timeout)?;
+        let (mut peer, _) = server.accept()?;
+        peer.set_read_timeout(Some(timeout))?;
+        socket.get_ref().set_nonblocking(true)?;
+        let mut page = super::Page {
+            client: super::Client { socket, id: 0 },
+            context: 1,
+            loader: String::new(),
+        };
+        assert!(page.submit_collection());
+        // A single short, masked client frame contains exactly one GC request.
+        let mut header = [0u8; 6];
+        peer.read_exact(&mut header)?;
+        assert_eq!(header[0], 0x81);
+        assert!((128..254).contains(&header[1]));
+        let mut bytes = vec![0; usize::from(header[1] & 127)];
+        peer.read_exact(&mut bytes)?;
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte ^= header[2 + index % 4];
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?,
+            json!({"id":1,"method":"HeapProfiler.collectGarbage","params":{}})
+        );
+        match response {
+            Some("") => peer.shutdown(std::net::Shutdown::Write)?,
+            Some(reply) => {
+                peer.write_all(&[0x81, reply.len() as u8])?;
+                peer.write_all(reply.as_bytes())?;
+            }
+            None => {}
+        }
+        let start = Instant::now();
+        page.finish_collection();
+        assert!(start.elapsed() < timeout);
+        assert_eq!(peer.read(&mut [0u8; 1])?, 0);
+    }
+    Ok(())
+}

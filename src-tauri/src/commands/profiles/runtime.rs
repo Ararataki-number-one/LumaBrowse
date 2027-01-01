@@ -81,26 +81,29 @@ pub async fn start_profile_screencast(
     quality: Option<u8>,
 ) -> Result<ScreencastSessionInfo, String> {
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || match st.resolve_page_backend(profile_id) {
-        Ok(PageBackend::Cdp(port)) => st.screencasts.start(
-            profile_id,
-            port,
-            target_id.as_deref(),
-            max_width.unwrap_or(1280),
-            max_height.unwrap_or(800),
-            quality.unwrap_or(72),
-            app,
-        ),
-        Ok(PageBackend::WebDriver { port, session_id }) => st.screencasts.start_webdriver(
-            profile_id,
-            port,
-            session_id,
-            target_id.as_deref(),
-            max_width.unwrap_or(1280),
-            max_height.unwrap_or(800),
-            app,
-        ),
-        Err(e) => Err(e),
+    tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
+        match st.resolve_page_backend(profile_id) {
+            Ok(PageBackend::Cdp(port)) => st.screencasts.start(
+                profile_id,
+                port,
+                target_id.as_deref(),
+                max_width.unwrap_or(1280),
+                max_height.unwrap_or(800),
+                quality.unwrap_or(72),
+                app,
+            ),
+            Ok(PageBackend::WebDriver { port, session_id }) => st.screencasts.start_webdriver(
+                profile_id,
+                port,
+                session_id,
+                target_id.as_deref(),
+                max_width.unwrap_or(1280),
+                max_height.unwrap_or(800),
+                app,
+            ),
+            Err(e) => Err(e),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -133,19 +136,22 @@ pub async fn capture_profile_screenshot(
     target_id: Option<String>,
 ) -> Result<PageScreenshot, String> {
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || match st.resolve_page_backend(profile_id) {
-        Ok(PageBackend::Cdp(port)) => {
-            screencast::capture_screenshot(profile_id, port, target_id.as_deref(), 78)
+    tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
+        match st.resolve_page_backend(profile_id) {
+            Ok(PageBackend::Cdp(port)) => {
+                screencast::capture_screenshot(profile_id, port, target_id.as_deref(), 78)
+            }
+            Ok(PageBackend::WebDriver { port, session_id }) => {
+                screencast::capture_webdriver_screenshot(
+                    profile_id,
+                    port,
+                    &session_id,
+                    target_id.as_deref(),
+                )
+            }
+            Err(e) => Err(e),
         }
-        Ok(PageBackend::WebDriver { port, session_id }) => {
-            screencast::capture_webdriver_screenshot(
-                profile_id,
-                port,
-                &session_id,
-                target_id.as_deref(),
-            )
-        }
-        Err(e) => Err(e),
     })
     .await
     .map_err(|e| e.to_string())?

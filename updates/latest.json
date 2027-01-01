@@ -1,12 +1,12 @@
 {
-    "version":  "5.10.0",
-    "tag":  "v5.10.0",
-    "publishedAt":  "2027-01-01T03:45:15Z",
-    "notes":  "# lulu浏览器 v5.10.0 底层流畅度、内存控制与可维护性深度优化\n## 更新内容\n- **换装全新 Lulu3 品牌图标**：同步更新 Windows 程序与安装包图标（10 帧 `16..256px` `.ico`）、窗口 PNG 图标集、页面 Favicon 与应用顶栏品牌标识。\n- **指纹 3.0 体检与内核版本对齐**：\n  - 将 `src-tauri/src/browser/fingerprint.rs`（878 行）拆分为 `mod.rs` / `config.rs` / `coherence.rs` / `normalize.rs` / `generate.rs` / `preset.rs` / `tests.rs` 清晰子模块（单文件均 `\u003c= 228` 行），保持 46 项 `FingerprintConfig` 字段与跨端 JSON 序列化 100% 字节一致。\n  - 指纹预设 `browserVersions` 新增 `\"158\"`（与手机端 PocketChat Chromium 158 完整对齐），并在实机体检 `env_audit/live.rs` 补齐 Win10/Win11 `ua_ch_platform_version` 漂移校验（保持 100 分制）。\n- **AI 实时投屏零拷贝背压与停止即释放**：\n  - 将 `src-tauri/src/browser/screencast.rs`（894 行）拆分为 `mod.rs` / `capture.rs` / `cdp_stream.rs` / `webdriver_stream.rs` / `stop.rs` / `tests.rs`（单文件均 `\u003c= 318` 行）。\n  - 移除整帧 Base64 字符串复制，采用单槽覆盖背压丢弃陈旧中间帧、停止即清空释放缓冲，前端投屏视图按 `requestAnimationFrame` 合并渲染，显著降低实时查看 AI 进度时的内存抖动与卡顿。\n- **前端虚拟列表流畅度提升与零冗余清理**：\n  - 拆分 `VirtualWindowsTable.tsx`（728 → 228 行，提取 `VirtualProfileRow.tsx`）、精简 `src/api/client.ts`（728 → 422 行，清除 20 个无调用死包装方法），并优化 `useTelemetryStore.ts` / `useAppStore.ts`（相同采样不通知订阅者，空闲与隐藏状态下 0 后台轮询）。\n  - 未改动任何 CSS、主题与界面布局；首屏同步打包体积进一步降至 **527,576 B**（较 `v5.9.0` 再减 639 B）。\n## 验证与门禁\n- 通过 `npm run build`、首屏预算门禁（`527,5...",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.10.0/LumaBrowse-v5.10.0-Windows-x64.zip",
-    "sha256":  "5d40d701da89802c6aeaadc26deab166f73da8e608296908d8aa49ae5d07c6c9",
-    "sizeBytes":  10016421,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.10.0/LumaBrowse-v5.10.0-Windows-x64-Setup.exe",
-    "installerSha256":  "c995b43f2a0f09af06123c0ca727c1038b92c94a04bda29ae4c12c67bda0d6eb",
-    "installerSizeBytes":  8353849
+    "version":  "5.11.0",
+    "tag":  "v5.11.0",
+    "publishedAt":  "2027-01-01T05:24:18Z",
+    "notes":  "# lulu浏览器 v5.11.0 后台 AI 自动内存回收、指纹 3.5 硬件对齐与 Rust 核心全面模块化\n## 更新内容\n- **长时后台 AI 窗口自动内存回收与节流**：\n  - 新增事件/截止时间驱动的后台内存回收调度器（`src-tauri/src/core/state/reclaim.rs`），按单窗冷却周期与有界并发自动触发后台闲置页面的低内存清理，同时严格豁免正在运行 AI 自动化或实时投屏查看的窗口；零窗口静置状态下保持 `0` 后台轮询与 `0` 唤醒。\n- **指纹 3.5 硬件、媒体与字体档案深度对齐**：\n  - 统一对齐 WebGL `getSupportedExtensions()`、`getShaderPrecisionFormat()` 与关键硬件上限参数（桌面档案自动剔除移动端独有压缩纹理扩展并匹配桌面 GPU 特征）；\n  - 补齐 `navigator.mediaDevices.enumerateDevices()`、`window.speechSynthesis.getVoices()` 与 `CanvasRenderingContext2D.measureText` / `document.fonts` 档案一致保护（保留正常网页字体与已授权设备访问），通过 `tests/live-probe.mjs` 13/13 跨系统回归检验。\n- **剩余 800 行级 Rust 生产模块彻底拆解**：\n  - 拆解 `sync/crypto_provider.rs`（883 行）、`plugins/registry.rs`（883 行）、`plugins/cloud_drive.rs`（832 行）与 `src-tauri/src/lib.rs`（797 → 325 行），拆分出的最大子模块仅 321 行，0 循环依赖、0 生产 `unwrap`/`expect`；首屏打包体积零膨胀，稳定维持 **`526,758 B`**。\n## 验证与门禁\n- 通过全部前端/架构/IPC/空闲渲染门禁（250 个 IPC 命令与 10 个 DTO 零漂移）、`tests/live-probe.mjs`（13/13）、`tests/unit-cn-and-ui.mjs`（18/18）、Rust 全量 Release 测试与 `cargo clippy --release --all-targets -D warnings` 0 警告、实包 A/B 性能复测、`Test-Release.ps1` 三编码私有路径零泄漏审计与 6/6 公网匿名回验。",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.11.0/LumaBrowse-v5.11.0-Windows-x64.zip",
+    "sha256":  "bcdc7c7089ba41866937226a9364087fb4dd3918f5682deef9bc1e7888eb1084",
+    "sizeBytes":  10026264,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.11.0/LumaBrowse-v5.11.0-Windows-x64-Setup.exe",
+    "installerSha256":  "b7fb87117f8594e3e2d9d68c4648e145fb4fe48ebb478b4d5322247f4b8ce9e4",
+    "installerSizeBytes":  8361806
 }

@@ -108,6 +108,7 @@ fn shared_policy(fp: &FingerprintConfig) -> Value {
         "timezone": (fp.timezone_mode != "system" && !fp.timezone.is_empty()).then_some(&fp.timezone),
         "cores": fp.cpu_cores,
         "memory": fp.device_memory,
+        "fonts": (fp.fonts_mode == "custom").then_some(&fp.fonts),
         "canvas": fp.canvas,
         "glNoise": fp.webgl_image == "noise",
         "gpu": (fp.webgl_metadata == "custom").then_some([&fp.webgl_vendor, &fp.webgl_renderer]),
@@ -169,7 +170,6 @@ fn document_script(fp: &FingerprintConfig, restricted: bool, userscript: bool) -
         "voices": fp.speech_voices == "noise",
         "audio": fp.audio == "noise",
         "rects": fp.client_rects == "noise",
-        "fonts": (fp.fonts_mode == "custom").then_some(&fp.fonts),
         "rtc": replace.then(|| json!({"public": fp.webrtc_public_ip, "local": fp.webrtc_local_ip})),
         "protectLocal": fp.port_scan_protection,
         "ports": fp.port_scan_allowlist

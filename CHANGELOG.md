@@ -2,6 +2,12 @@
 
 See [the latest desktop release](https://github.com/Ararataki-number-one/LumaBrowse/releases/latest) for downloads and [the release notes directory](docs/releases/) for version-specific checks and measurements.
 
+## [v5.11.0](docs/releases/v5.11.0.md)
+
+- Added automatic background/idle AI window memory reclamation (`core/state/reclaim.rs`) with per-window cooldowns, bounded concurrency, active automation/screencast exemptions, and zero-window quiescence.
+- Upgraded Fingerprint 3.5 profile alignment across WebGL extensions/precision/caps, `MediaDevices.enumerateDevices`, `speechSynthesis.getVoices`, and `CanvasRenderingContext2D.measureText` / `document.fonts` (verified across desktop/macOS/Linux/Android profiles with 13/13 `live-probe.mjs`).
+- Decomposed the remaining 800-line Rust production modules (`sync/crypto_provider.rs`, `plugins/registry.rs`, `plugins/cloud_drive.rs`, and `lib.rs` reduced from 797 to 325 lines; largest extracted module 321 lines) with zero initial bundle growth (`526,758 B`).
+
 ## [v5.10.0](docs/releases/v5.10.0.md)
 
 - Updated desktop application, installer, taskbar, favicon, and sidebar brand icons to the new `Lulu3` ribbon emblem (`16..256px` `.ico`, PNG set, and SVG).

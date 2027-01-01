@@ -12,10 +12,10 @@
     // CDP installs the policy in the original worker target before execution.
     // Servo userscripts have no CDP, so serialize only the common realm functions.
     function buildWorkerPrelude() {
-        const { platform, ua, languages, cores, memory, hints, timezone, gpu, canvas, glNoise, seed } = policy;
-        const params = JSON.stringify({ platform, ua, languages, cores, memory, hints, timezone, gpu, canvas, glNoise, seed });
+        const { platform, ua, languages, cores, memory, hints, timezone, gpu, canvas, glNoise, fonts, seed } = policy;
+        const params = JSON.stringify({ platform, ua, languages, cores, memory, hints, timezone, gpu, canvas, glNoise, fonts, seed });
         const code = [seedOf, coordHash, pixels, protectCanvas, gpuIdentity, bindings,
-            installHints, installIntl, installGraphics, installShared].join('\n');
+            installHints, installIntl, installWebGL, installGraphics, installFonts, installShared].join('\n');
         return "((policy) => { 'use strict';\n" + code +
             "\nconst baseSeed = seedOf(policy.seed); installShared(self); })(" + params + ");";
     }
@@ -49,6 +49,88 @@
                 },
             });
         }
+    }
+
+    function installDevices(win, defineMethod, value) {
+        if (policy.media === 'real' || win.isSecureContext === false) return;
+        const proto = win.MediaDevices?.prototype || win.navigator.mediaDevices;
+        const enumerate = proto?.enumerateDevices;
+        if (!enumerate) return;
+        const granted = async name => {
+            try { return (await win.navigator.permissions?.query({ name }))?.state === 'granted'; }
+            catch { return false; }
+        };
+        defineMethod(proto, 'enumerateDevices', function (...args) {
+            if (policy.media === 'block') return win.Promise.resolve(new win.Array());
+            // Never request capture. Keep real IDs and the native objects when
+            // permission is available, including permission gained after load.
+            return enumerate.apply(this, args).then(async devices => {
+                if (devices.some(d => d.label) ||
+                    (await Promise.all([granted('camera'), granted('microphone')])).some(Boolean))
+                    return devices;
+                const rand = mulberry32(seedOf(policy.seed + ':' + (policy.hints?.platform || policy.platform)));
+                const id = () => Array.from({ length: 8 }, () =>
+                    Math.floor(rand() * 4294967296).toString(16).padStart(8, '0')).join('');
+                const result = new win.Array();
+                // On phones the built-in microphone and speaker share a group.
+                const audioGroup = policy.hints?.mobile ? id() : null;
+                for (const kind of ['audioinput', 'videoinput', 'audiooutput']) {
+                    const count = policy.devices?.[kind] ?? 1;
+                    for (let i = 0; i < count; ++i) {
+                        const groupId = audioGroup && !i && kind.startsWith('audio') ? audioGroup : id();
+                        const info = { kind, label: '', deviceId: id(), groupId };
+                        const device = win.Object.create(win.MediaDeviceInfo?.prototype || win.Object.prototype);
+                        for (const [key, val] of Object.entries(info)) value(device, key, val);
+                        value(device, 'toJSON', () => win.Object.assign(new win.Object(), info));
+                        result.push(device);
+                    }
+                }
+                return result;
+            });
+        });
+    }
+
+    function installVoices(win, defineMethod, value) {
+        if (!policy.voices || !win.speechSynthesis) return;
+        const proto = win.SpeechSynthesis?.prototype || win.speechSynthesis;
+        const getVoices = proto.getVoices;
+        if (!getVoices) return;
+        const lang = policy.languages?.[0] || win.navigator.language || 'en-US';
+        const os = policy.hints?.platform || policy.platform;
+        const name = /mac|ios|iphone/i.test(os)
+            ? ({ 'en-US': 'Samantha', 'zh-CN': 'Ting-Ting', 'ja-JP': 'Kyoko', 'fr-FR': 'Thomas' }[lang] || 'Apple ' + lang)
+            : /android/i.test(os) ? 'Google ' + lang
+            : /linux/i.test(os) ? 'eSpeak ' + lang : 'Microsoft ' + lang;
+        const voice = win.Object.create(win.SpeechSynthesisVoice?.prototype || win.Object.prototype);
+        for (const [key, val] of Object.entries({ name, voiceURI: name, lang, localService: true, default: true }))
+            value(voice, key, val);
+        let native;
+        defineMethod(proto, 'getVoices', function (...args) {
+            const list = getVoices.apply(this, args);
+            native = list.find(v => v.lang.toLowerCase().replace('_', '-') === lang.toLowerCase()) || null;
+            return win.Array.of(voice);
+        });
+
+        // Web IDL only accepts native voice objects. Resolve the profile entry
+        // at assignment, falling back to the engine's language selection.
+        const utterance = win.SpeechSynthesisUtterance?.prototype;
+        const descriptor = utterance && win.Object.getOwnPropertyDescriptor(utterance, 'voice');
+        if (!descriptor?.configurable || !descriptor.get || !descriptor.set) return;
+        const selected = new WeakSet();
+        win.Object.defineProperty(utterance, 'voice', {
+            ...descriptor,
+            get() {
+                const original = descriptor.get.call(this);
+                return selected.has(this) ? voice : original;
+            },
+            set(next) {
+                descriptor.set.call(this, next === voice ? native : next);
+                if (next === voice) {
+                    selected.add(this);
+                    if (!this.lang) this.lang = lang;
+                } else selected.delete(this);
+            },
+        });
     }
 
     function install(win) {
@@ -128,8 +210,6 @@
             defineMethod(geo, 'clearWatch', function clearWatch(id) { pending.delete(id); });
         }
 
-        const ctx = win.CanvasRenderingContext2D?.prototype;
-
         // AudioContext & ClientRects
         if (policy.audio && win.AudioBuffer) {
             const seen = new WeakSet();
@@ -206,73 +286,8 @@
             }
         }
 
-        // Fonts allowlist & measurement normalization
-        if (policy.fonts && win.document?.fonts) {
-            const allowedFonts = new Set([
-                ...policy.fonts.map(s => s.toLowerCase()),
-                'serif', 'sans-serif', 'monospace', 'system-ui', 'cursive', 'fantasy', 'emoji', 'math',
-            ]);
-            const style = win.document.createElementNS('http://www.w3.org/1999/xhtml', 'span').style;
-            function permitted(font) {
-                style.font = '';
-                style.font = font;
-                return style.fontFamily.split(',').every(s => allowedFonts.has(s.trim().replace(/^["']|["']$/g, '').toLowerCase()));
-            }
-            const fontSetProto = win.FontFaceSet?.prototype || win.document.fonts;
-            const check = fontSetProto.check;
-            if (check) {
-                defineMethod(fontSetProto, 'check', function checkWrapped(font, ...args) {
-                    return check.call(this, font, ...args) && permitted(font);
-                });
-            }
-            if (ctx?.measureText) {
-                const measure = ctx.measureText;
-                defineMethod(ctx, 'measureText', function measureTextWrapped(...args) {
-                    const metrics = measure.apply(this, args);
-                    if (!permitted(this.font)) value(metrics, 'width', Math.round(metrics.width * 4) / 4);
-                    return metrics;
-                });
-            }
-        }
-
-        // Media devices & speech voices
-        if (policy.media !== 'real' && win.isSecureContext !== false) {
-            const enumerate = async function enumerateDevices() {
-                if (policy.media === 'block') return [];
-                const rand = mulberry32(seed);
-                const id = () => Array.from({ length: 8 }, () =>
-                    Math.floor(rand() * 4294967296).toString(16).padStart(8, '0')).join('');
-                return ['audioinput', 'videoinput', 'audiooutput'].flatMap(kind =>
-                    Array.from({ length: policy.devices[kind] }, () => {
-                        const info = { kind, label: '', deviceId: id(), groupId: id() };
-                        const device = win.Object.create(win.MediaDeviceInfo?.prototype || win.Object.prototype);
-                        for (const [key, val] of Object.entries(info)) value(device, key, val);
-                        value(device, 'toJSON', () => ({ ...info }));
-                        return device;
-                    }));
-            };
-            if (win.MediaDevices?.prototype) {
-                defineMethod(win.MediaDevices.prototype, 'enumerateDevices', enumerate);
-            } else if (!win.navigator.mediaDevices) {
-                const devices = { enumerateDevices: enumerate };
-                defineGetter(navProto, 'mediaDevices', () => devices);
-            }
-        }
-        if (policy.voices && win.speechSynthesis) {
-            const synthProto = win.SpeechSynthesis?.prototype || win.speechSynthesis;
-            const getVoices = synthProto.getVoices;
-            if (getVoices) {
-                defineMethod(synthProto, 'getVoices', function getVoicesWrapped() {
-                    const voices = getVoices.call(this).slice().sort((a, b) => a.voiceURI.localeCompare(b.voiceURI));
-                    const rand = mulberry32(seed);
-                    for (let i = voices.length - 1; i > 0; i--) {
-                        const j = Math.floor(rand() * (i + 1));
-                        [voices[i], voices[j]] = [voices[j], voices[i]];
-                    }
-                    return voices.slice(0, Math.ceil(voices.length * 0.75));
-                });
-            }
-        }
+        installDevices(win, defineMethod, value);
+        installVoices(win, defineMethod, value);
 
         if (policy.rtc && win.RTCPeerConnection) {
             const local = policy.rtc.local || policy.rtc.public;

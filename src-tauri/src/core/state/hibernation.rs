@@ -22,18 +22,28 @@ impl AppState {
             .get(&profile_id)
             .cloned()
             .ok_or("窗口当前未运行，无需休眠")?;
-        self.hibernate_session(app, &session, reason)
+        self.hibernate_session(app, &session, reason, None)
     }
 
-    fn hibernate_session(
+    pub(super) fn hibernate_session(
         &self,
         app: Option<&AppHandle>,
         session: &Arc<LiveBrowser>,
         reason: &str,
+        idle_revision: Option<u64>,
     ) -> Result<hibernation::HibernatedProfile> {
         let profile_id = session.profile_id;
         if !session.alive.load(std::sync::atomic::Ordering::Acquire) {
             return Err("窗口已退出，无法休眠".into());
+        }
+        let eligible = || {
+            idle_revision.is_none_or(|revision| {
+                super::reclaim::is_background(session)
+                    && self.ai_activity.while_unattended(profile_id, |r| r) == Some(revision)
+            })
+        };
+        if !eligible() {
+            return Err("窗口已恢复活动，已取消自动休眠".into());
         }
         let profile_name = self
             .library
@@ -87,6 +97,9 @@ impl AppState {
         };
         let mut list = Vec::new();
         self.close_profile_if(app, profile_id, Some(session), || {
+            if !eligible() {
+                return Err("窗口已恢复活动，已取消自动休眠".into());
+            }
             list = hibernation::upsert_hibernated(&self.data_dir, entry.clone())?;
             Ok(())
         })?;
@@ -156,7 +169,7 @@ impl AppState {
         let mut results = Vec::new();
         let mut failure = None;
         for session in self.session_snapshot() {
-            match self.hibernate_session(app, &session, reason) {
+            match self.hibernate_session(app, &session, reason, None) {
                 Ok(item) => results.push(item),
                 Err(error) => failure = Some(error),
             }

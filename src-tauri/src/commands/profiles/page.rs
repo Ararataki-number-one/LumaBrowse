@@ -17,6 +17,7 @@ pub async fn page_snapshot(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         page_automation::snapshot(
             &st.resolve_page_backend(profile_id)?,
             &args.unwrap_or_default(),
@@ -35,6 +36,7 @@ pub async fn page_wait_idle(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         page_automation::wait_idle(
             &st.resolve_page_backend(profile_id)?,
             &args.unwrap_or_default(),
@@ -81,6 +83,7 @@ pub async fn page_open_url(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         let backend = st.resolve_page_backend(profile_id)?;
         page_automation::open_url(&backend, &args)
     })
@@ -98,6 +101,7 @@ pub async fn page_read_dom(
     let st = state.inner().clone();
     let parsed = args.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         let backend = st.resolve_page_backend(profile_id)?;
         page_automation::read_dom(&backend, &parsed)
     })
@@ -114,6 +118,7 @@ pub async fn page_click(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         let backend = st.resolve_page_backend(profile_id)?;
         page_automation::click(&backend, &args)
     })
@@ -130,6 +135,7 @@ pub async fn page_type(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         let backend = st.resolve_page_backend(profile_id)?;
         page_automation::type_text(&backend, &args)
     })
@@ -146,6 +152,7 @@ pub async fn page_wait(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         let backend = st.resolve_page_backend(profile_id)?;
         page_automation::wait_for(&backend, &args)
     })
@@ -162,6 +169,7 @@ pub async fn page_eval_js(
 ) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage(profile_id);
         let backend = st.resolve_page_backend(profile_id)?;
         page_automation::eval_js(&backend, &args)
     })

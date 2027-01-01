@@ -1,0 +1,101 @@
+{
+  "version": "5.11.0",
+  "baselineVersion": "5.10.0",
+  "binaries": {
+    "LumaBrowse.exe": 24393728,
+    "lumactl.exe": 663552,
+    "Setup.exe": 8361806,
+    "Portable.zip": 10026264,
+    "initialAssetsBytes": 526758
+  },
+  "baselineV5100": {
+    "version": "5.10.0",
+    "measuredAt": "2027-01-01T05:25:00.082Z",
+    "performanceMode": "eco",
+    "exeSha256": "9e0827d585467f103fb90e2366d4fc4e57ed2dc6e989bcb5dfeff2f71e59b13e",
+    "coldStartMs": 1509,
+    "rustMainPrivateWSBytes": 21753856,
+    "managerPrivateWorkingSetMB": 144.02,
+    "managerPrivateMB": 322.41,
+    "idleManagerWithRunningBrowserCpuPct": 1.1651,
+    "idleDomMutations": 8,
+    "headless": {
+      "launchMs": 1472,
+      "privateWorkingSetMB": 142.77
+    },
+    "visible": {
+      "launchMs": 886,
+      "privateWorkingSetMB": 182.6
+    },
+    "multiTab": {
+      "totalTabs": 3,
+      "frozenCount": 2,
+      "freezeEvents": 2,
+      "purgedTargets": 2,
+      "trimmedProcesses": 0,
+      "beforePrivateWorkingSetMB": 239.93,
+      "afterPrivateWorkingSetMB": 239.55,
+      "reclaimedMB": 0.38,
+      "after30sPrivateWorkingSetMB": 128.14,
+      "reclaimedAfter30sMB": 111.79,
+      "timersFired": 1
+    },
+    "concurrentHeadless": {
+      "allReadyMs": 2011,
+      "windows": 3,
+      "totalPrivateWorkingSetMB": 423.52,
+      "averagePrivateWorkingSetMB": 141.17,
+      "privateWorkingSetMB": [
+        144.12,
+        139.75,
+        139.65
+      ]
+    },
+    "foregroundActivations": 0
+  },
+  "candidateV5110": {
+    "version": "5.11.0",
+    "measuredAt": "2027-01-01T05:26:20.031Z",
+    "performanceMode": "eco",
+    "exeSha256": "9dd895b22fe987b09a4867ff19b2b4f097ee1a386f77b40fd5819d8344595592",
+    "coldStartMs": 1646,
+    "rustMainPrivateWSBytes": 21626880,
+    "managerPrivateWorkingSetMB": 218.29,
+    "managerPrivateMB": 445.35,
+    "idleManagerWithRunningBrowserCpuPct": 0.3896,
+    "idleDomMutations": 0,
+    "headless": {
+      "launchMs": 822,
+      "privateWorkingSetMB": 148.76
+    },
+    "visible": {
+      "launchMs": 700,
+      "privateWorkingSetMB": 205.24
+    },
+    "multiTab": {
+      "totalTabs": 3,
+      "frozenCount": 2,
+      "freezeEvents": 2,
+      "purgedTargets": 2,
+      "trimmedProcesses": 0,
+      "beforePrivateWorkingSetMB": 266.82,
+      "afterPrivateWorkingSetMB": 266.66,
+      "reclaimedMB": 0.16,
+      "after30sPrivateWorkingSetMB": 145.54,
+      "reclaimedAfter30sMB": 121.28,
+      "timersFired": 1
+    },
+    "concurrentHeadless": {
+      "allReadyMs": 2044,
+      "windows": 3,
+      "totalPrivateWorkingSetMB": 326.12,
+      "averagePrivateWorkingSetMB": 108.71,
+      "privateWorkingSetMB": [
+        113.88,
+        108.48,
+        103.76
+      ]
+    },
+    "foregroundActivations": 0
+  }
+}

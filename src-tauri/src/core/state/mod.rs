@@ -10,6 +10,7 @@ mod lifecycle;
 mod network;
 mod optimization;
 mod persistence;
+mod reclaim;
 mod recovery;
 mod telemetry;
 #[cfg(test)]
@@ -187,6 +188,7 @@ impl AppState {
         }
         let (recovery_wake, recovery_events) = tokio::sync::mpsc::channel(1);
         let rollcall = Arc::new(RollCallManager::new(&data_dir));
+        let ai_activity = crate::browser::ai_activity::AiActivityTracker::default();
         let state = Arc::new(Self {
             first_paint: Default::default(),
             kernel_schedule_changed: Arc::default(),
@@ -235,8 +237,8 @@ impl AppState {
             sync: Arc::new(SyncManager::new()),
             updater: Arc::new(UpdaterManager::new()),
             rollcall,
-            ai_activity: Default::default(),
-            screencasts: screencast::ScreencastManager::new(),
+            screencasts: screencast::ScreencastManager::with_activity(ai_activity.clone()),
+            ai_activity,
             manager_hidden: AtomicBool::new(false),
             manager_focused: AtomicBool::new(true),
             focus_epoch: AtomicU64::new(0),

@@ -99,6 +99,7 @@ pub async fn create_profile_tab(
 ) -> Result<CdpTarget, String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = state.ai_activity.engage(profile_id);
         if url != "about:blank" && !valid(&url) {
             return Err("网址需以 http:// 或 https:// 开头".into());
         }
@@ -121,6 +122,7 @@ pub async fn activate_profile_tab(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = state.ai_activity.engage(profile_id);
         let session = state
             .sessions
             .lock()
@@ -154,6 +156,7 @@ pub async fn close_profile_tab(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _active = state.ai_activity.engage(profile_id);
         match state.resolve_page_backend(profile_id).map_err(err)? {
             PageBackend::Cdp(port) => cdp::close_tab(port, &target_id).map_err(err),
             PageBackend::WebDriver { port, session_id } => {

@@ -5,9 +5,22 @@ return (async () => {
         try {
             gl = canvas.getContext('webgl') || canvas.getContext('webgl2');
             const info = gl?.getExtension('WEBGL_debug_renderer_info');
+            // Compare capabilities locally. Keep the public audit payload
+            // limited to the original vendor, renderer and consistency flags.
+            let caps = null;
+            if (info && gl.getSupportedExtensions && gl.getShaderPrecisionFormat) {
+                const precision = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.MEDIUM_FLOAT);
+                caps = [
+                    ...[gl.MAX_TEXTURE_SIZE, gl.MAX_RENDERBUFFER_SIZE, gl.MAX_CUBE_MAP_TEXTURE_SIZE,
+                        gl.MAX_VERTEX_UNIFORM_VECTORS, gl.MAX_FRAGMENT_UNIFORM_VECTORS].map(k => gl.getParameter(k)),
+                    Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS) || []),
+                    gl.getSupportedExtensions()?.filter(s => /compressed_texture/i.test(s)).sort(),
+                    precision && [precision.rangeMin, precision.rangeMax, precision.precision],
+                ];
+            }
             if (info) return [
                 String(gl.getParameter(info.UNMASKED_VENDOR_WEBGL) || ''),
-                String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || ''),
+                String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || ''), caps,
             ];
         } catch {
             // WebGL may be unavailable by policy.
@@ -22,7 +35,6 @@ return (async () => {
         let uaData;
         try { uaData = nav.userAgentData; } catch {}
         return {
-            webdriver: Boolean(nav.webdriver),
             userAgent: String(nav.userAgent || ''),
             platform: String(nav.platform || ''),
             userAgentDataPlatform: String(uaData?.platform || ''),
@@ -76,7 +88,8 @@ return (async () => {
         }
     }
 
-    const [webglVendor, webglRenderer] = graphics(document.createElement('canvas'));
+    const mainGpu = graphics(document.createElement('canvas'));
+    const [webglVendor, webglRenderer] = mainGpu;
     const main = identity(navigator, Intl);
     // Start both optional reads alongside the worker check.
     const optional = Promise.all([
@@ -91,6 +104,9 @@ return (async () => {
         }),
     ]);
     const result = {
+        // WorkerNavigator has no webdriver member. Report this signal on
+        // the document and compare it with the iframe independently.
+        webdriver: Boolean(navigator.webdriver),
         ...main,
         dateStringOffsetOk: dateStringOffsetOk(),
         stealthToStringOk: stealthToStringOk(),
@@ -109,7 +125,8 @@ return (async () => {
             const sample = identity(child, frame.contentWindow.Intl);
             const gpu = graphics(frame.contentDocument.createElement('canvas'));
             result.iframeConsistent = JSON.stringify(sample) === JSON.stringify(main)
-                && gpu[0] === webglVendor && gpu[1] === webglRenderer;
+                && Boolean(child.webdriver) === result.webdriver
+                && JSON.stringify(gpu) === JSON.stringify(mainGpu);
             result.iframeAvailable = true;
         }
     } catch {
@@ -139,7 +156,7 @@ return (async () => {
         if (sample) {
             const same = JSON.stringify(sample.identity) === JSON.stringify(main);
             result.workerConsistent = same && (!webglRenderer || !sample.gpu[1])
-                ? null : same && sample.gpu[0] === webglVendor && sample.gpu[1] === webglRenderer;
+                ? null : same && JSON.stringify(sample.gpu) === JSON.stringify(mainGpu);
         }
     } catch {
         // CSP and engines without blob workers must leave this result unknown.

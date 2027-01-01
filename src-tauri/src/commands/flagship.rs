@@ -277,6 +277,7 @@ pub async fn capture_grid_wall_snapshots(
                 let (p_bytes, p_cnt) = mem_map.get(&sess.profile_id).copied().unwrap_or((0, 1));
                 let mode = *sess.launch_mode.lock().or_recover();
                 handles.push(scope.spawn(move || {
+                    let _active = st_ref.ai_activity.engage(sess.profile_id);
                     let shot_res = match st_ref.resolve_page_backend(sess.profile_id) {
                         Ok(PageBackend::Cdp(port)) => {
                             screencast::capture_screenshot(sess.profile_id, port, None, 58)
@@ -346,6 +347,7 @@ pub async fn sync_broadcast_action(
     let st = state.inner().clone();
     let use_humanize = humanize.unwrap_or(true);
     let report = tokio::task::spawn_blocking(move || {
+        let _active = st.ai_activity.engage_all(&profile_ids);
         let mut targets = Vec::new();
         for pid in profile_ids {
             if let Ok(backend) = st.resolve_page_backend(pid) {
@@ -428,6 +430,7 @@ pub async fn run_rpa_macro(
             .into_iter()
             .find(|m| m.id == macro_id)
             .ok_or("找不到指定的 RPA 宏脚本")?;
+        let _active = st.ai_activity.engage_all(&profile_ids);
         let mut targets = Vec::new();
         for pid in profile_ids {
             if let Ok(backend) = st.resolve_page_backend(pid) {

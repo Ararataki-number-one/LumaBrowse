@@ -6,10 +6,12 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+use std::time::{Duration, Instant};
 
 const EVENT_LIMIT: usize = 40;
 
@@ -152,7 +154,12 @@ struct Profile {
     events: VecDeque<AiActivityEvent>,
     alert: Option<String>,
     until: Option<u64>,
-    takeover_revision: u64,
+    generation: u64,
+    revision: u64,
+    active: usize,
+    quiet_since: Option<Instant>,
+    last_attempt: Option<Instant>,
+    collection_round: usize,
     reason: Option<String>,
     last_mcp: Option<u64>,
     // Only for session recovery. This value is never serialized in a timeline.
@@ -194,11 +201,26 @@ impl Profile {
             }
             .into(),
         };
-        if kind == "takeover" {
-            self.takeover_revision = event.id;
-        }
+        self.touch();
         self.events.push_front(event);
         self.events.front_mut()
+    }
+
+    fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.quiet_since = Some(Instant::now());
+    }
+
+    fn unattended(&self) -> bool {
+        self.active == 0 && self.until.is_none_or(|end| end <= now()) && self.alert.is_none()
+    }
+
+    fn remaining(&self, at: Instant, interval: Duration) -> Duration {
+        if !self.unattended() {
+            return interval;
+        }
+        let since = self.quiet_since.max(self.last_attempt).unwrap_or(at);
+        interval.saturating_sub(at.saturating_duration_since(since))
     }
 
     fn expire(&mut self, at: u64) {
@@ -234,10 +256,33 @@ impl Profile {
     }
 }
 
-#[derive(Default)]
+type Profiles = Arc<Mutex<BTreeMap<u32, Profile>>>;
+type OnChange = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Scoped to a single launch. A late return from a disconnected client must
+/// never decrement the active count of a replacement browser.
+#[must_use]
+pub(crate) struct ActivityGuard {
+    profiles: Profiles,
+    id: u32,
+    generation: u64,
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.profiles.lock().or_recover().get_mut(&self.id)
+            && p.generation == self.generation
+        {
+            p.active -= 1;
+            p.touch();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct AiActivityTracker {
-    profiles: Mutex<BTreeMap<u32, Profile>>,
-    notify: OnceLock<Box<dyn Fn(u32) + Send + Sync>>,
+    profiles: Profiles,
+    notify: Arc<OnceLock<OnChange>>,
 }
 
 impl AiActivityTracker {
@@ -246,10 +291,66 @@ impl AiActivityTracker {
     }
 
     pub fn start_profile(&self, id: u32) {
-        self.profiles
-            .lock()
-            .or_recover()
-            .insert(id, Profile::default());
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.profiles.lock().or_recover().insert(
+            id,
+            Profile {
+                generation: NEXT.fetch_add(1, Ordering::Relaxed),
+                quiet_since: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+    }
+
+    pub(crate) fn engage(&self, id: u32) -> Option<ActivityGuard> {
+        let mut profiles = self.profiles.lock().or_recover();
+        let profile = profiles.get_mut(&id)?;
+        profile.active += 1;
+        profile.touch();
+        Some(ActivityGuard {
+            profiles: self.profiles.clone(),
+            id,
+            generation: profile.generation,
+        })
+    }
+
+    pub(crate) fn engage_all(&self, ids: &[u32]) -> Vec<ActivityGuard> {
+        ids.iter().filter_map(|&id| self.engage(id)).collect()
+    }
+
+    /// A collection attempt is not user activity and cannot postpone hibernation.
+    pub(crate) fn idle_revision(&self, id: u32, interval: Duration) -> Option<u64> {
+        let profiles = self.profiles.lock().or_recover();
+        let p = profiles.get(&id)?;
+        (p.unattended() && p.quiet_since?.elapsed() >= interval).then_some(p.revision)
+    }
+
+    pub(crate) fn remaining(&self, id: u32, at: Instant, interval: Duration) -> Option<Duration> {
+        Some(
+            self.profiles
+                .lock()
+                .or_recover()
+                .get(&id)?
+                .remaining(at, interval),
+        )
+    }
+
+    /// Charge failures and timeouts as well. Only one sweep may claim this interval.
+    pub(crate) fn claim_reclaim(
+        &self,
+        id: u32,
+        at: Instant,
+        interval: Duration,
+    ) -> Option<(u64, usize)> {
+        let mut profiles = self.profiles.lock().or_recover();
+        let profile = profiles.get_mut(&id)?;
+        if !profile.remaining(at, interval).is_zero() {
+            return None;
+        }
+        profile.last_attempt = Some(at);
+        let round = profile.collection_round;
+        profile.collection_round = round.wrapping_add(1);
+        Some((profile.revision, round))
     }
 
     pub fn clear_profile(&self, id: u32) {
@@ -293,10 +394,10 @@ impl AiActivityTracker {
     pub(crate) fn while_unattended<T>(&self, id: u32, action: impl FnOnce(u64) -> T) -> Option<T> {
         let profiles = self.profiles.lock().or_recover();
         let profile = profiles.get(&id)?;
-        if profile.until.is_some_and(|until| until > now()) || profile.alert.is_some() {
+        if !profile.unattended() {
             return None;
         }
-        Some(action(profile.takeover_revision))
+        Some(action(profile.revision))
     }
 
     pub fn set_takeover(

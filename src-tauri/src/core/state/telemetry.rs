@@ -1,23 +1,17 @@
 //! Visibility-aware telemetry and independent background maintenance deadlines.
+use super::reclaim::{self, Reclaimer};
 use super::{AppState, LiveBrowser, idle_tabs::IdleScheduler};
-use crate::browser::{
-    cdp,
-    engines::LaunchMode,
-    memory::{self, MemoryTelemetrySnapshot},
-    win32_layout,
-};
+use crate::browser::{memory::MemoryTelemetrySnapshot, win32_layout};
 use crate::core::{RecoverLock, model::now};
 use crate::network::proxy_bridge::BridgeSnapshot;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, atomic::Ordering},
-    thread,
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 
-const GC_INTERVAL: Duration = Duration::from_secs(180);
 const HIBERNATE_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Clone)]
@@ -146,8 +140,8 @@ impl AppState {
             let mut previous = None;
             let mut epoch = 0;
             let mut tick = 0u64;
-            let mut last_gc = Instant::now();
-            let mut last_check = last_gc;
+            let mut collector = Reclaimer::default();
+            let mut last_check = Instant::now();
             let mut notified = true;
             let mut settle = None;
             let maintenance = !win32_layout::background_test_mode();
@@ -172,7 +166,7 @@ impl AppState {
                     let lib = state.library.read().or_recover();
                     (
                         maintenance && lib.prefs.auto_hibernate_enabled,
-                        maintenance && lib.prefs.browser_performance_mode != "balanced",
+                        reclaim::cooldown(&lib.prefs).filter(|_| maintenance),
                         lib.prefs
                             .auto_freeze_idle_tabs
                             .then_some(lib.prefs.auto_freeze_idle_mins),
@@ -202,11 +196,17 @@ impl AppState {
                     if let Ok(mem) =
                         tokio::task::spawn_blocking(move || sampler.memory_snapshot(check)).await
                     {
-                        if check && let Some(id) = state.hibernate_candidate(&mem) {
+                        if check && let Some((session, revision)) = state.hibernate_candidate(&mem)
+                        {
                             let owner = state.clone();
                             let handle = app.clone();
                             let _ = tokio::task::spawn_blocking(move || {
-                                owner.hibernate_profile(Some(&handle), id, "auto-ram-guard")
+                                owner.hibernate_session(
+                                    Some(&handle),
+                                    &session,
+                                    "auto-ram-guard",
+                                    Some(revision),
+                                )
                             })
                             .await;
                         }
@@ -219,12 +219,6 @@ impl AppState {
                             previous = Some(mem);
                         }
                     }
-                }
-                if gc && last_gc.elapsed() >= GC_INTERVAL {
-                    last_gc = Instant::now();
-                    let owner = state.clone();
-                    let _ =
-                        tokio::task::spawn_blocking(move || owner.purge_background_tabs()).await;
                 }
                 // Notify retains a permit across the scan/await boundary. Hidden balanced
                 // sessions without opt-in maintenance have no recurring timer at all.
@@ -241,23 +235,30 @@ impl AppState {
                     let left = HIBERNATE_INTERVAL.saturating_sub(last_check.elapsed());
                     delay = Some(delay.map_or(left, |d| d.min(left)));
                 }
-                if gc {
-                    let left = GC_INTERVAL.saturating_sub(last_gc.elapsed());
+                if let Some(left) = collector.tick(&state, gc, notified) {
                     delay = Some(delay.map_or(left, |d| d.min(left)));
                 }
                 drop(state);
-                notified = if let Some(delay) = delay {
-                    tokio::time::timeout(delay, wake.notified()).await.is_ok()
-                } else {
-                    wake.notified().await;
-                    true
+                notified = tokio::select! {
+                    _ = collector.finished() => false,
+                    signalled = async {
+                        if let Some(delay) = delay {
+                            tokio::time::timeout(delay, wake.notified()).await.is_ok()
+                        } else {
+                            wake.notified().await;
+                            true
+                        }
+                    } => signalled,
                 };
             }
         });
     }
 
-    fn hibernate_candidate(&self, mem: &MemoryTelemetrySnapshot) -> Option<u32> {
-        let cutoff = {
+    fn hibernate_candidate(
+        &self,
+        mem: &MemoryTelemetrySnapshot,
+    ) -> Option<(Arc<LiveBrowser>, u64)> {
+        let (cutoff, idle) = {
             let lib = self.library.read().or_recover();
             let prefs = &lib.prefs;
             if !prefs.auto_hibernate_enabled
@@ -265,51 +266,22 @@ impl AppState {
             {
                 return None;
             }
-            now().saturating_sub(u64::from(prefs.auto_hibernate_idle_mins) * 60)
+            let seconds = u64::from(prefs.auto_hibernate_idle_mins) * 60;
+            (now().saturating_sub(seconds), Duration::from_secs(seconds))
         };
         let sessions = self.sessions.lock().or_recover();
         mem.profiles
             .iter()
-            .filter(|p| {
-                sessions
-                    .get(&p.profile_id)
-                    .is_some_and(|s| s.pid == p.root_pid && s.started_at <= cutoff)
-            })
-            .max_by_key(|p| p.private_bytes)
-            .map(|p| p.profile_id)
-    }
-
-    // Only ask non-foreground browsers to purge V8/Blink caches. Working-set
-    // trimming stays an explicit user action, never a periodic maintenance task.
-    fn purge_background_tabs(&self) {
-        // Headless-only sweeps need no process table. On missing foreground
-        // information leave visible sessions alone.
-        let foreground = std::cell::LazyCell::new(|| {
-            memory::process_ancestry(win32_layout::foreground_window_pid())
-        });
-        let sessions: Vec<_> = self
-            .sessions
-            .lock()
-            .or_recover()
-            .values()
-            .cloned()
-            .collect();
-        thread::scope(|scope| {
-            for session in sessions {
-                if let Some(port) = session.cdp_port
-                    && (*session.launch_mode.lock().or_recover() != LaunchMode::Visible
-                        || foreground
-                            .as_ref()
-                            .is_some_and(|tree| !tree.contains(&session.pid)))
-                {
-                    scope.spawn(move || {
-                        if session.alive.load(Ordering::Acquire) {
-                            let _ = cdp::purge_browser_memory(port, None);
-                        }
-                    });
+            .filter_map(|p| {
+                let session = sessions.get(&p.profile_id)?;
+                if session.pid != p.root_pid || session.started_at > cutoff {
+                    return None;
                 }
-            }
-        });
+                let revision = self.ai_activity.idle_revision(p.profile_id, idle)?;
+                Some((p.private_bytes, session, revision))
+            })
+            .max_by_key(|(bytes, _, _)| *bytes)
+            .map(|(_, session, revision)| (session.clone(), revision))
     }
 }
 
@@ -338,7 +310,9 @@ mod tests {
     #[test]
     fn memory_dedup_ignores_only_the_clock() {
         let mut sample = MemoryTelemetrySnapshot::default();
-        sample.profiles.push(memory::ProfileMemoryStats::default());
+        sample
+            .profiles
+            .push(crate::browser::memory::ProfileMemoryStats::default());
         let mut previous = None;
         assert!(memory_changed(&mut previous, &sample));
         previous = Some(sample.clone());

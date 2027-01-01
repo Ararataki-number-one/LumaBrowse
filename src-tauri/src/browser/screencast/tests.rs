@@ -157,3 +157,21 @@ fn stop_and_replace_clear_pending_pixels_even_with_a_live_worker() {
     assert!(next.hub.pending.lock().or_recover().is_none());
     assert!(manager.sessions.lock().or_recover().is_empty());
 }
+
+#[test]
+fn viewer_exempts_from_reservation_through_replacement_and_drop() {
+    let ai = AiActivityTracker::default();
+    ai.start_profile(7);
+    let manager = ScreencastManager::with_activity(ai.clone());
+    let interval = Duration::from_secs(60);
+    let later = Instant::now() + interval + interval;
+    let (old, _rx) = manager.reserve(7);
+    assert!(ai.claim_reclaim(7, later, interval).is_none());
+    let (current, _rx2) = manager.reserve(7);
+    drop(old);
+    assert!(ai.while_unattended(7, |_| panic!()).is_none());
+    drop(current);
+    assert!(ai.while_unattended(7, |_| ()).is_some());
+    assert!(ai.claim_reclaim(7, Instant::now(), interval).is_none());
+    assert!(ai.claim_reclaim(7, later, interval).is_some());
+}

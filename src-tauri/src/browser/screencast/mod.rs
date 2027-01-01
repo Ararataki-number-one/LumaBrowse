@@ -13,6 +13,7 @@ mod webdriver_stream;
 
 pub use capture::{PageScreenshot, capture_screenshot, capture_webdriver_screenshot};
 
+use crate::browser::ai_activity::{ActivityGuard, AiActivityTracker};
 use crate::core::{RecoverLock, vault::Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -193,6 +194,7 @@ impl ScreencastHub {
 }
 
 struct ActiveScreencast {
+    _viewer: Option<ActivityGuard>,
     hub: Arc<ScreencastHub>,
     tx: SyncSender<ScreencastInput>,
 }
@@ -239,6 +241,7 @@ impl Drop for StreamGuard {
 #[derive(Default)]
 pub struct ScreencastManager {
     sessions: Arc<Streams>,
+    activity: AiActivityTracker,
 }
 
 impl ScreencastManager {
@@ -246,12 +249,21 @@ impl ScreencastManager {
         Self::default()
     }
 
+    pub(crate) fn with_activity(activity: AiActivityTracker) -> Self {
+        Self {
+            activity,
+            ..Self::default()
+        }
+    }
+
     fn reserve(&self, profile_id: u32) -> (StreamGuard, mpsc::Receiver<ScreencastInput>) {
         let (tx, rx) = mpsc::sync_channel(256);
         let hub = Arc::new(ScreencastHub::default());
+        let viewer = self.activity.engage(profile_id);
         let previous = self.sessions.lock().or_recover().insert(
             profile_id,
             ActiveScreencast {
+                _viewer: viewer,
                 hub: hub.clone(),
                 tx,
             },

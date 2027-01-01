@@ -23,6 +23,7 @@ impl AppState {
     }
 
     pub fn page_diagnostics(&self, id: u32) -> Result<Value> {
+        let _active = self.ai_activity.engage(id);
         let backend = self.resolve_page_backend(id)?;
         let mut result = page_automation::diagnostics(&backend).unwrap_or_else(|_| {
             json!({"healthy":false,"responsive":false,"readyState":null,"url":null,"title":null,"interactiveCount":0})
@@ -43,6 +44,7 @@ impl AppState {
 
     pub fn recover_page(&self, id: u32, args: &page_automation::RecoverArgs) -> Result<Value> {
         let start = Instant::now();
+        let _active = self.ai_activity.engage(id);
         let last = self.ai_activity.recovery_url(id);
         let result = self
             .resolve_page_backend(id)
@@ -154,6 +156,7 @@ impl AppState {
                 }
             }
         }
+        let _active = self.ai_activity.engage_all(&ids);
         let started = Instant::now();
         let response = self.execute_action(app, action, budget);
         let elapsed = started.elapsed().as_millis() as u64;
