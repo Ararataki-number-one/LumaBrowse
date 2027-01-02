@@ -236,11 +236,9 @@ export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId:
         className="flex flex-col overflow-hidden rounded-[12px] border border-strong bg-canvas shadow-lg"
       >
         {/* Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle/60 px-4 py-2.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] bg-accent-soft text-accent shrink-0">
-              <Eye className="h-4 w-4" />
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-subtle/50 px-4 py-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Eye className="h-4 w-4 text-accent shrink-0" />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="tabular-nums text-[11.5px] font-semibold text-accent">
@@ -370,7 +368,7 @@ export function LiveAiViewerModal({ profileId: observerProfileId }: { profileId:
             }}
           />
 
-          <div className="flex items-center gap-1.5 rounded-[8px] border border-hairline bg-subtle/60 px-2 py-1">
+          <div className="flex items-center gap-1.5 rounded-[8px] bg-subtle/60 px-2.5 py-1">
             <Hand className={cn('h-3.5 w-3.5', interactive ? 'text-accent' : 'text-ink-muted')} />
             <span className="text-[11.5px] text-ink-secondary">键鼠交互</span>
             <Switch

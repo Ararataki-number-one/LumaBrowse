@@ -104,7 +104,7 @@ export function BatchImportDialog({ batchOpen, setBatchOpen }: BatchImportProps)
         />
         <div
           data-testid="account-batch-preview"
-          className="rounded-[9px] bg-subtle border border-hairline px-3 py-2 flex flex-col gap-1.5"
+          className="rounded-[10px] bg-subtle/60 px-3.5 py-2.5 flex flex-col gap-1.5"
         >
           <div className="flex items-center justify-between text-[12px]">
             <span className="font-semibold text-ink">

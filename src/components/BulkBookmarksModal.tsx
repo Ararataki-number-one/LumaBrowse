@@ -129,7 +129,7 @@ export const BulkBookmarksModal: React.FC<BulkBookmarksModalProps> = ({
                     : `${prev ? `${prev.trimEnd()}\n` : ''}${bm.title},${bm.url}`
                 )
               }
-              className="inline-flex items-center rounded-[6px] bg-subtle border border-hairline px-2 py-0.5 text-[11.5px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
+              className="inline-flex items-center rounded-full bg-subtle px-2.5 py-0.5 text-[11.5px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors cursor-pointer"
             >
               + {bm.title}
             </button>
@@ -144,7 +144,7 @@ export const BulkBookmarksModal: React.FC<BulkBookmarksModalProps> = ({
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
         />
-        <div className="flex items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline px-3 py-2 text-[12px] text-ink-secondary">
+        <div className="flex items-center justify-between gap-2 rounded-[10px] bg-subtle/60 px-3.5 py-2.5 text-[12px] text-ink-secondary">
           <span>启动 Fingerprint-Chromium / Chrome 时将自动无损合并至原生书签栏</span>
           <Badge variant={parsedItems.length > 0 ? 'success' : 'default'} className="tabular-nums">
             识别 {parsedItems.length} 条

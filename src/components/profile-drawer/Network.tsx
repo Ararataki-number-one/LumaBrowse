@@ -5,7 +5,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useTelemetryStore } from '../../store/useTelemetryStore';
 import { COUNTRY_NAMES, findRouteForProfile, formatBytes, inferCountryCode } from '../../theme/tokens';
 import { CountryFlagCircle } from '../BrandLogo';
-import { Badge, Button, Input, Select, toast } from '../ui';
+import { Badge, Button, Input, Select, Separator, toast } from '../ui';
 import type { DrawerProps } from './types';
 
 export function Network({ profile, runningSession }: DrawerProps) {
@@ -69,8 +69,8 @@ export function Network({ profile, runningSession }: DrawerProps) {
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="rounded-[10px] bg-subtle border border-hairline p-3">
+    <div className="flex flex-col gap-4">
+      <div className="rounded-[10px] bg-subtle/60 p-3.5">
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <span className="text-[11.5px] text-ink-muted">当前绑定出口线路</span>
           {profile.hasProxyAuth && (
@@ -95,21 +95,21 @@ export function Network({ profile, runningSession }: DrawerProps) {
 
       {bridge && (
         <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2">
-            <div className="text-[11px] text-ink-muted">本地桥接端口</div>
+          <div className="rounded-[10px] bg-subtle/60 px-3 py-2.5">
+            <div className="text-[11.5px] text-ink-muted">本地桥接端口</div>
             <div className="mt-0.5 text-[13.5px] font-semibold tabular-nums text-ink">
               127.0.0.1:{bridge.port}
             </div>
           </div>
-          <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2">
-            <div className="text-[11px] text-ink-muted">实时上行 / 下行</div>
+          <div className="rounded-[10px] bg-subtle/60 px-3 py-2.5">
+            <div className="text-[11.5px] text-ink-muted">实时上行 / 下行</div>
             <div className="mt-0.5 text-[13px] font-semibold tabular-nums text-ink">
               ↑ {formatBytes(bridge.bytesUp)} · ↓{' '}
               {formatBytes(bridge.bytesDown)}
             </div>
           </div>
-          <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2">
-            <div className="text-[11px] text-ink-muted">活跃 / 累计连接</div>
+          <div className="rounded-[10px] bg-subtle/60 px-3 py-2.5">
+            <div className="text-[11.5px] text-ink-muted">活跃 / 累计连接</div>
             <div className="mt-0.5 text-[13.5px] font-semibold tabular-nums text-ink">
               {bridge.active} / {bridge.connections}
             </div>
@@ -117,7 +117,9 @@ export function Network({ profile, runningSession }: DrawerProps) {
         </div>
       )}
 
-      <div className="rounded-[10px] bg-canvas border border-hairline p-3.5 flex flex-col gap-2.5">
+      <Separator />
+
+      <div className="flex flex-col gap-3">
         <div className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
           <ArrowDownUp className="h-3.5 w-3.5 text-accent" />
           <span>{runningSession ? '运行中零重启热切代理' : '快速更换或绑定代理线路'}</span>

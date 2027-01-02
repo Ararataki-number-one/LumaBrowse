@@ -87,7 +87,7 @@ export function UpdateCard({
   return (
     <section
       data-testid="settings-updater-card"
-      className="rounded-[12px] border border-hairline bg-canvas px-4 py-3 flex flex-col gap-2.5"
+      className="flex flex-col gap-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 min-w-0">
@@ -127,10 +127,10 @@ export function UpdateCard({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-4 border-t border-hairline pt-2.5">
+      <div className="flex items-center justify-between gap-4 py-1">
         <div>
           <div className="text-[13px] font-medium text-ink">启动时自动检查更新</div>
-          <div className="text-[11.5px] text-ink-muted mt-0.5">
+          <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
             启动 6 秒后在后台静默检查新版本，不阻塞冷启动；仅通过官方 HTTPS 白名单 + 双重 SHA-256 校验，绝不覆盖本地数据目录
           </div>
         </div>
@@ -147,7 +147,7 @@ export function UpdateCard({
       {displayUpdateErr && (
         <div
           data-testid="updater-error-banner"
-          className="flex items-center gap-2 rounded-[9px] border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+          className="flex items-center gap-2 rounded-[10px] bg-danger-soft px-3.5 py-2.5 text-[12px] text-danger"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span className="break-words">{displayUpdateErr}</span>
@@ -157,7 +157,7 @@ export function UpdateCard({
       {!updateAvailable && lastCheckedAt > 0 && !displayUpdateErr && (
         <div
           data-testid="updater-uptodate-banner"
-          className="flex items-center gap-2 rounded-[9px] border border-success/25 bg-success-soft/75 px-3 py-2 text-[12px] text-ink"
+          className="flex items-center gap-2 rounded-[10px] bg-success-soft px-3.5 py-2.5 text-[12px] text-ink"
         >
           <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
           <span>当前已是最新版本（v{currentVersion} · Windows x64 便携版）。</span>
@@ -167,7 +167,7 @@ export function UpdateCard({
       {updateAvailable && availUpdate && (
         <div
           data-testid="updater-available-panel"
-          className="rounded-[10px] border border-hairline bg-subtle/60 p-3.5 flex flex-col gap-3"
+          className="rounded-[10px] bg-subtle/60 p-4 flex flex-col gap-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">

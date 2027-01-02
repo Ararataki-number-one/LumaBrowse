@@ -6,21 +6,21 @@ import type { ProfileEditorPageModel } from './profile-editor/useProfileEditorPa
 type Props = Pick<ProfileEditorPageModel, 'bootstrap' | 'config' | 'setConfig'>;
 export default function ExtensionsStartupSection({ bootstrap, config, setConfig }: Props) {
   return (
-    <div className="border-t border-hairline p-4 flex flex-col gap-3">
+    <div className="flex flex-col gap-4 pt-1">
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] font-medium text-ink">从扩展库挂载扩展</span>
         {(bootstrap?.extensions?.length ?? 0) === 0 ? (
-          <div className="rounded-[8px] bg-subtle border border-hairline px-3 py-2 text-[12px] text-ink-muted">
+          <div className="rounded-[10px] bg-subtle/60 px-3.5 py-2.5 text-[12px] text-ink-muted">
             扩展库暂无扩展，可在左侧「扩展库」导入 .crx 或解压目录
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2 rounded-[8px] bg-subtle border border-hairline p-2.5">
+          <div className="flex flex-wrap gap-2 rounded-[10px] bg-subtle/60 p-3">
             {(bootstrap?.extensions ?? []).map((ext) => {
               const checked = config.extensionIds.includes(ext.id);
               return (
                 <label
                   key={ext.id}
-                  className="inline-flex items-center gap-1.5 rounded-[7px] bg-canvas border border-hairline px-2 py-1 text-[12px] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-[7px] bg-canvas border border-hairline px-2.5 py-1 text-[12px] cursor-pointer"
                 >
                   <Checkbox
                     checked={checked}

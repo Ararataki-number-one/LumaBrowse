@@ -1,5 +1,5 @@
+import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
-import { useState } from 'react';
 import { api } from '../../api/client';
 import type { EnvironmentAuditReport } from '../../api/types';
 import { OsIcon } from '../../components/BrandLogo';
@@ -8,7 +8,15 @@ import { cn } from '../../lib/cn';
 
 import { type ProfileEditorPageModel } from './useProfileEditorPageModel';
 
-export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
+const DeepAuditResult = React.lazy(() => import('./DeepAuditResult'));
+
+export function HealthSummary({
+  model,
+  inline = false,
+}: {
+  model: ProfileEditorPageModel;
+  inline?: boolean;
+}) {
   const {
     auditExpanded,
     setAuditExpanded,
@@ -41,28 +49,60 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
       setAuditing(false);
     }
   };
+
+  const rows: Array<{ label: string; value: React.ReactNode; testId?: string }> = [
+    { label: '实际内核', value: <span className="font-medium text-ink">{kernelMeta.shortBadge}</span> },
+    { label: '指纹引擎', value: kernelMeta.modeTag },
+    {
+      label: '系统身份',
+      value: (
+        <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+          <OsIcon os={fp.os} size={13} />
+          <span>
+            {fp.os.toUpperCase()} {fp.osVersion}
+          </span>
+        </span>
+      ),
+    },
+    {
+      label: '出口代理',
+      testId: 'editor-summary-proxy',
+      value: <span className="font-medium text-ink break-words">{proxyPreviewLabel}</span>,
+    },
+    { label: '时区语言', value: `${fp.timezone} · ${fp.languages[0] || 'auto'}` },
+    {
+      label: '屏幕硬件',
+      value: (
+        <span className="tabular-nums">
+          {fp.screenWidth}×{fp.screenHeight} · {fp.cpuCores}C/{fp.deviceMemory}G
+        </span>
+      ),
+    },
+    { label: '网络防护', value: `${fp.webrtc} · ${fp.portScanProtection ? '端口已防护' : '默认'}` },
+    { label: '噪点矩阵', value: `Canvas(${fp.canvas}) / Audio(${fp.audio})` },
+  ];
+
   return (
-    <>
-      {/* Right Sticky Live Health Audit & Fingerprint Summary */}
-      <aside className="sticky top-0 flex flex-col gap-3">
-        {/* Plain-Language Green/Amber/Red Live Consistency Audit Card */}
+    <div className={cn('flex flex-col gap-4', inline && 'rounded-[10px] bg-subtle/50 p-4')}>
+      {/* 1. Consistency & 100-Point Lab Block */}
+      <div className="flex flex-col gap-2.5">
         {fp.enabled && (
           <div
             data-testid={fpConflicts.length > 0 ? 'fp-audit-banner' : 'fp-audit-ok'}
             data-conflict-count={fpConflicts.length}
             className={cn(
-              'rounded-[12px] border p-3.5 flex flex-col gap-2',
+              'rounded-[8px] px-3 py-2.5 flex flex-col gap-2',
               fpConflicts.length === 0
-                ? 'border-success/35 bg-success-soft'
+                ? 'bg-success-soft'
                 : hasErrorConflict
-                  ? 'border-danger/35 bg-danger-soft'
-                  : 'border-warning/35 bg-warning-soft'
+                  ? 'bg-danger-soft'
+                  : 'bg-warning-soft'
             )}
           >
             <div className="flex items-center justify-between gap-2">
               <span
                 className={cn(
-                  'inline-flex items-center gap-1.5 text-[12.5px] font-semibold',
+                  'inline-flex items-center gap-1.5 text-[12px] font-semibold',
                   fpConflicts.length === 0
                     ? 'text-success'
                     : hasErrorConflict
@@ -72,13 +112,13 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
               >
                 {fpConflicts.length === 0 ? (
                   <>
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>指纹一致性体检通过（0 冲突）</span>
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>一致性体检通过 · 0 冲突</span>
                   </>
                 ) : (
                   <>
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                    <span>发现 {fpConflicts.length} 项指纹冲突隐患</span>
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>发现 {fpConflicts.length} 项指纹冲突</span>
                   </>
                 )}
               </span>
@@ -88,7 +128,7 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
                   onClick={() => setAuditExpanded((v) => !v)}
                   className="text-[11.5px] font-medium text-accent hover:underline cursor-pointer"
                 >
-                  {auditExpanded ? '收起' : '展开'}
+                  {auditExpanded ? '收起' : '详情'}
                 </button>
               )}
             </div>
@@ -101,12 +141,12 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
                       <div
                         key={c.id}
                         data-testid={`fp-conflict-${c.id}`}
-                        className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-2 text-[11.5px] leading-snug"
+                        className="rounded-[7px] bg-canvas px-2.5 py-2 text-[11.5px] leading-relaxed"
                       >
                         <div className="flex items-center gap-1.5 font-semibold text-ink">
                           <Badge
                             variant={c.severity === 'error' ? 'danger' : 'warning'}
-                            className="py-0 text-[10px]"
+                            className="py-0 text-[10.5px]"
                           >
                             {c.severity === 'error' ? '高危' : '警告'}
                           </Badge>
@@ -132,15 +172,12 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
           </div>
         )}
 
-        {/* 100-Point Anti-Detect Deep Audit Score Card */}
-        <div
-          data-testid="env-audit-score-card"
-          className="rounded-[12px] border border-hairline bg-canvas p-3.5 flex flex-col gap-2.5"
-        >
+        {/* 100-Point Deep Audit */}
+        <div data-testid="env-audit-score-card" className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
-              <ShieldCheck className="h-4 w-4 text-accent" />
-              <span>防关联 100 分体检实验室</span>
+              <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+              <span>100 分深度体检</span>
             </span>
             <Button
               size="xs"
@@ -150,167 +187,71 @@ export function HealthSummary({ model }: { model: ProfileEditorPageModel }) {
               onClick={() => void handleRunDeepAudit()}
             >
               <RefreshCw className="h-3 w-3" />
-              <span>一键体检打分</span>
+              <span>一键体检</span>
             </Button>
           </div>
+
           {deepAudit ? (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    data-testid="env-audit-score-value"
-                    className="tabular-nums text-[14px] font-semibold text-ink"
-                  >
-                    {deepAudit.score} / 100
-                  </span>
-                  <Badge
-                    variant={
-                      deepAudit.score >= 85
-                        ? 'success'
-                        : deepAudit.score >= 70
-                          ? 'warning'
-                          : 'danger'
-                    }
-                  >
-                    等级 {deepAudit.grade}
-                  </Badge>
-                  {deepAudit.liveVerified && <Badge variant="accent">含实机运行态复验</Badge>}
-                </div>
-                {deepAudit.fixableCount > 0 && (
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    onClick={() => {
-                      void handleRunDeepAudit(handleAutoAlignConflicts());
-                    }}
-                  >
-                    修复 {deepAudit.fixableCount} 项
-                  </Button>
-                )}
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-subtle">
-                <div
-                  style={{ width: `${deepAudit.score}%` }}
-                  className={cn(
-                    'h-full rounded-full transition-[width] duration-150',
-                    deepAudit.score >= 85
-                      ? 'bg-success'
-                      : deepAudit.score >= 70
-                        ? 'bg-warning'
-                        : 'bg-danger'
-                  )}
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                {deepAudit.checks.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-2 rounded-[6px] bg-subtle/60 px-2 py-1 text-[11px]"
-                  >
-                    <span className="truncate text-ink">{item.title}</span>
-                    <Badge
-                      variant={
-                        item.status === 'pass'
-                          ? 'success'
-                          : item.status === 'warn'
-                            ? 'warning'
-                            : 'danger'
-                      }
-                      className="tabular-nums shrink-0"
-                    >
-                      {item.score}/{item.maxScore}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <React.Suspense fallback={null}>
+              <DeepAuditResult
+                report={deepAudit}
+                onFix={() => void handleRunDeepAudit(handleAutoAlignConflicts())}
+              />
+            </React.Suspense>
           ) : (
-            <div className="text-[11.5px] text-ink-muted leading-relaxed">
-              点击上方按钮综合评估 WebRTC、DNS 隔离、UA/Client Hints、地域时区、Canvas/WebGL 熵值与自动化特征（10 维 100 分）。
-            </div>
+            <p className="m-0 text-[11.5px] text-ink-muted leading-relaxed">
+              综合检验 WebRTC、DNS、UA-CH、时区语言、图形熵值与自动化特征。
+            </p>
           )}
         </div>
+      </div>
 
-        {/* Live Environment Summary Card */}
-        <div className="rounded-[12px] border border-hairline bg-subtle/60 p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13.5px] font-semibold text-ink">实时环境摘要</span>
-            <Badge variant={fp.enabled ? 'success' : 'default'}>
-              {fp.enabled ? '46 项指纹已防护' : '原生模式'}
-            </Badge>
-          </div>
+      <Separator />
 
-          <div className="flex flex-col gap-2 text-[12px]">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">实际内核</span>
-              <span className="font-semibold text-ink text-right">{kernelMeta.shortBadge}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">指纹模式</span>
-              <span className="text-ink-secondary text-right">{kernelMeta.modeTag}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">系统身份</span>
-              <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                <OsIcon os={fp.os} size={13} />
-                {fp.os.toUpperCase()} {fp.osVersion}
-              </span>
-            </div>
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-ink-muted shrink-0">出口代理</span>
-              <span
-                data-testid="editor-summary-proxy"
-                className="font-medium text-ink text-right break-words"
+      {/* 2. Live Environment Spec Sheet */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12.5px] font-semibold text-ink">实时环境摘要</span>
+          <span className="text-[11.5px] text-ink-muted">
+            {fp.enabled ? '46 项已防护' : '原生模式'}
+          </span>
+        </div>
+        <dl className="m-0 flex flex-col gap-2 text-[12px]">
+          {rows.map((row) => (
+            <div key={row.label} className="flex items-start justify-between gap-3">
+              <dt className="text-ink-muted shrink-0">{row.label}</dt>
+              <dd
+                data-testid={row.testId}
+                className="m-0 text-right text-ink-secondary leading-relaxed min-w-0"
               >
-                {proxyPreviewLabel}
-              </span>
+                {row.value}
+              </dd>
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">时区 / 语言</span>
-              <span className="text-ink-secondary text-right">
-                {fp.timezone} · {fp.languages[0] || 'auto'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">屏幕 / 硬件</span>
-              <span className="tabular-nums text-ink-secondary text-right">
-                {fp.screenWidth}×{fp.screenHeight} · {fp.cpuCores}C/{fp.deviceMemory}G
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">WebRTC / 端口防护</span>
-              <span className="text-ink-secondary text-right">
-                {fp.webrtc} · {fp.portScanProtection ? '已防护' : '关闭'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-ink-muted">噪点矩阵</span>
-              <span className="text-ink-secondary text-right">
-                Canvas({fp.canvas}) / Audio({fp.audio})
-              </span>
-            </div>
+          ))}
+        </dl>
+      </div>
 
-            <Separator />
+      <Separator />
 
-            <div>
-              <div className="text-[11px] text-ink-muted mb-0.5">WebGL Renderer</div>
-              <div className="text-[11.5px] text-ink-secondary leading-snug break-words">
-                {kernelMeta.isFingerprintPatched
-                  ? fp.webglImage === 'real' && fp.webglMetadata === 'real'
-                    ? '宿主机真实 GPU 直通（C++ 未开启 WebGL 噪点）'
-                    : `C++ 底层真实硬件 GPU + 确定性噪点（seed ${fp.seed}）`
-                  : fp.webglRenderer}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-ink-muted mb-0.5">User-Agent</div>
-              <div className="text-[11.5px] text-ink-secondary leading-snug break-words">
-                {fp.userAgent}
-              </div>
-            </div>
+      {/* 3. Technical Footprints */}
+      <div className="flex flex-col gap-2.5">
+        <div>
+          <div className="text-[11.5px] font-medium text-ink-muted mb-1">WebGL Renderer</div>
+          <div className="text-[11.5px] text-ink-secondary leading-relaxed break-words">
+            {kernelMeta.isFingerprintPatched
+              ? fp.webglImage === 'real' && fp.webglMetadata === 'real'
+                ? '宿主机真实 GPU 直通（未开启 WebGL 噪点）'
+                : `C++ 底层真实硬件 GPU + 确定性噪点（seed ${fp.seed}）`
+              : fp.webglRenderer}
           </div>
         </div>
-      </aside>
-    </>
+        <div>
+          <div className="text-[11.5px] font-medium text-ink-muted mb-1">User-Agent</div>
+          <div className="font-mono text-[11.5px] text-ink-secondary leading-relaxed break-words">
+            {fp.userAgent}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Compass } from 'lucide-react';
 import type { CloseBehavior } from '../../api/types';
-import { SegmentedTabs, Select, toast } from '../../components/ui';
+import { SegmentedTabs, Select, Separator, toast } from '../../components/ui';
 import { loadDefaultStartChoice, saveDefaultStartPage, type StartPageChoice } from '../../store/useAppStore';
 import type { SettingsSectionProps } from './types';
 
@@ -23,24 +23,24 @@ export function StartupCard({ prefs, savePreferences }: SettingsSectionProps) {
   const [defaultStartPage, setDefaultStartPage] = useState<StartPageChoice>(loadDefaultStartChoice);
 
   return (
-    <section className="rounded-[12px] border border-hairline bg-canvas px-4 py-3 flex flex-col gap-2.5">
+    <section className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <Compass className="h-4 w-4 text-accent" />
         <h2 className="m-0 text-[14.5px] font-semibold text-ink">启动页与主窗口护栏</h2>
       </div>
 
-      <div className="divide-y divide-hairline">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+      <div className="flex flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
           <div>
             <div className="text-[13px] font-medium text-ink">启动时默认打开页面</div>
-            <div className="text-[11.5px] text-ink-muted mt-0.5">
+            <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
               自定义每次冷启动进入 lulu浏览器 后首先呈现的工作台页面
             </div>
           </div>
           <Select
             aria-label="启动时默认打开页面"
             data-testid="default-start-page-select"
-            className="w-[210px]"
+            className="w-52"
             value={defaultStartPage}
             onValueChange={(v) => {
               if (!v) return;
@@ -54,13 +54,13 @@ export function StartupCard({ prefs, savePreferences }: SettingsSectionProps) {
             options={START_PAGE_OPTIONS}
           />
         </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+        <Separator />
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
             <div className="text-[13px] font-medium text-ink">
               点击右上角 × 关闭主控台时
             </div>
-            <div className="text-[11.5px] text-ink-muted mt-0.5">
+            <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
               保护正在运行的独立隔离浏览器窗口，防止误触主窗导致多开店铺会话中断
             </div>
           </div>

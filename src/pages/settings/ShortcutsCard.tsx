@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, HelpCircle, Keyboard, RotateCcw } from 'lucide-react';
-import { Button, toast } from '../../components/ui';
+import { Button, Separator, toast } from '../../components/ui';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -79,7 +79,7 @@ export function ShortcutsCard({ prefs, savePreferences }: SettingsSectionProps) 
   return (
     <section
       data-testid="shortcuts-settings-card"
-      className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3"
+      className="flex flex-col gap-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -132,35 +132,35 @@ export function ShortcutsCard({ prefs, savePreferences }: SettingsSectionProps) 
         </div>
       )}
 
-      <div className="flex flex-col gap-1.5">
-        {SHORTCUT_DEFINITIONS.map((def) => {
+      <div className="flex flex-col">
+        {SHORTCUT_DEFINITIONS.map((def, idx) => {
           const isRec = recordingId === def.id;
           return (
-            <div
-              key={def.id}
-              className="flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
-            >
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-ink">{def.label}</div>
-                <div className="text-[11.5px] text-ink-muted">{def.desc}</div>
+            <div key={def.id}>
+              {idx > 0 && <Separator />}
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-ink">{def.label}</div>
+                  <div className="text-[11.5px] text-ink-muted">{def.desc}</div>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`shortcut-slot-${def.id}`}
+                  data-recording={isRec ? 'true' : 'false'}
+                  onClick={() => {
+                    setRecorderError('');
+                    setRecordingId((cur) => (cur === def.id ? null : def.id));
+                  }}
+                  className={cn(
+                    'shrink-0 rounded-[7px] border px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors cursor-pointer',
+                    isRec
+                      ? 'border-accent bg-accent-soft text-accent'
+                      : 'border-strong bg-canvas text-ink hover:border-accent'
+                  )}
+                >
+                  {isRec ? '请按下新组合键 (Esc 取消)...' : shortcuts[def.id]}
+                </button>
               </div>
-              <button
-                type="button"
-                data-testid={`shortcut-slot-${def.id}`}
-                data-recording={isRec ? 'true' : 'false'}
-                onClick={() => {
-                  setRecorderError('');
-                  setRecordingId((cur) => (cur === def.id ? null : def.id));
-                }}
-                className={cn(
-                  'shrink-0 rounded-[7px] border px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors cursor-pointer',
-                  isRec
-                    ? 'border-accent bg-accent-soft text-accent'
-                    : 'border-strong bg-canvas text-ink hover:border-accent'
-                )}
-              >
-                {isRec ? '请按下新组合键 (Esc 取消)...' : shortcuts[def.id]}
-              </button>
             </div>
           );
         })}

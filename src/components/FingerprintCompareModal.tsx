@@ -347,28 +347,9 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
       width={790}
       data-testid="fp-compare-modal"
       title={
-        <div className="flex flex-wrap items-center gap-2 pr-4">
+        <div className="flex items-center gap-2">
           <GitCompareArrows className="h-4 w-4 text-accent shrink-0" />
           <span>双窗口指纹隔离度并排对比</span>
-          <Badge className="tabular-nums">
-            A: {formatProfileCode(profileA.id)} · {profileA.config.name}
-          </Badge>
-          <span className="text-[12px] font-normal text-ink-muted">vs</span>
-          <span className="text-[12px] font-semibold text-ink-secondary">B:</span>
-          <Select
-            size="sm"
-            aria-label="选择对比窗口 B"
-            data-testid="fp-compare-target-select"
-            disabled={busy}
-            className="w-[196px]"
-            value={String(profileB.id)}
-            onValueChange={(v) => {
-              if (!v) return;
-              setProfileBId(Number(v));
-              setRerandomizedOnce(false);
-            }}
-            options={profileBOptions}
-          />
         </div>
       }
       footer={
@@ -393,18 +374,43 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
         </div>
       }
     >
-      <div className="flex flex-col gap-3">
-        {/* Risk Summary Banner */}
+      <div className="flex flex-col gap-3.5">
+        {/* Clean Pair Selection Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-subtle/60 px-3.5 py-2.5">
+          <div className="flex items-center gap-2 min-w-0 text-[12.5px]">
+            <span className="text-ink-muted shrink-0">基准窗口 A</span>
+            <span className="font-semibold text-ink truncate tabular-nums">
+              {formatProfileCode(profileA.id)} · {profileA.config.name}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[12px] text-ink-muted">对比窗口 B</span>
+            <Select
+              size="sm"
+              aria-label="选择对比窗口 B"
+              data-testid="fp-compare-target-select"
+              disabled={busy}
+              className="w-52"
+              value={String(profileB.id)}
+              onValueChange={(v) => {
+                if (!v) return;
+                setProfileBId(Number(v));
+                setRerandomizedOnce(false);
+              }}
+              options={profileBOptions}
+            />
+          </div>
+        </div>
+
+        {/* Risk Summary Banner (Borderless tonal surface) */}
         <div
           data-testid="fp-compare-risk-header"
           data-collision-count={totalCollisions}
           data-fp-collision-count={fingerprintCollisionCount}
           data-isolation-score={analysis.score}
           className={cn(
-            'rounded-[10px] border px-3.5 py-2.5 flex items-center gap-2.5',
-            totalCollisions > 0
-              ? 'bg-danger-soft border-danger/30'
-              : 'bg-success-soft border-success/30'
+            'rounded-[10px] px-3.5 py-2.5 flex items-center gap-2.5',
+            totalCollisions > 0 ? 'bg-danger-soft' : 'bg-success-soft'
           )}
         >
           {totalCollisions > 0 ? (
@@ -433,7 +439,7 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
                 </Badge>
               )}
             </div>
-            <div className="mt-0.5 text-[12px] text-ink-secondary">
+            <div className="mt-0.5 text-[12px] text-ink-secondary leading-relaxed">
               {totalCollisions > 0
                 ? `碰撞项：${analysis.collisions.map((c) => c.label).join('、')} — 建议立即差异化避免多号关联。`
                 : `共对比 ${analysis.rows.length} 组核心参数，其中 ${analysis.diffs.length} 项存在物理级差异，无高危重叠。`}
@@ -448,17 +454,13 @@ export const FingerprintCompareModal: React.FC<FingerprintCompareModalProps> = (
               value={filterMode}
               onValueChange={(v) => setFilterMode(v as FilterMode)}
               items={[
-                { value: 'all', label: `全部核心维度 (${analysis.rows.length} · 覆盖 46 项因子)` },
+                { value: 'all', label: `全部核心维度 (${analysis.rows.length})` },
                 { value: 'collision', label: `仅看碰撞项 (${analysis.collisions.length})` },
                 { value: 'diff', label: `仅看差异项 (${analysis.diffs.length})` },
               ]}
             />
           </div>
-          <div className="flex items-center gap-1.5 text-[11px]">
-            <Badge variant="danger">高危碰撞</Badge>
-            <Badge variant="success">已隔离</Badge>
-            <Badge>一致</Badge>
-          </div>
+          <span className="text-[11.5px] text-ink-muted">覆盖 46 项底层指纹因子</span>
         </div>
 
         {/* Clean Semantic Comparison Table with bottom scroll-fade mask */}

@@ -29,7 +29,7 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
   return (
     <div
       data-testid="drawer-snapshots-strip"
-      className="rounded-[10px] border border-hairline bg-subtle/60 px-3 py-2 flex flex-col gap-2 shrink-0"
+      className="flex flex-col gap-2.5 shrink-0"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12px] font-semibold text-ink">
@@ -77,7 +77,7 @@ export function Snapshots({ profile }: Pick<DrawerProps, 'profile'>) {
             <div
               key={sn.id}
               data-testid={`snapshot-chip-${sn.id}`}
-              className="inline-flex items-center gap-1.5 rounded-[8px] border border-hairline bg-canvas px-2 py-1 text-[11px]"
+              className="inline-flex items-center gap-1.5 rounded-[8px] bg-subtle/60 px-2.5 py-1 text-[11.5px]"
             >
               <span className="font-medium text-ink">{sn.label}</span>
               <span className="text-ink-muted tabular-nums">

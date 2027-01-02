@@ -24,12 +24,14 @@
 
 ## 核心工作流与页面体系（10/10 零 AntD）
 - `AppShell.tsx`：Edge 可折叠侧栏（顶部 5 个高频工作区 + 底部可折叠持久化「系统与工具」），精简顶栏留出宽裕 Win11 拖拽区，单入口外观切换器含 4 主题与降低透明度开关，收起侧栏仅保留 1 枚展开按钮。
-- `QuickCreateModal.tsx`：`+ 创建窗口` (`Ctrl+N`) 与 `快速创建` 3 秒极速创建弹窗（名称 + 项目 + 4 场景预设 + 代理策略 -> `创建并打开` / `仅创建` + 底部直达完整 46 项指纹配置页）。
+- `ProfileEditorPage.tsx`（二级配置工作区标杆）：成熟三栏设置工作区——左侧固定目录锚点栏（`常用配置` / `深度与进阶` + 状态点与扩展计数，窄屏自动降级顶部横向跳转条）+ 中央独立滚动舒展表单（平衡 3 列内核行、全宽代理与双列 46 项高级指纹）+ 右侧固定统一体检与实时环境摘要栏，全面以留白与微明度面块（`bg-subtle`）分层替代框套框。
+- `SettingsPage.tsx`：双栏成熟设置工作区——左侧固定分区目录锚点 + 中央无外框清爽画布分组、3 张大型主题预览卡、降低透明度、启动默认页、关闭护栏、快捷键录制器与日志表。
+- `QuickCreateModal.tsx`：`+ 创建窗口` (`Ctrl+N`) 与 `快速创建` 3 秒极速创建弹窗（无框微明度场景与出口策略卡 + 清晰单选勾点 + 底部直达完整 46 项指纹配置页）。
 - `WindowsPage.tsx` & `VirtualWindowsTable.tsx`：2 层紧凑工作栏（Layer 1 状态分段 + 视图胶囊 + `简洁/详细` 切换 + `运行置顶` + 排列/列设置/虚拟滚动；Layer 2 搜索 + 项目 + 聚合 `筛选 (N)` 弹层 + 代理异常即时芯片 + 排序），分页与 1,000 窗虚拟滚动视觉 100% 统一。
-- `ProfileDetailDrawer.tsx`：停靠式侧抽屉，`账号与 Cookie` 顶部常驻醒目 2FA 大字号倒计时卡片与一键复制账号/密码/2FA/直开登录页。
+- `ProfileDetailDrawer.tsx`：停靠式侧抽屉，去框降噪层次（状态微点体检清单、纯画布双列参数表、时间机器快照下沉至总览末尾），`账号与 Cookie` 顶部常驻醒目 2FA 大字号倒计时卡片与一键复制账号/密码/2FA/直开登录页。
+- `FingerprintCompareModal.tsx` / `LiveAiViewerModal.tsx` / `ActivityDrawer.tsx` / `ShortcutsHelpModal.tsx` / 代理与平台账号编辑及批量弹窗：统一显式字段标签、微明度面块分组与克制中性快捷键芯片。
 - `DataPage.tsx`：Edge 3 分段结构（`健康体检与瘦身` | `备份与恢复` | `迁移与导入导出`）。
-- `SettingsPage.tsx`：Edge 分组卡片 + 3 张大型主题预览卡 + 降低透明度 + 自定义启动默认页 + 关闭护栏 + 快捷键录制器。
-- `ProjectsPage.tsx`（含每项目异常代理告警数）、`ProxiesPage.tsx`、`AccountsPage.tsx`、`ExtensionsPage.tsx`、`KernelsPage.tsx`、`ApiMcpPage.tsx`、`ProfileEditorPage.tsx`。
+- `ProjectsPage.tsx`（含每项目异常代理告警数）、`ProxiesPage.tsx`、`AccountsPage.tsx`、`ExtensionsPage.tsx`、`KernelsPage.tsx`、`ApiMcpPage.tsx`。
 
 ## 不要做
 - 禁止重新引入 `antd` / `@ant-design/icons` 或任何重型 CSS-in-JS 组件库。

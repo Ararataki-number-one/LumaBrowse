@@ -82,7 +82,7 @@ export function PhoneSync({ profile }: Pick<DrawerProps, 'profile'>) {
   return (
     <div
       data-testid="drawer-phone-sync-bar"
-      className="rounded-[10px] bg-canvas border border-hairline px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+      className="flex flex-wrap items-center justify-between gap-2"
     >
       <div className="flex items-center gap-2 min-w-0">
         <Smartphone
@@ -95,7 +95,7 @@ export function PhoneSync({ profile }: Pick<DrawerProps, 'profile'>) {
           <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
             <span>同步到手机「电脑互通」</span>
             {profile.syncToPhone && (
-              <Badge variant="accent" className="text-[10px] py-0 tabular-nums">
+              <Badge variant="accent" className="text-[11px] py-0 tabular-nums">
                 Rev {profile.syncRevision || 1}
               </Badge>
             )}

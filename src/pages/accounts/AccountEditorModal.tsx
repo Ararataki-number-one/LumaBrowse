@@ -113,7 +113,7 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
     <Dialog
       open={modalOpen}
       onOpenChange={setModalOpen}
-      width={480}
+      width={520}
       title={
         <span className="inline-flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-accent" />
@@ -131,76 +131,105 @@ export function AccountEditorModal({ ref, profiles }: EditorProps) {
         </>
       }
     >
-      <div className="flex flex-col gap-2.5">
-        <Input
-          data-testid="account-platform-input"
-          placeholder="平台名称（如 Amazon JP / TikTok Shop / Google Ads）"
-          value={platform}
-          onChange={(e) => setPlatform(e.target.value)}
-        />
-        <Input
-          placeholder="登录网址（可选，如 https://sellercentral.amazon.co.jp/）"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-        />
-        <Input
-          data-testid="account-username-input"
-          placeholder="账号 / 登录邮箱"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-        />
-        <Input
-          type={showPassword ? 'text' : 'password'}
-          data-testid="account-password-input"
-          placeholder={
-            editing?.hasPassword
-              ? '留空保持当前 DPAPI 加密密码，输入新密码则覆盖'
-              : '登录密码（写入后自动 DPAPI 加密）'
-          }
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          trailing={
-            <button
-              type="button"
-              aria-label={showPassword ? '隐藏密码' : '显示密码'}
-              onClick={() => setShowPassword((v) => !v)}
-              className="text-ink-muted hover:text-ink cursor-pointer"
-            >
-              {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            </button>
-          }
-        />
-        <Input
-          type={showTotpSecret ? 'text' : 'password'}
-          data-testid="account-totp-input"
-          placeholder={
-            editing?.hasTotp
-              ? '留空保持当前 TOTP 密钥，输入新 Base32 或 otpauth:// 则覆盖'
-              : '2FA TOTP 密钥（Base32 如 JBSWY3DPEHPK3PXP 或 otpauth:// URI）'
-          }
-          value={totpSecret}
-          onChange={(e) => setTotpSecret(e.target.value)}
-          trailing={
-            <button
-              type="button"
-              aria-label={showTotpSecret ? '隐藏密钥' : '显示密钥'}
-              onClick={() => setShowTotpSecret((v) => !v)}
-              className="text-ink-muted hover:text-ink cursor-pointer"
-            >
-              {showTotpSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            </button>
-          }
-        />
-        <Select
-          allowClear
-          aria-label="绑定浏览器窗口"
-          className="w-full"
-          placeholder="绑定到指定浏览器窗口"
-          value={profileId ? String(profileId) : null}
-          onValueChange={(v) => setProfileId(v ? Number(v) : 0)}
-          options={profileSelectOptions}
-        />
-        <Input placeholder="备注（可选）" value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="flex flex-col gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-ink">平台名称</label>
+            <Input
+              data-testid="account-platform-input"
+              placeholder="如 Amazon JP / TikTok Shop"
+              value={platform}
+              onChange={(e) => setPlatform(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-ink">绑定浏览器窗口</label>
+            <Select
+              allowClear
+              aria-label="绑定浏览器窗口"
+              className="w-full"
+              placeholder="选择绑定的隔离窗口"
+              value={profileId ? String(profileId) : null}
+              onValueChange={(v) => setProfileId(v ? Number(v) : 0)}
+              options={profileSelectOptions}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">登录网址（可选）</label>
+          <Input
+            placeholder="例如：https://sellercentral.amazon.co.jp/"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-ink">账号 / 登录邮箱</label>
+            <Input
+              data-testid="account-username-input"
+              placeholder="输入用户名或邮箱"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-ink">登录密码（DPAPI 加密）</label>
+            <Input
+              type={showPassword ? 'text' : 'password'}
+              data-testid="account-password-input"
+              placeholder={
+                editing?.hasPassword
+                  ? '留空保持当前加密密码'
+                  : '写入后自动 DPAPI 加密'
+              }
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              trailing={
+                <button
+                  type="button"
+                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="text-ink-muted hover:text-ink cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              }
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">2FA TOTP 密钥（可选）</label>
+          <Input
+            type={showTotpSecret ? 'text' : 'password'}
+            data-testid="account-totp-input"
+            placeholder={
+              editing?.hasTotp
+                ? '留空保持当前 TOTP 密钥，输入新 Base32 或 otpauth:// 则覆盖'
+                : 'Base32（如 JBSWY3DPEHPK3PXP）或 otpauth:// URI'
+            }
+            value={totpSecret}
+            onChange={(e) => setTotpSecret(e.target.value)}
+            trailing={
+              <button
+                type="button"
+                aria-label={showTotpSecret ? '隐藏密钥' : '显示密钥'}
+                onClick={() => setShowTotpSecret((v) => !v)}
+                className="text-ink-muted hover:text-ink cursor-pointer"
+              >
+                {showTotpSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            }
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">业务备注（可选）</label>
+          <Input placeholder="店铺归属或交接说明" value={note} onChange={(e) => setNote(e.target.value)} />
+        </div>
       </div>
     </Dialog>
   );

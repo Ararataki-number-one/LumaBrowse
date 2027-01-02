@@ -99,23 +99,29 @@ export function BatchImport({ model }: { model: ProxyModel }) {
         </>
       }
     >
-      <div className="flex flex-col gap-2.5">
-        <Input
-          placeholder="统一导入分组（可选，例如：北美住宅组）"
-          disabled={batchBusy}
-          value={batchGroup}
-          onChange={(e) => setBatchGroup(e.target.value)}
-        />
-        <Textarea
-          rows={6}
-          data-testid="proxy-batch-textarea"
-          placeholder={`每行一条，自动识别以下常见格式：\nsocks5://user:pass@1.2.3.4:1080\nhttp://user:pass@host:8080\n1.2.3.4:1080:user:pass\nuser:pass@1.2.3.4:1080\n1.2.3.4:8080`}
-          disabled={batchBusy}
-          value={batchRaw}
-          onChange={(e) => setBatchRaw(e.target.value)}
-        />
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">统一导入分组（可选）</label>
+          <Input
+            placeholder="例如：北美住宅组"
+            disabled={batchBusy}
+            value={batchGroup}
+            onChange={(e) => setBatchGroup(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">批量代理清单（每行一条）</label>
+          <Textarea
+            rows={6}
+            data-testid="proxy-batch-textarea"
+            placeholder={`每行一条，自动识别以下常见格式：\nsocks5://user:pass@1.2.3.4:1080\nhttp://user:pass@host:8080\n1.2.3.4:1080:user:pass\nuser:pass@1.2.3.4:1080\n1.2.3.4:8080`}
+            disabled={batchBusy}
+            value={batchRaw}
+            onChange={(e) => setBatchRaw(e.target.value)}
+          />
+        </div>
         {parsedPreview.length > 0 && (
-          <div className="max-h-[205px] overflow-y-auto rounded-[9px] bg-subtle border border-hairline p-2.5 flex flex-col gap-1">
+          <div className="max-h-[205px] overflow-y-auto rounded-[10px] bg-subtle/60 p-3 flex flex-col gap-1">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
               <span className="text-[12px] font-semibold text-ink">实时解析预览</span>
               <div className="flex items-center gap-1">

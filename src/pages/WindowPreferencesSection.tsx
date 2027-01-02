@@ -6,10 +6,10 @@ import type { ProfileEditorPageModel } from './profile-editor/useProfileEditorPa
 type Props = Pick<ProfileEditorPageModel, 'config' | 'setConfig'>;
 export default function WindowPreferencesSection({ config, setConfig }: Props) {
   return (
-    <div className="border-t border-hairline p-4 flex flex-col gap-3">
-      <div className="grid grid-cols-3 gap-2.5">
+    <div className="flex flex-col gap-4 pt-1">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="flex flex-col gap-1">
-          <span className="text-[11.5px] text-ink-secondary">窗口宽度</span>
+          <span className="text-[12px] font-medium text-ink-secondary">窗口宽度</span>
           <Input
             size="sm"
             type="number"
@@ -20,7 +20,7 @@ export default function WindowPreferencesSection({ config, setConfig }: Props) {
           />
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-[11.5px] text-ink-secondary">窗口高度</span>
+          <span className="text-[12px] font-medium text-ink-secondary">窗口高度</span>
           <Input
             size="sm"
             type="number"
@@ -31,7 +31,7 @@ export default function WindowPreferencesSection({ config, setConfig }: Props) {
           />
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-[11.5px] text-ink-secondary">启动位置</span>
+          <span className="text-[12px] font-medium text-ink-secondary">启动位置</span>
           <Select
             size="sm"
             className="w-full"
@@ -54,7 +54,7 @@ export default function WindowPreferencesSection({ config, setConfig }: Props) {
           />
         </div>
       </div>
-      <div className="flex flex-wrap gap-4">
+      <div className="rounded-[10px] bg-subtle/60 px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="inline-flex items-center gap-2 text-[12px] text-ink cursor-pointer">
           <Switch
             size="sm"

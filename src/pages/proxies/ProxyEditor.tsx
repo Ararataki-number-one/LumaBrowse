@@ -63,31 +63,45 @@ export function ProxyEditor({ model }: { model: ProxyModel }) {
         </>
       }
     >
-      <div className="flex flex-col gap-2.5">
-        <Input
-          placeholder="线路名称，例如：东京住宅 01"
-          value={routeName}
-          onChange={(e) => setRouteName(e.target.value)}
-        />
-        <Input
-          placeholder={
-            editingRoute
-              ? '留空保留当前 DPAPI 加密地址，或输入新代理地址覆盖'
-              : '代理地址（http/socks5://user:pass@host:port 或 ip:port:user:pass）'
-          }
-          value={routeAddr}
-          onChange={(e) => setRouteAddr(e.target.value)}
-        />
-        <Input
-          placeholder="分组（可选，例如：日本线路）"
-          value={routeGroup}
-          onChange={(e) => setRouteGroup(e.target.value)}
-        />
-        <Input
-          placeholder="备注（可选）"
-          value={routeNote}
-          onChange={(e) => setRouteNote(e.target.value)}
-        />
+      <div className="flex flex-col gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-ink">线路名称</label>
+            <Input
+              placeholder="例如：东京住宅 01"
+              value={routeName}
+              onChange={(e) => setRouteName(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-ink">分组（可选）</label>
+            <Input
+              placeholder="例如：日本线路"
+              value={routeGroup}
+              onChange={(e) => setRouteGroup(e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">代理地址（DPAPI 加密存储）</label>
+          <Input
+            placeholder={
+              editingRoute
+                ? '留空保留当前 DPAPI 加密地址，或输入新代理地址覆盖'
+                : 'http/socks5://user:pass@host:port 或 ip:port:user:pass'
+            }
+            value={routeAddr}
+            onChange={(e) => setRouteAddr(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-ink">业务备注（可选）</label>
+          <Input
+            placeholder="供应商、到期日或用途说明"
+            value={routeNote}
+            onChange={(e) => setRouteNote(e.target.value)}
+          />
+        </div>
       </div>
     </Dialog>
   );

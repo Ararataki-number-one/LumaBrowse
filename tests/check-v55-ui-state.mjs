@@ -604,9 +604,19 @@ async function accountDraftLifetime() {
     'store/useAppStore': { useAppStore: Object.assign(() => () => saved.promise, { getState: () => ({}) }) },
   });
   const dialog = () => render({ ref, profiles }).props;
-  const input = (field) => dialog().children.props.children.find(
-    (child) => child.props['data-testid'] === 'account-' + field + '-input'
-  ).props;
+  const findTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const hit = findTestId(item, id);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (node.props?.['data-testid'] === id) return node;
+    return findTestId(node.props?.children, id);
+  };
+  const input = (field) => findTestId(dialog().children, 'account-' + field + '-input').props;
   dialog();
   ref.current.open({ id: 'A', platform: 'demo', username: 'A' });
   for (const field of ['password', 'totp']) input(field).onChange({ target: { value: 'sample' } });

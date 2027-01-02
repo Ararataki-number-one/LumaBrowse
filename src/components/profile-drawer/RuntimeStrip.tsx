@@ -18,7 +18,7 @@ export function RuntimeStrip({ profile, runningSession }: DrawerProps) {
   return (
     <div
       data-testid="drawer-runtime-strip"
-      className="rounded-[10px] border border-hairline bg-subtle/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0"
+      className="rounded-[10px] bg-subtle/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0"
     >
       <div className="flex flex-wrap items-center gap-2 min-w-0">
         <Activity className="h-3.5 w-3.5 text-accent shrink-0" />

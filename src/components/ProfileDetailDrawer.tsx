@@ -13,7 +13,6 @@ import { LiveTabs } from './profile-drawer/LiveTabs';
 import { Network } from './profile-drawer/Network';
 import { Overview } from './profile-drawer/Overview';
 import { RuntimeStrip } from './profile-drawer/RuntimeStrip';
-import { Snapshots } from './profile-drawer/Snapshots';
 
 export const ProfileDetailDrawer: React.FC = () => {
   const inspectorProfileId = useAppStore((s) => s.inspectorProfileId);
@@ -131,13 +130,12 @@ export const ProfileDetailDrawer: React.FC = () => {
           </Button>
         </div>
       }
-      bodyClassName="flex flex-col gap-3.5 pt-3"
+      bodyClassName="flex flex-col gap-4 pt-3"
     >
       <RuntimeStrip profile={profile} runningSession={runningSession} />
       {profile.phoneHandoffPending && (
         <HandoffBanner profile={profile} handleOpenOrFocus={handleOpenOrFocus} />
       )}
-      <Snapshots profile={profile} />
       <div className="shrink-0">
         <SegmentedTabs
           value={activeTab}

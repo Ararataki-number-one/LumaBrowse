@@ -11,9 +11,10 @@ import {
   formatTimestamp,
   resolveActualKernelMeta,
 } from '../../theme/tokens';
-import { Badge, Button, Popover, toast } from '../ui';
+import { Badge, Button, Popover, Separator, toast } from '../ui';
 import type { DrawerProps } from './types';
 import { PhoneSync } from './PhoneSync';
+import { Snapshots } from './Snapshots';
 
 function AuditScore({ profile, runningSession }: DrawerProps) {
   const [score, setScore] = useState<number>();
@@ -179,12 +180,43 @@ export function Overview({ profile, runningSession }: DrawerProps) {
     },
   ];
 
+  const auditItems = [
+    {
+      ok: kernelMeta.isFingerprintPatched,
+      warn: false,
+      label: kernelMeta.isFingerprintPatched ? 'C++ 底层指纹核' : 'CDP + Stealth 模式',
+    },
+    {
+      ok: !hasVersionMismatch,
+      warn: hasVersionMismatch,
+      label: hasVersionMismatch
+        ? `版本撕裂：配置 v${fp.browserVersion} ≠ 实机 v${activeEngineMajor}`
+        : `UA / Client Hints 对齐 v${fp.browserVersion}`,
+    },
+    {
+      ok: fp.webrtc !== 'real',
+      warn: fp.webrtc === 'real',
+      label: fp.webrtc !== 'real' ? 'WebRTC 防泄漏已启用' : 'WebRTC 真实直连',
+    },
+    {
+      ok: fp.timezoneMode !== 'system',
+      warn: false,
+      label: fp.timezoneMode !== 'system' ? `时区隔离 ${fp.timezone}` : '跟随本机时区',
+    },
+    {
+      ok: fp.portScanProtection,
+      warn: false,
+      label: fp.portScanProtection ? '本机端口扫描防护' : '端口防护关闭',
+    },
+  ];
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="rounded-[10px] bg-subtle border border-hairline p-3 flex flex-col gap-2.5">
+    <div className="flex flex-col gap-4 pb-2">
+      {/* 1. Kernel Hero Summary (Borderless tonal well) */}
+      <div className="rounded-[10px] bg-subtle/60 p-3.5 flex flex-col gap-2.5">
         <div className="flex items-start justify-between gap-2 flex-wrap">
-          <div>
-            <div className="text-[11px] text-ink-muted">当前实际解析的独立内核</div>
+          <div className="min-w-0">
+            <div className="text-[11.5px] text-ink-muted">当前实际解析的独立内核</div>
             <div
               data-testid="drawer-kernel-title"
               className="mt-1 flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold text-ink"
@@ -277,9 +309,9 @@ export function Overview({ profile, runningSession }: DrawerProps) {
                 </Button>
               }
               content={
-                <div className="w-[220px] flex flex-col gap-2">
+                <div style={{ width: 220 }} className="flex flex-col gap-2">
                   <div className="text-[12.5px] font-semibold text-ink">清理本地缓存？</div>
-                  <div className="text-[11.5px] text-ink-secondary">
+                  <div className="text-[11.5px] text-ink-secondary leading-relaxed">
                     保留账号配置与 Cookie，仅释放浏览器临时缓存文件。
                   </div>
                   <div className="flex justify-end gap-1.5 pt-1">
@@ -313,11 +345,8 @@ export function Overview({ profile, runningSession }: DrawerProps) {
         </div>
       </div>
 
-      {/* Anti-detect Consistency Audit */}
-      <div
-        data-testid="drawer-antidetect-audit"
-        className="rounded-[10px] bg-canvas border border-hairline p-3 flex flex-col gap-2"
-      >
+      {/* 2. Anti-detect Consistency Audit (Calm canvas-native checklist, zero badge clutter) */}
+      <div data-testid="drawer-antidetect-audit" className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
             <ShieldCheck
@@ -351,55 +380,59 @@ export function Overview({ profile, runningSession }: DrawerProps) {
             </Button>
           </div>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          <Badge variant={kernelMeta.isFingerprintPatched ? 'success' : 'accent'}>
-            {kernelMeta.isFingerprintPatched ? '✓ C++ 底层指纹核' : '○ CDP + Stealth 模式'}
-          </Badge>
-          <Badge variant={hasVersionMismatch ? 'warning' : 'success'}>
-            {hasVersionMismatch
-              ? `⚠ 版本撕裂：配置 v${fp.browserVersion} ≠ 实机 v${activeEngineMajor}`
-              : `✓ UA / Client Hints 对齐 v${fp.browserVersion}`}
-          </Badge>
-          <Badge variant={fp.webrtc !== 'real' ? 'success' : 'warning'}>
-            {fp.webrtc !== 'real' ? '✓ WebRTC 防泄漏已启用' : '⚠ WebRTC 真实直连'}
-          </Badge>
-          <Badge variant={fp.timezoneMode !== 'system' ? 'success' : 'default'}>
-            {fp.timezoneMode !== 'system' ? `✓ 时区隔离 ${fp.timezone}` : '○ 跟随本机时区'}
-          </Badge>
-          <Badge variant={fp.portScanProtection ? 'success' : 'default'}>
-            {fp.portScanProtection ? '✓ 端口扫描防护' : '○ 端口防护关闭'}
-          </Badge>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px]">
+          {auditItems.map((it) => (
+            <span
+              key={it.label}
+              className="inline-flex items-center gap-1.5 text-ink-secondary"
+            >
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 shrink-0 rounded-full',
+                  it.warn ? 'bg-warning' : it.ok ? 'bg-success' : 'bg-ink-muted'
+                )}
+              />
+              <span className={it.warn ? 'text-warning font-medium' : undefined}>{it.label}</span>
+            </span>
+          ))}
         </div>
       </div>
 
+      <Separator />
+
+      {/* 3. Phone Sync Tonal Row */}
       <PhoneSync profile={profile} />
 
-      {/* Clean Hairline Spec Matrix */}
-      <div className="grid grid-cols-2 rounded-[10px] border border-hairline overflow-hidden bg-canvas text-[12px]">
+      <Separator />
+
+      {/* 4. Clean Canvas-Native Spec Sheet (Zero heavy outer grid box) */}
+      <dl className="m-0 grid grid-cols-2 gap-x-6 gap-y-3 text-[12px]">
         {specRows.map((item) => (
           <div
             key={item.label}
-            className={cn(
-              'flex flex-col gap-0.5 border-b border-r border-hairline px-3 py-2',
-              item.full && 'col-span-2 border-r-0'
-            )}
+            className={cn('flex flex-col gap-0.5 min-w-0', item.full && 'col-span-2')}
           >
-            <span className="text-[11px] font-medium text-ink-muted">{item.label}</span>
-            <div className="text-ink leading-snug">{item.value}</div>
+            <dt className="text-[11.5px] font-medium text-ink-muted">{item.label}</dt>
+            <dd className="m-0 text-ink leading-relaxed break-words">{item.value}</dd>
           </div>
         ))}
         {profile.config.note && (
-          <div className="col-span-2 flex flex-col gap-1 px-3 py-2.5 bg-subtle/40">
-            <span className="text-[11px] font-medium text-ink-muted">运营交接备注</span>
-            <div
+          <div className="col-span-2 flex flex-col gap-1 rounded-[10px] bg-subtle/50 px-3.5 py-2.5">
+            <dt className="text-[11.5px] font-medium text-ink-muted">运营交接备注</dt>
+            <dd
               data-testid="drawer-profile-note"
-              className="luma-selectable whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink"
+              className="m-0 luma-selectable whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink"
             >
               {profile.config.note}
-            </div>
+            </dd>
           </div>
         )}
-      </div>
+      </dl>
+
+      <Separator />
+
+      {/* 5. Time Machine Snapshots */}
+      <Snapshots profile={profile} />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Palette } from 'lucide-react';
 import type { ThemeMode } from '../../api/types';
-import { Badge, Button, Input, Switch, toast } from '../../components/ui';
+import { Button, Input, Separator, Switch, toast } from '../../components/ui';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../store/useAppStore';
 import type { SettingsSectionProps } from './types';
@@ -57,7 +57,7 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
   return (
     <section
       data-testid="settings-appearance-card"
-      className="rounded-[12px] border border-hairline bg-canvas px-4 py-3 flex flex-col gap-3"
+      className="flex flex-col gap-3.5"
     >
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
@@ -85,10 +85,10 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
               data-testid={`settings-theme-card-${card.mode}`}
               onClick={() => void setThemeMode(card.mode)}
               className={cn(
-                'flex flex-col gap-2 rounded-[10px] border p-3 text-left transition-all cursor-pointer',
+                'flex flex-col gap-2 rounded-[10px] border p-3 text-left transition-colors cursor-pointer',
                 active
-                  ? 'border-accent bg-accent-soft/55 shadow-[0_1px_4px_rgba(0,0,0,0.05)]'
-                  : 'border-hairline bg-subtle/50 hover:border-strong hover:bg-hover/50'
+                  ? 'border-accent bg-accent-soft'
+                  : 'border-transparent bg-subtle/60 hover:bg-hover'
               )}
             >
               {/* Mini desktop frame preview */}
@@ -136,7 +136,14 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
               </div>
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[13px] font-semibold text-ink">{card.title}</span>
-                {active && <Badge variant="accent">当前</Badge>}
+                <span
+                  className={cn(
+                    'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full',
+                    active ? 'bg-accent text-white' : 'border border-strong bg-canvas'
+                  )}
+                >
+                  {active && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                </span>
               </div>
               <div className="text-[11px] text-ink-muted leading-snug">{card.desc}</div>
             </button>
@@ -144,11 +151,11 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
         })}
       </div>
 
-      <div className="divide-y divide-hairline border-t border-hairline">
-        <div className="flex items-center justify-between gap-4 py-2">
+      <div className="flex flex-col">
+        <div className="flex items-center justify-between gap-4 py-2.5">
           <div>
             <div className="text-[13px] font-medium text-ink">降低透明度（实色表面）</div>
-            <div className="text-[11.5px] text-ink-muted mt-0.5">
+            <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
               关闭 Windows 11 Mica Alt 云母透明与毛玻璃，提升暗光与高对比阅读体验
             </div>
           </div>
@@ -159,18 +166,17 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
             onCheckedChange={(v) => void setReduceTransparency(v)}
           />
         </div>
-
-        <div className="flex items-center justify-between gap-4 py-2">
+        <Separator />
+        <div className="flex items-center justify-between gap-4 py-3">
           <div>
             <div className="text-[13px] font-medium text-ink">本地工作区名称</div>
-            <div className="text-[11.5px] text-ink-muted mt-0.5">
+            <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
               仅保存在本机，无云端账号强制绑定
             </div>
           </div>
           <Input
             size="sm"
-            containerClassName="w-[220px]"
-            className="w-[220px]"
+            style={{ width: 220 }}
             value={workspaceVal}
             onChange={(e) => setWorkspaceVal(e.target.value)}
             onBlur={() => {
@@ -182,11 +188,11 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
             }}
           />
         </div>
-
-        <div className="flex items-center justify-between gap-4 py-2">
+        <Separator />
+        <div className="flex items-center justify-between gap-4 py-3">
           <div>
             <div className="text-[13px] font-medium text-ink">表格紧凑模式</div>
-            <div className="text-[11.5px] text-ink-muted mt-0.5">
+            <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
               适合同时管理大量窗口时提高单屏可见行数
             </div>
           </div>
@@ -196,11 +202,11 @@ export function AppearanceCard({ prefs, savePreferences }: SettingsSectionProps)
             onCheckedChange={(v) => void savePreferences({ compact: v })}
           />
         </div>
-
-        <div className="flex items-center justify-between gap-4 pt-2">
+        <Separator />
+        <div className="flex items-center justify-between gap-4 py-3">
           <div>
             <div className="text-[13px] font-medium text-ink">隐藏窗口备注列</div>
-            <div className="text-[11.5px] text-ink-muted mt-0.5">
+            <div className="text-[11.5px] text-ink-muted mt-0.5 leading-relaxed">
               录屏或共享屏幕时可一键隐藏敏感备注文本
             </div>
           </div>

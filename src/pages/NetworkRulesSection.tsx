@@ -106,7 +106,7 @@ export default function NetworkRulesSection(model: ProfileEditorPageModel) {
   return (
     <div
       data-testid="network-rules-section"
-      className="border-t border-hairline px-4 py-3.5 flex flex-col gap-3.5"
+      className="pt-1 flex flex-col gap-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">

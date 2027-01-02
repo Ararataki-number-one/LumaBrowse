@@ -85,7 +85,7 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
 
   return (
     <div data-testid="drawer-bookmarks-panel" className="flex flex-col gap-3">
-      <div className="rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12px] leading-relaxed text-ink-secondary">
+      <div className="rounded-[10px] bg-subtle/60 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-secondary">
         此处配置的业务书签会在启动独立 Fingerprint-Chromium / Chrome
         时无损合并写入原生书签栏（自动保留浏览器内自建书签不覆盖，并自动开启书签栏显示）。
       </div>
@@ -124,7 +124,7 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
       </div>
 
       {bmLoading ? (
-        <div className="rounded-[9px] bg-subtle border border-hairline py-6 text-center text-[12px] text-ink-muted">
+        <div className="rounded-[10px] bg-subtle/60 py-6 text-center text-[12px] text-ink-muted">
           正在读取书签列表...
         </div>
       ) : loadFailed ? (
@@ -142,7 +142,7 @@ export function Bookmarks({ profile, runningSession }: DrawerProps) {
             <div
               key={bm.url}
               data-testid="drawer-bm-item"
-              className="flex items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
+              className="flex items-center justify-between gap-2 rounded-[10px] bg-subtle/60 px-3 py-2"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <Bookmark className="h-3.5 w-3.5 text-accent shrink-0" />

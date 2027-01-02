@@ -156,14 +156,14 @@ export const ActivityDrawer: React.FC = () => {
               data-testid={`activity-filter-${p.key}`}
               onClick={() => setLevelFilter(p.key)}
               className={cn(
-                'inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] font-medium tabular-nums border transition-colors cursor-pointer',
+                'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors cursor-pointer',
                 active
-                  ? 'bg-accent-soft text-accent border-accent/30'
-                  : 'bg-subtle text-ink-secondary border-hairline hover:bg-hover hover:text-ink'
+                  ? 'bg-accent-soft text-accent'
+                  : 'bg-subtle/60 text-ink-secondary hover:bg-hover hover:text-ink'
               )}
             >
               <span>{p.label}</span>
-              <span className="opacity-75">({p.count})</span>
+              <span>({p.count})</span>
             </button>
           );
         })}
@@ -186,7 +186,7 @@ export const ActivityDrawer: React.FC = () => {
                 key={item.id}
                 data-testid={`activity-item-${item.level}`}
                 className={cn(
-                  'flex flex-col gap-1 rounded-[9px] bg-subtle border border-hairline border-l-[3px] px-3 py-2.5',
+                  'flex flex-col gap-1 rounded-[10px] bg-subtle/60 border-l-[3px] px-3.5 py-2.5',
                   meta.borderClass
                 )}
               >

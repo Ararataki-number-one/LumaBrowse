@@ -158,8 +158,8 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
       }
     >
       {sourceProfile && (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline px-3 py-2 text-[12.5px]">
+        <div className="flex flex-col gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-subtle/60 px-3.5 py-2.5 text-[12.5px]">
             <span>
               源母版：
               <strong className="tabular-nums text-accent mx-1">
@@ -227,7 +227,7 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline px-3 py-2.5">
+          <div className="flex items-center justify-between gap-3 rounded-[10px] bg-subtle/60 px-3.5 py-2.5">
             <div>
               <div className="text-[12.5px] font-medium text-ink">
                 为每个衍生窗口生成独立 46 项指纹（推荐）
@@ -258,7 +258,7 @@ export const BatchCloneModal: React.FC<BatchCloneModalProps> = ({
           </div>
 
           {proxyGroup && (
-            <div className="flex flex-col gap-2 rounded-[9px] bg-subtle/60 border border-hairline p-3 text-[12.5px]">
+            <div className="flex flex-col gap-2.5 rounded-[10px] bg-subtle/60 p-3.5 text-[12.5px]">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-ink-secondary">
                   仅从未分配的独享代理挑选（杜绝多号误撞同 IP）

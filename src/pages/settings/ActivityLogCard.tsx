@@ -16,7 +16,7 @@ export function ActivityLogCard({ activities }: { activities: ActivityEntry[] })
   const pagedLogs = activities.slice((safeLogPage - 1) * logPageSize, safeLogPage * logPageSize);
 
   return (
-    <section className="rounded-[12px] border border-hairline bg-canvas p-4 flex flex-col gap-3">
+    <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <h2 className="m-0 text-[14.5px] font-semibold text-ink">
           最近操作与系统日志 ({activities.length})
@@ -36,9 +36,9 @@ export function ActivityLogCard({ activities }: { activities: ActivityEntry[] })
         </Button>
       </div>
 
-      <div className="overflow-hidden rounded-[9px] border border-hairline">
+      <div className="overflow-hidden rounded-[10px] bg-subtle/50">
         <table className="w-full border-collapse text-left text-[12px]">
-          <thead className="bg-subtle border-b border-hairline text-[11.5px] text-ink-secondary">
+          <thead className="border-b border-hairline text-[11.5px] text-ink-secondary">
             <tr>
               <th className="py-2 px-3 font-semibold w-[156px]">时间</th>
               <th className="py-2 px-3 font-semibold w-[82px]">级别</th>

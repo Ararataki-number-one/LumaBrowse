@@ -126,10 +126,8 @@ export const CookieTransferModal: React.FC<CookieTransferModalProps> = ({
       <div className="flex flex-col gap-3.5">
         <div
           className={cn(
-            'flex items-start gap-2.5 rounded-[10px] border px-3 py-2.5 text-[12px] leading-relaxed',
-            sourceRunning
-              ? 'bg-accent-soft/60 border-accent/25 text-ink'
-              : 'bg-warning-soft border-warning/25 text-ink'
+            'flex items-start gap-2.5 rounded-[10px] px-3.5 py-2.5 text-[12px] leading-relaxed',
+            sourceRunning ? 'bg-accent-soft text-ink' : 'bg-warning-soft text-ink'
           )}
         >
           <ShieldCheck
@@ -166,7 +164,7 @@ export const CookieTransferModal: React.FC<CookieTransferModalProps> = ({
 
           <div
             data-testid="cookie-transfer-targets-select"
-            className="rounded-[10px] border border-hairline bg-subtle/60 p-2 flex flex-col gap-2"
+            className="rounded-[10px] bg-subtle/60 p-2.5 flex flex-col gap-2"
           >
             <Input
               size="sm"
@@ -256,7 +254,7 @@ export const CookieTransferModal: React.FC<CookieTransferModalProps> = ({
         {result && (
           <div
             data-testid="cookie-transfer-result"
-            className="flex flex-col gap-2 rounded-[10px] border border-success/30 bg-success-soft p-3 text-[12.5px]"
+            className="flex flex-col gap-2 rounded-[10px] bg-success-soft p-3.5 text-[12.5px]"
           >
             <div className="flex items-center gap-1.5 font-semibold text-ink">
               <CheckCircle2 className="h-4 w-4 text-success shrink-0" />

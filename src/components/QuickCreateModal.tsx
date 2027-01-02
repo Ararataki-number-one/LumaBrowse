@@ -2,6 +2,7 @@ import { useRequests } from '../runtime/useRequests';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   Globe,
   Play,
   Shield,
@@ -17,7 +18,7 @@ import { api } from '../api/client';
 import type { FingerprintConfig } from '../api/types';
 import { cn } from '../lib/cn';
 import { useAppStore } from '../store/useAppStore';
-import { Badge, Button, Dialog, Input, Select, toast } from './ui';
+import { Badge, Button, Dialog, Input, Select, Separator, toast } from './ui';
 
 type ScenePresetId = 'amazon' | 'tiktok' | 'social' | 'anonymous';
 type ProxyStrategy = 'direct' | 'fastest' | 'specific';
@@ -225,9 +226,7 @@ export const QuickCreateModal: React.FC = () => {
       data-testid="quick-create-modal"
       title={
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-6 w-6 items-center justify-center rounded-[7px] bg-accent-soft text-accent">
-            <Zap className="h-3.5 w-3.5" />
-          </span>
+          <Zap className="h-4 w-4 text-accent shrink-0" />
           <span>3 秒快速创建窗口</span>
         </div>
       }
@@ -301,13 +300,15 @@ export const QuickCreateModal: React.FC = () => {
           </div>
         </div>
 
-        {/* 4 Scene Presets */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-medium text-ink">业务场景预设</span>
-            <span className="text-[11px] text-ink-muted">自动匹配操作系统、硬件与抗检测矩阵</span>
+        <Separator />
+
+        {/* 4 Scene Presets (Borderless tonal tiles matching ProfileEditorPage) */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-semibold text-ink">业务场景预设</span>
+            <span className="text-[11.5px] text-ink-muted">自动匹配系统、硬件与抗检测矩阵</span>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2.5">
             {SCENE_PRESETS.map((preset) => {
               const active = presetId === preset.id;
               return (
@@ -318,31 +319,32 @@ export const QuickCreateModal: React.FC = () => {
                   data-active={active ? '1' : '0'}
                   onClick={() => setPresetId(preset.id)}
                   className={cn(
-                    'flex items-start gap-2.5 rounded-[10px] border p-2.5 text-left transition-all cursor-pointer',
+                    'flex flex-col gap-1.5 rounded-[10px] border p-3 text-left transition-colors cursor-pointer',
                     active
-                      ? 'border-accent bg-accent-soft/65 shadow-[0_1px_4px_rgba(0,0,0,0.04)]'
-                      : 'border-hairline bg-subtle/60 hover:border-strong hover:bg-hover/60'
+                      ? 'border-accent bg-accent-soft'
+                      : 'border-transparent bg-subtle/60 hover:bg-hover'
                   )}
                 >
-                  <span
-                    className={cn(
-                      'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border',
-                      active
-                        ? 'bg-canvas border-accent/35 text-accent'
-                        : 'bg-canvas border-hairline text-ink-secondary'
-                    )}
-                  >
-                    {preset.icon}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={cn('shrink-0', active ? 'text-accent' : 'text-ink-secondary')}>
+                        {preset.icon}
+                      </span>
                       <span className="text-[12.5px] font-semibold text-ink truncate">
                         {preset.title}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-ink-muted leading-snug">
-                      {preset.desc}
-                    </div>
+                    <span
+                      className={cn(
+                        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full',
+                        active ? 'bg-accent text-white' : 'border border-strong bg-canvas'
+                      )}
+                    >
+                      {active && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                    </span>
+                  </div>
+                  <div className="text-[11.5px] text-ink-secondary leading-relaxed">
+                    {preset.desc}
                   </div>
                 </button>
               );
@@ -350,10 +352,12 @@ export const QuickCreateModal: React.FC = () => {
           </div>
         </div>
 
+        <Separator />
+
         {/* Proxy Strategy */}
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-medium text-ink">代理出口策略</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-semibold text-ink">代理出口策略</span>
             {fastestRoute && proxyStrategy === 'fastest' && (
               <Badge variant="success" className="tabular-nums">
                 推荐：{fastestRoute.name}
@@ -396,19 +400,19 @@ export const QuickCreateModal: React.FC = () => {
                   data-testid={`quick-proxy-mode-${opt.id}`}
                   onClick={() => setProxyStrategy(opt.id)}
                   className={cn(
-                    'flex flex-col gap-1 rounded-[9px] border px-2.5 py-2 text-left transition-colors',
+                    'flex flex-col gap-1 rounded-[10px] border px-3 py-2.5 text-left transition-colors',
                     opt.disabled
-                      ? 'opacity-45 cursor-not-allowed border-hairline bg-subtle/40'
+                      ? 'opacity-45 cursor-not-allowed border-transparent bg-subtle/50'
                       : active
-                        ? 'border-accent bg-accent-soft/65 cursor-pointer'
-                        : 'border-hairline bg-subtle/60 hover:border-strong hover:bg-hover/60 cursor-pointer'
+                        ? 'border-accent bg-accent-soft cursor-pointer'
+                        : 'border-transparent bg-subtle/60 hover:bg-hover cursor-pointer'
                   )}
                 >
                   <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
                     <span className={active ? 'text-accent' : 'text-ink-muted'}>{opt.icon}</span>
                     <span>{opt.label}</span>
                   </div>
-                  <div className="text-[11px] text-ink-muted truncate">{opt.sub}</div>
+                  <div className="text-[11.5px] text-ink-muted truncate">{opt.sub}</div>
                 </button>
               );
             })}

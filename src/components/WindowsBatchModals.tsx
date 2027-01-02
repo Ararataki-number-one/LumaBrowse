@@ -159,7 +159,7 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
             {assignStrategy === 'fastest_healthy' && (
               <div
                 data-testid="assign-fastest-hint"
-                className="rounded-[9px] bg-subtle border border-hairline px-3 py-2 text-[12px] leading-relaxed text-ink-secondary"
+                className="rounded-[10px] bg-subtle/60 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-secondary"
               >
                 自动过滤异常/超时线路，优先按延迟升序分配未绑定健康节点；下方留空则从全部代理池自动择优（当前健康{' '}
                 <strong className="text-success tabular-nums">{healthyCount}</strong> 条
@@ -176,7 +176,7 @@ export const AssignProxyModal: React.FC<AssignProxyModalProps> = ({
 
         <div
           data-testid="assign-proxy-select"
-          className="rounded-[10px] border border-hairline bg-subtle/60 p-2 flex flex-col gap-2"
+          className="rounded-[10px] bg-subtle/60 p-2.5 flex flex-col gap-2"
         >
           <Input
             size="sm"
@@ -362,7 +362,7 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
           />
           <div
             data-testid="batch-tags-select"
-            className="flex flex-col gap-2 rounded-[9px] bg-subtle/70 border border-hairline p-2"
+            className="flex flex-col gap-2 rounded-[10px] bg-subtle/60 p-2.5"
           >
             {batchTags.length > 0 && (
               <div className="flex flex-wrap gap-1">

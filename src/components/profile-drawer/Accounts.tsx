@@ -10,7 +10,7 @@ import { useFields } from '../../store/bootstrap/selectors';
 import { useAppStore } from '../../store/useAppStore';
 import { useTotp } from '../../runtime/totp';
 import { CookieTransferModal } from '../CookieTransferModal';
-import { Badge, Button, Dialog, Input, Popover, Textarea, toast } from '../ui';
+import { Badge, Button, Dialog, Input, Popover, Separator, Textarea, toast } from '../ui';
 import type { DrawerProps } from './types';
 
 export function Accounts({ profile, runningSession }: DrawerProps) {
@@ -140,7 +140,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
             <span>绑定平台账号 ({linkedAccounts.length})</span>
           </div>
           {linkedAccounts.length === 0 ? (
-            <div className="rounded-[9px] bg-subtle border border-hairline p-3 text-[12px] text-ink-muted">
+            <div className="rounded-[10px] bg-subtle/60 px-3.5 py-3 text-[12px] text-ink-muted leading-relaxed">
               暂无关联平台账号，可在左侧「平台账号」页绑定该窗口并托管加密密码与 2FA。
             </div>
           ) : (
@@ -153,7 +153,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
                   <div
                     key={acc.id}
                     data-testid={`drawer-account-card-${acc.id}`}
-                    className="rounded-[11px] bg-subtle border border-strong/70 p-3 flex flex-col gap-2.5"
+                    className="rounded-[10px] bg-subtle/60 p-3.5 flex flex-col gap-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -197,7 +197,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
                     </div>
 
                     {acc.hasTotp && (
-                      <div className="rounded-[9px] bg-canvas border border-hairline px-3 py-2 flex items-center justify-between gap-3">
+                      <div className="rounded-[8px] bg-canvas px-3 py-2 flex items-center justify-between gap-3">
                         <div className="flex flex-col gap-1 min-w-0 flex-1">
                           <div className="flex items-center justify-between text-[11px] text-ink-muted">
                             <span>动态 2FA 验证码</span>
@@ -280,7 +280,9 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
           )}
         </div>
 
-        <div className="flex flex-col gap-2">
+        <Separator />
+
+        <div className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink">
               <Layers className="h-3.5 w-3.5 text-accent" />
@@ -359,7 +361,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
           </div>
 
           {!cookies || cookies.count === 0 ? (
-            <div className="rounded-[9px] bg-subtle border border-hairline p-3 text-[12px] text-ink-muted leading-relaxed">
+            <div className="rounded-[10px] bg-subtle/60 px-3.5 py-3 text-[12px] text-ink-muted leading-relaxed">
               当前无可读 Cookie（支持 JSON / Netscape / Cookie Header 一键导入，离线导入将 DPAPI
               加密暂存并于下次启动自动经持久 CDP 注入）。
             </div>
@@ -402,7 +404,7 @@ export function Accounts({ profile, runningSession }: DrawerProps) {
                     <div
                       key={`${c.domain}-${c.name}-${idx}`}
                       data-testid="drawer-cookie-item"
-                      className="flex items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-2.5 py-1.5 text-[12px]"
+                      className="flex items-center justify-between gap-2 rounded-[8px] bg-subtle/50 px-3 py-1.5 text-[12px]"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="font-semibold text-ink truncate">{c.name}</span>

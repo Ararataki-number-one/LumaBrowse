@@ -131,7 +131,7 @@ export function LiveTabs({ profile, runningSession, handleOpenOrFocus }: DrawerP
               <div
                 key={t.id}
                 data-testid="drawer-tab-item"
-                className="flex items-center justify-between gap-2.5 rounded-[9px] bg-subtle border border-hairline px-3 py-2"
+                className="flex items-center justify-between gap-2.5 rounded-[10px] bg-subtle/60 px-3 py-2"
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[12.5px] font-semibold text-ink">
