@@ -52,17 +52,45 @@ pub fn capture_screenshot(
     quality: u8,
 ) -> Result<PageScreenshot> {
     let target = select_target(port, target_id)?;
-    let mut client = Client::open(&target.ws_url)?;
-    let _ = client.call("Page.enable", json!({}));
-    let mut reply = client.call(
-        "Page.captureScreenshot",
-        json!({
-            "format": "jpeg",
-            "quality": quality.clamp(30, 95),
-            "fromSurface": true,
-        }),
-    )?;
-    let data = take_data(&mut reply).ok_or("CDP 截图返回为空")?;
+    let timeout = Duration::from_secs(6);
+    let capture = |client: &mut Client, from_surface: bool| -> Result<String> {
+        let mut reply = client.call_with_timeout(
+            "Page.captureScreenshot",
+            json!({
+                "format": "jpeg",
+                "quality": quality.clamp(30, 95),
+                "fromSurface": from_surface,
+            }),
+            timeout,
+        )?;
+        take_data(&mut reply).ok_or_else(|| "CDP 截图返回为空".into())
+    };
+    let mut client = Client::open_with_timeout(&target.ws_url, timeout)?;
+    // On Windows, a minimized Chromium window halts compositor surface presentation,
+    // causing `fromSurface: true` to hang; `fromSurface: false` captures real rendered pixels
+    // without restoring or activating the HWND.
+    let minimized = client.is_minimized(timeout);
+    let collapsed = client.collapsed(timeout).unwrap_or(false);
+    let data = if minimized {
+        if collapsed {
+            capture(&mut client.emulate()?.client, false)?
+        } else {
+            capture(&mut client, false)?
+        }
+    } else if collapsed {
+        capture(&mut client.emulate()?.client, true)?
+    } else {
+        match capture(&mut client, true) {
+            Ok(data) => data,
+            Err(_) => {
+                // A timeout may have consumed part of a WebSocket frame; retry via
+                // non-surface software view copy on a fresh socket without activating.
+                drop(client);
+                let mut retry = Client::open_with_timeout(&target.ws_url, timeout)?;
+                capture(&mut retry, false)?
+            }
+        }
+    };
     Ok(PageScreenshot {
         profile_id,
         target_id: target.id,

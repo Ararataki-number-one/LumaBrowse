@@ -98,17 +98,19 @@ fn eval_with_timeout(
             let targets =
                 cdp::list_page_targets_with_timeout(*port, timeout.min(Duration::from_secs(5)))?;
             let target = find_target(targets, target_id)?;
-            let mut client = Client::open_with_timeout(&target.ws_url, remaining()?)?;
+            let client = Client::open_with_timeout(&target.ws_url, remaining()?)?;
             let wrapped = format!("(() => {{ {js_body} }})()");
-            let reply = client.call_with_timeout(
-                "Runtime.evaluate",
-                json!({
-                    "expression": wrapped,
-                    "returnByValue": true,
-                    "awaitPromise": true,
-                }),
-                remaining()?.min(Duration::from_secs(5)),
-            )?;
+            let reply = client.with_viewport(remaining()?, |client| {
+                client.call_with_timeout(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": wrapped,
+                        "returnByValue": true,
+                        "awaitPromise": true,
+                    }),
+                    remaining()?.min(Duration::from_secs(5)),
+                )
+            })?;
             if let Some(exc) = reply.get("exceptionDetails") {
                 let msg = exc
                     .pointer("/exception/description")
@@ -145,9 +147,9 @@ pub fn open_url(backend: &PageBackend, args: &OpenUrlArgs) -> Result<Value> {
     match backend {
         PageBackend::Cdp(port) => {
             let target = select_cdp_target(*port, args.target_id.as_deref())?;
-            let mut client = Client::open(&target.ws_url)?;
-            let _ = client.call("Page.enable", json!({}));
-            client.call("Page.navigate", json!({ "url": trimmed }))?;
+            let timeout = Duration::from_secs(6);
+            let mut client = Client::open_with_timeout(&target.ws_url, timeout)?;
+            client.call_with_timeout("Page.navigate", json!({ "url": trimmed }), timeout)?;
             if let Some(ms) = args.wait_ms.filter(|&v| v > 0) {
                 thread::sleep(Duration::from_millis(ms.min(8000)));
             }
@@ -440,19 +442,24 @@ pub fn click(backend: &PageBackend, args: &ClickArgs) -> Result<Value> {
         match backend {
             PageBackend::Cdp(port) => {
                 let target = select_cdp_target(*port, args.target_id.as_deref())?;
-                let mut client = Client::open(&target.ws_url)?;
-                for ev in ["mousePressed", "mouseReleased"] {
-                    client.call(
-                        "Input.dispatchMouseEvent",
-                        json!({
-                            "type": ev,
-                            "x": x.clamp(0.0, 16384.0),
-                            "y": y.clamp(0.0, 16384.0),
-                            "button": "left",
-                            "clickCount": 1
-                        }),
-                    )?;
-                }
+                let timeout = Duration::from_secs(6);
+                let client = Client::open_with_timeout(&target.ws_url, timeout)?;
+                client.with_viewport(timeout, |client| {
+                    for ev in ["mousePressed", "mouseReleased"] {
+                        client.call_with_timeout(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": ev,
+                                "x": x.clamp(0.0, 16384.0),
+                                "y": y.clamp(0.0, 16384.0),
+                                "button": "left",
+                                "clickCount": 1
+                            }),
+                            timeout,
+                        )?;
+                    }
+                    Ok(())
+                })?;
                 return Ok(json!({ "matched": true, "clicked": true, "x": x, "y": y }));
             }
             PageBackend::WebDriver { port, session_id } => {

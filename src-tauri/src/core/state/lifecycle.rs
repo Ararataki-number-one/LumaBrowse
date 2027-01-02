@@ -66,6 +66,15 @@ impl AppState {
         profile_id: u32,
         target_mode: LaunchMode,
     ) -> Result<RunningSessionView> {
+        self.switch_with_focus(app, profile_id, target_mode, true)
+    }
+    pub(super) fn switch_with_focus(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        target_mode: LaunchMode,
+        focus_existing: bool,
+    ) -> Result<RunningSessionView> {
         let session = self
             .sessions
             .lock()
@@ -76,7 +85,7 @@ impl AppState {
         let _active = self.ai_activity.engage(profile_id);
         let current_mode = *session.launch_mode.lock().or_recover();
         if current_mode == target_mode {
-            if target_mode == LaunchMode::Visible {
+            if focus_existing && target_mode == LaunchMode::Visible {
                 win32_layout::focus_process_window(session.pid);
             }
             return Ok(session.view());
@@ -89,10 +98,12 @@ impl AppState {
         ) {
             let switched = match target_mode {
                 LaunchMode::Visible => {
-                    let mut ok = win32_layout::show_process_windows_visible(session.pid);
+                    let mut ok =
+                        win32_layout::show_process_windows_visible(session.pid, focus_existing);
                     if !ok {
                         win32_layout::wait_for_process_windows(&[session.pid], 1200);
-                        ok = win32_layout::show_process_windows_visible(session.pid);
+                        ok =
+                            win32_layout::show_process_windows_visible(session.pid, focus_existing);
                     }
                     ok
                 }
@@ -158,7 +169,7 @@ impl AppState {
         self.close_profile(app, profile_id)?;
         // Brief pause to allow Windows filesystem to release Chromium SingletonLock & SQLite WAL
         thread::sleep(Duration::from_millis(160));
-        let view = self.open_profile_with_mode(
+        let view = self.launch_with_focus(
             app,
             profile_id,
             target_mode,
@@ -167,6 +178,8 @@ impl AppState {
             } else {
                 Some(preserved_urls)
             },
+            false,
+            focus_existing,
         )?;
         self.log_activity(
             app,

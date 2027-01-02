@@ -281,3 +281,151 @@ impl Client {
         self.send(1, &serde_json::to_vec(&payload)?)
     }
 }
+
+// Keep emulation scoped to its owning CDP connection, including partial setup.
+pub(crate) struct Viewport {
+    pub(crate) client: Client,
+}
+impl Client {
+    pub(crate) fn is_minimized(&mut self, timeout: Duration) -> bool {
+        self.call_with_timeout(
+            "Browser.getWindowForTarget",
+            json!({}),
+            timeout.min(Duration::from_secs(2)),
+        )
+        .ok()
+        .is_some_and(|reply| {
+            reply
+                .pointer("/bounds/windowState")
+                .and_then(Value::as_str)
+                .is_some_and(|state| state.eq_ignore_ascii_case("minimized"))
+        })
+    }
+
+    pub(crate) fn collapsed(&mut self, timeout: Duration) -> Result<bool> {
+        let metrics = self.call_with_timeout(
+            "Page.getLayoutMetrics",
+            json!({}),
+            timeout.min(Duration::from_secs(2)),
+        )?;
+        Ok([
+            "cssVisualViewport",
+            "cssLayoutViewport",
+            "visualViewport",
+            "layoutViewport",
+        ]
+        .iter()
+        .any(|key| {
+            ["clientWidth", "clientHeight"]
+                .iter()
+                .any(|dim| metrics[*key][*dim].as_f64().is_some_and(|n| n < 16.0))
+        }))
+    }
+
+    pub(crate) fn emulate(self) -> Result<Viewport> {
+        let mut guard = Viewport { client: self };
+        guard.client.call_with_timeout(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":1280,"height":800,"deviceScaleFactor":1,"mobile":false}),
+            Duration::from_secs(2),
+        )?;
+        guard.client.call_with_timeout(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled":true}),
+            Duration::from_secs(2),
+        )?;
+        std::thread::sleep(Duration::from_millis(60));
+        Ok(guard)
+    }
+    pub(crate) fn with_viewport<T>(
+        mut self,
+        timeout: Duration,
+        op: impl FnOnce(&mut Client) -> Result<T>,
+    ) -> Result<T> {
+        if self.collapsed(timeout)? {
+            op(&mut self.emulate()?.client)
+        } else {
+            op(&mut self)
+        }
+    }
+}
+impl Drop for Viewport {
+    fn drop(&mut self) {
+        let wait = Duration::from_millis(600);
+        let _ =
+            self.client
+                .call_with_timeout("Emulation.clearDeviceMetricsOverride", json!({}), wait);
+        let _ = self.client.call_with_timeout(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled":false}),
+            wait,
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn page_automation_viewport_cleanup() -> Result<()> {
+    use std::net::TcpListener;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let wait = Duration::from_secs(2);
+    for (width, fail) in [(16, 0), (0, 0), (15, 3), (0, 4)] {
+        let socket = ReplyReader::connect(listener.local_addr()?.port(), wait)?;
+        let (mut peer, _) = listener.accept()?;
+        peer.set_read_timeout(Some(wait))?;
+        let mut methods = vec!["Page.getLayoutMetrics"];
+        if width < 16 {
+            methods.extend([
+                "Emulation.setDeviceMetricsOverride",
+                "Emulation.setFocusEmulationEnabled",
+            ]);
+        }
+        if fail != 3 {
+            methods.push("Runtime.evaluate");
+        }
+        if width < 16 {
+            methods.extend([
+                "Emulation.clearDeviceMetricsOverride",
+                "Emulation.setFocusEmulationEnabled",
+            ]);
+        }
+        for id in 1..=methods.len() {
+            let reply = if id == fail {
+                json!({"id":id,"error":{}})
+            } else {
+                json!({"id":id,"result":{"cssVisualViewport":{"clientWidth":width,"clientHeight":800}}})
+            };
+            peer.write_all(&frame(1, &serde_json::to_vec(&reply)?, None))?;
+        }
+        let res =
+            Client { socket, id: 0 }.with_viewport(wait, |c| c.call("Runtime.evaluate", json!({})));
+        assert_eq!(res.is_err(), fail != 0);
+        for (idx, method) in methods.iter().enumerate() {
+            let msg: Value = serde_json::from_slice(&read_frame(&mut peer, true)?.2)?;
+            assert_eq!(msg["method"], *method);
+            if method.ends_with("Enabled") {
+                assert_eq!(msg["params"]["enabled"], idx == 2);
+            }
+        }
+    }
+    for (reply, want) in [
+        (
+            json!({"id":1,"result":{"bounds":{"windowState":"minimized"}}}),
+            true,
+        ),
+        (
+            json!({"id":1,"result":{"bounds":{"windowState":"normal"}}}),
+            false,
+        ),
+        (
+            json!({"id":1,"error":{"code":-32601,"message":"unsupported"}}),
+            false,
+        ),
+    ] {
+        let socket = ReplyReader::connect(listener.local_addr()?.port(), wait)?;
+        let (mut peer, _) = listener.accept()?;
+        peer.write_all(&frame(1, &serde_json::to_vec(&reply)?, None))?;
+        assert_eq!(Client { socket, id: 0 }.is_minimized(wait), want);
+    }
+    Ok(())
+}

@@ -45,3 +45,70 @@ fn parses_yt_dlp_progress_template_and_format_options() {
     assert_eq!(opts[4].id, "best_sub");
     assert!(opts[4].with_subtitles);
 }
+
+#[test]
+fn media_engine_share_text_and_format_fallbacks() {
+    use super::discovery::format_spec;
+    use super::extract_media_url;
+    for (raw, expected) in [
+        (
+            "【标题】https://b23.tv/abc。）】 推荐看",
+            "https://b23.tv/abc",
+        ),
+        (
+            "4.82 复制打开抖音 https://v.douyin.com/xyz/",
+            "https://v.douyin.com/xyz/",
+        ),
+        (
+            "BV1abcdefghi",
+            "https://www.bilibili.com/video/BV1abcdefghi/",
+        ),
+        (
+            "推荐看 BV1xx411c7mD 这个教程",
+            "https://www.bilibili.com/video/BV1xx411c7mD/",
+        ),
+        (
+            "http://127.0.0.1 https://youtu.be/example?a=1&b=2!",
+            "https://youtu.be/example?a=1&b=2",
+        ),
+    ] {
+        assert_eq!(extract_media_url(raw).as_deref(), Some(expected));
+    }
+    for bad in [
+        "javascript:alert(1)",
+        "file:///d:/movie",
+        "BV1",
+        "https://user:pass@example.org",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://localhost/",
+    ] {
+        assert!(extract_media_url(bad).is_none());
+    }
+    for id in ["best", "best_sub", "audio_mp3", "720p", "1080p"] {
+        assert!(!format_spec(id, false).contains('+'));
+        assert_eq!(format_spec(id, true).contains('+'), id != "audio_mp3");
+    }
+}
+
+#[test]
+fn media_engine_uses_utf8_and_discovered_runtime() {
+    let command = super::discovery::media_command(std::path::Path::new("yt-dlp.exe"));
+    let cmd = command.as_std();
+    let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+    for (key, value) in [("PYTHONUTF8", "1"), ("PYTHONIOENCODING", "utf-8")] {
+        assert_eq!(
+            env[std::ffi::OsStr::new(key)],
+            Some(std::ffi::OsStr::new(value))
+        );
+    }
+    let args: Vec<_> = cmd.get_args().collect();
+    assert!(args.windows(2).any(|pair| pair == ["--encoding", "utf-8"]));
+    for arg in ["--windows-filenames", "--no-color"] {
+        assert!(args.contains(&std::ffi::OsStr::new(arg)));
+    }
+    if let Some(node) = super::locate_node() {
+        assert!(args.windows(2).any(|pair| pair[0] == "--js-runtimes"
+            && pair[1].to_string_lossy() == format!("node:{}", node.display())));
+    }
+}

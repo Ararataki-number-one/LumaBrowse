@@ -141,16 +141,24 @@ impl ScreencastManager {
         client.call("Page.enable", json!({}))?;
         stream.hub.stop.check()?;
 
+        // StopSignal shuts down the observer socket. Keep cleanup on an independent session.
+        let minimized = client.is_minimized(Duration::from_secs(2));
+        let viewport = if client.collapsed(Duration::from_secs(2))? {
+            Some(Client::open_with_timeout(&target.ws_url, Duration::from_secs(5))?.emulate()?)
+        } else {
+            None
+        };
         let quality = quality.clamp(35, 92);
         // Immediate initial frame so static/idle pages display with zero delay.
         let initial_frame = client
-            .call(
+            .call_with_timeout(
                 "Page.captureScreenshot",
                 json!({
                     "format": "jpeg",
                     "quality": quality,
-                    "fromSurface": true,
+                    "fromSurface": !minimized,
                 }),
+                Duration::from_secs(4),
             )
             .ok()
             .and_then(|mut reply| take_data(&mut reply));
@@ -186,6 +194,7 @@ impl ScreencastManager {
         thread::Builder::new()
             .name(format!("screencast-{profile_id}"))
             .spawn(move || {
+                let _viewport = viewport;
                 let mut cadence = FrameCadence::new();
                 let mut next_frame = Instant::now();
                 'stream: while !stream.stopped() {

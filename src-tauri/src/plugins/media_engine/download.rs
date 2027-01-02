@@ -1,6 +1,6 @@
 //! Run a media download and interpret the progress and output records.
 
-use super::discovery::{locate_ffmpeg, locate_yt_dlp};
+use super::discovery::{format_spec, locate_ffmpeg, locate_yt_dlp, media_command};
 use super::types::{CREATE_NO_WINDOW, YtDlpProgressSample};
 use crate::core::{context::AppState, vault::Result};
 use crate::plugins::{
@@ -137,8 +137,12 @@ where
     let (bridge, _) = start_profile_proxy_bridge(state, profile_id)?;
     let temp_cookies = create_temp_cookie_file_for_profile(state, profile_id)?;
 
-    let mut cmd = tokio::process::Command::new(&yt_dlp);
+    let mut cmd = media_command(&yt_dlp);
     cmd.args([
+        "--no-simulate",
+        "--progress",
+        "--print",
+        "before_dl:LUMA_FILENAME|%(filename)s",
         "--newline",
         "--no-warnings",
         "--no-playlist",
@@ -163,46 +167,18 @@ where
         cmd.arg("--ffmpeg-location").arg(parent);
     }
 
-    match format_id {
-        "1080p" => {
-            cmd.args(["-f", "bv*[height<=1080]+ba/b[height<=1080]/b"]);
-            if ffmpeg.is_some() {
-                cmd.args(["--merge-output-format", "mp4"]);
-            }
-        }
-        "720p" => {
-            cmd.args(["-f", "bv*[height<=720]+ba/b[height<=720]/b"]);
-            if ffmpeg.is_some() {
-                cmd.args(["--merge-output-format", "mp4"]);
-            }
-        }
-        "audio_mp3" => {
-            cmd.args(["-f", "ba/b"]);
-            if ffmpeg.is_some() {
-                cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
-            }
-        }
-        "best_sub" => {
-            cmd.args([
-                "-f",
-                "bv*+ba/b",
-                "--write-subs",
-                "--write-auto-subs",
-                "--sub-langs",
-                "zh-Hans,zh-CN,en",
-            ]);
-            if ffmpeg.is_some() {
-                cmd.args(["--merge-output-format", "mp4", "--embed-subs"]);
-            }
-        }
-        _ => {
-            cmd.args(["-f", "bv*+ba/b"]);
-            if ffmpeg.is_some() {
-                cmd.args(["--merge-output-format", "mp4"]);
+    cmd.args(["-f", format_spec(format_id, ffmpeg.is_some())]);
+    if ffmpeg.is_some() {
+        if format_id == "audio_mp3" {
+            cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+        } else {
+            cmd.args(["--merge-output-format", "mp4"]);
+            if format_id == "best_sub" {
+                cmd.arg("--embed-subs");
             }
         }
     }
-    if subtitles && format_id != "best_sub" && format_id != "audio_mp3" {
+    if (subtitles || format_id == "best_sub") && format_id != "audio_mp3" {
         cmd.args([
             "--write-subs",
             "--write-auto-subs",
@@ -234,23 +210,16 @@ where
     let _reset = ResetPid(child_pid_slot);
     let stdout = child.stdout.take().ok_or("媒体工具未连接标准输出")?;
     let stderr = child.stderr.take().ok_or("媒体工具未连接错误输出")?;
-    let mut final_output_path = String::new();
-    let mut last_stderr = String::new();
+    let mut outputs = Outputs::default();
     let activity = tokio::sync::Notify::new();
     let result: Result<std::process::ExitStatus> = {
         let stdout = drain_lines(stdout, &activity, |line| {
-            if let Some(path) = line.strip_prefix("LUMA_OUT|") {
-                final_output_path = path.trim().to_owned();
-            } else if let Some(sample) = parse_yt_dlp_progress_line(line) {
+            outputs.record(save_dir, line);
+            if let Some(sample) = parse_yt_dlp_progress_line(line) {
                 on_progress(sample);
             }
         });
-        let stderr = drain_lines(stderr, &activity, |line| {
-            if !line.is_empty() {
-                let clean = crate::core::validation::activity_text(line);
-                last_stderr = clean[..clean.floor_char_boundary(1024)].to_owned();
-            }
-        });
+        let stderr = drain_lines(stderr, &activity, |_| {});
         let idle = async {
             while tokio::time::timeout(std::time::Duration::from_secs(1800), activity.notified())
                 .await
@@ -283,14 +252,38 @@ where
         return Err("CANCELLED".into());
     }
     if !status.success() {
-        let msg = if last_stderr.is_empty() {
-            format!("yt-dlp 下载失败（退出码 {:?}）", status.code())
-        } else {
-            format!("yt-dlp 下载失败：{last_stderr}")
-        };
-        return Err(msg.into());
+        return Err(format!(
+            "yt-dlp 下载失败（退出码 {:?}），请检查网络、登录状态和所选格式",
+            status.code()
+        )
+        .into());
     }
-    checked_output(save_dir, &final_output_path)
+    outputs.finish(save_dir)
+}
+
+#[derive(Default)]
+struct Outputs {
+    moved: Option<String>,
+    filename: Option<String>,
+}
+impl Outputs {
+    fn record(&mut self, root: &Path, line: &str) {
+        if let Some(path) = line.strip_prefix("LUMA_OUT|") {
+            if let Ok(file) = checked_output(root, path) {
+                self.moved = Some(file);
+            }
+        } else if let Some(path) = line.strip_prefix("LUMA_FILENAME|") {
+            // before_dl can precede file creation. Validate again once yt-dlp exits.
+            self.filename = Some(path.to_owned());
+        }
+    }
+    fn finish(self, root: &Path) -> Result<String> {
+        self.moved
+            .into_iter()
+            .chain(self.filename)
+            .find_map(|p| checked_output(root, &p).ok())
+            .ok_or_else(|| "工具未返回保存目录内的下载文件".into())
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +324,26 @@ mod tests {
         assert!(checked_output(&dest, "ok.bin").is_ok());
         for raw in ["", "../outside.bin", "missing.bin"] {
             assert!(checked_output(&dest, raw).is_err())
+        }
+        fs::write(dest.join("中文.mp4"), b"ok")?;
+        for (lines, want) in [
+            (vec!["LUMA_FILENAME|中文.mp4", "LUMA_OUT|"], "中文.mp4"),
+            (
+                vec![
+                    "LUMA_FILENAME|ok.bin",
+                    "LUMA_OUT|ok.bin",
+                    "LUMA_OUT|中文.mp4",
+                    "LUMA_OUT|../outside.bin",
+                    "LUMA_OUT|missing",
+                ],
+                "中文.mp4",
+            ),
+        ] {
+            let mut outputs = Outputs::default();
+            for line in lines {
+                outputs.record(&dest, line);
+            }
+            assert_eq!(Path::new(&outputs.finish(&dest)?), dest.join(want));
         }
         fs::remove_dir_all(root)?;
         Ok(())

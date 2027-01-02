@@ -17,6 +17,7 @@ pub use discovery::{
 };
 pub use download::{parse_yt_dlp_progress_line, run_yt_dlp_download};
 pub use install::{cancel_yt_dlp_install, install_or_update_yt_dlp};
+pub(crate) use metadata::extract_media_url;
 pub use metadata::{build_format_options_from_json, parse_media_url};
 pub use types::{
     CREATE_NO_WINDOW, MediaDownloadInput, MediaEngineStatus, MediaFormatOption, ParsedMediaInfo,

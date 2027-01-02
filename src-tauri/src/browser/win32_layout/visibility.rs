@@ -71,7 +71,7 @@ pub fn hide_process_windows_stealth(pid: u32) -> bool {
 }
 
 /// Restores a Stealth-hidden browser window to the visible interactive desktop in 0ms without restart.
-pub fn show_process_windows_visible(pid: u32) -> bool {
+pub fn show_process_windows_visible(pid: u32, activate: bool) -> bool {
     let Some(browser) = BoundBrowser::active(pid) else {
         return false;
     };
@@ -127,6 +127,20 @@ pub fn show_process_windows_visible(pid: u32) -> bool {
                     std::ptr::from_ref(&cloak).cast(),
                     size_of::<BOOL>() as u32,
                 );
+                // AI can request a visible window without restoring or raising it.
+                if !activate {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                    );
+                    shown = true;
+                    continue;
+                }
                 let _ = SetWindowPos(hwnd, Some(HWND_TOP), x, y, w, h, SWP_FRAMECHANGED);
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);

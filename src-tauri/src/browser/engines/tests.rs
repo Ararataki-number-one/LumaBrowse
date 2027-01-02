@@ -651,3 +651,43 @@ fn launch_rejects_invalid_bridge_and_positional_flags() {
         assert!(spec.bridge_port().is_err());
     }
 }
+
+#[test]
+fn chromium_keeps_minimized_renderers_active() -> Result<()> {
+    for mode in [
+        LaunchMode::Visible,
+        LaunchMode::Stealth,
+        LaunchMode::Headless,
+    ] {
+        for perf in ["balanced", "eco", "ultra"] {
+            let flags = build_chromium_flags(
+                &Profile::default(),
+                &LaunchSpec {
+                    launch_mode: mode,
+                    performance_mode: perf.into(),
+                    ..patched_chromium_spec()
+                },
+            )?;
+            for arg in [
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling",
+                "--disable-ipc-flooding-protection",
+            ] {
+                assert_eq!(flags.iter().filter(|v| *v == arg).count(), 1);
+            }
+            for feature in ["CalculateNativeWinOcclusion", "IntensiveWakeUpThrottling"] {
+                assert_eq!(
+                    flags
+                        .iter()
+                        .filter_map(|v| v.strip_prefix("--disable-features="))
+                        .flat_map(|v| v.split(','))
+                        .filter(|v| *v == feature)
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+    Ok(())
+}

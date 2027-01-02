@@ -1,12 +1,12 @@
 {
-    "version":  "5.12.0",
-    "tag":  "v5.12.0",
-    "publishedAt":  "2027-01-02T01:24:15Z",
-    "notes":  "# lulu浏览器 v5.12.0 全站二级界面与设置工作区深度视觉升级\n## 更新内容\n- **创建 / 编辑浏览器窗口（`ProfileEditorPage`）成熟三栏设置工作区重构**：\n  - 新增左侧固定配置目录锚点栏（`常用配置` / `深度与进阶`，支持滚动联动高亮、状态圆点与扩展计数，点击进阶项自动展开并平滑滚动到位，窄屏自动降级顶部横向跳转条）；\n  - 中央表单全面去框套框降噪：独立内核引擎升级为均衡 3 列零空洞布局，代理 IP 线路与自定义代理地址各占满行杜绝截断，46 项高级指纹重构为双列分组排版与全宽 `User-Agent` / `WebGL Renderer` 输入；\n  - 右侧 3 张堆叠体检卡片合并为统一沉稳检视栏，底部操作栏消除重复取消按钮，并将模板/预设弹窗与 100 分体检明细拆分为按需懒加载模块。\n- **高频二级抽屉、弹窗与软件设置页统一规范铺开**：\n  - **软件设置页（`SettingsPage`）**：升级为双栏设置工作区（左侧分区目录锚点 + 右侧清爽无外框画布），修复暗色主题选中徽章对比度；\n  - **详情侧抽屉（`ProfileDetailDrawer`）**：去框降噪层次，防关联体检改用简洁状态圆点清单与画布双列参数表，时间机器快照下沉至总览底部使首屏视觉聚焦；\n  - **快速创建 / 指纹对比 / 实时 AI 观战 / 代理与账号编辑 / 批量克隆 / Cookie 同步 / 快捷键速查 / 操作日志抽屉**：统一无框微明度面块、显式字段标签与清晰单选反馈，全站 `index.css` 反而瘦身 **`1,308 B`**（`84,656 B → 83,348 B`）。\n## 验证与门禁\n- 通过全套前端/架构/IPC/空闲渲染/UI 回归门禁（`perf-bundle-budget.mjs` 9/9 通过，首屏包体降至 **`525,450 B`**）、实机 Chromium 多主题视觉体检（浅色 / 曜石深色 / 暖砂纸感、`1440×900` / `1280×800` / `860×620` 零报错零溢出）、Rust 全量 Release 测试与 `cargo clippy -D warnings` 0 警告、`Test-Release.ps1` 三编码私有路径零泄漏审计与 6/6 公网匿名回验。",
-    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.12.0/LumaBrowse-v5.12.0-Windows-x64.zip",
-    "sha256":  "cd1e325f5108c473904f18f412cfea5a83b071c335213d54893bb4d47b47295a",
-    "sizeBytes":  10026426,
-    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.12.0/LumaBrowse-v5.12.0-Windows-x64-Setup.exe",
-    "installerSha256":  "ee62ece1924493df9e64c50cf0398ed6750fd5e4c1ccd6f842884c92c8e1b95e",
-    "installerSizeBytes":  8363287
+    "version":  "5.13.0",
+    "tag":  "v5.13.0",
+    "publishedAt":  "2027-01-02T15:22:15Z",
+    "notes":  "# lulu浏览器 v5.13.0 最小化 AI 后台操控加固 \u0026 工作台视频下载全面修复\n## 更新内容\n- **浏览器窗口与工作台最小化时的 AI 自动化全链路可用（零抢前台焦点）**：\n  - 全模式（`Visible` / `Stealth` / `Headless`）与全性能档位统一启用 Chromium 防遮挡与防后台节流参数（`--disable-backgrounding-occluded-windows`、`--disable-renderer-backgrounding`、`--disable-background-timer-throttling`、`--disable-ipc-flooding-protection` 及 `CalculateNativeWinOcclusion` / `IntensiveWakeUpThrottling` 禁用），窗口最小化后渲染与定时器不再挂起；\n  - 新增 CDP 最小化窗口识别（`Browser.getWindowForTarget`）与折叠视口临时模拟守卫（`Emulation.setDeviceMetricsOverride` + `Emulation.setFocusEmulationEnabled`，操作结束自动 `Drop` 还原），并在最小化截屏 / 实时观战首帧自动切至非合成器直采（`fromSurface: false`），消除最小化状态 `Page.captureScreenshot` 挂起超时；\n  - AI 本机控制接口（`ApiAction::OpenProfile` / `SwitchMode`）附着已运行或切换窗口时不再调用 `SetForegroundWindow` 抢焦点，工作台最小化/托盘隐藏期间调用控制接口立即唤醒后台会话轮询并避免误冻结。\n- **工作台视频下载插件（`yt-dlp` / 桌面小组件）根因修复**：\n  - 为 `yt-dlp` 强制注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`、`--encoding utf-8`、`--no-color` 与 `--windows-filenames`，根治中文 Windows 下 GBK 输出乱码导致的中文标题文件校验失败；\n  - 自动向 `yt-dlp` 传入检测到的 Node.js 运行时（`--js-runtimes node:\u003cpath\u003e`），并新增无 FFmpeg 时的单流画质安全回退策略与 `before_dl` / `after_move` 双轨输出路径校验；\n  - 支持从杂糅分享文案自动提取公开视频链接与 B 站 `BV` 号，前端视频下载页与工作台小组件新增常驻行内错误提示与一键安装/更新 `yt-dlp` 入口。\n## 验证与门禁\n- 通过...",
+    "downloadUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.13.0/LumaBrowse-v5.13.0-Windows-x64.zip",
+    "sha256":  "e3051db1c60eb6a08f69ac0dc6b159c4d2e11ac0a7e24eb56e802feba745892e",
+    "sizeBytes":  10033834,
+    "installerUrl":  "https://github.com/Ararataki-number-one/LumaBrowse/releases/download/v5.13.0/LumaBrowse-v5.13.0-Windows-x64-Setup.exe",
+    "installerSha256":  "5d333c753be953e21899a6f30a49378c46c17a69264dacacd60026e1240cc189",
+    "installerSizeBytes":  8363821
 }

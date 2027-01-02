@@ -25,11 +25,11 @@ import { TransferQueuePanel } from '../components/workbench/TransferQueuePanel';
 import { Badge, Button, Input, Select, Tooltip, toast } from '../components/ui';
 
 const QUICK_FORMAT_PRESETS = [
-  { id: 'best', label: '最佳画质 MP4', desc: '自动合并最高分辨率视频与无损音轨' },
+  { id: 'best', label: '最佳画质', desc: '安装 FFmpeg 后可合并独立音视频流' },
   { id: '1080p', label: '1080P 高清', desc: '体积与清晰度均衡' },
   { id: '720p', label: '720P 流畅', desc: '快速下载、节省空间' },
-  { id: 'audio_mp3', label: '仅音频 MP3', desc: '播客/演讲/音乐提取' },
-  { id: 'best_sub', label: '最佳画质 + 字幕', desc: '自动拉取中英文字幕并内嵌' },
+  { id: 'audio_mp3', label: '优先音频', desc: '安装 FFmpeg 后可转为 MP3' },
+  { id: 'best_sub', label: '最佳画质 + 字幕', desc: '下载中英文字幕，安装 FFmpeg 后可内嵌' },
 ];
 
 export const VideoDownloaderView: React.FC = () => {
@@ -44,8 +44,9 @@ export const VideoDownloaderView: React.FC = () => {
   const setWorkbenchView = useAppStore((s) => s.setWorkbenchView);
 
   const {
+    mediaError, setError, reportMediaError, clearError, trackDownload,
     url, setUrl, profileId, setProfileId, parsing, parsed, selectedFormat, setSelectedFormat, handleParse,
-  } = useMediaPreview();
+  } = useMediaPreview(false, overview?.transfers);
   const [installing, setInstalling] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -83,13 +84,14 @@ export const VideoDownloaderView: React.FC = () => {
   };
 
   const handleInstallYtDlp = async () => {
+    clearError();
     setInstalling(true);
     try {
       const st = await api.installOrUpdateYtDlp();
       await refreshMediaEngine();
       toast.success(`yt-dlp 已就绪${st?.version ? ` (${st.version})` : ''}`);
-    } catch (e) {
-      toast.error(String(e));
+    } catch {
+      setError('安装失败，请检查网络和磁盘空间后重试。');
     } finally {
       setInstalling(false);
     }
@@ -118,15 +120,16 @@ export const VideoDownloaderView: React.FC = () => {
   };
 
   const handleStartDownload = async () => {
+    clearError();
     const clean = (parsed?.url || url).trim();
     if (!clean) {
-      toast.warning('请输入或先解析媒体链接');
+      setError('请先粘贴分享文案、媒体链接或 BV 号。');
       return;
     }
     const chosenOpt = parsed?.formatOptions.find((f) => f.id === selectedFormat);
     const presetOpt = QUICK_FORMAT_PRESETS.find((p) => p.id === selectedFormat);
     try {
-      await startMediaDownload({
+      const transfer = await startMediaDownload({
         url: clean,
         title: parsed?.title || undefined,
         profileId: Number(profileId) || 0,
@@ -134,9 +137,10 @@ export const VideoDownloaderView: React.FC = () => {
         qualityLabel: chosenOpt?.label || presetOpt?.label,
         subtitles: selectedFormat === 'best_sub',
       });
+      trackDownload(transfer.id);
       toast.success('视频下载任务已加入统一传输队列');
     } catch (e) {
-      toast.error(String(e));
+      reportMediaError(e, '下载');
     }
   };
 
@@ -295,7 +299,7 @@ export const VideoDownloaderView: React.FC = () => {
               clearable
               containerClassName="flex-1"
               data-testid="video-url-input"
-              placeholder="粘贴任意主流平台视频 / 播客 / 直播回放链接（YouTube、Bilibili、X、TikTok、抖音、小红书等）..."
+              placeholder="粘贴分享文案、视频链接或 B 站 BV 号"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => {
@@ -313,6 +317,13 @@ export const VideoDownloaderView: React.FC = () => {
               <span>解析链接</span>
             </Button>
           </div>
+
+          <p className="m-0 text-[11px] text-ink-muted">自动提取分享链接，支持 B 站短链、抖音、小红书、YouTube 等。</p>
+          {mediaError && (
+            <div role="alert" className="rounded-lg bg-warning-soft p-2 text-xs text-warning">
+              {mediaError}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-2 flex-wrap flex-1 min-w-[260px]">

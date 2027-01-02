@@ -105,7 +105,12 @@ impl AppState {
             let Some(left) = interval.checked_sub(start.elapsed()) else {
                 break;
             };
-            (guard, _) = changed.wait_timeout(guard, left).or_recover();
+            let (next, result) = changed.wait_timeout(guard, left).or_recover();
+            guard = next;
+            // A control request explicitly asks for an immediate poll.
+            if !result.timed_out() && !connecting {
+                break;
+            }
         }
     }
 
@@ -492,6 +497,14 @@ mod tests {
         assert_eq!(state.webdriver_interval(), Duration::from_secs(15));
         let (tx, rx) = std::sync::mpsc::channel();
         thread::scope(|scope| {
+            scope.spawn(|| {
+                state.wait_for_webdriver_poll(&session, false);
+                let _ = tx.send(());
+            });
+            thread::sleep(Duration::from_millis(25));
+            state.wake_browser_workers();
+            assert!(rx.recv_timeout(Duration::from_millis(500)).is_ok());
+            assert!(session.alive.load(Ordering::Acquire));
             scope.spawn(|| {
                 state.wait_for_webdriver_poll(&session, false);
                 let _ = tx.send(());

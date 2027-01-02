@@ -1,6 +1,6 @@
 //! Inspect a media URL through the selected profile and build the format menu.
 
-use super::discovery::locate_yt_dlp;
+use super::discovery::{format_spec, locate_ffmpeg, locate_yt_dlp, media_command};
 use super::types::{CREATE_NO_WINDOW, MediaFormatOption, ParsedMediaInfo};
 use crate::core::{context::AppState, vault::Result};
 use crate::network::address::valid;
@@ -11,7 +11,74 @@ use std::{process::Stdio, time::Duration};
 
 const MAX_THUMBNAIL_BYTES: usize = 512 * 1024;
 
+fn media_link(candidate: &str) -> bool {
+    use url::Host;
+    let Ok(url) = crate::network::address::web_url(candidate) else {
+        return false;
+    };
+    let public_v4 = |ip: std::net::Ipv4Addr| {
+        ip.octets()[0] != 0
+            && !ip.is_private()
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !ip.is_broadcast()
+    };
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name.contains('.') && !name.ends_with(".localhost") && !name.ends_with(".local")
+        }
+        Some(Host::Ipv4(ip)) => public_v4(ip),
+        Some(Host::Ipv6(ip)) if ip.is_loopback() || ip.is_unspecified() => false,
+        Some(Host::Ipv6(ip)) => ip.to_ipv4().map_or_else(
+            || !ip.is_unique_local() && !ip.is_unicast_link_local() && !ip.is_multicast(),
+            public_v4,
+        ),
+        None => false,
+    }
+}
+
+pub(crate) fn extract_media_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() == 12 && raw.starts_with("BV") && raw.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Some(format!("https://www.bilibili.com/video/{raw}/"));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("javascript:") || lower.starts_with("file:") {
+        return None;
+    }
+    for (i, _) in lower.match_indices("http") {
+        if !lower[i..].starts_with("https://") && !lower[i..].starts_with("http://") {
+            continue;
+        }
+        if raw[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || "@/=".contains(c)) {
+            continue;
+        }
+        let link = raw[i..]
+            .split(|c: char| c.is_whitespace() || "【】「」（），。；！、？《》“”<>\"".contains(c))
+            .next()?
+            .trim_end_matches(['.', ',', ';', ':', '!', ')', ']', '}', '\'', '?']);
+        if media_link(link) {
+            return Some(link.to_owned());
+        }
+    }
+    for token in raw.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.len() == 12
+            && token.starts_with("BV")
+            && token.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some(format!("https://www.bilibili.com/video/{token}/"));
+        }
+    }
+    None
+}
+
 pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
+    format_options(meta, true)
+}
+fn format_options(meta: &Value, merge: bool) -> Vec<MediaFormatOption> {
     let mut max_height = 0u64;
     let mut best_size: Option<u64> = None;
     let mut size_1080: Option<u64> = None;
@@ -27,6 +94,9 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
             let vcodec = f["vcodec"].as_str().unwrap_or("none");
             let acodec = f["acodec"].as_str().unwrap_or("none");
 
+            if !merge && acodec == "none" {
+                continue;
+            }
             if h > max_height {
                 max_height = h;
                 if let Some(sz) = fsize {
@@ -66,7 +136,7 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
         MediaFormatOption {
             id: "best".into(),
             label: format!("最佳画质（{best_res}）"),
-            format_spec: "bv*+ba/b".into(),
+            format_spec: format_spec("best", merge).into(),
             ext: "mp4".into(),
             resolution: best_res,
             filesize_bytes: best_size.or_else(|| meta["filesize_approx"].as_u64()),
@@ -76,7 +146,7 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
         MediaFormatOption {
             id: "1080p".into(),
             label: "1080P 高清 MP4".into(),
-            format_spec: "bv*[height<=1080]+ba/b[height<=1080]/b".into(),
+            format_spec: format_spec("1080p", merge).into(),
             ext: "mp4".into(),
             resolution: "1080p".into(),
             filesize_bytes: size_1080,
@@ -86,7 +156,7 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
         MediaFormatOption {
             id: "720p".into(),
             label: "720P 流畅 MP4".into(),
-            format_spec: "bv*[height<=720]+ba/b[height<=720]/b".into(),
+            format_spec: format_spec("720p", merge).into(),
             ext: "mp4".into(),
             resolution: "720p".into(),
             filesize_bytes: size_720,
@@ -96,7 +166,7 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
         MediaFormatOption {
             id: "audio_mp3".into(),
             label: "仅提取音频 (MP3)".into(),
-            format_spec: "ba/b".into(),
+            format_spec: format_spec("audio_mp3", merge).into(),
             ext: "mp3".into(),
             resolution: "Audio".into(),
             filesize_bytes: audio_size,
@@ -106,7 +176,7 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
         MediaFormatOption {
             id: "best_sub".into(),
             label: "最佳画质 + 内嵌字幕".into(),
-            format_spec: "bv*+ba/b".into(),
+            format_spec: format_spec("best_sub", merge).into(),
             ext: "mp4".into(),
             resolution: "最佳 + 字幕".into(),
             filesize_bytes: best_size,
@@ -116,6 +186,18 @@ pub fn build_format_options_from_json(meta: &Value) -> Vec<MediaFormatOption> {
     ];
     if max_height > 0 && max_height < 720 {
         opts.retain(|o| o.id != "1080p");
+    }
+    if !merge {
+        for opt in &mut opts {
+            match opt.id.as_str() {
+                "audio_mp3" => {
+                    opt.label = "优先音频（原格式）".into();
+                    opt.ext = "m4a".into();
+                }
+                "best_sub" => opt.label = "最佳画质 + 外挂字幕".into(),
+                _ => opt.label = opt.label.replace(" MP4", ""),
+            }
+        }
     }
     opts
 }
@@ -170,17 +252,23 @@ pub async fn parse_media_url(
     url_raw: &str,
     profile_id: u32,
 ) -> Result<ParsedMediaInfo> {
-    let url_clean = url_raw.trim();
-    if !valid(url_clean) {
-        return Err("请输入合法的 http:// 或 https:// 媒体页面链接".into());
-    }
+    let url_clean =
+        extract_media_url(url_raw).ok_or("请粘贴有效的公开视频链接、分享文案或 BV 号")?;
     let (yt_dlp, _) = locate_yt_dlp(&state.data_dir)
         .ok_or("尚未安装 yt-dlp 解析引擎，请点击上方「一键安装 yt-dlp」")?;
 
     let (bridge, _) = start_profile_proxy_bridge(state, profile_id)?;
     let temp_cookies = create_temp_cookie_file_for_profile(state, profile_id)?;
 
-    let mut cmd = tokio::process::Command::new(&yt_dlp);
+    let mut cmd = media_command(&yt_dlp);
+    let ffmpeg = locate_ffmpeg(&state.data_dir);
+    if let Some((path, _)) = &ffmpeg
+        && let Some(parent) = path.parent()
+    {
+        cmd.arg("--ffmpeg-location").arg(parent);
+    } else if ffmpeg.is_none() {
+        cmd.args(["-f", "b[ext=mp4]/b/bv*/ba"]);
+    }
     cmd.args([
         "--dump-single-json",
         "--no-warnings",
@@ -193,7 +281,7 @@ pub async fn parse_media_url(
     if let Some(ref ck) = temp_cookies {
         cmd.arg("--cookies").arg(ck.path());
     }
-    cmd.arg(url_clean)
+    cmd.arg(&url_clean)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -211,14 +299,7 @@ pub async fn parse_media_url(
     drop(temp_cookies);
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("yt-dlp 返回非零状态")
-            .trim();
-        return Err(format!("链接解析失败：{detail}").into());
+        return Err("链接解析失败，请检查链接、登录状态和网络，或更新 yt-dlp".into());
     }
 
     let meta: Value = serde_json::from_slice(&output.stdout)
@@ -246,7 +327,7 @@ pub async fn parse_media_url(
     let webpage_url = meta["webpage_url"]
         .as_str()
         .filter(|s| valid(s))
-        .unwrap_or(url_clean)
+        .unwrap_or(&url_clean)
         .to_owned();
 
     let mut sub_langs = Vec::new();
@@ -260,7 +341,7 @@ pub async fn parse_media_url(
         }
     }
     let has_subtitles = !sub_langs.is_empty();
-    let format_options = build_format_options_from_json(&meta);
+    let format_options = format_options(&meta, ffmpeg.is_some());
 
     let thumb_raw = meta["thumbnail"].as_str().unwrap_or("");
     let thumbnail = if !thumb_raw.is_empty() {
@@ -272,7 +353,7 @@ pub async fn parse_media_url(
     drop(bridge);
 
     Ok(ParsedMediaInfo {
-        url: url_clean.to_owned(),
+        url: url_clean,
         title,
         uploader,
         extractor,

@@ -5,7 +5,6 @@ use super::queue::{
     update_transfer_in_place, upsert_and_emit,
 };
 use crate::core::{RecoverLock, context::AppState, model::now, vault::Result};
-use crate::network::address::valid;
 use crate::plugins::{
     media_engine::{self, MediaDownloadInput},
     registry::TransferRecord,
@@ -31,10 +30,8 @@ pub(crate) fn enqueue_media_for_peer(
     input: MediaDownloadInput,
     peer: Option<(iroh::EndpointId, bool)>,
 ) -> Result<TransferRecord> {
-    let url = input.url.trim().to_owned();
-    if !valid(&url) {
-        return Err("无效的媒体下载链接（仅支持 http:// 或 https://）".into());
-    }
+    let url = media_engine::extract_media_url(&input.url)
+        .ok_or("请粘贴有效的公开视频链接、分享文案或 BV 号")?;
     if media_engine::locate_yt_dlp(&state.data_dir).is_none() {
         return Err("尚未安装 yt-dlp 解析引擎，请先点击上方「一键安装 yt-dlp」".into());
     }

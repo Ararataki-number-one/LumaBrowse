@@ -90,6 +90,12 @@ impl AppState {
         if budget.is_some_and(DispatchBudget::cancelled) {
             return Err((503, "本机控制请求已结束".into()));
         }
+        if self
+            .manager_hidden
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.wake_browser_workers();
+        }
         let (name, ids, writes) = match &action {
             FreezeInactiveTabs { id, .. } => ("freeze_inactive_tabs", vec![*id], true),
             OpenProfile { id, .. } => ("open_profile", vec![*id], true),
@@ -256,12 +262,16 @@ impl AppState {
                     .map(|s| *s.launch_mode.lock().or_recover());
                 let res = match (existing_mode, mode) {
                     (Some(cur), Some(wanted)) if cur != wanted => {
-                        self.switch_profile_mode(app, id, wanted)
+                        self.switch_with_focus(app, id, wanted, false)
                     }
-                    (Some(_), _) => self.open_profile(app, id),
-                    (None, m) => {
-                        self.open_profile_with_mode(app, id, m.unwrap_or(LaunchMode::Visible), urls)
-                    }
+                    _ => self.launch_with_focus(
+                        app,
+                        id,
+                        mode.unwrap_or(LaunchMode::Visible),
+                        urls,
+                        false,
+                        false,
+                    ),
                 };
                 match res {
                     Ok(view) => Ok(json!({
@@ -275,17 +285,19 @@ impl AppState {
                     Err(e) => Err((409, e.to_string())),
                 }
             }
-            ApiAction::SwitchMode { id, mode } => match self.switch_profile_mode(app, id, mode) {
-                Ok(view) => Ok(json!({
-                    "switched": true,
-                    "profileId": id,
-                    "mode": view.launch_mode,
-                    "cdpPort": view.cdp_port,
-                    "bridgePort": view.bridge_port,
-                    "pid": view.pid,
-                })),
-                Err(e) => Err((409, e.to_string())),
-            },
+            ApiAction::SwitchMode { id, mode } => {
+                match self.switch_with_focus(app, id, mode, false) {
+                    Ok(view) => Ok(json!({
+                        "switched": true,
+                        "profileId": id,
+                        "mode": view.launch_mode,
+                        "cdpPort": view.cdp_port,
+                        "bridgePort": view.bridge_port,
+                        "pid": view.pid,
+                    })),
+                    Err(e) => Err((409, e.to_string())),
+                }
+            }
             ApiAction::CaptureScreenshot { id } => match self.resolve_page_backend(id) {
                 Ok(page_automation::PageBackend::Cdp(p)) => {
                     match screencast::capture_screenshot(id, p, None, 78) {
@@ -604,4 +616,42 @@ impl AppState {
             },
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn control_api_hidden_attach_preserves_visible_session_and_defers_reclaim() -> Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let state = AppState::init(root.clone(), root.clone())?;
+    let session = super::tests::browser(1, u32::MAX);
+    *session.launch_mode.lock().or_recover() = LaunchMode::Visible;
+    state.sessions.lock().or_recover().insert(1, session);
+    state.ai_activity.start_profile(1);
+    state.set_manager_hidden(true);
+    let before = super::launch::FOCUS_CALLS.get();
+    for mode in [None, Some(LaunchMode::Visible)] {
+        let reply = state
+            .control_action(
+                None,
+                ApiAction::OpenProfile {
+                    id: 1,
+                    mode,
+                    urls: None,
+                },
+            )
+            .map_err(|(_, msg)| msg)?;
+        assert_eq!(reply["pid"], u32::MAX);
+        assert!(
+            state
+                .ai_activity
+                .claim_reclaim(1, Instant::now(), Duration::from_secs(60))
+                .is_none()
+        );
+    }
+    assert_eq!(super::launch::FOCUS_CALLS.get(), before);
+    state.open_profile(None, 1)?;
+    assert_eq!(super::launch::FOCUS_CALLS.get(), before + 1);
+    drop(state);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
 }

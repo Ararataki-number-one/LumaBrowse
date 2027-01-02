@@ -25,6 +25,10 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-sync".into(),
+        "--disable-backgrounding-occluded-windows".into(),
+        "--disable-renderer-backgrounding".into(),
+        "--disable-background-timer-throttling".into(),
+        "--disable-ipc-flooding-protection".into(),
         "--disable-background-networking".into(),
         "--disable-component-update".into(),
         "--disable-domain-reliability".into(),
@@ -44,6 +48,8 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
         _ => "eco",
     };
     let mut disable_features = vec![
+        "CalculateNativeWinOcclusion",
+        "IntensiveWakeUpThrottling",
         "SpareRendererForSitePerProcess",
         "OptimizationHints",
         "OptimizationGuideModelDownloading",
@@ -204,12 +210,8 @@ pub fn build_chromium_flags(profile: &Profile, spec: &LaunchSpec) -> Result<Vec<
     match spec.launch_mode {
         LaunchMode::Headless => {
             args.push("--headless=new".into());
-            args.push("--disable-backgrounding-occluded-windows".into());
-            args.push("--disable-renderer-backgrounding".into());
         }
         LaunchMode::Stealth => {
-            args.push("--disable-backgrounding-occluded-windows".into());
-            args.push("--disable-renderer-backgrounding".into());
             if spec.background {
                 args.push("--window-position=0,0".into());
             } else {

@@ -124,6 +124,32 @@ pub fn locate_node() -> Option<PathBuf> {
     std_path.is_file().then_some(std_path)
 }
 
+pub(super) fn media_command(path: &Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(path);
+    cmd.env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .args(["--encoding", "utf-8", "--no-color", "--windows-filenames"]);
+    if let Some(node) = locate_node() {
+        let mut runtime = std::ffi::OsString::from("node:");
+        runtime.push(node);
+        cmd.arg("--js-runtimes").arg(runtime);
+    }
+    cmd
+}
+
+pub(super) fn format_spec(id: &str, merge: bool) -> &'static str {
+    match (id, merge) {
+        ("1080p", true) => "bv*[height<=1080]+ba/b[height<=1080]/b",
+        ("720p", true) => "bv*[height<=720]+ba/b[height<=720]/b",
+        ("audio_mp3", true) => "ba/b",
+        (_, true) => "bv*+ba/b",
+        ("1080p", false) => "b[height<=1080][ext=mp4]/b[height<=1080]/b",
+        ("720p", false) => "b[height<=720][ext=mp4]/b[height<=720]/b",
+        ("audio_mp3", false) => "ba[ext=m4a]/ba/b",
+        (_, false) => "b[ext=mp4]/b",
+    }
+}
+
 pub fn detect_media_engine(
     data_dir: &Path,
     download_dir: &Path,

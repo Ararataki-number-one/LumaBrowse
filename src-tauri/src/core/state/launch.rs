@@ -105,6 +105,18 @@ impl AppState {
         override_urls: Option<Vec<String>>,
         restoring: bool,
     ) -> Result<RunningSessionView> {
+        self.launch_with_focus(app, profile_id, launch_mode, override_urls, restoring, true)
+    }
+
+    pub(super) fn launch_with_focus(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        profile_id: u32,
+        launch_mode: LaunchMode,
+        override_urls: Option<Vec<String>>,
+        restoring: bool,
+        focus_existing: bool,
+    ) -> Result<RunningSessionView> {
         let launch_started = Instant::now();
         // Per-profile RAII concurrency guard: prevents duplicate SingletonLock races & orphan bridges
         let _opening_guard = {
@@ -116,8 +128,11 @@ impl AppState {
                         return Err("窗口已在运行，休眠记录已保留，请先关闭窗口再唤醒".into());
                     }
                     let cur_mode = *existing.launch_mode.lock().or_recover();
-                    if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
-                        win32_layout::focus_process_window(existing.pid);
+                    if focus_existing
+                        && cur_mode == LaunchMode::Visible
+                        && launch_mode == LaunchMode::Visible
+                    {
+                        focus_existing_window(existing.pid);
                     }
                     return Ok(existing.view());
                 }
@@ -146,8 +161,11 @@ impl AppState {
                 return Err("窗口已在运行，休眠记录已保留，请先关闭窗口再唤醒".into());
             }
             let cur_mode = *existing.launch_mode.lock().or_recover();
-            if cur_mode == LaunchMode::Visible && launch_mode == LaunchMode::Visible {
-                win32_layout::focus_process_window(existing.pid);
+            if focus_existing
+                && cur_mode == LaunchMode::Visible
+                && launch_mode == LaunchMode::Visible
+            {
+                focus_existing_window(existing.pid);
             }
             return Ok(existing.view());
         }
@@ -557,4 +575,17 @@ impl AppState {
 
         Ok(view)
     }
+}
+
+#[cfg(test)]
+thread_local! { pub(super) static FOCUS_CALLS:std::cell::Cell<usize>=const { std::cell::Cell::new(0) }; }
+
+fn focus_existing_window(pid: u32) {
+    #[cfg(test)]
+    {
+        let _ = pid;
+        FOCUS_CALLS.with(|n| n.set(n.get() + 1));
+    }
+    #[cfg(not(test))]
+    win32_layout::focus_process_window(pid);
 }
